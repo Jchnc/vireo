@@ -419,6 +419,11 @@ impl EditorView {
                 this.restart_blink(window, cx);
             }),
             cx.on_blur(&focus_handle, window, |this, _, cx| this.stop_blink(cx)),
+            // Whatever takes the focus away, a picker or a dialog, is over the popups: they would
+            // stay over it. Focus that goes into a popup, to select its text, stays inside.
+            cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
+                this.dismiss_popups(cx);
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.restart_blink(window, cx);

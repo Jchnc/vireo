@@ -296,6 +296,26 @@ impl TabGroups {
         Self::build(count, defs)
     }
 
+    /// The group that the tab written at `written` was in, when some other tab of the group it
+    /// was written in is where `positions` says: for a tab that opens later, which is to join
+    /// the group. `shapes` and `positions` are as for [`Self::from_positions`].
+    pub(crate) fn of_written(
+        &self,
+        shapes: &[TabGroupShape],
+        positions: &[Option<usize>],
+        written: usize,
+    ) -> Option<TabGroupId> {
+        let shape = shapes.iter().find(|shape| {
+            (shape.start..shape.start.saturating_add(shape.len)).contains(&written)
+        })?;
+        let end = shape.start.saturating_add(shape.len).min(positions.len());
+        positions
+            .get(shape.start..end)?
+            .iter()
+            .flatten()
+            .find_map(|&at| self.of(at))
+    }
+
     fn build<'a>(
         count: usize,
         defs: impl Iterator<Item = (&'a TabGroupShape, Vec<usize>)>,
@@ -1308,6 +1328,21 @@ mod tests {
         let apart = [Some(0), Some(1), Some(3), Some(4), Some(5)];
         let g = TabGroups::from_positions(6, &[shape("a", 0, 2), shape("b", 1, 4)], &apart);
         assert_eq!(g.spans().len(), 1);
+    }
+
+    #[test]
+    fn a_tab_that_opens_later_is_of_the_group_its_neighbors_are_in() {
+        // The tab written at 2, a page that is read first, was the last of the group of 0..3.
+        let shapes = [shape("a", 0, 3), shape("b", 3, 1)];
+        let positions = [Some(0), Some(1), None, Some(2)];
+        let g = TabGroups::from_positions(3, &shapes, &positions);
+        assert_eq!(g.of_written(&shapes, &positions, 2), g.of(0));
+        assert!(g.of_written(&shapes, &positions, 2).is_some());
+        // Outside of every group, or with no tab of its group yet, it joins none.
+        assert_eq!(g.of_written(&shapes, &positions, 4), None);
+        let alone = [Some(0), None];
+        let g = TabGroups::from_positions(1, &[shape("a", 1, 1)], &alone);
+        assert_eq!(g.of_written(&[shape("a", 1, 1)], &alone, 1), None);
     }
 
     #[test]

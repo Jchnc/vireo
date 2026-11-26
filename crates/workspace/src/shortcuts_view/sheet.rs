@@ -1,5 +1,6 @@
 //! The cheat sheet: what has keys, the most used first, in two columns.
 
+use vireo_ui::ScrollGutter as _;
 use vireo_ui::Shortcut;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
@@ -93,6 +94,7 @@ impl ShortcutsView {
             .relative()
             .flex_1()
             .min_h_0()
+            .scroll_gutter()
             .child(
                 div()
                     .id("shortcuts-sheet")

@@ -442,7 +442,7 @@ fn frame_section(stats: &Stats, tones: &Tones, mono: &SharedString) -> AnyElemen
                 .child(div().text_color(tones.muted).child("ms"))
                 .child(div().flex_1())
                 .child(figure(
-                    format!("{} fps", frames_per_second(time)),
+                    format!("up to {} fps", frame_rate_ceiling(time)),
                     tones.muted,
                     mono,
                 ))
@@ -570,7 +570,10 @@ fn millis(time: Duration) -> f32 {
     time.as_secs_f32() * 1000.0
 }
 
-fn frames_per_second(time: Duration) -> u32 {
+/// The most frames a second that frames of `time` would allow: what one
+/// frame costs, as a rate. It is not what is drawn, which an idle window
+/// does not do every frame, so it is shown as a ceiling.
+fn frame_rate_ceiling(time: Duration) -> u32 {
     let seconds = time.as_secs_f32();
     if seconds <= 0.0 {
         return 0;
@@ -650,10 +653,10 @@ mod tests {
         assert_eq!(with_thousands(1_000), "1,000");
         assert_eq!(with_thousands(50_001), "50,001");
         assert_eq!(with_thousands(1_234_567), "1,234,567");
-        assert_eq!(frames_per_second(Duration::from_micros(8_333)), 120);
-        assert_eq!(frames_per_second(Duration::from_millis(20)), 50);
-        assert_eq!(frames_per_second(Duration::ZERO), 0);
-        assert_eq!(frames_per_second(Duration::from_nanos(1)), 9_999);
+        assert_eq!(frame_rate_ceiling(Duration::from_micros(8_333)), 120);
+        assert_eq!(frame_rate_ceiling(Duration::from_millis(20)), 50);
+        assert_eq!(frame_rate_ceiling(Duration::ZERO), 0);
+        assert_eq!(frame_rate_ceiling(Duration::from_nanos(1)), 9_999);
     }
 
     #[test]

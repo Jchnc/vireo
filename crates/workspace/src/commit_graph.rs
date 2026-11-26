@@ -23,6 +23,7 @@ use vireo_git::{
     Change, CommitInfo, GitError, GraphCommit, GraphQuery, GraphRow, GraphScope, GraphWalk,
     LaneLayout, Repository, ResetMode,
 };
+use vireo_ui::ScrollGutter as _;
 use vireo_ui::columns::Grab;
 use vireo_ui::form::{FieldSize, IconButton, SearchField};
 use vireo_ui::gpui;
@@ -1048,6 +1049,7 @@ impl CommitGraph {
         div()
             .relative()
             .size_full()
+            .scroll_gutter()
             .child(list)
             .child(lanes::overlay(
                 self.lanes.clone(),

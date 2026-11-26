@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use vireo_git::{Change, CommitInfo, FileChange, Person};
+use vireo_ui::ScrollGutter as _;
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
@@ -175,6 +176,7 @@ impl CommitGraph {
             .size_full()
             .p_3()
             .gap_3()
+            .scroll_gutter()
             .overflow_y_scrollbar()
             .id("commit-facts")
             .child(
@@ -301,6 +303,7 @@ impl CommitGraph {
             .relative()
             .flex_1()
             .min_h_0()
+            .scroll_gutter()
             .child(
                 uniform_list(
                     "commit-files",

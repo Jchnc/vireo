@@ -238,9 +238,14 @@ impl EditorView {
                         card(card_id, cx)
                             .w(px(place.width))
                             .max_h(px(place.max_height))
-                            .child(popup_scrollbar("completion-panel-bar", &scroll))
                             .child(header)
-                            .child(body),
+                            // The bar is over the text only, not the header.
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(body)
+                                    .child(popup_scrollbar("completion-panel-bar", &scroll)),
+                            ),
                     ),
             )
             .with_priority(1)

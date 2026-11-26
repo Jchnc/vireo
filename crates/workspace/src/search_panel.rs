@@ -13,6 +13,7 @@ use vireo_search::{
     SearchSummary, TextSearch,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
+use vireo_ui::ScrollGutter as _;
 use vireo_ui::form::{IconButton, SearchField, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
@@ -825,6 +826,7 @@ impl Render for SearchPanel {
                 .relative()
                 .flex_1()
                 .min_h(zoomed(0.0))
+                .scroll_gutter()
                 .child(list)
                 .vertical_scrollbar(&self.scroll)
                 .into_any_element()

@@ -45,7 +45,7 @@ use gpui_kit::{
 use vireo_theme::Color;
 
 use crate::form::{Button, ButtonKind, CheckField, FieldSize};
-use crate::scrollbar::popup_scrollbar;
+use crate::scrollbar::{SCROLLBAR_GUTTER, popup_scrollbar};
 use crate::theme::{ActiveVireoTheme as _, color};
 use crate::zoom::zoomed;
 
@@ -430,7 +430,8 @@ impl Body {
                     .max_h(zoomed(LIST_MAX_HEIGHT))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px_2p5()
+                    .pl_2p5()
+                    .pr(SCROLLBAR_GUTTER)
                     .py_1p5()
                     .gap_0p5()
                     .children(self.request.items.iter().map(|item| {

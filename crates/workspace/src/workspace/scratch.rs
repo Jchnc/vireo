@@ -21,7 +21,7 @@ use super::{TabKey, Workspace};
 use crate::actions::{
     CaptureIdea, NewScratchDrawing, NewScratchNote, NewScratchTodoList, ShowScratchpad,
 };
-use crate::group::{Batch, GroupId};
+use crate::group::{Batch, GroupId, TabGroupId};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::scratchpad::{
     DrawEvent, DrawView, Library, ScratchEvent, ScratchpadPanel, TodoEvent, TodoView, global_dir,
@@ -45,6 +45,8 @@ pub(super) struct Waiting {
     index: usize,
     /// Whether the group showed it.
     active: bool,
+    /// The tab group it was in, which the tab joins even at its end.
+    join: Option<TabGroupId>,
 }
 
 /// A todo list or a drawing in a tab.
@@ -481,7 +483,7 @@ impl Workspace {
             self.group(waiting.group)
                 .map_or(0, |group| group.tabs.len()),
         );
-        self.place_tab(key, waiting.group, index, None, window, cx);
+        self.place_tab(key, waiting.group, index, waiting.join, window, cx);
         if waiting.active {
             self.show_scratch_tab(id, window, cx);
             return;
@@ -514,6 +516,7 @@ impl Workspace {
         &mut self,
         item: &ItemRef,
         place: (GroupId, usize, bool),
+        join: Option<TabGroupId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -529,6 +532,7 @@ impl Workspace {
                 group,
                 index,
                 active,
+                join,
             },
         );
         self.open_scratch(item.clone(), false, window, cx);

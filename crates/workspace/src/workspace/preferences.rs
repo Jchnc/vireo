@@ -195,7 +195,9 @@ impl Workspace {
         Self::save_setting(key, &serde_json::Value::Bool(on), window, cx);
     }
 
-    /// Writes `value` as the setting `key` into the settings file.
+    /// Writes `value` as the setting `key` into the settings file, and takes
+    /// the file as it is then as applied, so that the next look at it does not
+    /// announce Vireo's own change, nor the file it created, as a reload.
     pub(super) fn save_setting(
         key: &str,
         value: &serde_json::Value,
@@ -206,7 +208,9 @@ impl Workspace {
         let saved = saved.and_then(|path| {
             let spec =
                 catalogue::spec(key).ok_or_else(|| "the setting is not listed".to_owned())?;
-            document::save_value(&path, spec, value)
+            document::save_value(&path, spec, value)?;
+            let text = std::fs::read_to_string(&path).ok();
+            layers::apply_user_file(text.as_deref(), cx).map(drop)
         });
         if let Err(err) = saved {
             window.push_notification(

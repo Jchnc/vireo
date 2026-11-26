@@ -14,7 +14,7 @@ use vireo_ui::gpui::{
     AnyElement, App, BorderStyle, Bounds, Context, EntityId, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Rgba, Styled as _, Window, canvas, div, outline, px,
 };
-use vireo_ui::loading::Spinner;
+use vireo_ui::loading::{Spinner, after_delay};
 use vireo_ui::occlusion;
 use vireo_ui::zoom::zoomed;
 use vireo_webview::device::{self, Frame, Size};
@@ -197,7 +197,11 @@ impl BrowserView {
         };
         let content = match &self.status {
             Status::Starting if !self.url.is_empty() => {
-                v_flex().items_center().child(Spinner::new().size(18.0)).into_any_element()
+                after_delay(
+                    v_flex().items_center().child(Spinner::new().size(18.0)),
+                    "browser-starting",
+                )
+                .into_any_element()
             }
             Status::Failed(Failure::RuntimeMissing) => note(
                 Lucide::TriangleAlert,

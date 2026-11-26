@@ -13,6 +13,10 @@ use crate::form::FieldSize;
 use crate::tip::{self, Tip};
 use crate::zoom::zoomed;
 
+/// How tall the status bar is, before the zoom: the height of its entries,
+/// and what the popups that hang low in the window keep clear of.
+pub const STATUS_BAR_HEIGHT: f32 = 24.0;
+
 /// Size of the icons of an entry.
 const ICON: f32 = 13.0;
 
