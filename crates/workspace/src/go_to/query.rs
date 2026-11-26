@@ -27,7 +27,7 @@ pub(crate) enum Mode {
 }
 
 /// The prefixes that pick what is listed, with what each is for.
-pub(crate) const PREFIXES: [(char, &str, &str); 5] = [
+pub(crate) const PREFIXES: [(char, &str, &str); 6] = [
     ('>', "Commands", "Run a command"),
     (
         '@',
@@ -45,6 +45,7 @@ pub(crate) const PREFIXES: [(char, &str, &str); 5] = [
         "Tools",
         "Calculate, convert units, generate ids, passwords and text",
     ),
+    ('?', "Help", "List every mode and tool, with what to type"),
 ];
 
 /// What is typed, read for what it asks of the picker.

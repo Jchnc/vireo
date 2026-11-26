@@ -3,7 +3,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use vireo_palette_tools::{self as palette, Answer, OsRng, Request};
+use vireo_palette_tools::{self as palette, Answer, OsRng, Request, Suggestion};
+use vireo_ui::gpui::SharedString;
 
 use super::icons::tool_icon;
 use super::list::{Hit, Target};
@@ -51,22 +52,84 @@ pub(crate) fn answer_hits(answers: &[Answer]) -> Vec<Hit> {
         .collect()
 }
 
-/// One row for each tool, which puts an example in the box when chosen.
+/// The tools the typed word starts, as suggestions with what they make of
+/// their example, for a box that has `forced` tools with `=`.
+pub(crate) fn suggestions(text: &str) -> Vec<Suggestion> {
+    palette::suggest(text, now_ms(), &mut OsRng)
+}
+
+/// One row for each suggestion: the keyword with the part typed marked, the
+/// arguments after it as ghost text, and what the example makes. Choosing
+/// it puts the example in the box, after `fill` such as `= `; Tab only
+/// completes the keyword.
+pub(crate) fn suggestion_hits(suggestions: &[Suggestion], typed: &str, fill: &str) -> Vec<Hit> {
+    let typed = typed.trim();
+    suggestions
+        .iter()
+        .map(|suggestion| {
+            let usage = suggestion.usage;
+            // A keyword typed whole already has its answers: show a way to
+            // ask for others in place of what it makes.
+            let detail = if suggestion.exact {
+                format!("e.g. {}", usage.example)
+            } else {
+                suggestion.preview.clone()
+            };
+            let marked = typed.len().min(usage.keyword.len());
+            Hit {
+                label_ranges: std::iter::once(0..marked).collect(),
+                ghost: (!usage.args.is_empty()).then(|| usage.args.into()),
+                mono_detail: true,
+                complete: Some(format!("{fill}{} ", usage.keyword).into()),
+                ..Hit::new(
+                    Target::Fill(format!("{fill}{}", usage.example).into()),
+                    tool_icon(suggestion.glyph),
+                    usage.keyword,
+                    detail,
+                )
+            }
+        })
+        .collect()
+}
+
+/// One row for each tool, which puts an example in the box when chosen and
+/// its keyword when completed.
 pub(crate) fn catalogue_hits() -> Vec<Hit> {
     palette::tools()
         .iter()
-        .map(|tool| {
-            let example = tool.usage().first().map_or("", |usage| usage.example);
-            Hit {
-                tag: Some(example.into()),
+        .filter_map(|tool| {
+            let usage = tool.usage().first()?;
+            let complete = tool
+                .usage()
+                .iter()
+                .find(|usage| !usage.keyword.is_empty())
+                .map(|usage| SharedString::from(format!("= {} ", usage.keyword)));
+            Some(Hit {
+                ghost: Some(usage.example.into()),
+                complete,
                 ..Hit::new(
-                    Target::Fill(format!("= {example}").into()),
+                    Target::Fill(format!("= {}", usage.example).into()),
                     tool_icon(tool.glyph()),
                     tool.name(),
                     tool.about(),
                 )
-            }
+            })
         })
+        .collect()
+}
+
+/// How many tools there are.
+pub(crate) fn catalogue_len() -> usize {
+    palette::tools().len()
+}
+
+/// Requests worth trying, one for each of the first tools: what the box
+/// offers to fill in before anything is typed.
+pub(crate) fn try_requests(most: usize) -> Vec<&'static str> {
+    palette::tools()
+        .iter()
+        .filter_map(|tool| tool.usage().first().map(|usage| usage.example))
+        .take(most)
         .collect()
 }
 
@@ -83,8 +146,51 @@ mod tests {
                 panic!("not a fill");
             };
             assert!(text.starts_with("= "));
-            assert_eq!(hit.tag.as_deref(), text.strip_prefix("= "));
+            assert_eq!(hit.ghost.as_deref(), text.strip_prefix("= "));
         }
+    }
+
+    #[test]
+    fn a_word_that_starts_a_tool_is_suggested_with_its_arguments() {
+        let found = suggestions("passw");
+        let hits = suggestion_hits(&found, "passw", "");
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!(hit.label, "password");
+        assert_eq!(hit.label_ranges, vec![0..5]);
+        assert_eq!(hit.ghost.as_deref(), Some("[length] [simple]"));
+        assert_eq!(hit.complete.as_deref(), Some("password "));
+        assert_eq!(hit.target, Target::Fill("password 20".into()));
+        assert_eq!(hit.detail.chars().count(), 20);
+    }
+
+    #[test]
+    fn a_keyword_typed_whole_offers_an_example_in_place_of_a_preview() {
+        let found = suggestions("uuid");
+        let hits = suggestion_hits(&found, "uuid", "= ");
+        assert_eq!(hits[0].detail, "e.g. uuid v7");
+        assert_eq!(hits[0].target, Target::Fill("= uuid v7".into()));
+        assert_eq!(hits[0].complete.as_deref(), Some("= uuid "));
+    }
+
+    #[test]
+    fn the_catalogue_completes_the_keyword_of_a_tool_that_has_one() {
+        let hits = catalogue_hits();
+        let completes = |name: &str| {
+            hits.iter()
+                .find(|hit| hit.label == name)
+                .and_then(|hit| hit.complete.clone())
+        };
+        assert_eq!(completes("Password").as_deref(), Some("= password "));
+        // A tool known by the look of what is typed has no keyword.
+        assert_eq!(completes("Calculator"), None);
+    }
+
+    #[test]
+    fn a_few_requests_are_offered_to_try() {
+        let tries = try_requests(4);
+        assert_eq!(tries.len(), 4);
+        assert!(tries.iter().all(|request| !request.is_empty()));
     }
 
     #[test]

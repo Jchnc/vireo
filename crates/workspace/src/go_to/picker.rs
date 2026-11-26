@@ -30,12 +30,21 @@ use super::files::{Folders, rank};
 use super::list::{self, Group, Hit, Key, Layout, Row, Section, Target};
 use super::preview::Place;
 use super::query::{Jump, Mode, Query, split_jump};
-use super::tools::{answer_hits, answers};
+use super::tools::{answer_hits, answers, suggestion_hits, suggestions};
 use crate::quick_input::palette_field;
 use vireo_ui::zoom::zoomed;
 
+mod strips;
+
+use strips::{MODES_HEIGHT, TRY_HEIGHT};
+
 const KEY_CONTEXT: &str = "GoTo";
 const WIDTH: f32 = 640.0;
+/// The share of the window the picker keeps to at most.
+const NARROWEST_SHARE: f32 = 0.94;
+/// The width of the picker from which its footer also lists the keys every
+/// list answers to.
+const FOOTER_ROOM: f32 = 520.0;
 const INPUT_HEIGHT: f32 = 48.0;
 const FOOTER_HEIGHT: f32 = 32.0;
 const ROW_HEIGHT: f32 = FieldSize::Medium.height();
@@ -240,7 +249,7 @@ impl GoTo {
             let placeholder = if sources.files_only {
                 "Choose a file to point at   add :line for a line"
             } else {
-                "Search files   > commands   @ symbols   # workspace   : line   = tools"
+                "Search files, run a command, or try a tool: password 20, uuid, 15% of 80"
             };
             let mut state = InputState::new(window, cx).placeholder(placeholder);
             state.set_value(sources.query.clone(), window, cx);
@@ -315,21 +324,25 @@ impl GoTo {
         self.rebuild(cx);
     }
 
-    /// Asks the palette's tools about what is typed. They are asked once for
-    /// each change of the text, so that what they generate stays put while
-    /// the files and symbols arrive around it.
+    /// Asks the palette's tools about what is typed, and which of them the
+    /// word being typed starts. They are asked once for each change of the
+    /// text, so that what they generate stays put while the files and
+    /// symbols arrive around it.
     fn run_tools(&mut self, query: &Query<'_>) {
         let text = query.text.trim();
-        let found = match query.mode {
-            Mode::All if !text.is_empty() && !self.sources.files_only => {
-                answers(text, self.sources.selection.as_deref(), false)
+        let forced = match query.mode {
+            Mode::All if !text.is_empty() && !self.sources.files_only => false,
+            Mode::Tools if !text.is_empty() => true,
+            _ => {
+                self.tools.clear();
+                return;
             }
-            Mode::Tools if !text.is_empty() => {
-                answers(text, self.sources.selection.as_deref(), true)
-            }
-            _ => Vec::new(),
         };
+        let found = answers(text, self.sources.selection.as_deref(), forced);
+        let fill = if forced { "= " } else { "" };
         self.tools = answer_hits(&found);
+        self.tools
+            .extend(suggestion_hits(&suggestions(text), text, fill));
     }
 
     /// Starts ranking the files for `text` in the background; the files of
@@ -557,10 +570,7 @@ impl GoTo {
                     // Text is put in the box, not chosen: the picker stays open.
                     (Target::Fill(text), _) => {
                         let text = text.to_string();
-                        self.input
-                            .update(cx, |input, cx| input.set_value(text, window, cx));
-                        // Setting the text makes no change event of its own.
-                        self.query_changed(window, cx);
+                        self.fill(&text, window, cx);
                         return;
                     }
                     (Target::Answer { text, .. }, Choice::Alternative) => {
@@ -619,8 +629,39 @@ impl GoTo {
         self.move_selection(-PAGE, cx);
     }
 
-    fn next_section(&mut self, _: &NextSection, _: &mut Window, cx: &mut Context<Self>) {
+    /// Tab completes the hit it rests on when the hit can be completed, as a
+    /// tool is by its keyword, and moves on to the next section otherwise.
+    fn next_section(&mut self, _: &NextSection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.complete_selected(window, cx) {
+            return;
+        }
         self.select(list::step_group(&self.rows, self.selected, true), cx);
+    }
+
+    /// Puts the completion of the selected hit in the box, if it has one.
+    fn complete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(&Row::Hit(group, hit)) = self.rows.get(self.selected) else {
+            return false;
+        };
+        let Some(text) = self
+            .groups
+            .get(group)
+            .and_then(|group| group.hits.get(hit))
+            .and_then(|hit| hit.complete.clone())
+        else {
+            return false;
+        };
+        self.fill(&text, window, cx);
+        true
+    }
+
+    /// Replaces what is typed. Setting the text makes no change event of its
+    /// own, so the box is read again.
+    fn fill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.query_changed(window, cx);
     }
 
     fn previous_section(&mut self, _: &PreviousSection, _: &mut Window, cx: &mut Context<Self>) {
@@ -725,11 +766,22 @@ impl GoTo {
         );
         let code_font = theme.mono_font_family.clone();
         let mut label =
-            div()
+            h_flex()
                 .text_color(foreground)
                 .child(highlighted(&hit.label, &hit.label_ranges, cx));
         if hit.mono {
-            label = label.font_family(code_font);
+            label = label.font_family(code_font.clone());
+        }
+        // What could follow the label, drawn faint as a suggestion is.
+        if let Some(ghost) = &hit.ghost {
+            label = label.child(
+                div()
+                    .ml(zoomed(8.0))
+                    .text_size(zoomed(11.5))
+                    .text_color(muted.opacity(0.75))
+                    .font_family(code_font.clone())
+                    .child(ghost.clone()),
+            );
         }
         let mut row = ListRow::new(("go-to-hit", at))
             .size(FieldSize::Medium)
@@ -748,15 +800,22 @@ impl GoTo {
             (None, None) => row,
         };
         if !hit.detail.is_empty() {
-            row = row
-                .detail(highlighted(&hit.detail, &hit.detail_ranges, cx))
-                .detail_end();
+            let detail = highlighted(&hit.detail, &hit.detail_ranges, cx);
+            row = if hit.mono_detail {
+                row.detail(div().font_family(code_font).child(detail))
+            } else {
+                row.detail(detail)
+            }
+            .detail_end();
             // A long result is cut off before the name of what it is.
             if hit.mono {
                 row = row.keep_detail();
             }
         }
-        if hit.tag.is_some() || hit.keys.is_some() {
+        // A hit that can be completed says which key does it while it is the
+        // one that would be.
+        let completes = hit.complete.is_some() && at == self.selected;
+        if hit.tag.is_some() || hit.keys.is_some() || completes {
             row = row.trailing(
                 h_flex()
                     .gap(zoomed(8.0))
@@ -766,7 +825,8 @@ impl GoTo {
                             .clone()
                             .map(|tag| div().text_size(zoomed(11.5)).text_color(muted).child(tag)),
                     )
-                    .children(hit.keys.as_ref().map(|keys| Shortcut::new(keys).small())),
+                    .children(hit.keys.as_ref().map(|keys| Shortcut::new(keys).small()))
+                    .children(completes.then(|| Shortcut::new("Tab").small())),
             );
         }
         row.into_any_element()
@@ -816,6 +876,9 @@ impl GoTo {
             Target::Symbol(_) | Target::Line(_) => vec![("Enter", "Go to")],
             Target::Command(_) => vec![("Enter", "Run")],
             Target::Branch(_) => vec![("Enter", "Switch to")],
+            Target::Fill(_) if hit.complete.is_some() => {
+                vec![("Enter", "Try"), ("Tab", "Complete")]
+            }
             Target::Fill(_) => vec![("Enter", "Use")],
             Target::Answer { fresh, .. } => {
                 let mut hints = vec![("Enter", "Copy")];
@@ -833,7 +896,7 @@ impl GoTo {
 
     /// The bar under the list: what the keys do for the selected line, and
     /// how many things matched.
-    fn render_footer(&self, query: &Query<'_>, cx: &App) -> Option<AnyElement> {
+    fn render_footer(&self, query: &Query<'_>, roomy: bool, cx: &App) -> Option<AnyElement> {
         if self.rows.is_empty() {
             return None;
         }
@@ -848,6 +911,22 @@ impl GoTo {
             let s = if matched == 1 { "" } else { "s" };
             format!("{matched} result{s}")
         });
+        let hint = |keys: &'static str, what: &'static str| {
+            h_flex()
+                .flex_none()
+                .gap(zoomed(6.0))
+                .items_center()
+                .child(Shortcut::new(keys).subtle())
+                .child(what)
+        };
+        // What every list answers to, which a narrow window can do without.
+        let always = roomy.then(|| {
+            h_flex()
+                .flex_none()
+                .gap(zoomed(14.0))
+                .child(hint("Up Down", "Navigate"))
+                .child(hint("Esc", "Close"))
+        });
         Some(
             h_flex()
                 .w_full()
@@ -861,15 +940,20 @@ impl GoTo {
                 .bg(theme.muted.opacity(0.4))
                 .text_size(zoomed(11.5))
                 .text_color(theme.muted_foreground)
-                .children(self.hints().into_iter().map(|(keys, what)| {
+                .child(
                     h_flex()
-                        .gap(zoomed(6.0))
-                        .items_center()
-                        .child(Shortcut::new(keys).subtle())
-                        .child(what)
-                }))
-                .child(div().flex_1())
-                .children(count)
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .gap(zoomed(14.0))
+                        .children(
+                            self.hints()
+                                .into_iter()
+                                .map(|(keys, what)| hint(keys, what)),
+                        ),
+                )
+                .children(count.map(|count| div().flex_none().child(count)))
+                .children(always)
                 .into_any_element(),
         )
     }
@@ -923,19 +1007,6 @@ const BESIDE_KEYS: &str = if cfg!(target_os = "macos") {
     "Ctrl+Enter"
 };
 
-/// The name of what a prefix asked for, drawn in the box.
-fn mode_name(mode: Mode) -> Option<&'static str> {
-    match mode {
-        Mode::All => None,
-        Mode::Commands => Some("Commands"),
-        Mode::Symbols => Some("Symbols"),
-        Mode::Workspace => Some("Workspace"),
-        Mode::Line => Some("Line"),
-        Mode::Tools => Some("Tools"),
-        Mode::Help => Some("Help"),
-    }
-}
-
 /// A color shown where an icon would be.
 fn swatch(color: [u8; 3], border: Hsla) -> impl IntoElement {
     let [red, green, blue] = color;
@@ -954,12 +1025,10 @@ fn layout_of(query: &Query<'_>) -> Layout {
     match query.mode {
         Mode::All => Layout::Mixed,
         Mode::Symbols if query.symbol_search().1 => Layout::Grouped,
-        Mode::Commands
-        | Mode::Symbols
-        | Mode::Workspace
-        | Mode::Line
-        | Mode::Tools
-        | Mode::Help => Layout::Single,
+        Mode::Help => Layout::Grouped,
+        Mode::Commands | Mode::Symbols | Mode::Workspace | Mode::Line | Mode::Tools => {
+            Layout::Single
+        }
     }
 }
 
@@ -982,34 +1051,29 @@ fn highlighted(text: &str, ranges: &[Range<usize>], cx: &App) -> StyledText {
 impl Render for GoTo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted, chip) = (theme.border, theme.muted_foreground, theme.muted);
+        let (border, muted) = (theme.border, theme.muted_foreground);
         let (popover, text_color) = (theme.popover, theme.popover_foreground);
         let typed = self.text(cx);
         let query = Query::parse(&typed);
 
         let input = palette_field("go-to", &self.input, true, INPUT_HEIGHT - 1.0, 15.0);
-        let mode = mode_name(query.mode).map(|name| {
-            div()
-                .flex_none()
-                .mr(zoomed(12.0))
-                .px(zoomed(8.0))
-                .py(zoomed(2.0))
-                .rounded_full()
-                .bg(chip)
-                .text_size(zoomed(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(muted)
-                .child(name)
-        });
-
-        // As many rows as the window leaves room for.
         let zoom = zoomed(1.0).as_f32();
+        // The picker is as wide as the window leaves it, up to its width.
+        let panel = (window.viewport_size().width.as_f32() / zoom * NARROWEST_SHARE).min(WIDTH);
+        let strips = !self.sources.files_only;
+        let modes = strips.then(|| Self::render_modes(query.mode, panel, cx));
+        let tries = (strips && query.mode == Mode::All && query.text.trim().is_empty())
+            .then(|| Self::render_try(panel, cx));
+        let chrome = CHROME
+            + if modes.is_some() { MODES_HEIGHT } else { 0.0 }
+            + if tries.is_some() { TRY_HEIGHT } else { 0.0 };
+        // As many rows as the window leaves room for.
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "a count of rows that fit, clamped"
         )]
-        let fit = ((((window.viewport_size().height.as_f32() / zoom - CHROME) / ROW_HEIGHT)
+        let fit = ((((window.viewport_size().height.as_f32() / zoom - chrome) / ROW_HEIGHT)
             .floor()
             .max(0.0)) as usize)
             .clamp(LEAST_ROWS, VISIBLE_ROWS);
@@ -1045,7 +1109,7 @@ impl Render for GoTo {
             .h(zoomed(height))
             .into_any_element()
         };
-        let footer = self.render_footer(&query, cx);
+        let footer = self.render_footer(&query, panel >= FOOTER_ROOM, cx);
 
         v_flex()
             .key_context(KEY_CONTEXT)
@@ -1063,7 +1127,7 @@ impl Render for GoTo {
             // A modal: clicks and the wheel never reach what it covers.
             .occlude()
             .w(zoomed(WIDTH))
-            .max_w(relative(0.94))
+            .max_w(relative(NARROWEST_SHARE))
             .overflow_hidden()
             .rounded(zoomed(10.0))
             .border_1()
@@ -1078,9 +1142,10 @@ impl Render for GoTo {
                     .flex_none()
                     .border_b_1()
                     .border_color(border)
-                    .child(div().flex_1().min_w_0().child(input))
-                    .children(mode),
+                    .child(div().flex_1().min_w_0().child(input)),
             )
+            .children(modes)
+            .children(tries)
             .child(div().w_full().p(zoomed(LIST_INSET)).child(body))
             .children(footer)
             .child(vireo_ui::occlusion::occluder(zoomed(10.0)))
