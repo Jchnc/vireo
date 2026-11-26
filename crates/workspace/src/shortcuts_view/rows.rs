@@ -11,9 +11,9 @@ use vireo_ui::gpui::{
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     list, px, transparent_black,
 };
-use vireo_ui::scrolled;
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
+use vireo_ui::{ScrollGutter as _, scrolled};
 
 use super::{Filter, ShortcutsView};
 use crate::settings_view::controls::{group_title, page_header};
@@ -116,7 +116,8 @@ impl ShortcutsView {
                     self.list.clone(),
                     cx.processor(|this, at: usize, _, cx| this.render_item(at, cx)),
                 )
-                .size_full(),
+                .size_full()
+                .scroll_gutter(),
                 &self.list,
             ))
             .into_any_element()

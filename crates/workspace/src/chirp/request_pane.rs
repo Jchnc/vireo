@@ -10,8 +10,8 @@ use vireo_ui::gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::{TabItem, TabShape};
-use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
+use vireo_ui::{ScrollGutter as _, scrolled};
 
 use super::bulk::Separator;
 use super::table::Spec;
@@ -144,6 +144,7 @@ impl ChirpView {
                         div()
                             .id("chirp-request-scroll")
                             .size_full()
+                            .scroll_gutter()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .child(content),

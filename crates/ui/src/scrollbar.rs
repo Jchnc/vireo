@@ -8,15 +8,17 @@ use gpui_kit::{
     div, px,
 };
 
-/// How much of the right edge of a scrolling area its scrollbar takes: the
-/// thumb, which widens under the pointer, and the space it keeps from the
-/// edge. Content that fills the area, as the right-aligned counts and
-/// badges of a row do, ends this far short of it so that the thumb never
-/// lies over it.
-pub const SCROLLBAR_GUTTER: Pixels = px(12.0);
+/// How much of the right edge of a scrolling area its scrollbar takes at
+/// most: the thumb at its widest, under the pointer, and the space it keeps
+/// from the edge. Content that fills the area, as the right-aligned counts
+/// and badges of a row do, ends this far short of the edge so that the thumb
+/// never lies over it; the rows of a list do with the padding of the list
+/// and of the row, which is why [`scrolled`] keeps no room of its own.
+pub const SCROLLBAR_GUTTER: Pixels = px(8.0);
 
-/// Makes room for the scrollbar that [`scrolled`] lays over an area, for
-/// the scrolling areas that wear one of their own.
+/// Keeps the right edge of a scrolling area clear for its scrollbar, for
+/// the areas that read as running text or a page, where the thumb over the
+/// content would be in the way, and that have no padding of their own there.
 pub trait ScrollGutter: Styled + Sized {
     /// Keeps the right edge of the area, where its scrollbar is, free of
     /// content.
@@ -28,26 +30,28 @@ pub trait ScrollGutter: Styled + Sized {
 
 impl<T: Styled> ScrollGutter for T {}
 
-/// `content` with the standard scrollbar laid over its right edge: a slim
-/// thumb that shows while the pointer is over the area or it scrolls. The
-/// content is a scrolling list or area, sized to fill, whose scroll position
-/// `handle` tracks; the result fills its parent, and `min_h_0` lets it shrink
-/// inside a column. Sizing it differently is a matter of styling the result.
+/// `content` with the standard scrollbar laid over its right edge, as an
+/// overlay: a slim thumb that shows while the pointer is over the area or it
+/// scrolls, and widens when the pointer comes to it. The content is a
+/// scrolling list or area, sized to fill, whose scroll position `handle`
+/// tracks; the result fills its parent, and `min_h_0` lets it shrink inside
+/// a column. Sizing it differently is a matter of styling the result.
 ///
-/// The right edge is kept for the scrollbar ([`SCROLLBAR_GUTTER`]) whether
-/// or not there is more to scroll, in either way the scrollbars are shown,
-/// so that content never moves as one comes and goes and none is hidden
-/// behind the thumb.
+/// No room is kept for the bar, so rows and their hover tint run the whole
+/// width, and nothing moves as the bar comes and goes. What the rows show at
+/// their right end (counts, badges, status letters, buttons) has to end
+/// [`SCROLLBAR_GUTTER`] short of the edge, which the padding of a list and
+/// of a `ListRow` does; running text without such padding
+/// takes [`ScrollGutter::scroll_gutter`] itself.
 ///
 /// ```ignore
-/// scrolled(uniform_list("rows", count, render).track_scroll(&self.scroll).size_full(), &self.scroll)
+/// scrolled(uniform_list("rows", count, render).track_scroll(&self.scroll).size_full().px_1(), &self.scroll)
 /// ```
 pub fn scrolled<H: ScrollbarHandle + Clone>(content: impl IntoElement, handle: &H) -> Div {
     div()
         .relative()
         .size_full()
         .min_h_0()
-        .scroll_gutter()
         .child(content)
         .vertical_scrollbar(handle)
 }
@@ -113,7 +117,16 @@ mod tests {
 
     #[test]
     fn the_gutter_holds_the_thumb_when_it_is_widest() {
-        // The thumb is 8 px wide under the pointer, 4 px in from the edge.
-        assert!(SCROLLBAR_GUTTER >= px(8.0 + 4.0));
+        // The thumb is 6 px wide under the pointer, 2 px in from the edge.
+        assert!(SCROLLBAR_GUTTER >= px(6.0 + 2.0));
+    }
+
+    #[test]
+    fn rows_clear_the_scrollbar_without_a_gutter() {
+        // A list's own padding and a row's inset keep what a row shows at
+        // its end from the thumb.
+        let list_padding = 4.0;
+        let row_inset = crate::form::FieldSize::Small.inset();
+        assert!(px(list_padding + row_inset) >= SCROLLBAR_GUTTER);
     }
 }

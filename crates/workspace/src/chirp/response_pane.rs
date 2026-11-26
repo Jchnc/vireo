@@ -15,7 +15,7 @@ use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::loading::{Lead, Loading, SkeletonRows};
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
-use vireo_ui::{ActiveVireoTheme as _, color, scrolled};
+use vireo_ui::{ActiveVireoTheme as _, ScrollGutter as _, color, scrolled};
 
 use super::view::{Answer, ChirpView, Mode, Phase, Reply};
 
@@ -270,6 +270,7 @@ impl ChirpView {
                     div()
                         .id("chirp-events")
                         .size_full()
+                        .scroll_gutter()
                         .overflow_y_scroll()
                         .track_scroll(&self.reply_scroll)
                         .children(rows),

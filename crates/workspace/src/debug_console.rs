@@ -14,8 +14,8 @@ use vireo_ui::gpui::{
     FollowMode, Hsla, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
     Styled as _, Subscription, Window, div, list, px,
 };
-use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
+use vireo_ui::{ScrollGutter as _, scrolled};
 
 use crate::bottom_tabs;
 
@@ -705,7 +705,8 @@ impl Render for DebugConsole {
                         .read_with(cx, |this, _| this.render_line(at, &colors))
                         .unwrap_or_else(|_| div().into_any_element())
                 })
-                .size_full(),
+                .size_full()
+                .scroll_gutter(),
                 &self.list,
             )
             .into_any_element()
