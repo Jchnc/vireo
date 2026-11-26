@@ -31,11 +31,7 @@ mod search;
 mod store;
 mod todo;
 
-pub use drawing::{
-    Board, Element, Ink, MAX_ZOOM, MIN_IMAGE_SIDE, MIN_ZOOM, Pt, STROKE_WIDTH, Saved, Shape,
-    TEXT_SIZE, Tool, View, arrow_head, bounds_of_ids, finish_stroke, first_size, grip_at, in_box,
-    pick, resized_box, simplify, text_extent,
-};
+pub use drawing::*;
 pub use export::{Exported, Palette, export_png};
 pub use images::{Added, DISPLAY_SIDE, Decoded, ImageStore, MAX_BYTES, decode, is_image};
 pub use index::{Index, Meta};

@@ -14,6 +14,25 @@ pub(crate) fn sub(a: Pt, b: Pt) -> Pt {
     [a[0] - b[0], a[1] - b[1]]
 }
 
+pub(crate) fn add(a: Pt, b: Pt) -> Pt {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+pub(crate) fn dot(a: Pt, b: Pt) -> f32 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+/// `p` turned about `center` by `angle` radians, clockwise as the canvas shows it: the canvas
+/// counts down, so a positive angle turns what is at its right toward its bottom.
+pub(crate) fn rotate(p: Pt, center: Pt, angle: f32) -> Pt {
+    let (sin, cos) = angle.sin_cos();
+    let d = sub(p, center);
+    [
+        center[0] + d[0] * cos - d[1] * sin,
+        center[1] + d[0] * sin + d[1] * cos,
+    ]
+}
+
 pub(crate) fn length(v: Pt) -> f32 {
     v[0].hypot(v[1])
 }

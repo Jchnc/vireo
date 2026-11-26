@@ -5,10 +5,12 @@
 //! pasting the same picture twice keeps one file and a drawing never holds the picture's pixels
 //! itself.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use sha2::{Digest, Sha256};
@@ -23,6 +25,9 @@ pub const DISPLAY_SIDE: u32 = 2048;
 
 /// How many bytes of the hash a file's name keeps: 16, which is 32 digits.
 const NAME_BYTES: usize = 16;
+/// How long a picture's file is left alone after it was written or asked for, so that one that
+/// is about to go on a drawing is not taken for one that is not on any.
+const GRACE: Duration = Duration::from_secs(120);
 
 /// What taking a picture in made of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,7 +149,13 @@ impl ImageStore {
         let file = format!("{name}.{extension}");
         let path = self.dir.join(&file);
         let reused = fs::metadata(&path).is_ok_and(|have| have.len() == bytes.len() as u64);
-        if !reused {
+        if reused {
+            // It is wanted again, which a pruning that is under way must not miss.
+            let _ = fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(SystemTime::now()));
+        } else {
             fs::create_dir_all(&self.dir)?;
             vireo_fs::write_atomic(&path, bytes)?;
         }
@@ -154,6 +165,38 @@ impl ImageStore {
             height,
             reused,
         })
+    }
+
+    /// Deletes the files of pictures that are not among `keep`, which no drawing holds any more,
+    /// and returns how many there were. A file that is newer than a couple of minutes stays,
+    /// for it may be on its way to a drawing, and so does anything in the folder that is not a
+    /// picture's file.
+    pub fn prune(&self, keep: &HashSet<&str>) -> io::Result<usize> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(err),
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !is_file_name(name) || keep.contains(name) {
+                continue;
+            }
+            let recent = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|written| SystemTime::now().duration_since(written).ok())
+                .is_none_or(|age| age < GRACE);
+            if !recent && fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        // A folder with nothing left in it goes too.
+        let _ = fs::remove_dir(&self.dir);
+        Ok(removed)
     }
 
     /// The bytes of a picture's file.
@@ -324,6 +367,56 @@ mod tests {
                 .is_err()
         );
         assert!(!store.dir().exists());
+    }
+
+    /// Makes a file look as if it was written long ago.
+    fn age(store: &ImageStore, file: &str) {
+        let old = SystemTime::now() - GRACE * 2;
+        fs::File::options()
+            .write(true)
+            .open(store.path(file).expect("a name of ours"))
+            .and_then(|file| file.set_modified(old))
+            .expect("aged");
+    }
+
+    #[test]
+    fn pictures_no_drawing_holds_are_pruned_once_they_are_not_new() {
+        let (_dir, store) = store();
+        let kept = store.add(&png(4, 4, [0, 0, 255, 255])).expect("added");
+        let dropped = store.add(&png(4, 4, [0, 255, 0, 255])).expect("added");
+        let fresh = store.add(&png(4, 4, [255, 0, 0, 255])).expect("added");
+        fs::write(store.dir().join("notes.txt"), "mine").expect("written");
+        age(&store, &kept.file);
+        age(&store, &dropped.file);
+        let keep: HashSet<&str> = [kept.file.as_str()].into();
+        assert_eq!(store.prune(&keep).expect("pruned"), 1);
+        assert!(store.path(&kept.file).expect("ours").is_file());
+        assert!(!store.path(&dropped.file).expect("ours").exists());
+        assert!(
+            store.path(&fresh.file).expect("ours").is_file(),
+            "too new to tell"
+        );
+        assert!(
+            store.dir().join("notes.txt").is_file(),
+            "not a picture's file"
+        );
+    }
+
+    #[test]
+    fn a_picture_that_is_added_again_is_new_again() {
+        let (_dir, store) = store();
+        let bytes = png(4, 4, [0, 0, 255, 255]);
+        let first = store.add(&bytes).expect("added");
+        age(&store, &first.file);
+        let again = store.add(&bytes).expect("added");
+        assert!(again.reused);
+        assert_eq!(store.prune(&HashSet::new()).expect("pruned"), 0);
+    }
+
+    #[test]
+    fn pruning_a_folder_that_is_not_there_is_nothing() {
+        let (_dir, store) = store();
+        assert_eq!(store.prune(&HashSet::new()).expect("pruned"), 0);
     }
 
     #[test]
