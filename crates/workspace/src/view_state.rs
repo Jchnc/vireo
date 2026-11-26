@@ -538,6 +538,9 @@ pub(crate) struct Layout {
     pub commit_place: CommitPlace,
     /// How the request tabs split between the request and its answer.
     pub requests: RequestsLayout,
+    /// Whether the welcome page shows the older recent projects, which are folded away
+    /// until they are asked for.
+    pub welcome_more_recent: bool,
 }
 
 /// How the request tabs are laid out.
@@ -577,6 +580,7 @@ impl Default for Layout {
             commit_columns: CommitColumns::default(),
             commit_place: CommitPlace::default(),
             requests: RequestsLayout::default(),
+            welcome_more_recent: false,
         }
     }
 }
@@ -1238,6 +1242,7 @@ mod tests {
                 share: 0.3,
                 side_by_side: true,
             },
+            welcome_more_recent: true,
         };
         let remembered = State {
             layout: Some(layout),
@@ -1271,6 +1276,23 @@ mod tests {
             })
         );
         assert_eq!(State::parse(r#"{"version":1}"#).map(|s| s.layout), Ok(None));
+    }
+
+    #[test]
+    fn the_older_recent_projects_start_folded_and_stay_open_once_opened() {
+        // A layout from before the welcome page folded them has them folded.
+        let parsed = State::parse(r#"{"version":1,"layout":{"sidebar_visible":true}}"#)
+            .expect("a readable file");
+        assert_eq!(
+            parsed.layout.map(|layout| layout.welcome_more_recent),
+            Some(false)
+        );
+        let open = State::parse(r#"{"version":1,"layout":{"welcome_more_recent":true}}"#)
+            .expect("a readable file");
+        assert_eq!(
+            open.layout.map(|layout| layout.welcome_more_recent),
+            Some(true)
+        );
     }
 
     #[test]

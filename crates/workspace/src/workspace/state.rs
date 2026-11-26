@@ -306,6 +306,7 @@ impl Workspace {
                 .map(|view| view.read(cx).place())
                 .unwrap_or_default(),
             requests: self.requests_layout(cx),
+            welcome_more_recent: self.more_recent_open(),
         }
     }
 
@@ -355,6 +356,7 @@ impl Workspace {
         self.preview_share = layout.preview_share;
         self.diff_share = layout.diff_share;
         self.restore_requests_layout(layout.requests, cx);
+        self.restore_more_recent(layout.welcome_more_recent);
         self.area.list.width = layout.tab_list_width;
         self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.

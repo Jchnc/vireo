@@ -1,10 +1,11 @@
-//! The welcome page, shown while nothing is open: the folders opened lately,
-//! the commands to start with and, along the foot, a tip.
+//! The welcome page, shown while nothing is open: the commands to start with,
+//! the projects opened lately and, along the foot, a tip.
 //!
 //! It is Vireo's own: the name set large with the bird perched over it on
-//! the flat color of the editor, and the recent folders as the main part of
-//! the page, beside a quiet list of commands (see [`brand`]). A narrow page
-//! stacks the same parts.
+//! the flat color of the editor (see [`brand`]), and under it, in one column
+//! centered in the window, a quiet list of commands and the recent projects
+//! (see [`recent_projects`]). A narrow page keeps the column and only gives
+//! up its margins and the second column of commands; a short one scrolls.
 //!
 //! Everything it draws is read from memory. The recent folders, with the
 //! branch each is on, are read in the background (see [`super::recent`]),
@@ -12,13 +13,11 @@
 
 mod brand;
 mod commands;
-mod recent_row;
+mod recent_projects;
 mod text;
 mod tips;
 
 pub(super) use self::text::display_path;
-
-use std::path::PathBuf;
 
 use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
@@ -26,34 +25,34 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, px,
+    Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use vireo_ui::zoom::zoomed;
 
 use self::commands::Style;
-use super::recent::{Folder, now};
+use self::recent_projects::RecentProjects;
+use self::recent_projects::plan::{Move, Plan, Stop, step};
+use super::recent::now;
 use super::{Workspace, open_on_double_click};
 
-/// Widest the page grows with two columns, and with one.
-const WIDE_PAGE: f32 = 920.0;
-const STACKED_PAGE: f32 = 560.0;
-/// From this width the commands sit beside the recent folders.
-const TWO_COLUMNS: f32 = 720.0;
+/// Widest the column of the page grows.
+const PAGE: f32 = 560.0;
+/// From this width of the column the commands stand in two columns.
+const TWO_COLUMNS: f32 = 500.0;
+/// Below this width of the column the commands leave out their keys.
+const KEYS: f32 = 330.0;
 /// Below this width the page gives up some of its margins.
 const COMPACT: f32 = 440.0;
-/// Width of the column of the name and the commands.
-const SIDE_COLUMN: f32 = 260.0;
-/// How many folders the page lists.
-const RECENT_SHOWN: usize = 8;
 
 /// What the page keeps between frames.
 pub(super) struct Welcome {
     /// Held while the page has the keyboard, which moves through its folders.
     focus: FocusHandle,
-    /// The folder the keyboard is on.
-    selected: Option<usize>,
+    /// Where the keyboard is on the list of recent projects.
+    selected: Option<Stop>,
+    /// Whether the older recent projects are shown, kept between runs with the layout.
+    more_open: bool,
     /// Which tip shows.
     tip: usize,
     /// Whether the page is shown over the tabs that are open, which stay where they are:
@@ -66,6 +65,7 @@ impl Welcome {
         Self {
             focus: cx.focus_handle(),
             selected: None,
+            more_open: false,
             tip: 0,
             visiting: false,
         }
@@ -138,53 +138,39 @@ impl Workspace {
         // The thresholds are for the page at its usual size: zoomed, it has less room.
         let width = width / vireo_ui::zoom::factor();
         let compact = width < COMPACT;
-        let wide = width >= TWO_COLUMNS;
+        let margin = if compact { 20.0 } else { 40.0 };
+        let column = (width - 2.0 * margin).min(PAGE);
         let tip_list = tips::all(cx);
-        let recent: Vec<Folder> = self
-            .recent
-            .folders()
-            .iter()
-            .take(RECENT_SHOWN)
-            .cloned()
-            .collect();
-        let selected = self.welcome.selected.filter(|index| *index < recent.len());
-        let brand = brand::render(!wide, cx);
-        let recents = Self::render_recent(&recent, selected, width, wide, cx);
-        let content = if wide {
-            let side = v_flex()
-                .block_mouse_except_scroll()
-                .flex_none()
-                .w(zoomed(SIDE_COLUMN))
-                .gap_8()
-                .child(brand)
-                .child(self.render_commands(Style::List, cx));
-            h_flex()
-                .items_start()
-                .gap(zoomed(72.0))
-                .child(side)
-                .child(
-                    div()
-                        .block_mouse_except_scroll()
-                        .flex_1()
-                        .min_w_0()
-                        .pt(zoomed(6.0))
-                        .child(recents),
-                )
-                .into_any_element()
-        } else {
-            v_flex()
-                .block_mouse_except_scroll()
-                .gap_8()
-                .child(brand)
-                .child(self.render_commands(Style::Row, cx))
-                .child(recents)
-                .into_any_element()
+        let style = Style {
+            columns: column >= TWO_COLUMNS,
+            keys: column >= KEYS,
         };
+        let recent = RecentProjects::new(
+            self.recent.folders(),
+            column,
+            now(),
+            vireo_platform::home_dir(),
+        )
+        .selected(self.welcome.selected)
+        .open(self.welcome.more_open)
+        .render(cx);
         let page = v_flex()
             .w_full()
-            .max_w(zoomed(if wide { WIDE_PAGE } else { STACKED_PAGE }))
-            .gap_8()
-            .child(content)
+            .max_w(zoomed(PAGE))
+            .items_center()
+            .gap(zoomed(36.0))
+            .child(
+                div()
+                    .block_mouse_except_scroll()
+                    .child(brand::render(compact, cx)),
+            )
+            .child(
+                div()
+                    .block_mouse_except_scroll()
+                    .w_full()
+                    .child(self.render_commands(style, cx)),
+            )
+            .child(div().block_mouse_except_scroll().w_full().child(recent))
             .when(!tip_list.is_empty(), |el| {
                 el.child(self.render_tip(&tip_list, cx))
             })
@@ -201,8 +187,8 @@ impl Workspace {
                     .min_h_full()
                     .items_center()
                     .justify_center()
-                    .py(zoomed(32.0))
-                    .px(px(if compact { 20.0 } else { 40.0 }))
+                    .py(zoomed(40.0))
+                    .px(px(margin))
                     .child(page),
             );
         // What the page draws takes its own clicks; double-clicking the
@@ -219,46 +205,20 @@ impl Workspace {
             ))
     }
 
-    /// The folders opened lately, as rows the keyboard can walk; `wide` sets
-    /// the title in line with the name beside it.
-    fn render_recent(
-        recent: &[Folder],
-        selected: Option<usize>,
-        width: f32,
-        wide: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let home = vireo_platform::home_dir();
-        let now = now();
-        let rows: Vec<AnyElement> = recent
-            .iter()
-            .enumerate()
-            .map(|(index, folder)| {
-                recent_row::render(
-                    recent_row::Place {
-                        index,
-                        selected: selected == Some(index),
-                        compact: width < COMPACT,
-                    },
-                    folder,
-                    &recent_row::Words {
-                        path: display_path(&folder.path, home.as_deref(), path_budget(width, wide)),
-                        when: folder.opened.map(|at| text::relative_time(now, at)),
-                    },
-                    cx,
-                )
-            })
-            .collect();
-        let body = if rows.is_empty() {
-            div()
-                .text_size(zoomed(13.0))
-                .text_color(cx.theme().muted_foreground)
-                .child("The folders you open will be listed here.")
-                .into_any_element()
-        } else {
-            v_flex().mx(zoomed(-12.0)).children(rows).into_any_element()
-        };
-        v_flex().gap_3().child(heading("Recent", cx)).child(body)
+    /// Opens or folds the older recent projects, and keeps it so for the next run.
+    fn toggle_more_recent(&mut self, cx: &mut Context<Self>) {
+        self.welcome.more_open = !self.welcome.more_open;
+        cx.notify();
+    }
+
+    /// Whether the older recent projects are shown, for the layout to keep.
+    pub(super) fn more_recent_open(&self) -> bool {
+        self.welcome.more_open
+    }
+
+    /// Shows or folds the older recent projects as the layout of an earlier run had them.
+    pub(super) fn restore_more_recent(&mut self, open: bool) {
+        self.welcome.more_open = open;
     }
 
     /// The tip that shows now, as a quiet line with buttons to leaf through
@@ -273,12 +233,13 @@ impl Workspace {
         h_flex()
             .group(group.clone())
             .block_mouse_except_scroll()
-            .self_start()
             .items_center()
+            .justify_center()
             .gap_3()
             .child(
                 h_flex()
                     .min_w_0()
+                    .justify_center()
                     .flex_wrap()
                     .items_center()
                     .gap_x_1p5()
@@ -334,7 +295,6 @@ impl Workspace {
         let words = still_open(open);
         h_flex()
             .block_mouse_except_scroll()
-            .self_start()
             .items_center()
             .gap_3()
             .child(
@@ -353,9 +313,9 @@ impl Workspace {
             )
     }
 
-    /// Walks the recent folders with the arrow keys; Enter opens one, `P`
-    /// pins it and Delete takes it off the list. Escape lets go of the folder, then ends a
-    /// visit over the open tabs.
+    /// Walks the recent projects with the arrow keys; Enter opens one, `P` pins it and Delete
+    /// takes it off the list. On the header of the older ones Enter, Space and the arrows
+    /// open and fold them. Escape lets go of the project, then ends a visit over the open tabs.
     fn welcome_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -371,73 +331,75 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        let folders: Vec<PathBuf> = self
-            .recent
-            .folders()
-            .iter()
-            .take(RECENT_SHOWN)
-            .map(|folder| folder.path.clone())
-            .collect();
-        if folders.is_empty() {
+        let stops = Plan::of(self.recent.folders()).stops(self.welcome.more_open);
+        let current = self.welcome.selected.filter(|stop| stops.contains(stop));
+        let key = keystroke.key.as_str();
+        let to = match key {
+            "down" => Some(Move::Next),
+            "up" => Some(Move::Previous),
+            "home" => Some(Move::First),
+            "end" => Some(Move::Last),
+            _ => None,
+        };
+        if let Some(to) = to {
+            self.welcome.selected = step(&stops, current, to);
+        } else if key == "escape" {
+            self.welcome.selected = None;
+        } else if !self.act_on_stop(key, current, window, cx) {
             return;
-        }
-        let last = folders.len() - 1;
-        let current = self.welcome.selected.filter(|index| *index <= last);
-        match keystroke.key.as_str() {
-            "down" => self.welcome.selected = Some(current.map_or(0, |at| (at + 1).min(last))),
-            "up" => self.welcome.selected = Some(current.map_or(last, |at| at.saturating_sub(1))),
-            "home" => self.welcome.selected = Some(0),
-            "end" => self.welcome.selected = Some(last),
-            "enter" => {
-                let Some(folder) = current.map(|at| folders[at].clone()) else {
-                    return;
-                };
-                self.open_chosen_folder(&folder, window, cx);
-                return;
-            }
-            "p" => {
-                let Some(at) = current else {
-                    return;
-                };
-                let pinned = self.recent.folders()[at].pinned;
-                self.pin_recent_folder(&folders[at], !pinned, cx);
-                // The folder moves with its pin; the keyboard stays on it.
-                self.welcome.selected = self
-                    .recent
-                    .folders()
-                    .iter()
-                    .position(|folder| folder.path == folders[at]);
-            }
-            "delete" | "backspace" => {
-                let Some(at) = current else {
-                    return;
-                };
-                self.forget_recent_folder(&folders[at], cx);
-                let left = self.recent.folders().len().min(RECENT_SHOWN);
-                self.welcome.selected = (left > 0).then(|| at.min(left - 1));
-            }
-            "escape" => self.welcome.selected = None,
-            _ => return,
         }
         cx.stop_propagation();
         cx.notify();
     }
-}
 
-/// How many characters of a path fit beside a row's other parts in a page
-/// `width` wide, where `wide` means the folders have the right-hand column.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the value is clamped to a small positive range first"
-)]
-fn path_budget(width: f32, wide: bool) -> usize {
-    let room = if wide {
-        (width.min(WIDE_PAGE) - 80.0 - SIDE_COLUMN - 72.0 - 190.0).max(0.0)
-    } else {
-        width - 220.0
-    };
-    (room / 6.8).clamp(18.0, 64.0) as usize
+    /// What the key `key` does to the stop the keyboard is on; whether it was one that does
+    /// something there.
+    fn act_on_stop(
+        &mut self,
+        key: &str,
+        current: Option<Stop>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match (key, current) {
+            ("enter", Some(Stop::Project(at))) => {
+                let folder = self.recent.folders()[at].path.clone();
+                self.open_chosen_folder(&folder, window, cx);
+            }
+            ("enter" | "space", Some(Stop::More)) => {
+                self.welcome.more_open = !self.welcome.more_open;
+            }
+            ("right", Some(Stop::More)) => self.welcome.more_open = true,
+            ("left", Some(Stop::More)) => self.welcome.more_open = false,
+            ("p", Some(Stop::Project(at))) => {
+                let (path, pinned) = {
+                    let folder = &self.recent.folders()[at];
+                    (folder.path.clone(), folder.pinned)
+                };
+                self.pin_recent_folder(&path, !pinned, cx);
+                // The project moves with its pin; the keyboard stays on it.
+                self.welcome.selected = self
+                    .recent
+                    .folders()
+                    .iter()
+                    .position(|folder| folder.path == path)
+                    .map(Stop::Project);
+            }
+            ("delete" | "backspace", Some(Stop::Project(at))) => {
+                let path = self.recent.folders()[at].path.clone();
+                let stops = Plan::of(self.recent.folders()).stops(self.welcome.more_open);
+                let place = stops.iter().position(|stop| *stop == Stop::Project(at));
+                self.forget_recent_folder(&path, cx);
+                // The keyboard stays where the project was, now on its neighbor.
+                let stops = Plan::of(self.recent.folders()).stops(self.welcome.more_open);
+                self.welcome.selected = place
+                    .and_then(|place| stops.get(place.min(stops.len().saturating_sub(1))))
+                    .copied();
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// What a visit says of the `count` tabs it covers.
@@ -449,15 +411,6 @@ fn still_open(count: usize) -> String {
     }
 }
 
-/// The title of a section of the page.
-fn heading(text: &'static str, cx: &Context<Workspace>) -> impl IntoElement + use<> {
-    div()
-        .text_size(zoomed(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,13 +420,5 @@ mod tests {
         assert_eq!(still_open(1), "Your open tab is still here.");
         assert_eq!(still_open(5), "Your 5 open tabs are still here.");
         assert_eq!(still_open(0), "Nothing is open.");
-    }
-
-    #[test]
-    fn the_path_of_a_folder_gets_what_the_row_leaves() {
-        // Two columns leave the folders less than the page has.
-        assert!(path_budget(900.0, true) < path_budget(900.0, false));
-        assert_eq!(path_budget(100.0, false), 18);
-        assert_eq!(path_budget(4000.0, false), 64);
     }
 }
