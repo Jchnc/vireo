@@ -1,7 +1,7 @@
 //! The commands the welcome page offers, set out like the entries of a
 //! command palette: an icon and a name, and at the end the keys, written
-//! quietly rather than as key caps. On a narrow page they become a row of
-//! plain buttons that wraps.
+//! quietly rather than as key caps. They stand in two columns where the page
+//! is wide enough, and in one list where it is not.
 
 use vireo_ui::focus::FocusRing as _;
 use vireo_ui::form::IconButton;
@@ -22,8 +22,10 @@ use crate::actions::{
 use crate::keybindings::shortcut;
 use crate::workspace::Workspace;
 
-/// How many of the commands start work, ahead of the ones that jump.
-const STARTERS: usize = 5;
+/// How many of the commands the first column has, the rest standing in the second.
+const COLUMN: usize = 4;
+/// Space between the two columns.
+const COLUMN_GAP: f32 = 24.0;
 /// Height of an entry.
 const ENTRY_HEIGHT: f32 = 32.0;
 
@@ -92,78 +94,65 @@ pub(super) fn all() -> [Command; 8] {
 
 /// How the commands are laid out.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Style {
-    /// Two lists, with the keys at the end of each entry.
-    List,
-    /// One wrapping row of buttons, without keys.
-    Row,
+pub(super) struct Style {
+    /// Two columns side by side, rather than one list.
+    pub columns: bool,
+    /// Whether the keys of a command are written at the end of its entry.
+    pub keys: bool,
 }
 
 impl Workspace {
     /// The commands in the `style` given; the clone one turns into its
     /// progress while a clone runs.
     pub(super) fn render_commands(&self, style: Style, cx: &mut Context<Self>) -> AnyElement {
-        let entries: Vec<(usize, AnyElement)> = all()
+        let entries: Vec<AnyElement> = all()
             .into_iter()
             .enumerate()
             .map(|(index, command)| {
-                let element = if command.id == "clone" && self.cloning() {
-                    self.render_clone_progress(style, cx)
-                } else {
-                    let keys = shortcut(&*command.action, cx).filter(|_| style == Style::List);
-                    let action = command.action;
-                    entry(
-                        command.id,
-                        command.icon,
-                        command.title,
-                        keys,
-                        index == 0,
-                        cx,
-                    )
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(action.boxed_clone(), cx);
-                    })
-                    .into_any_element()
-                };
-                (index, element)
+                if command.id == "clone" && self.cloning() {
+                    return self.render_clone_progress(cx);
+                }
+                let keys = shortcut(&*command.action, cx).filter(|_| style.keys);
+                let action = command.action;
+                entry(
+                    command.id,
+                    command.icon,
+                    command.title,
+                    keys,
+                    index == 0,
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(action.boxed_clone(), cx);
+                })
+                .into_any_element()
             })
             .collect();
-        match style {
-            Style::List => {
-                let (starters, jumps): (Vec<_>, Vec<_>) = entries
-                    .into_iter()
-                    .partition(|(index, _)| *index < STARTERS);
-                let group = |entries: Vec<(usize, AnyElement)>| {
-                    v_flex()
-                        .mx(zoomed(-8.0))
-                        .children(entries.into_iter().map(|(_, entry)| entry))
-                };
-                v_flex()
-                    .gap_5()
-                    .child(group(starters))
-                    .child(group(jumps))
-                    .into_any_element()
-            }
-            Style::Row => h_flex()
-                .flex_wrap()
-                .gap_x_1()
-                .gap_y_0p5()
-                .mx(zoomed(-8.0))
-                .children(entries.into_iter().map(|(_, entry)| entry))
-                .into_any_element(),
+        if !style.columns {
+            return v_flex().w_full().children(entries).into_any_element();
         }
+        // Each column is read down, the ones that start work leading the first.
+        let mut entries = entries.into_iter();
+        let first: Vec<AnyElement> = entries.by_ref().take(COLUMN).collect();
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(zoomed(COLUMN_GAP))
+            .child(v_flex().flex_1().min_w_0().children(first))
+            .child(v_flex().flex_1().min_w_0().children(entries))
+            .into_any_element()
     }
 
     /// The clone entry while a clone runs: what git is doing, how far it
     /// got and a way to stop it.
-    fn render_clone_progress(&self, style: Style, cx: &mut Context<Self>) -> AnyElement {
+    fn render_clone_progress(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (primary, muted) = (theme.primary, theme.muted_foreground);
         let (name, status, percent) = self.clone_status().unwrap_or_default();
         let bar = div()
             .absolute()
-            .left(zoomed(8.0))
-            .right(zoomed(8.0))
+            .left(zoomed(12.0))
+            .right(zoomed(12.0))
             .bottom(zoomed(3.0))
             .h(zoomed(2.0))
             .rounded_full()
@@ -178,12 +167,12 @@ impl Workspace {
         div()
             .id("clone")
             .relative()
-            .when(style == Style::Row, Styled::w_full)
+            .w_full()
             .flex()
             .items_center()
             .gap_3()
             .h(zoomed(ENTRY_HEIGHT + 14.0))
-            .px(zoomed(8.0))
+            .px_3()
             .rounded(theme.radius)
             .bg(primary.opacity(0.07))
             .child(
@@ -240,7 +229,7 @@ fn entry(
         .items_center()
         .gap_3()
         .h(zoomed(ENTRY_HEIGHT))
-        .px(zoomed(8.0))
+        .px_3()
         .rounded(theme.radius)
         .cursor_pointer()
         .tab_index(0)
@@ -286,7 +275,7 @@ mod tests {
     fn the_commands_that_start_work_come_first() {
         let commands = all();
         assert_eq!(commands[0].id, "open-folder");
-        assert_eq!(commands[STARTERS - 1].id, "connect");
-        assert_eq!(commands[STARTERS].id, "open-file");
+        assert_eq!(commands[COLUMN - 1].id, "new-request");
+        assert_eq!(commands[COLUMN].id, "connect");
     }
 }
