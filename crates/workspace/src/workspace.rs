@@ -461,7 +461,12 @@ impl Workspace {
     fn watch_window(window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.entity().downgrade();
         crate::windows::register(window.window_handle(), workspace.clone(), cx);
+        // Work behind the window, such as indexing a folder, goes at full speed until a key
+        // is pressed, and again whenever another program is in front.
+        cx.intercept_keystrokes(|_, _, _| vireo_platform::attention::note_input())
+            .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            vireo_platform::attention::set_in_front(window.is_window_active());
             if window.is_window_active() {
                 crate::windows::activated(window.window_handle(), cx);
                 // Another window may have opened folders meanwhile.
@@ -1657,6 +1662,18 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// What the pointer does in the window: the buttons of the mouse that go back and forward,
+    /// and the drags that resize the preview, the groups and the tab list. Every press and
+    /// scroll tells the work behind the window that somebody is using it.
+    fn pointer_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.capture_any_mouse_down(cx.listener(Self::navigation_buttons))
+            .capture_any_mouse_down(|_, _, _| vireo_platform::attention::note_input())
+            .on_scroll(|_, _, _| vireo_platform::attention::note_input())
+            .on_mouse_move(cx.listener(Self::resize_preview))
+            .on_mouse_move(cx.listener(Self::resize_groups))
+            .on_mouse_move(cx.listener(Self::resize_tab_list))
+    }
+
     /// Handlers of the workspace's own commands.
     fn workbench_actions(root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(Self::new_file))
@@ -1814,13 +1831,10 @@ impl Render for Workspace {
         let accent_line = self
             .accent_color(cx)
             .filter(|_| self.window_settings.workbench.accent_intensity == AccentIntensity::Bold);
+        let root = Self::pointer_actions(root, cx);
         let theme = cx.theme();
         root.key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
-            .capture_any_mouse_down(cx.listener(Self::navigation_buttons))
-            .on_mouse_move(cx.listener(Self::resize_preview))
-            .on_mouse_move(cx.listener(Self::resize_groups))
-            .on_mouse_move(cx.listener(Self::resize_tab_list))
             .capture_key_down(cx.listener(Self::cancel_drag_on_escape))
             .capture_key_down(cx.listener(Self::menu_bar_key_down))
             .on_modifiers_changed(cx.listener(Self::menu_bar_modifiers))
