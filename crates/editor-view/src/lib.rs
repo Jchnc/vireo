@@ -16,6 +16,7 @@ mod bookmarks;
 mod box_select;
 mod censor;
 mod changes;
+mod chips;
 mod commands;
 mod conflicts;
 mod debug;
@@ -62,7 +63,7 @@ pub use features::{
     Completion, CompletionDocs, CompletionKind, Diagnostic, DiagnosticDetails, Fix, LineChangeKind,
     RelatedPlace, ResolvedCompletion, Severity, code_highlights,
 };
-pub use inlays::{InlayHint, InlayKind};
+pub use inlays::{Chip, ChipLook, ChipTone, InlayHint, InlayKind};
 pub use menu::MenuContext;
 pub use runs::{RunAction, RunState};
 pub use syntax::languages;

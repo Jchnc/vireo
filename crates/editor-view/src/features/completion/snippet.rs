@@ -282,7 +282,7 @@ impl EditorView {
                 preselect: false,
             })
             .collect();
-        self.show_menu(items, place.start, false, cx);
+        self.show_menu(items, (place.start, false, false), cx);
     }
 }
 

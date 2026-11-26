@@ -160,6 +160,11 @@ impl Features {
         self.menu.is_some()
     }
 
+    /// Whether the menu open completes a whole token, such as a path.
+    pub(crate) fn token_menu_open(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.token)
+    }
+
     /// Replaces what `origin` reported; an empty list takes its set away.
     pub(crate) fn set_diagnostics(
         &mut self,
@@ -451,6 +456,14 @@ impl EditorView {
             }
             ')' => self.features.signature = None,
             _ => {}
+        }
+        // The menu of a path stays through its punctuation and goes at a space; the edit asked
+        // for its items again.
+        if self.features.token_menu_open() {
+            if c.is_whitespace() {
+                self.features.menu = None;
+            }
+            return;
         }
         if is_word_char(c) {
             if self.features.menu.is_some() {

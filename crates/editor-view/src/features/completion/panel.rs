@@ -124,6 +124,8 @@ impl CompletionKind {
             Self::Module => "Module",
             Self::Property => "Property",
             Self::Snippet => "Snippet",
+            Self::File => "File",
+            Self::Line => "Line",
             Self::Other => "Suggestion",
         }
     }
@@ -139,6 +141,8 @@ impl CompletionKind {
             Self::Module => IconName::Package,
             Self::Property => IconName::Wrench,
             Self::Snippet => IconName::TextCursorInput,
+            Self::File => IconName::FileText,
+            Self::Line => IconName::TextAlignStart,
             Self::Other => IconName::Braces,
         }
     }

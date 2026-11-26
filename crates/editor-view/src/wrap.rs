@@ -114,6 +114,8 @@ fn each_break(
     };
     let mut pending = hints.iter().peekable();
     let mut source = 0;
+    // The text a chip stands for, which takes no room.
+    let mut hidden_until = 0;
     for ch in chars.map(Some).chain(std::iter::once(None)) {
         let end = ch.is_none_or(|ch| ch == '\n');
         if !end && wrapper.at.display >= MAX_SHAPED_BYTES {
@@ -124,6 +126,7 @@ fn each_break(
             wrapper.place(hint.width, 0, hint.text.len(), false, &mut found);
             // The padding after a hint lets the text after it start a row.
             wrapper.after_space = hint.text.ends_with(' ');
+            hidden_until = hidden_until.max(hint.column + hint.replaces);
         }
         let Some(ch) = ch.filter(|_| !end) else {
             break;
@@ -134,7 +137,11 @@ fn each_break(
         } else {
             (ch.width().unwrap_or(0), ch.len_utf8(), ch == ' ')
         };
-        wrapper.place(width, width, bytes, space, &mut found);
+        if source < hidden_until {
+            wrapper.at.column += width;
+        } else {
+            wrapper.place(width, width, bytes, space, &mut found);
+        }
         source += ch.len_utf8();
     }
 }
@@ -454,5 +461,38 @@ mod tests {
         assert_eq!(offset, 4);
         let (offset, _) = move_visually(&rope, 0, None, true, &rows);
         assert_eq!(offset, 0);
+    }
+
+    #[test]
+    fn the_words_of_a_chip_take_no_room_in_a_row() {
+        use crate::inlays::{Chip, ChipLook, ChipTone, Inlays};
+        use vireo_ui::gpui::{SharedString, hsla};
+        // Without the chip the long link would break the line twice.
+        let text =
+            "see [main.rs:3](<vireo-ref:a/main.rs?line=3&anchor=fn main>) and more words here";
+        let buffer = Buffer::new(text);
+        let mut inlays = Inlays::default();
+        inlays.set_chips(
+            &buffer,
+            buffer.version(),
+            vec![Chip {
+                offset: 4,
+                len: 56,
+                label: "main.rs:3".into(),
+                look: ChipLook {
+                    icon: SharedString::default(),
+                    tint: hsla(0.0, 0.0, 0.0, 1.0),
+                    tone: ChipTone::Normal,
+                    tip: SharedString::default(),
+                },
+            }],
+        );
+        let hints = inlays.line(buffer.rope(), 0);
+        let cuts = |hints: &[LineHint]| breaks(text.chars(), 4, 40, hints).len();
+        assert!(cuts(&[]) > 0, "the words as written are long");
+        assert_eq!(cuts(&hints), 0, "the chip is 12 columns");
+        // The columns of the source still count, for moving by rows.
+        let wrapped = breaks(text.chars(), 4, 24, &hints);
+        assert!(wrapped.iter().all(|at| at.column >= 60), "{wrapped:?}");
     }
 }

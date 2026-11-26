@@ -35,6 +35,7 @@ use crate::syntax::highlight_batches;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
 mod bookmarks;
+mod chips;
 mod conflicts;
 mod debug;
 mod ghost;
@@ -45,6 +46,7 @@ mod run;
 mod sticky;
 
 use bookmarks::BookmarkMarks;
+use chips::ChipMarks;
 use conflicts::ConflictMarks;
 use debug::DebugMarks;
 use ghost::Ghost;
@@ -177,6 +179,8 @@ struct Hitboxes {
     bookmarks: Vec<Hitbox>,
     /// Over the links of merge conflicts.
     conflicts: Vec<Hitbox>,
+    /// Over the chips in the text, which a click opens.
+    chips: Vec<Hitbox>,
 }
 
 impl Hitboxes {
@@ -189,9 +193,11 @@ impl Hitboxes {
             &DebugMarks,
             &BookmarkMarks,
         ),
+        chips: &ChipMarks,
         window: &mut Window,
     ) -> Self {
         Self {
+            chips: hitboxes(&chips.hits(), window),
             folds: hitboxes(folds, window),
             changes: hitboxes(changes, window),
             inline: hitboxes(&inline.hits, window),
@@ -252,6 +258,9 @@ impl Element for EditorElement {
             })
             .collect()
         });
+        window.with_content_mask(Some(mask), |window| {
+            frame.annotations.chips.prepaint_tips(window, cx);
+        });
         frame.debug.prepaint_tips(window, cx);
         frame.bookmarks.prepaint_tips(window, cx);
         frame.run_tips = frame
@@ -297,6 +306,7 @@ impl Element for EditorElement {
             .chain(&boxes.breakpoints)
             .chain(&boxes.bookmarks)
             .chain(&boxes.conflicts)
+            .chain(&boxes.chips)
         {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
@@ -332,6 +342,7 @@ impl Element for EditorElement {
                 for tip in &mut frame.hint_tips {
                     tip.paint(window, cx);
                 }
+                frame.annotations.chips.paint_tips(window, cx);
             },
         );
         // The row that is scrolled half out at the top has its gutter drawn
@@ -417,6 +428,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
         window
             .paint_quad(fill(*bounds, frame.annotations.hint_color).corner_radii(px(HINT_RADIUS)));
     }
+    frame.annotations.chips.paint_backgrounds(window);
     for (origin, row) in &frame.lines {
         let mut origin = *origin;
         origin.x += row.lead();
@@ -433,6 +445,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
             origin.y += line_height;
         }
     }
+    frame.annotations.chips.paint_icons(window, cx);
     for (origin, width, color) in &frame.annotations.underlines {
         window.paint_underline(
             *origin,
@@ -637,11 +650,7 @@ impl EditorView {
         self.changes.hits.clone_from(&annotations.markers.hits);
 
         let background = to_hsla(colors.editor_background);
-        let cursor_glyphs = if focused {
-            cursor_glyphs(&decorations.glyphs, background, &style, window)
-        } else {
-            Vec::new()
-        };
+        let glyphs = cursor_glyphs(focused, &decorations.glyphs, background, &style, window);
         let selection_color = to_hsla(colors.selection);
         let numbers = self.number_style(
             [
@@ -682,7 +691,7 @@ impl EditorView {
             selections: decorations.selections,
             cursors: decorations.cursors,
             hollow_cursors: !focused,
-            cursor_glyphs,
+            cursor_glyphs: glyphs,
             lines: rows
                 .iter()
                 .zip(shaped)
@@ -693,6 +702,7 @@ impl EditorView {
             hitboxes: Hitboxes::new(
                 (&marks.hits, &annotations.markers.hits),
                 (&inline, &run, &conflicts, &debug, &bookmarks),
+                &annotations.chips,
                 window,
             ),
             annotations,
@@ -932,7 +942,7 @@ impl EditorView {
     /// Everything drawn over or beside the text besides the cursor and the
     /// selections.
     fn annotations(
-        &self,
+        &mut self,
         rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
@@ -942,7 +952,10 @@ impl EditorView {
     ) -> Annotations {
         let colors = &cx.vireo_theme().colors;
         let hints = hint_boxes(rows, shaped, grid);
+        let chips = self.chip_marks(rows, shaped, grid, digit_width, cx);
+        self.chip_hits = chips.hits();
         Annotations {
+            chips,
             underlines: self.squiggles(rows, shaped, grid, digit_width, cx),
             markers: self.change_markers(rows, grid, layout.gutter, cx),
             occurrences: self.occurrence_boxes(rows, shaped, grid),
@@ -1523,19 +1536,23 @@ fn hint_boxes(
     rows.iter()
         .zip(shaped)
         .flat_map(|(line, shaped_row)| {
-            shaped_row.pills().iter().map(move |pill| {
-                let band = grid.line_box(
-                    line,
-                    pill.row,
-                    pill.from - px(HINT_PAD),
-                    pill.to + px(HINT_PAD),
-                );
-                let bounds = Bounds::new(
-                    point(band.left(), band.top() + px(HINT_INSET)),
-                    size(band.size.width, band.size.height - px(2.0 * HINT_INSET)),
-                );
-                (bounds, pill.full.clone())
-            })
+            shaped_row
+                .pills()
+                .iter()
+                .filter(|pill| pill.chip.is_none())
+                .map(move |pill| {
+                    let band = grid.line_box(
+                        line,
+                        pill.row,
+                        pill.from - px(HINT_PAD),
+                        pill.to + px(HINT_PAD),
+                    );
+                    let bounds = Bounds::new(
+                        point(band.left(), band.top() + px(HINT_INSET)),
+                        size(band.size.width, band.size.height - px(2.0 * HINT_INSET)),
+                    );
+                    (bounds, pill.full.clone())
+                })
         })
         .collect()
 }
@@ -1625,13 +1642,18 @@ fn number_line(
     )
 }
 
-/// The characters under block cursors, shaped to be drawn in `color`.
+/// The characters under block cursors, shaped to be drawn in `color`, when `focused`: a view
+/// that is not has hollow cursors.
 fn cursor_glyphs(
+    focused: bool,
     glyphs: &[(Point<Pixels>, char)],
     color: Hsla,
     style: &TextStyle,
     window: &Window,
 ) -> Vec<(Point<Pixels>, ShapedLine)> {
+    if !focused {
+        return Vec::new();
+    }
     glyphs
         .iter()
         .map(|(origin, ch)| (*origin, shape_text(ch.to_string(), color, style, window)))
@@ -1689,6 +1711,8 @@ struct Annotations {
     whitespace: Vec<Bounds<Pixels>>,
     /// Snippet placeholders still to fill in.
     placeholders: Vec<Bounds<Pixels>>,
+    /// The chips, whose backgrounds go under the text and icons over it.
+    chips: ChipMarks,
     /// Backgrounds of inlay hints, drawn under the text.
     hints: Vec<Bounds<Pixels>>,
     /// The backgrounds of those that show their label shortened, with all of

@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthChar as _;
 use vireo_ui::gpui::SharedString;
 
 use crate::geometry::TabMap;
-use crate::inlays::LineHint;
+use crate::inlays::{ChipLook, LineHint};
 
 /// Which side of the hints anchored at a column a position is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,10 +24,15 @@ pub(crate) enum Side {
 }
 
 /// A hint placed in the display text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Inserted {
     /// Byte index in the tab-expanded text it was inserted at.
     at: usize,
+    /// How many bytes of the tab-expanded text after `at` it stands for and hides: none for a
+    /// hint, the words of a chip for a chip.
+    skip: usize,
+    /// How a chip is drawn, for a chip.
+    pub look: Option<ChipLook>,
     /// Byte range of the hint in the display text.
     pub range: Range<usize>,
     /// Byte range of the display text its background covers.
@@ -57,7 +62,7 @@ struct Hidden {
 /// Source line to display text: tabs become spaces up to the next stop, and
 /// hints are inserted at their columns or a hidden value replaced by bullets.
 /// Lines without any map by identity and store nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DisplayMap {
     tabs: TabMap,
     /// In display order.
@@ -70,6 +75,11 @@ impl Inserted {
     /// Byte index in the tab-expanded text the hint was inserted at.
     pub(crate) fn at(&self) -> usize {
         self.at
+    }
+
+    /// How many bytes of the tab-expanded text after [`Self::at`] it hides.
+    pub(crate) fn skip(&self) -> usize {
+        self.skip
     }
 }
 
@@ -94,15 +104,26 @@ impl DisplayMap {
         let mut copied = 0;
         for hint in hints {
             let at = tabs.to_display(hint.column);
-            if at < copied || at > text.len() || !text.is_char_boundary(at) {
+            let end = if hint.replaces > 0 {
+                tabs.to_display(hint.column + hint.replaces).min(text.len())
+            } else {
+                at
+            };
+            if at < copied
+                || at > text.len()
+                || !text.is_char_boundary(at)
+                || !text.is_char_boundary(end)
+            {
                 continue;
             }
             out.push_str(&text[copied..at]);
-            copied = at;
+            copied = end;
             let start = out.len();
             out.push_str(&hint.text);
             placed.push(Inserted {
                 at,
+                skip: end - at,
+                look: hint.look.clone(),
                 range: start..out.len(),
                 pill: start + hint.pill.start..start + hint.pill.end,
                 full: hint.full.clone(),
@@ -229,14 +250,10 @@ impl DisplayMap {
         if self.hidden.is_some() {
             return self.after_hiding(expanded);
         }
-        let anchored = || self.hints.iter().filter(|hint| hint.at == expanded);
+        let hints = || self.hints.iter().filter(|hint| hint.skip == 0);
+        let anchored = || hints().filter(|hint| hint.at == expanded);
         let length = |hint: &Inserted| hint.range.len();
-        let mut shift: usize = self
-            .hints
-            .iter()
-            .filter(|hint| hint.at < expanded)
-            .map(length)
-            .sum();
+        let mut shift: usize = hints().filter(|hint| hint.at < expanded).map(length).sum();
         let after = match side {
             Side::Before => false,
             Side::After => true,
@@ -245,7 +262,30 @@ impl DisplayMap {
         if after {
             shift += anchored().map(length).sum::<usize>();
         }
-        expanded + shift
+        // The words a chip stands for take no room, and the chip takes its own.
+        let mut removed = 0;
+        for (index, chip) in self
+            .hints
+            .iter()
+            .enumerate()
+            .filter(|(_, hint)| hint.skip > 0)
+        {
+            if expanded >= chip.at + chip.skip {
+                removed += chip.skip;
+                shift += chip.range.len();
+            } else if expanded > chip.at {
+                // Inside them is the nearer edge of the chip.
+                let (added, hidden) = self.hints[..index]
+                    .iter()
+                    .fold((0, 0), |(added, hidden), hint| {
+                        (added + hint.range.len(), hidden + hint.skip)
+                    });
+                let start = chip.at + added - hidden;
+                let end = (expanded - chip.at) * 2 >= chip.skip;
+                return if end { start + chip.range.len() } else { start };
+            }
+        }
+        expanded + shift - removed
     }
 
     /// Source byte column for display byte index `display`. Anywhere in a
@@ -254,17 +294,25 @@ impl DisplayMap {
         if self.hidden.is_some() {
             return self.tabs.to_source(self.before_hiding(display));
         }
-        let mut shift = 0;
+        let (mut shift, mut removed) = (0, 0);
         for hint in &self.hints {
             if display <= hint.range.start {
                 break;
             }
-            if display <= hint.range.end {
+            if hint.skip > 0 {
+                if display < hint.range.end {
+                    // Inside a chip is the nearer edge of the words it stands for.
+                    let end = (display - hint.range.start) * 2 >= hint.range.len();
+                    let at = if end { hint.at + hint.skip } else { hint.at };
+                    return self.tabs.to_source(at);
+                }
+                removed += hint.skip;
+            } else if display <= hint.range.end {
                 return self.tabs.to_source(hint.at);
             }
             shift += hint.range.len();
         }
-        self.tabs.to_source(display - shift)
+        self.tabs.to_source(display - shift + removed)
     }
 }
 
@@ -487,5 +535,92 @@ mod tests {
         let (text, map) = hiding("a=b", 3..3);
         assert_eq!(text, "a=b");
         assert_eq!(map.to_source(2), 2);
+    }
+
+    use crate::inlays::{Chip, ChipLook, ChipTone};
+
+    /// The display text and map of `line` with chips `(offset, len, label)`.
+    fn chipped(line: &str, chips: &[(usize, usize, &str)]) -> (String, DisplayMap) {
+        let buffer = vireo_editor_core::Buffer::new(line);
+        let mut inlays = Inlays::default();
+        inlays.set_chips(
+            &buffer,
+            buffer.version(),
+            chips
+                .iter()
+                .map(|(offset, len, label)| Chip {
+                    offset: *offset,
+                    len: *len,
+                    label: (*label).to_owned(),
+                    look: ChipLook {
+                        icon: SharedString::default(),
+                        tint: vireo_ui::gpui::hsla(0.0, 0.0, 0.0, 1.0),
+                        tone: ChipTone::Normal,
+                        tip: SharedString::default(),
+                    },
+                })
+                .collect(),
+        );
+        let (text, tabs) = expand_tabs(line, 4);
+        DisplayMap::new(text, tabs, &inlays.line(buffer.rope(), 0))
+    }
+
+    /// `fix ` and then 30 bytes of words that a chip stands for, then ` now`.
+    const NOTE: &str = "fix [main.rs:3](<vireo-ref:a?line=3>) now";
+
+    #[test]
+    fn the_words_of_a_chip_are_shown_as_its_label() {
+        let (text, map) = chipped(NOTE, &[(4, 33, "main.rs:3")]);
+        assert_eq!(text, "fix   main.rs:3  now");
+        let chip = &map.hints()[0];
+        assert_eq!(chip.range, 4..16);
+        assert_eq!(chip.skip(), 33);
+    }
+
+    #[test]
+    fn columns_move_past_a_chip_as_one_character() {
+        let (_, map) = chipped(NOTE, &[(4, 33, "main.rs:3")]);
+        for side in [Side::Before, Side::After, Side::Caret] {
+            assert_eq!(map.to_display(3, side), 3);
+            // Before the chip, at its start, whichever side is asked.
+            assert_eq!(map.to_display(4, side), 4);
+            // After it, at its end.
+            assert_eq!(map.to_display(37, side), 16);
+            assert_eq!(map.to_display(41, side), 20);
+        }
+        // Inside the words is the nearer edge of the chip.
+        assert_eq!(map.to_display(10, Side::Caret), 4);
+        assert_eq!(map.to_display(30, Side::Caret), 16);
+    }
+
+    #[test]
+    fn display_indices_map_back_through_a_chip() {
+        let (_, map) = chipped(NOTE, &[(4, 33, "main.rs:3")]);
+        assert_eq!(map.to_source(3), 3);
+        assert_eq!(map.to_source(4), 4);
+        assert_eq!(map.to_source(7), 4, "the first half of a chip is its start");
+        assert_eq!(map.to_source(12), 37, "the second half is its end");
+        assert_eq!(map.to_source(16), 37);
+        assert_eq!(map.to_source(17), 38);
+        assert_eq!(map.to_source(20), 41);
+    }
+
+    #[test]
+    fn several_chips_and_a_hint_in_a_line_keep_their_places() {
+        let line = "@[a](<x:1>) and [b](<x:2>)!";
+        let (text, map) = chipped(line, &[(1, 10, "a"), (16, 10, "b")]);
+        assert_eq!(text, "@  a  and   b !");
+        // The `!` is the last byte of the source and of the display.
+        assert_eq!(map.to_display(26, Side::Caret), 14);
+        assert_eq!(map.to_source(14), 26);
+        assert_eq!(map.to_display(11, Side::Caret), 5, "after the first chip");
+    }
+
+    #[test]
+    fn a_chip_over_a_tab_keeps_its_place() {
+        let (text, map) = chipped("	[a](<x:1>)", &[(1, 10, "a")]);
+        assert_eq!(text, "      a ");
+        assert_eq!(map.to_display(1, Side::Caret), 4);
+        assert_eq!(map.to_display(11, Side::Caret), 8);
     }
 }
