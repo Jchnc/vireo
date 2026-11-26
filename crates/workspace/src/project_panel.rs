@@ -48,7 +48,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
     WeakEntity, Window, actions, deferred, div, px, uniform_list,
 };
-use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::list::{Disclosure, Guides, ListRow, Scope, TREE_GROUP};
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::scrolled;
@@ -59,6 +59,7 @@ use crate::actions::{AddFolderToWorkspace, CollapseAllFolders, RefreshExplorer, 
 use crate::drag::{DragChip, DraggedFile};
 use crate::file_icons;
 use crate::keybindings::shortcut;
+use crate::settings;
 
 use self::expand::Opened;
 pub(crate) use self::names::rebase;
@@ -1696,15 +1697,28 @@ impl ProjectPanel {
     ) -> Vec<AnyElement> {
         let focused = self.focus_handle.is_focused(window);
         let panel = cx.weak_entity();
+        let scope = self.guide_scope(range.end, cx);
         range
             .filter_map(|index| match self.slot(index)? {
                 Slot::New => Some(self.render_new_row(cx)),
                 Slot::Row(index) => {
                     let row = self.rows.get(index).cloned()?;
-                    Some(self.render_row(index, row, focused, &panel, cx))
+                    let guides = row_guides(&row, index, scope.as_ref(), cx);
+                    Some(self.render_row(index, row, guides, focused, &panel, cx))
                 }
             })
             .collect()
+    }
+
+    /// The folder around the selected row, whose guide shows stronger, as far
+    /// as the rows before `limit`.
+    fn guide_scope(&self, limit: usize, cx: &App) -> Option<Scope> {
+        if !settings::tree_lines(cx) {
+            return None;
+        }
+        Scope::around(self.rows.len(), self.selected_index()?, limit, |row| {
+            self.rows[row].depth
+        })
     }
 
     fn render_new_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1723,6 +1737,9 @@ impl ProjectPanel {
             .w_full()
             .passive()
             .indent(row_indent(depth))
+            .when(settings::tree_lines(cx), |row| {
+                row.guides(Guides::new(depth, INDENT))
+            })
             .disclosure(Disclosure::Leaf)
             .icon(icon)
             .field(edit_field(edit, cx))
@@ -1734,6 +1751,7 @@ impl ProjectPanel {
         &self,
         index: usize,
         row: Row,
+        guides: Option<Guides>,
         focused: bool,
         panel: &WeakEntity<Self>,
         cx: &mut Context<Self>,
@@ -1756,21 +1774,8 @@ impl ProjectPanel {
         };
         let git = self.git_state(&row);
         let git_color = git.map(|state| git_color(state, &theme));
-        let text_color = if row.ignored {
-            theme.muted_foreground.opacity(0.7)
-        } else if let Some(color) = git_color {
-            color
-        } else if active || selected {
-            theme.foreground
-        } else {
-            theme.sidebar_foreground.opacity(0.9)
-        };
-        // A file waiting to be moved looks faded until it has been.
-        let (text_color, icon_opacity) = match (cut, row.ignored) {
-            (true, _) => (text_color.opacity(CUT_OPACITY), CUT_OPACITY),
-            (false, true) => (text_color, IGNORED_ICON),
-            (false, false) => (text_color, 1.0),
-        };
+        let (text_color, icon_opacity) =
+            row_look(&theme, row.ignored, git_color, active || selected, cut);
         let renaming = self.edit.as_ref().filter(
             |edit| matches!(&edit.kind, EditKind::Rename { path, .. } if *path == row.path),
         );
@@ -1778,6 +1783,7 @@ impl ProjectPanel {
         let base = ListRow::new(("row", index))
             .w_full()
             .indent(row_indent(row.depth))
+            .when_some(guides, ListRow::guides)
             .disclosure(disclosure)
             .file_icon(icon)
             .icon_opacity(icon_opacity)
@@ -1861,6 +1867,31 @@ fn git_color(state: vireo_git::FileStatus, theme: &Theme) -> Hsla {
 }
 
 /// The mark on the file picked to be compared with another.
+/// The color of a row's name and the opacity of its icon. A file waiting to
+/// be moved looks faded until it has been.
+fn row_look(
+    theme: &Theme,
+    ignored: bool,
+    git_color: Option<Hsla>,
+    emphasized: bool,
+    cut: bool,
+) -> (Hsla, f32) {
+    let text_color = if ignored {
+        theme.muted_foreground.opacity(0.7)
+    } else if let Some(color) = git_color {
+        color
+    } else if emphasized {
+        theme.foreground
+    } else {
+        theme.sidebar_foreground.opacity(0.9)
+    };
+    match (cut, ignored) {
+        (true, _) => (text_color.opacity(CUT_OPACITY), CUT_OPACITY),
+        (false, true) => (text_color, IGNORED_ICON),
+        (false, false) => (text_color, 1.0),
+    }
+}
+
 fn compare_marker(color: Hsla) -> impl IntoElement {
     Icon::new(Lucide::GitCompare)
         .with_size(zoomed(13.0))
@@ -1951,6 +1982,7 @@ impl Render for ProjectPanel {
                     .track_scroll(&self.scroll),
                     &self.scroll,
                 )
+                .group(TREE_GROUP)
                 .into_any_element()
             })
             // Rows have menus of their own; this one answers for the empty
@@ -1959,6 +1991,12 @@ impl Render for ProjectPanel {
                 build_menu(&panel, &root, remote, &MenuState::read(&panel, cx))
             })
     }
+}
+
+/// The indent guides of `row`, the one at `index`.
+fn row_guides(row: &Row, index: usize, scope: Option<&Scope>, cx: &App) -> Option<Guides> {
+    settings::tree_lines(cx)
+        .then(|| Guides::new(row.depth, INDENT).strong(Scope::level_in(scope, index)))
 }
 
 /// How far a row of `depth` is set in.

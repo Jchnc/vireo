@@ -694,6 +694,9 @@ pub struct WorkbenchSettings {
     /// Switch the views of the sidebar from a slim rail down the left edge of
     /// the window; off, the switcher sits in the sidebar's header instead.
     pub view_rail: bool,
+    /// Draw thin guide lines down the trees of the sidebar, one for each
+    /// level, that show which rows belong to which folder.
+    pub tree_lines: bool,
     /// `auto` or `always`.
     pub scrollbars: Scrollbars,
     /// Draw files with an icon and a color for their language, rather than
@@ -733,6 +736,7 @@ impl Default for WorkbenchSettings {
             tab_style: TabStyle::default(),
             tab_position: TabPosition::default(),
             view_rail: true,
+            tree_lines: true,
             scrollbars: Scrollbars::default(),
             file_icons: true,
             icon_theme: IconThemeRegistry::DEFAULT.to_owned(),
@@ -833,6 +837,13 @@ pub fn tab_position(cx: &App) -> TabPosition {
 pub fn view_rail(cx: &App) -> bool {
     cx.try_global::<Settings>()
         .is_none_or(|settings| settings.workbench.view_rail)
+}
+
+/// Whether the trees of the sidebar are drawn with guide lines down their
+/// levels.
+pub fn tree_lines(cx: &App) -> bool {
+    cx.try_global::<Settings>()
+        .is_none_or(|settings| settings.workbench.tree_lines)
 }
 
 /// Whether files are drawn with an icon of their language.
@@ -1515,6 +1526,14 @@ mod tests {
         let off = Settings::parse(r#"{ "workbench": { "view_rail": false } }"#).expect("valid");
         assert!(!off.workbench.view_rail);
         assert!(rejected(r#"{ "workbench": { "view_rail": "no" } }"#));
+    }
+
+    #[test]
+    fn tree_lines_are_on_unless_turned_off() {
+        assert!(Settings::default().workbench.tree_lines);
+        let off = Settings::parse(r#"{ "workbench": { "tree_lines": false } }"#).expect("valid");
+        assert!(!off.workbench.tree_lines);
+        assert!(rejected(r#"{ "workbench": { "tree_lines": 1 } }"#));
     }
 
     #[test]

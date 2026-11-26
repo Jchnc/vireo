@@ -17,17 +17,19 @@ use gpui::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The width of the scrollbar (THUMB_ACTIVE_INSET * 2 + THUMB_ACTIVE_WIDTH)
-const WIDTH: Pixels = px(4. * 2. + 8.);
+/// The width of the scrollbar's track, which takes the pointer: the widest the
+/// thumb gets (THUMB_ACTIVE_WIDTH) and its space to the edge twice over, so the
+/// grab area is a little wider than what shows.
+const WIDTH: Pixels = px(2. * 2. + 6.);
 const MIN_THUMB_SIZE: Pixels = px(48.);
 
-const THUMB_WIDTH: Pixels = px(6.);
+const THUMB_WIDTH: Pixels = px(4.);
 const THUMB_RADIUS: Pixels = Pixels::ZERO;
-const THUMB_INSET: Pixels = px(4.);
+const THUMB_INSET: Pixels = px(2.);
 
-const THUMB_ACTIVE_WIDTH: Pixels = px(8.);
+const THUMB_ACTIVE_WIDTH: Pixels = px(6.);
 const THUMB_ACTIVE_RADIUS: Pixels = Pixels::ZERO;
-const THUMB_ACTIVE_INSET: Pixels = px(4.);
+const THUMB_ACTIVE_INSET: Pixels = px(2.);
 
 /// How long visibility is held after the last activity, when the styled layer
 /// projects no [`ScrollbarMotion`] of its own.
@@ -1126,10 +1128,12 @@ impl Scrollbar {
             cx,
             &self.styles.thumb,
             &global.thumb,
+            // The thumb widens as soon as the pointer is on the bar, so it
+            // is already at its grabbing width when the pointer gets to it.
             Self::thumb_defaults(
                 Self::thumb_default_background(cx, 0.35),
-                THUMB_WIDTH,
-                THUMB_INSET,
+                THUMB_ACTIVE_WIDTH,
+                THUMB_ACTIVE_INSET,
                 THUMB_RADIUS,
             ),
         );

@@ -303,7 +303,6 @@ impl CommitGraph {
             .relative()
             .flex_1()
             .min_h_0()
-            .scroll_gutter()
             .child(
                 uniform_list(
                     "commit-files",

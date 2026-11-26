@@ -16,6 +16,7 @@
 
 mod actions;
 mod badge;
+mod guides;
 mod link_row;
 mod row;
 mod status_item;
@@ -23,6 +24,7 @@ mod tab_item;
 
 pub use actions::RowActions;
 pub use badge::CountBadge;
+pub use guides::{Guides, Scope, TREE_GROUP};
 pub use link_row::LinkRow;
 pub use row::{Disclosure, ListRow};
 pub use status_item::{STATUS_BAR_HEIGHT, StatusItem};

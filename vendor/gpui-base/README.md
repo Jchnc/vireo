@@ -12,3 +12,6 @@
 >   places every popup, menu and tooltip (`src/positioner.rs`); so do the
 >   menus and panels of `vireo-ui`, which wrap what they open in
 >   `occlusion::covering`.
+> - `src/scrollbar.rs`: the thumb is slimmer (4 px, 6 px once the pointer is
+>   on the bar, 2 px from the edge) and the track narrower (10 px), so a
+>   scrollbar laid over content takes 8 px at most of its edge.
