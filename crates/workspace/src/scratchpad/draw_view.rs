@@ -87,6 +87,8 @@ actions!(
         CopyPicked,
         CutPicked,
         Duplicate,
+        GroupPicked,
+        UngroupPicked,
         BringToFront,
         BringForward,
         SendBackward,
@@ -117,6 +119,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-x", CutPicked, context),
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("ctrl-d", Duplicate, context),
+        KeyBinding::new("ctrl-g", GroupPicked, context),
+        KeyBinding::new("ctrl-shift-g", UngroupPicked, context),
         KeyBinding::new("delete", DeleteSelected, context),
         KeyBinding::new("backspace", DeleteSelected, context),
         KeyBinding::new("escape", ClearSelection, context),
@@ -180,6 +184,9 @@ pub(crate) enum DrawEvent {
     /// The menu of an `@` typed in the text being written is wanted; answer with
     /// [`DrawView::offer`].
     Ask(Ask),
+    /// Alt is held for a drag that copies, which is no tap of it that would bring up the menu
+    /// bar.
+    AltUsed,
 }
 
 impl EventEmitter<DrawEvent> for DrawView {}
@@ -192,8 +199,9 @@ struct Moving {
     delta: Pt,
     /// Whether it is copied, which leaves it where it is.
     copy: bool,
-    /// The element that was clicked, which is all that is picked when nothing is moved.
-    clicked: Option<u64>,
+    /// What the click on a picked element picks when nothing is moved: that element, or its
+    /// group.
+    clicked: Option<Vec<u64>>,
     /// The box around what is picked.
     bounds: (Pt, Pt),
     /// The boxes of the elements that are not picked, which it lines up with.
@@ -268,6 +276,9 @@ pub(crate) struct DrawView {
     gesture: Gesture,
     /// The elements that are picked, by key.
     selected: Vec<u64>,
+    /// The group that was entered by double clicking one of its elements: what is clicked in
+    /// it is picked by the groups inside it, down to the elements themselves.
+    entered: Option<u64>,
     /// Whether the grid is shown and what is drawn and moved goes to it.
     grid: bool,
     /// Whether the space key is down, which moves the canvas with the pointer.
@@ -371,6 +382,7 @@ impl DrawView {
             style: Style::default(),
             gesture: Gesture::Idle,
             selected: Vec::new(),
+            entered: None,
             grid: false,
             space: false,
             tessellations: Rc::default(),
@@ -501,6 +513,7 @@ impl DrawView {
         }
         if tool != Tool::Select {
             self.selected.clear();
+            self.entered = None;
         }
         self.hover = None;
         self.gesture = Gesture::Idle;
@@ -564,6 +577,7 @@ impl DrawView {
         ) {
             style.start_head = vireo_scratchpad::Head::None;
             style.end_head = vireo_scratchpad::Head::None;
+            style.route = vireo_scratchpad::Route::Straight;
         }
         let mut element = Element::new(0, shape, &style);
         if matches!(
@@ -711,6 +725,8 @@ impl DrawView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::duplicate))
+            .on_action(cx.listener(Self::group_picked))
+            .on_action(cx.listener(Self::ungroup_picked))
             .on_action(cx.listener(Self::edit_picked))
             .on_action(cx.listener(Self::bring_to_front))
             .on_action(cx.listener(Self::bring_forward))

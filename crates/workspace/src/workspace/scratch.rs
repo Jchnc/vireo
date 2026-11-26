@@ -773,6 +773,7 @@ impl Workspace {
                 let items = self.candidates(&ask.asking, home.as_deref(), cx);
                 view.update(cx, |view, cx| view.offer(ask, items, cx));
             }
+            DrawEvent::AltUsed => self.menu_bar_alt_used(cx),
         }
     }
 

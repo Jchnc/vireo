@@ -304,6 +304,7 @@ impl DrawView {
         }
         self.gesture = Gesture::Idle;
         self.selected.clear();
+        self.entered = None;
         cx.notify();
     }
 
@@ -315,6 +316,7 @@ impl DrawView {
         cx: &mut Context<Self>,
     ) {
         self.use_tool(Tool::Select, window, cx);
+        self.entered = None;
         self.selected = self
             .board
             .elements()

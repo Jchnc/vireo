@@ -3,7 +3,7 @@
 //! something for what it is about.
 
 use vireo_scratchpad::{
-    Dash, Element, Fill, Head, Ink, OPACITIES, Order, Prop, STROKE_WIDTHS, Shape, Style,
+    Dash, Element, Fill, Head, Ink, OPACITIES, Order, Prop, Route, STROKE_WIDTHS, Shape, Style,
     TEXT_SIZES, Tool, same_size,
 };
 use vireo_ui::form::{FieldSize, IconButton};
@@ -39,6 +39,7 @@ struct Show {
     opacity: bool,
     text_size: bool,
     heads: bool,
+    route: bool,
 }
 
 impl Show {
@@ -54,6 +55,7 @@ impl Show {
             opacity: true,
             text_size: true,
             heads: false,
+            route: false,
         };
         let line = Self {
             stroke: true,
@@ -68,6 +70,7 @@ impl Show {
             Tool::Diamond | Tool::Ellipse => shape(false),
             Tool::Arrow => Self {
                 heads: true,
+                route: true,
                 ..line
             },
             Tool::Line => line,
@@ -98,6 +101,7 @@ impl Show {
             show.opacity |= element.takes(Prop::Opacity(1.0));
             show.text_size |= element.takes(Prop::TextSize(0.0));
             show.heads |= element.takes(Prop::EndHead(Head::None));
+            show.route |= element.takes(Prop::Route(Route::Straight));
         }
         show
     }
@@ -195,6 +199,21 @@ fn head_sample(start: Head, end: Head) -> impl IntoElement {
     glyph(Element::new(0, arrow, &style), w, h)
 }
 
+/// A sample arrow that goes by the route given, for a button.
+fn route_sample(route: Route) -> impl IntoElement {
+    let style = Style {
+        width: 1.6,
+        route,
+        ..Style::default()
+    };
+    let (w, h) = SAMPLE;
+    let arrow = Shape::Arrow {
+        from: [3.0, h - 3.0],
+        to: [w - 3.0, 3.0],
+    };
+    glyph(Element::new(0, arrow, &style), w, h)
+}
+
 /// A sample rectangle with the fill and the corners given, for a button.
 fn box_sample(fill: Fill, fill_ink: Ink, round: bool, sketchy: bool) -> impl IntoElement {
     let style = Style {
@@ -254,6 +273,9 @@ impl DrawView {
             style.start_head = s.start_head;
             style.end_head = s.end_head;
         }
+        if let Some(s) = first(Prop::Route(Route::Straight)) {
+            style.route = s.route;
+        }
         style
     }
 
@@ -312,12 +334,15 @@ impl DrawView {
         if show.round || show.sketchy {
             panel = panel.child(Self::edges_section(&theme, style, show, cx));
         }
+        if show.route {
+            panel = panel.child(Self::route_section(&theme, style, cx));
+        }
         if show.heads {
             panel = panel.child(Self::heads_section(&theme, style, cx));
         }
         panel = Self::tone_sections(panel, &theme, style, show, cx);
         if !self.selected.is_empty() {
-            panel = panel.child(Self::arrange_section(&theme, cx));
+            panel = panel.child(Self::arrange_section(&theme, self.grouping(), cx));
         }
         let placed = div().absolute().top(zoomed(64.0)).max_h_full();
         // It stays on the side that what is picked is not on.
@@ -517,6 +542,21 @@ impl DrawView {
         sections
     }
 
+    /// How an arrow gets from its start to its end.
+    fn route_section(theme: &Theme, style: Style, cx: &mut Context<Self>) -> Div {
+        let routes = h_flex().gap_0p5().children(Route::ALL.map(|route| {
+            choice(
+                theme,
+                ("draw-route", route as usize),
+                style.route == route,
+                route.label(),
+                route_sample(route),
+                Self::setter(Prop::Route(route), cx),
+            )
+        }));
+        section(theme, "Arrow type", routes)
+    }
+
     fn heads_section(theme: &Theme, style: Style, cx: &mut Context<Self>) -> Div {
         let row = |start: bool, cx: &mut Context<Self>| {
             h_flex().gap_0p5().children(Head::ALL.map(|head| {
@@ -554,7 +594,7 @@ impl DrawView {
     }
 
     /// Where what is picked is in the stack, and copies and deletes.
-    fn arrange_section(theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn arrange_section(theme: &Theme, grouping: (bool, bool), cx: &mut Context<Self>) -> Div {
         let order = |id: &'static str,
                      icon: IconName,
                      tip: &'static str,
@@ -601,8 +641,29 @@ impl DrawView {
                 Order::Front,
                 cx,
             ));
+        let (can_group, can_ungroup) = grouping;
         let actions = h_flex()
             .gap_0p5()
+            .child(
+                IconButton::new("draw-group", IconName::Group)
+                    .size(FieldSize::Small)
+                    .tooltip("Group")
+                    .shortcut("Ctrl+G")
+                    .disabled(!can_group)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.group_picked(&super::GroupPicked, window, cx);
+                    })),
+            )
+            .child(
+                IconButton::new("draw-ungroup", IconName::Ungroup)
+                    .size(FieldSize::Small)
+                    .tooltip("Ungroup")
+                    .shortcut("Ctrl+Shift+G")
+                    .disabled(!can_ungroup)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.ungroup_picked(&super::UngroupPicked, window, cx);
+                    })),
+            )
             .child(
                 IconButton::new("draw-duplicate", IconName::Copy)
                     .size(FieldSize::Small)
@@ -624,18 +685,7 @@ impl DrawView {
         section(
             theme,
             "Arrange",
-            h_flex()
-                .gap_2()
-                .child(layers)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(1.0))
-                        .h(zoomed(16.0))
-                        .self_center()
-                        .bg(theme.border),
-                )
-                .child(actions),
+            v_flex().gap_1().child(layers).child(actions),
         )
     }
 }
@@ -653,7 +703,8 @@ mod tests {
             "only a rectangle has corners"
         );
         let arrow = Show::of_tool(Tool::Arrow);
-        assert!(arrow.heads && !arrow.fill);
+        assert!(arrow.heads && arrow.route && !arrow.fill);
+        assert!(!Show::of_tool(Tool::Line).route, "a line has no bends");
         assert!(!Show::of_tool(Tool::Line).heads);
         assert!(
             !Show::of_tool(Tool::Pen).sketchy,
