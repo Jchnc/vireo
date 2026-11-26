@@ -6,6 +6,7 @@
 //! the credentials of a request do not follow it to another site.
 
 use std::io::Read as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -32,6 +33,8 @@ pub struct Options {
     pub timeout: Duration,
     /// Check the certificate of a server over TLS.
     pub verify_tls: bool,
+    /// Files of certificate authorities to trust besides those of the system.
+    pub ca_files: Vec<PathBuf>,
     /// Send the cookies of the session, and keep those that come back.
     pub cookies: bool,
     /// Where the proxy is.
@@ -49,6 +52,7 @@ impl Default for Options {
             max_redirects: 10,
             timeout: Duration::from_secs(30),
             verify_tls: true,
+            ca_files: Vec::new(),
             cookies: true,
             proxy: ProxyMode::Environment,
             max_body: 64 << 20,
@@ -276,6 +280,11 @@ pub fn send(
     let mut headers = prepared.headers.clone();
     let mut body = prepared.body.clone();
     let mut hops: Vec<Hop> = Vec::new();
+    let roots = if options.ca_files.is_empty() {
+        None
+    } else {
+        Some(crate::tls::roots(&options.ca_files).map_err(SendError::Invalid)?)
+    };
     loop {
         if cancel.is_cancelled() {
             return Err(SendError::Cancelled);
@@ -293,7 +302,7 @@ pub fn send(
         {
             sent.push(Header::new("Cookie", cookie));
         }
-        let agent = agent(options, left, streaming_asked)?;
+        let agent = agent(options, roots.as_ref(), left, streaming_asked)?;
         let request = build(&method, &url, &sent, &body)?;
         let response = agent
             .run(request)
@@ -370,7 +379,16 @@ fn redirect(
 
 /// An agent with the settings of one hop of a request. It never follows a redirect, and an
 /// answer of any status is an answer.
-fn agent(options: &Options, left: Duration, streaming: bool) -> Result<ureq::Agent, SendError> {
+fn agent(
+    options: &Options,
+    roots: Option<&ureq::tls::RootCerts>,
+    left: Duration,
+    streaming: bool,
+) -> Result<ureq::Agent, SendError> {
+    let mut tls = ureq::tls::TlsConfig::builder().disable_verification(!options.verify_tls);
+    if let Some(roots) = roots {
+        tls = tls.root_certs(roots.clone());
+    }
     let mut builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .https_only(false)
@@ -379,11 +397,7 @@ fn agent(options: &Options, left: Duration, streaming: bool) -> Result<ureq::Age
         .allow_non_standard_methods(true)
         .user_agent(options.user_agent.clone())
         .timeout_connect(Some(left.min(Duration::from_secs(30))))
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .disable_verification(!options.verify_tls)
-                .build(),
-        );
+        .tls_config(tls.build());
     builder = if streaming {
         // A stream has no end to wait for: only the headers are timed.
         builder

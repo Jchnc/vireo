@@ -2,6 +2,7 @@
 
 #![warn(missing_docs)]
 
+pub mod clock;
 pub mod instance;
 pub mod priority;
 
