@@ -205,8 +205,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // First, try to accept inline completion if present
-        if M::accept_inline_completion(self, window, cx) {
+        // First, try to accept a suggestion, then an inline completion
+        if self.accept_ghost(window, cx) || M::accept_inline_completion(self, window, cx) {
             return;
         }
         self.indent(false, window, cx);

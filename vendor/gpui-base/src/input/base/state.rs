@@ -569,6 +569,9 @@ pub struct InputBaseState<M: InputModeKind> {
     /// its default mask when the user has not made an explicit choice.
     pub(super) mask_pattern_set: bool,
     pub(super) placeholder: SharedString,
+    /// Muted text drawn after the caret as a suggestion, which Tab or Right
+    /// at the end of the text accepts.
+    pub(super) ghost: Option<SharedString>,
 
     /// Diagnostic currently requested by pointer hover; applications render it.
     pub(super) diagnostic_popover: Option<Rc<crate::input::DiagnosticEntry>>,
@@ -1046,6 +1049,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             editor_paddings: Edges::default(),
             deferred_scroll_offset: None,
             placeholder: SharedString::default(),
+            ghost: None,
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
             editor_style: InputEditorStyle::default(),
@@ -1244,6 +1248,55 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.placeholder = placeholder.into();
         cx.notify();
+    }
+
+    /// Suggests `ghost` as the rest of the text: it is drawn muted after the
+    /// caret, in the font of the text, without moving either. Nothing is
+    /// drawn unless the caret is at the end of a single line of text, and
+    /// typing, moving the caret or `None` takes it away. [`Self::accept_ghost`]
+    /// types it, which Tab and Right at the end of the text do.
+    pub fn set_ghost(&mut self, ghost: Option<SharedString>, cx: &mut Context<Self>) {
+        let ghost = ghost.filter(|ghost| !ghost.is_empty());
+        if self.ghost != ghost {
+            self.ghost = ghost;
+            cx.notify();
+        }
+    }
+
+    /// The suggestion that would be drawn now, if any.
+    pub fn visible_ghost(&self) -> Option<&SharedString> {
+        let ghost = self.ghost.as_ref()?;
+        let at_end = self.is_single_line()
+            && !self.masked
+            && self.text.len() > 0
+            && self.selections.is_single()
+            && self.active_selection().is_empty()
+            && self.cursor() == self.text.len();
+        at_end.then_some(ghost)
+    }
+
+    /// Types the suggestion at the caret, which ends up after it. Returns
+    /// whether there was one to accept.
+    pub fn accept_ghost(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ghost) = self.visible_ghost().cloned() else {
+            return false;
+        };
+        self.ghost = None;
+        self.insert(ghost, window, cx);
+        true
+    }
+
+    /// Tab in a single line accepts the suggestion; with none it goes on to
+    /// whatever else is bound to it, such as moving to the next field.
+    pub(super) fn tab_in_line(
+        &mut self,
+        _: &IndentInline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accept_ghost(window, cx) {
+            cx.propagate();
+        }
     }
 
     /// Find which line and sub-line the given offset belongs to, along with the position within that sub-line.
@@ -4740,6 +4793,8 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if !self.is_editable() {
             return;
         }
+        // A suggestion was for the text as it was.
+        self.ghost = None;
         let selection_before = *self.active_selection();
         // Committing a composition ends the transaction it opened, whether or
         // not the platform follows up with `unmark_text`.
@@ -5320,6 +5375,9 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
                     .on_action(window.listener_for(&entity, InputBaseState::cut))
                     .on_action(window.listener_for(&entity, InputBaseState::undo))
                     .on_action(window.listener_for(&entity, InputBaseState::redo))
+                    .when(!self.is_multi_line(), |this| {
+                        this.on_action(window.listener_for(&entity, InputBaseState::tab_in_line))
+                    })
                     .when(self.is_multi_line(), |this| {
                         this.on_action(window.listener_for(&entity, InputBaseState::indent_inline))
                             .on_action(window.listener_for(&entity, InputBaseState::outdent_inline))
