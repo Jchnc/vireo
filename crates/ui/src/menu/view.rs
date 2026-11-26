@@ -25,6 +25,7 @@ use super::{
     SelectFirst, SelectLast, SelectNext, SelectPrevious, ShortcutLookup,
 };
 use crate::Shortcut;
+use crate::form::tone::DISABLED_OPACITY;
 use crate::measure::{cover, probe};
 use crate::overlay::overlay;
 use crate::placement::{Place, placed};
@@ -546,7 +547,7 @@ impl MenuView {
             .rounded(zoomed(ROW_RADIUS))
             .cursor_default()
             .text_color(tone)
-            .when(item.disabled, |row| row.opacity(0.45))
+            .when(item.disabled, |row| row.opacity(DISABLED_OPACITY))
             .when(!item.disabled, |row| {
                 row.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                     this.hover(ix, *hovered, window, cx);
@@ -687,7 +688,7 @@ impl MenuView {
                     .cursor_default()
                     .text_color(tone)
                     .bg(if selected { highlight } else { rest })
-                    .when(button.disabled, |face| face.opacity(0.4))
+                    .when(button.disabled, |face| face.opacity(DISABLED_OPACITY))
                     .when(!button.disabled, |face| {
                         face.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                             if *hovered {

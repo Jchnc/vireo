@@ -10,6 +10,7 @@ use gpui_kit::{
 
 use crate::focus::FocusRing as _;
 use crate::form::FieldSize;
+use crate::form::tone::DISABLED_OPACITY;
 use crate::zoom::zoomed;
 
 /// Height of the action: lower than a field, so a few of them fit a narrow view.
@@ -18,9 +19,6 @@ const HEIGHT: f32 = 22.0;
 /// Size of its icon and the space between the icon and the label.
 const ICON: f32 = 12.0;
 const GAP: f32 = 5.0;
-
-/// How much the action fades when it cannot be used.
-const DISABLED_OPACITY: f32 = 0.45;
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 

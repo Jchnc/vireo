@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use crate::focus::FocusRing as _;
+use crate::form::tone::Tone;
 use crate::form::{FieldSize, Segment};
 use crate::tip;
 use crate::zoom::zoomed;
@@ -19,9 +20,6 @@ const HEIGHT: f32 = 22.0;
 
 /// Size of the icon of a filter.
 const ICON: f32 = 14.0;
-
-/// How much of the accent the filter that is on is tinted with.
-const ON_FILL: f32 = 0.16;
 
 type Selected = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 
@@ -80,6 +78,8 @@ impl RenderOnce for FilterBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let radius = theme.radius;
+        let tone = Tone::of(&theme);
+        let chosen = tone.chosen();
         let mut bar = div()
             .id(SharedString::clone(&self.id))
             .flex()
@@ -89,8 +89,12 @@ impl RenderOnce for FilterBar {
         for (index, filter) in self.filters.into_iter().enumerate() {
             let on = self.selected == Some(index);
             let id = SharedString::from(format!("{}-{index}", self.id));
-            let (hover, pressed, foreground) =
-                (theme.list_hover, theme.list_active, theme.foreground);
+            let foreground = tone.text;
+            let (hover, pressed) = if on {
+                (chosen.hover, chosen.pressed)
+            } else {
+                (tone.hover, tone.pressed)
+            };
             let icon_only = filter.label.is_empty();
             let mut item = div()
                 .id(id.clone())
@@ -106,18 +110,16 @@ impl RenderOnce for FilterBar {
                 .text_size(zoomed(12.0))
                 .whitespace_nowrap()
                 .tab_index(0)
-                .focus_ring(theme.ring)
+                .focus_ring(tone.ring)
+                .cursor_pointer()
                 .when(on, |el| {
-                    el.bg(theme.primary.opacity(ON_FILL))
+                    el.bg(chosen.rest)
                         .text_color(foreground)
                         .font_weight(FontWeight::MEDIUM)
                 })
-                .when(!on, |el| {
-                    el.cursor_pointer()
-                        .text_color(theme.muted_foreground)
-                        .hover(move |style| style.bg(hover).text_color(foreground))
-                        .active(move |style| style.bg(pressed))
-                })
+                .when(!on, |el| el.text_color(tone.muted))
+                .hover(move |style| style.bg(hover).text_color(foreground))
+                .active(move |style| style.bg(pressed))
                 .when_some(filter.icon, |el, icon: Icon| {
                     el.child(icon.with_size(zoomed(ICON)))
                 })

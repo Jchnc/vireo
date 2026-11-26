@@ -12,8 +12,8 @@ use gpui_kit::{
 };
 use gpui_kit::{StyleRefinement, assets::IconName};
 
-use super::frame::DISABLED_OPACITY;
 use super::size::FieldSize;
+use super::tone::{BUSY_OPACITY, Tone};
 use crate::focus::FocusRing as _;
 use crate::menu::{DropdownMenuExt as _, Menu};
 use crate::tip::{self, Tip};
@@ -136,13 +136,18 @@ impl Styled for SplitButton {
 impl RenderOnce for SplitButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let tone = Tone::of(theme);
         let size = self.size;
         let radius = theme.radius;
-        let (fill, text) = (theme.primary, theme.primary_foreground);
-        // What lights the part under the pointer, and the seam between the two.
-        let lighten = text.opacity(0.14);
-        let seam = text.opacity(0.35);
         let inert = self.disabled || self.busy;
+        // The same fills as a primary button; one that cannot be used goes neutral, as it does.
+        let (fill, text) = if self.disabled {
+            (tone.inert_fill(), tone.muted)
+        } else {
+            (tone.accent, tone.accent_text)
+        };
+        let shades = Tone::solid(fill);
+        let seam = text.opacity(0.35);
         let child =
             |name: &'static str| ElementId::NamedChild(Arc::new(self.id.clone()), name.into());
         let (main_id, arrow_id) = (child("main"), child("arrow"));
@@ -163,7 +168,8 @@ impl RenderOnce for SplitButton {
                 el.cursor_pointer()
                     .tab_index(0)
                     .focus_ring(text)
-                    .hover(move |style| style.bg(lighten))
+                    .hover(move |style| style.bg(shades.hover))
+                    .active(move |style| style.bg(shades.pressed))
             })
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(zoomed(size.icon())).flex_none())
@@ -190,7 +196,8 @@ impl RenderOnce for SplitButton {
                 el.cursor_pointer()
                     .tab_index(0)
                     .focus_ring(text)
-                    .hover(move |style| style.bg(lighten))
+                    .hover(move |style| style.bg(shades.hover))
+                    .active(move |style| style.bg(shades.pressed))
             })
             .child(Icon::new(IconName::ChevronDown).with_size(zoomed(size.icon())));
         let arrow = tip::attach(arrow, &arrow_id, self.menu_tooltip, window, cx);
@@ -210,7 +217,7 @@ impl RenderOnce for SplitButton {
             .text_color(text)
             .text_size(zoomed(size.text()))
             .font_weight(FontWeight::MEDIUM)
-            .when(inert, |el| el.opacity(DISABLED_OPACITY))
+            .when(self.busy, |el| el.opacity(BUSY_OPACITY))
             .child(main)
             .child(div().w(zoomed(1.0)).h(zoomed(14.0)).flex_none().bg(seam))
             .child(arrow)

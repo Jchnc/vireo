@@ -8,10 +8,9 @@ use gpui_kit::{
 };
 
 use super::size::FieldSize;
+use super::tone::{DISABLED_OPACITY, Tone};
+use crate::focus::ring_shadow;
 use crate::zoom::zoomed;
-
-/// How much a disabled control fades.
-pub(crate) const DISABLED_OPACITY: f32 = 0.5;
 
 /// The colors a frame's border is chosen from.
 #[derive(Clone, Copy, Debug)]
@@ -186,19 +185,23 @@ impl RenderOnce for FieldFrame {
         // focus, which would ring every field of a page at once.
         let focused = focus.contains_focused(window, cx);
         let theme = cx.theme();
+        let tone = Tone::of(theme);
         let edges = Edges::resolve(
             Palette {
-                input: theme.input,
-                hover: theme.muted_foreground.opacity(0.5),
-                ring: theme.ring,
-                danger: theme.danger,
+                input: tone.edge,
+                hover: tone.edge_hover(),
+                ring: tone.ring,
+                danger: tone.danger,
             },
             self.invalid,
             self.disabled,
         );
         let height = zoomed(self.size.height());
         let (chrome, grows) = (self.chrome, self.growth == Growth::Grows);
-        let (tint, tint_hover) = (theme.list_hover, theme.list_active);
+        let (tint, tint_hover) = (tone.hover, tone.pressed);
+        // The ring of the focus: the edge in the ring color and a soft band inside it. An invalid
+        // field rings in its error color.
+        let band = ring_shadow(edges.focus, crate::zoom::factor());
         let disabled = self.disabled;
         div()
             .id(self.id)
@@ -215,11 +218,13 @@ impl RenderOnce for FieldFrame {
                 el.rounded(theme.radius)
                     .border_1()
                     .border_color(edges.rest)
-                    .bg(theme.background)
+                    .bg(tone.surface)
                     .when(!disabled, |el| {
                         el.hover(move |style| style.border_color(edges.hover))
                     })
-                    .when(focused, |el| el.border_color(edges.focus))
+                    .when(focused, |el| {
+                        el.border_color(edges.focus).shadow(band.clone())
+                    })
             })
             .when(chrome == Chrome::Quiet, |el| {
                 el.rounded(theme.radius)
@@ -227,7 +232,9 @@ impl RenderOnce for FieldFrame {
                     .border_color(Hsla::transparent_black())
                     .bg(tint)
                     .when(!disabled, |el| el.hover(move |style| style.bg(tint_hover)))
-                    .when(focused, |el| el.border_color(edges.focus))
+                    .when(focused, |el| {
+                        el.border_color(edges.focus).shadow(band.clone())
+                    })
             })
             .when(disabled, |el| el.opacity(edges.opacity))
             .when_some(self.focus_target.filter(|_| !disabled), |el, target| {
