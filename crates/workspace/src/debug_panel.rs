@@ -12,13 +12,12 @@ use std::time::Duration;
 
 use vireo_dap::Breakpoints;
 use vireo_dap::protocol::{SetVariableBody, Variable};
-use vireo_ui::focus::FocusRing as _;
-use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
+use vireo_ui::form::{Button, ButtonKind, ChoiceField, FieldSize, IconButton, TextField};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Theme, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -27,7 +26,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::scrolled;
 use vireo_ui::sidebar::{EmptyNote, SummaryLine, controls, toolbar};
-use vireo_ui::tip::{Tip, Tipped};
+use vireo_ui::tip::Tip;
 use vireo_ui::zoom::zoomed;
 
 use crate::debug::model::{
@@ -804,67 +803,22 @@ impl DebugPanel {
             .disabled(active || self.root.is_none())
             .tooltip("Add Launch Configuration")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::AddLaunch)));
-        let picker = self.render_picker(active, &theme, cx);
+        let picker = self.render_picker(active, cx);
         controls()
             .child(toolbar().child(picker).child(start.size(FieldSize::Small)))
             .child(self.render_status(&theme, [add_launch, edit_launch]))
             .into_any_element()
     }
 
-    /// The launch configuration chosen, which a click changes: a flat field that looks like
-    /// what it is, a choice, without a border or a button's weight.
-    fn render_picker(&self, active: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let blocked = active || self.root.is_none();
-        let (hover, ring) = (theme.list_hover, theme.ring);
-        let name = self.config.clone();
-        let picker = div()
-            .id("debug-config")
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(zoomed(6.0))
-            .h(zoomed(FieldSize::Small.height()))
-            .px(zoomed(FieldSize::Small.inset()))
-            .rounded(theme.radius)
-            .bg(theme.secondary)
-            .text_size(zoomed(FieldSize::Small.text()))
-            .when(blocked, |el| el.opacity(0.55))
-            .when(!blocked, |el| {
-                el.cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .tab_index(0)
-                    .focus_ring(ring)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::PickConfig)))
-            })
-            .child(
-                Icon::new(IconName::Bug)
-                    .with_size(zoomed(13.0))
-                    .text_color(theme.muted_foreground),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(if name.is_some() {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(name.unwrap_or_else(|| "No configuration".to_owned())),
-            )
-            .child(
-                Icon::new(IconName::ChevronsUpDown)
-                    .with_size(zoomed(12.0))
-                    .text_color(theme.muted_foreground),
-            );
-        Tipped::new(
-            "debug-config-tip",
-            Tip::new("Choose the Launch Configuration"),
-            picker,
-        )
-        .into_any_element()
+    /// The launch configuration chosen, which a click changes.
+    fn render_picker(&self, active: bool, cx: &mut Context<Self>) -> AnyElement {
+        ChoiceField::new("debug-config", self.config.clone())
+            .icon(IconName::Bug)
+            .placeholder("No configuration")
+            .disabled(active || self.root.is_none())
+            .tooltip(Tip::new("Choose the Launch Configuration"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(DebugEvent::PickConfig)))
+            .into_any_element()
     }
 
     /// The line that says what the session is doing, quietly, with the buttons that add a

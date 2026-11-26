@@ -15,6 +15,7 @@
 
 mod button;
 mod check_field;
+mod choice_field;
 mod frame;
 mod icon_button;
 mod number_field;
@@ -30,6 +31,7 @@ pub(crate) mod tone;
 
 pub use button::{Button, ButtonKind};
 pub use check_field::CheckField;
+pub use choice_field::ChoiceField;
 pub use frame::FieldFrame;
 pub use icon_button::IconButton;
 pub use number_field::NumberField;
