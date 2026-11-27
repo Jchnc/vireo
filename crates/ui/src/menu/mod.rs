@@ -33,7 +33,7 @@ mod view;
 pub use bar::{Build, Layout, MenuBar, Title};
 pub use dropdown::{DropdownMenu, DropdownMenuExt};
 pub use item::{Closer, Menu, MenuItem, Section, Side, Swatch};
-pub use trigger::{ContextMenu, ContextMenuExt};
+pub use trigger::{ContextMenu, ContextMenuExt, MenuHandle};
 
 const CONTEXT: &str = "VireoMenu";
 /// The key context of a menu bar while it has the keys.

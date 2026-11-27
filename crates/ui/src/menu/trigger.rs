@@ -1,6 +1,6 @@
 //! Opening a menu with the right mouse button, and the machinery any trigger shares.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::panic::Location;
 use std::rc::Rc;
 
@@ -17,6 +17,35 @@ use crate::placement::{Place, placed};
 use crate::tip;
 
 pub(super) type Build = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
+
+/// Lets something other than a right click open the menu of a [`ContextMenu`], such as a button
+/// inside a row that opens the row's menu.
+///
+/// Make one, hand a clone to the button and the other to
+/// [`ContextMenu::handle`]; the menu fills it in when it is drawn, so a button that is pressed
+/// before its menu has been drawn opens nothing.
+///
+/// ```ignore
+/// let more = MenuHandle::default();
+/// let button = IconButton::new("more", IconName::Ellipsis)
+///     .on_click({ let more = more.clone(); move |event, window, cx| more.open_at(event.position(), window, cx) });
+/// row.actions([button]).context_menu(build).handle(&more)
+/// ```
+#[derive(Clone, Default)]
+pub struct MenuHandle(Rc<RefCell<Option<Opener>>>);
+
+/// What opens a menu: where its state is kept, and how it is built.
+type Opener = (Entity<Slot>, Build);
+
+impl MenuHandle {
+    /// Opens the menu with its top left corner at `at`, as the pointer would.
+    pub fn open_at(&self, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some((slot, build)) = self.0.borrow().clone() else {
+            return;
+        };
+        open_at(&slot, &build, Origin::Point(at), false, window, cx);
+    }
+}
 
 /// Gives an element a menu that opens at the pointer on a right click.
 pub trait ContextMenuExt:
@@ -40,6 +69,7 @@ pub trait ContextMenuExt:
             element: self,
             build: Rc::new(build),
             anchor: None,
+            handle: None,
         }
     }
 }
@@ -53,6 +83,7 @@ pub struct ContextMenu<E: InteractiveElement + ParentElement + IntoElement + 'st
     element: E,
     build: Build,
     anchor: Option<KeyAnchor>,
+    handle: Option<MenuHandle>,
 }
 
 /// Says where the menu opens when the keyboard asks for it, if it can.
@@ -70,6 +101,13 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> ContextMenu<
         anchor: impl Fn(&mut Window, &mut App) -> Option<Point<Pixels>> + 'static,
     ) -> Self {
         self.anchor = Some(Rc::new(anchor));
+        self
+    }
+
+    /// Fills `handle`, so that a button can open the menu too.
+    #[must_use]
+    pub fn handle(mut self, handle: &MenuHandle) -> Self {
+        self.handle = Some(handle.clone());
         self
     }
 }
@@ -111,6 +149,9 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
         let slot = window.use_keyed_state(self.id, cx, |_, _| Slot::default());
         let overlay = overlay(&slot, window, cx);
         let build = self.build;
+        if let Some(handle) = &self.handle {
+            *handle.0.borrow_mut() = Some((slot.clone(), build.clone()));
+        }
         let key = (self.anchor, slot.clone(), build.clone());
         self.element
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {

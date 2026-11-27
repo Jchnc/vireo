@@ -244,6 +244,10 @@ icon_assets!(
         Timer,
         BookMarked,
         FileX,
+        FolderSync,
+        Plug,
+        StarOff,
+        Unplug,
     ]
 );
 
