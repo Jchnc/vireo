@@ -8,6 +8,7 @@
 
 mod check;
 mod draft;
+pub mod exchange;
 mod model;
 mod secrets;
 mod store;

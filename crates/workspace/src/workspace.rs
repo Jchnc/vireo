@@ -20,6 +20,7 @@ mod editor_area;
 mod editor_menu;
 mod empty_space;
 mod env_values;
+mod exchange;
 mod explain;
 mod extension_requests;
 mod focus;

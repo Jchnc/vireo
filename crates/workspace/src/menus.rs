@@ -34,10 +34,11 @@ use crate::actions::{
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
-use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::actions::{
-    NewRemoteConnection, RemoteDisconnect, RemoteOpenFolder, RemoteReconnect, ShowRemote,
+    ExportRemoteConnections, ImportRemoteConnections, NewRemoteConnection, RemoteDisconnect,
+    RemoteOpenFolder, RemoteReconnect, ShowRemote,
 };
+use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
 use crate::workspace_file::{is_workspace_file, name_of};
@@ -414,6 +415,8 @@ const GO: &[Node] = &[
 const REMOTE: &[Node] = &[
     Node::Item(command!("Connect…", ConnectToHost)),
     Node::Item(command!("New Connection…", NewRemoteConnection)),
+    Node::Item(command!("Import Connections…", ImportRemoteConnections)),
+    Node::Item(command!("Export Connections…", ExportRemoteConnections)),
     Node::Item(command!("Show Remote", ShowRemote).marked(Mark::Remote)),
     Node::Separator,
     Node::Item(command!("Open Folder on Host…", RemoteOpenFolder).when(When::Remote)),

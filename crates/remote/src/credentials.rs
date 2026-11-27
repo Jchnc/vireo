@@ -96,3 +96,69 @@ impl CredentialStore for MemoryStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A service name no real entry has, whose entries are removed when it is dropped.
+    struct TestService(String);
+
+    impl TestService {
+        fn new() -> Self {
+            let mut bytes = [0_u8; 6];
+            getrandom::fill(&mut bytes).expect("random numbers");
+            let random = bytes.iter().fold(String::new(), |mut hex, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            });
+            Self(format!("vireo-remote-qa-{random}"))
+        }
+    }
+
+    impl Drop for TestService {
+        fn drop(&mut self) {
+            for account in ["c1/password", "c1/passphrase"] {
+                let _ = KeyringStore.delete(&self.0, account);
+            }
+        }
+    }
+
+    /// Run on purpose, against the machine's real credential vault (Windows Credential Manager,
+    /// the macOS Keychain or the Secret Service): `cargo test -p vireo-remote keychain -- --ignored`.
+    #[test]
+    #[ignore = "uses the credential vault of the machine"]
+    fn the_system_keychain_keeps_reads_replaces_and_forgets_a_secret() {
+        let service = TestService::new();
+        let store = KeyringStore;
+        let (password, passphrase) = ("c1/password", "c1/passphrase");
+
+        assert_eq!(store.get(&service.0, password), None);
+        store
+            .set(&service.0, password, "hunter2 ünï")
+            .expect("saved");
+        store
+            .set(&service.0, passphrase, "open sesame")
+            .expect("saved");
+        assert_eq!(
+            store.get(&service.0, password).as_deref(),
+            Some("hunter2 ünï")
+        );
+        store
+            .set(&service.0, password, "changed")
+            .expect("replaced");
+        assert_eq!(store.get(&service.0, password).as_deref(), Some("changed"));
+
+        store.delete(&service.0, password).expect("deleted");
+        assert_eq!(store.get(&service.0, password), None);
+        // The entry beside it was not touched, and forgetting twice is not an error.
+        assert_eq!(
+            store.get(&service.0, passphrase).as_deref(),
+            Some("open sesame")
+        );
+        store.delete(&service.0, password).expect("deleted again");
+        store.delete(&service.0, passphrase).expect("deleted");
+        assert_eq!(store.get(&service.0, passphrase), None);
+    }
+}

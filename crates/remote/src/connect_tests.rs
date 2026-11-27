@@ -542,6 +542,23 @@ fn disconnect_closes_the_session() {
 }
 
 #[test]
+fn losing_the_connection_is_announced_without_polling() {
+    let session = KeyLogin::new().connect();
+    let lost = session.lost();
+    let runtime = crate::runtime::runtime().expect("the runtime starts");
+    // Waiting for it holds nothing of the connection, which stays up meanwhile.
+    let waiting = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_millis(200), session.lost()).await });
+    assert!(waiting.is_err());
+
+    session.disconnect();
+
+    runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), lost).await })
+        .expect("announced when the connection ended");
+}
+
+#[test]
 fn home_dir_asks_the_server() {
     let login = KeyLogin::new();
     assert_eq!(block_on(login.connect().home_dir()).unwrap(), HOME);

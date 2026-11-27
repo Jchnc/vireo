@@ -149,6 +149,7 @@ mod tests {
             keys: None,
             frecency,
             suggested,
+            aliases: &[],
         };
         let commands = vec![
             command("Go to Parser", 0.0, true),

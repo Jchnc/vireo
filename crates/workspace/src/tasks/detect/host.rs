@@ -65,8 +65,10 @@ impl HostFolder {
         });
         let files: HashMap<String, String> =
             join_all(reading).await.into_iter().flatten().collect();
+        // Nothing is run on a host that only transfers files, so its binaries are not listed.
+        let can_run = host.session().allows_exec();
         let metadata = match (files.contains_key("Cargo.toml"), host.to_remote(root)) {
-            (true, Some(directory)) => Self::ask_cargo(host, &directory),
+            (true, Some(directory)) if can_run => Self::ask_cargo(host, &directory),
             _ => None,
         };
         Self {

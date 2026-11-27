@@ -47,6 +47,9 @@ const MIXED_MIN_SCORE: i64 = 20;
 /// Taken off the score of a command found by its shortcut.
 const KEYS_PENALTY: i64 = 30;
 
+/// What a match on an alias of a command counts for less than one on its label.
+const ALIAS_PENALTY: i64 = 10;
+
 /// A command that can be run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandId {
@@ -70,6 +73,8 @@ pub(crate) struct CommandEntry {
     /// Whether it is offered before anything is typed when too few were run
     /// lately to fill the list.
     pub suggested: bool,
+    /// Other names it is looked for under, such as the one it had before it was renamed.
+    pub aliases: &'static [&'static str],
 }
 
 /// A symbol of the file being edited.
@@ -303,11 +308,20 @@ fn command_score(entry: &CommandEntry, matcher: &mut TextMatcher, keys: bool) ->
     let found = matcher
         .score_with_ranges(&entry.label)
         .map(|(score, ranges)| (i64::from(score), ranges));
-    let (score, ranges) = found.or_else(|| {
-        let shortcut = entry.keys.as_deref().filter(|_| keys)?;
-        let score = matcher.score(shortcut)?;
-        Some((i64::from(score) - KEYS_PENALTY, Vec::new()))
-    })?;
+    let (score, ranges) = found
+        .or_else(|| {
+            let score = entry
+                .aliases
+                .iter()
+                .filter_map(|alias| matcher.score(alias))
+                .max()?;
+            Some((i64::from(score) - ALIAS_PENALTY, Vec::new()))
+        })
+        .or_else(|| {
+            let shortcut = entry.keys.as_deref().filter(|_| keys)?;
+            let score = matcher.score(shortcut)?;
+            Some((i64::from(score) - KEYS_PENALTY, Vec::new()))
+        })?;
     Some((score + frecency_bonus(entry.frecency), ranges))
 }
 
@@ -419,6 +433,7 @@ mod tests {
             keys: None,
             frecency,
             suggested: false,
+            aliases: &[],
         }
     }
 
@@ -460,6 +475,27 @@ mod tests {
         // The category is a tag of its own, and the match is of the name.
         assert_eq!(hits[0].label_ranges, vec![0..4]);
         assert_eq!(hits[0].tag.as_deref(), Some("File"));
+    }
+
+    #[test]
+    fn a_command_is_still_found_under_the_name_it_had_before() {
+        let connect = CommandEntry {
+            aliases: &["Connect to Host"],
+            ..command("Remote: Connect…", 0.0)
+        };
+        let commands = [connect, command("File: Save", 0.0)];
+        for text in ["connect to host", "Connect to Host", "to host"] {
+            let hits = command_hits(&commands, text);
+            assert_eq!(full_labels(&hits), ["Remote: Connect…"], "{text}");
+            // The name that matched is not the one shown, so nothing is marked in it.
+            assert!(hits[0].label_ranges.is_empty(), "{text}");
+        }
+        // The label still wins over an alias, and a command without one is not found by it.
+        assert_eq!(
+            full_labels(&command_hits(&commands, "connect"))[0],
+            "Remote: Connect…"
+        );
+        assert_eq!(full_labels(&command_hits(&commands, "save host")).len(), 0);
     }
 
     fn palette() -> Vec<CommandEntry> {

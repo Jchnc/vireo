@@ -1,5 +1,8 @@
 //! Project search on the host.
 //!
+//! A connection that only transfers files cannot run anything, so there the files are read
+//! and searched here instead (see [`read_search`](crate::read_search)).
+//!
 //! The search runs where the files are: ripgrep when the host has it, else
 //! `git grep` inside a work tree (which honours `.gitignore` too), else plain
 //! `grep -r`. The program's output is read while it runs, turned into the
@@ -18,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use vireo_fs::Fs;
 use vireo_search::{
     FileMatches, LineMatch, LineMatcher, PathFilter, SearchError, SearchOptions, SearchQuery,
     SearchSummary, TextSearch,
@@ -25,6 +29,7 @@ use vireo_search::{
 
 use crate::exec::{CommandRunner, ExecEvent, Wait};
 use crate::paths;
+use crate::read_search;
 use crate::shell::{posix, quote};
 
 /// How long the probe for installed tools may take.
@@ -60,6 +65,8 @@ pub struct RemoteSearch {
     /// The folder searched, as a path on the host.
     root: String,
     tool: OnceLock<Tool>,
+    /// The files of the host, to search by reading them where no program may be run.
+    fs: Option<Arc<dyn Fs>>,
 }
 
 impl RemoteSearch {
@@ -71,7 +78,16 @@ impl RemoteSearch {
             fs_root,
             root,
             tool: OnceLock::new(),
+            fs: None,
         }
+    }
+
+    /// Searches by reading the files through `fs` where the host may not run programs, instead of
+    /// failing.
+    #[must_use]
+    pub fn reading_files_through(mut self, fs: Arc<dyn Fs>) -> Self {
+        self.fs = Some(fs);
+        self
     }
 
     #[cfg(test)]
@@ -126,6 +142,12 @@ impl TextSearch for RemoteSearch {
     ) -> Result<SearchSummary, SearchError> {
         // Checked before anything is sent, with the messages a local search
         // gives for the same mistakes.
+        if !self.runner.allows_exec()
+            && let Some(fs) = &self.fs
+        {
+            let root = paths::to_local(&self.fs_root, &self.root);
+            return read_search::search(&**fs, &root, query, options, cancel, on_file);
+        }
         let matcher = LineMatcher::new(query)?;
         let filter = PathFilter::new(options)?;
         let tool = self.tool()?;

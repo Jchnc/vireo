@@ -447,7 +447,9 @@ impl Workspace {
                         this.remote_attempt(id.as_deref(), Attempted::Connected, cx);
                         if let Some(id) = &id {
                             connections::change(|saved| saved.touch(id, connections::now()));
+                            connections::announce(cx);
                         }
+                        Self::watch_session(&session, cx);
                         this.after_connect(session, home, connection.as_ref(), &next, window, cx);
                     }
                     Err(RemoteError::Cancelled | RemoteError::HostKeyRejected) => {

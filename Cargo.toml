@@ -70,6 +70,13 @@ gix = { version = "0.91.0", default-features = false, features = ["sha1", "statu
 imara-diff = "0.2.0"
 regex = "1.13.2"
 getrandom = "0.4.3"
+# Encrypts the secrets of an exported file of connections: Argon2id turns the passphrase into
+# a key, AES-256-GCM seals the secrets.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+zeroize = { version = "1.9.2", features = ["serde"] }
+base64 = "0.22.1"
+winreg = "0.56.0"
 sha1 = "0.11.0"
 sha2 = "0.11.1"
 md5 = "0.8.1"

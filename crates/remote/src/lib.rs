@@ -26,6 +26,7 @@ mod lsp;
 mod paths;
 mod process;
 mod prompts;
+mod read_search;
 mod runtime;
 mod search;
 mod session;
@@ -51,6 +52,7 @@ mod testing;
 pub use agent::AgentConfig;
 pub use auth::CREDENTIAL_SERVICE;
 pub use config::{HostConfig, Proxy, default_config_path, resolve, ssh_config_hosts};
+pub use connections::exchange;
 pub use connections::{
     Auth, AuthChoice, Connection, ConnectionKind, Connections, DEFAULT_PORT, Draft, FORMAT_VERSION,
     Field, FolderCheck, LoadError, Loaded, MAX_JUMPS, MAX_LABEL, Problem, Programs, RECENT_LIMIT,
