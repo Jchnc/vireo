@@ -1,4 +1,5 @@
 use vireo_editor_core::{Editor, LineEnding, Point};
+use vireo_ui::gpui::InteractiveElement as _;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -7,21 +8,27 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::StatusItem;
 use vireo_ui::loading::Spinner;
+use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::tip::Tip;
 
 use crate::actions::{
-    CheckoutBranch, GitPublish, GitSync, GoToLine, SelectIndentation, SelectLanguage,
-    SelectLineEnding, ShowTaskOutput,
+    CheckoutBranch, GitPublish, GitSync, GoToLine, RemoteDisconnect, RemoteOpenFolder,
+    RemoteReconnect, SelectIndentation, SelectLanguage, SelectLineEnding, ShowRemote,
+    ShowTaskOutput,
 };
 use crate::branch_summary::{self, BranchSummary};
+use crate::remote_panel::tint_color;
 use crate::tasks::status::{Outcome, duration_text};
-use crate::workspace::{LspSummary, Phase, TaskStatus};
+use crate::workspace::{LspSummary, Phase, RemoteBadge, TaskStatus};
 use vireo_ui::zoom::zoomed;
 
 pub(crate) const HEIGHT: f32 = vireo_ui::list::STATUS_BAR_HEIGHT;
 
 /// The least the branch keeps of its width in a narrow bar: its icon and the start of its name.
 const BRANCH_MIN_WIDTH: f32 = 88.0;
+
+/// The least the remote machine's name keeps of its width: its icon and the start of its name.
+const REMOTE_MIN_WIDTH: f32 = 72.0;
 
 /// What the status bar shows of the editor it is for, which is when it has to be drawn again
 /// for the editor: the cursor blinks and scrolls and selects without changing any of it.
@@ -124,12 +131,14 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         .as_ref()
         .filter(|branch| branch.can_sync)
         .map(|branch| sync_button(branch, cx));
+    let remote = summary.remote.as_ref().map(|badge| remote_item(badge, cx));
     h_flex()
         .flex_1()
         .min_w_0()
         .h_full()
         // What does not fit is cut, and never drawn under the entries on the right.
         .overflow_hidden()
+        .children(remote)
         .children(branch)
         .children(sync)
         .child(
@@ -191,6 +200,58 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
                             ),
                     ),
             )
+        })
+        .into_any_element()
+}
+
+/// The machine the window works on: its name, which says by its mark whether the connection is
+/// up, and a menu under a click with what can be done about it.
+fn remote_item(badge: &RemoteBadge, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (icon, color, state) = if badge.up {
+        (
+            IconName::Server,
+            badge
+                .tint
+                .map_or(theme.primary, |tint| tint_color(tint, cx)),
+            "connected",
+        )
+    } else {
+        (IconName::Unplug, theme.warning, "connection lost")
+    };
+    let note = if badge.files_only {
+        "Files only: the terminal, git, search and language servers are off."
+    } else {
+        "Files, terminal, git and search run on the host."
+    };
+    let item = StatusItem::new("remote-indicator")
+        .icon(icon)
+        .icon_color(color)
+        .child(badge.name.clone())
+        .truncate()
+        .min_w(zoomed(REMOTE_MIN_WIDTH))
+        .tooltip(Tip::new(format!("{}: {state}", badge.name)).detail(note));
+    let (name, files_only) = (badge.name.clone(), badge.files_only);
+    div()
+        .id("remote-menu")
+        .h_full()
+        .flex_none()
+        .child(item)
+        .dropdown_menu(move |_, _| {
+            Menu::new()
+                .header(if files_only {
+                    format!("{name} (SFTP)")
+                } else {
+                    name.to_string()
+                })
+                .item(
+                    MenuItem::action("Open Another Folder…", RemoteOpenFolder)
+                        .icon(IconName::FolderOpen),
+                )
+                .item(MenuItem::action("Reconnect", RemoteReconnect).icon(IconName::RotateCw))
+                .item(MenuItem::action("Disconnect", RemoteDisconnect).icon(IconName::Unplug))
+                .separator()
+                .item(MenuItem::action("Show Remote", ShowRemote).icon(IconName::Server))
         })
         .into_any_element()
 }

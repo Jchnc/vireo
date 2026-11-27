@@ -36,6 +36,13 @@ pub(super) fn start(
     json: Option<PathBuf>,
     on_event: impl Fn(TerminalEvent) + Send + 'static,
 ) -> Result<Terminal, TerminalError> {
+    if !host.session().allows_exec() {
+        return Err(TerminalError::Spawn(io::Error::other(format!(
+            "{} only transfers files, so nothing can run there. Connect with an SSH connection \
+             instead of SFTP to get a terminal on the host",
+            host.session().host().alias
+        ))));
+    }
     let directory = options
         .working_dir
         .as_deref()

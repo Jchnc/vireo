@@ -73,7 +73,7 @@ pub(super) fn all() -> [Command; 8] {
         command(
             "connect",
             IconName::Server,
-            "Connect over SSH",
+            "Connect to Remote",
             Box::new(ConnectToHost),
         ),
         command("open-file", IconName::File, "Open File", Box::new(Open)),
