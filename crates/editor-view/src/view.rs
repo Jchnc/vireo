@@ -1951,7 +1951,7 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
         }
     }))
     .capture_action(cx.listener(|this, _: &CollapseSelections, _, cx| {
-        if this.features.menu_open() {
+        if this.features.menu_open() || this.features.signature_open() {
             this.dismiss_popups(cx);
             cx.stop_propagation();
         } else if this.end_snippet() {

@@ -161,6 +161,11 @@ impl Features {
         self.menu.is_some()
     }
 
+    /// Whether the signature of a call is on show.
+    pub(crate) fn signature_open(&self) -> bool {
+        self.signature.is_some()
+    }
+
     /// Whether the menu open completes a whole token, such as a path.
     pub(crate) fn token_menu_open(&self) -> bool {
         self.menu.as_ref().is_some_and(|menu| menu.token)
@@ -260,6 +265,36 @@ pub(crate) fn severity_color(severity: Severity, cx: &Context<EditorView>) -> Hs
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// Whether `typed`, the text from inside the parentheses of a call to the cursor, has gone
+/// past the `)` that closes it: a `)` that nothing in it opened. Parentheses in a string do not
+/// count.
+fn left_call(typed: &str) -> bool {
+    let mut open = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for c in typed.chars() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '(' => open += 1,
+            ')' => match open.checked_sub(1) {
+                Some(rest) => open = rest,
+                None => return true,
+            },
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Byte range of the word around `offset`, empty when there is none.
@@ -424,16 +459,19 @@ impl EditorView {
         }
     }
 
-    /// Drops the signature once the cursor left the line it was shown for.
+    /// Drops the signature once the cursor left the call it was shown for: the line it was
+    /// shown on, or the parentheses of the call.
     pub(crate) fn follow_signature(&mut self) {
         let Some(signature) = &self.features.signature else {
             return;
         };
         let buffer = self.editor.buffer();
         let head = self.editor().selections().newest().head;
-        if head < signature.offset.saturating_sub(1)
+        let gone = head < signature.offset.saturating_sub(1)
             || buffer.offset_to_point(head).row != buffer.offset_to_point(signature.offset).row
-        {
+            || (signature.offset < head
+                && left_call(&buffer.slice(signature.offset..head).to_string()));
+        if gone {
             self.features.signature = None;
         }
     }
@@ -650,6 +688,25 @@ mod tests {
             .collect();
         messages.sort();
         messages
+    }
+
+    #[test]
+    fn a_call_is_left_at_the_parenthesis_that_closes_it() {
+        assert!(!left_call(""));
+        assert!(!left_call("1.0, 2.0"));
+        assert!(left_call("1.0, 2.0)"));
+        assert!(left_call(")"));
+        // A call inside it is closed with its own parenthesis.
+        assert!(!left_call("a(b), c(d(e))"));
+        assert!(left_call("a(b)) + 1"));
+        assert!(!left_call("(a, b"));
+    }
+
+    #[test]
+    fn parentheses_in_a_string_do_not_close_a_call() {
+        assert!(!left_call(r#""a)", "b"#));
+        assert!(!left_call(r#""say \") now", 1"#));
+        assert!(left_call(r#""a)")"#));
     }
 
     #[test]

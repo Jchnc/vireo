@@ -409,14 +409,30 @@ impl<S: FieldState> RefField<S> {
                     .left_0()
                     .size_full(),
             )
-            .children(self.menu(pick, cx))
+            .children(self.menu(pick, text_size, cx))
             .into_any_element()
+    }
+
+    /// The part of the field down to the line the cursor is on, which the menu hangs under: in
+    /// text of several lines the menu of a mention is under the line it is typed in, not under
+    /// the lines that follow it. A field whose lines are not measured has the whole of it.
+    fn above_menu(&self, text_size: Pixels, cx: &App) -> Bounds<Pixels> {
+        let mut bounds = self.bounds.get();
+        if let Some(factor) = self.line_height {
+            let typed = self.input.read(cx);
+            let lines = lines_through(&typed.text(), typed.cursor_at());
+            #[expect(clippy::cast_precision_loss, reason = "a handful of lines")]
+            let through = text_size * (factor * lines as f32);
+            bounds.size.height = bounds.size.height.min(through);
+        }
+        bounds
     }
 
     /// The menu under the field.
     fn menu(
         &self,
         pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+        text_size: Pixels,
         cx: &App,
     ) -> Option<AnyElement> {
         let offer = self.offer.as_ref()?;
@@ -448,7 +464,7 @@ impl<S: FieldState> RefField<S> {
         let height = height as f32 * ROW_HEIGHT + 8.0;
         Some(
             overlay(
-                placed(Place::dropdown(self.bounds.get())),
+                placed(Place::dropdown(self.above_menu(text_size, cx))),
                 popover(
                     div()
                         .id("ref-offer")
@@ -474,9 +490,26 @@ impl<S: FieldState> RefField<S> {
     }
 }
 
+/// How many lines of `text` there are down to the one that holds the byte `cursor`.
+fn lines_through(text: &str, cursor: usize) -> usize {
+    text.get(..cursor).unwrap_or(text).matches('\n').count() + 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_hangs_under_the_line_the_cursor_is_on() {
+        assert_eq!(lines_through("", 0), 1);
+        assert_eq!(lines_through("one @ma", 7), 1);
+        assert_eq!(lines_through("one\ntwo @ma\nthree", 11), 2);
+        // The cursor at the start of a line already is on it.
+        assert_eq!(lines_through("one\ntwo", 4), 2);
+        // A cursor past the end, or inside a letter, counts every line there is.
+        assert_eq!(lines_through("a\nb", 9), 2);
+        assert_eq!(lines_through("a\nÉ", 3), 2);
+    }
 
     #[test]
     fn the_references_of_a_text_are_its_chips() {
