@@ -697,6 +697,18 @@ impl Workspace {
             };
             root
         };
+        if let Some(host) = self.files_only_host(&cwd) {
+            // Said instead of starting a terminal that could only fail.
+            window.push_notification(
+                Toast::warning(format!(
+                    "{host} only transfers files, so nothing can run there. Change the \
+                     connection to the SSH kind to run tasks on the host."
+                ))
+                .title(format!("{} cannot run", task.label())),
+                cx,
+            );
+            return;
+        }
         let key = task.key();
         self.ensure_terminal(window, cx);
         self.tasks.store.clear(&key);

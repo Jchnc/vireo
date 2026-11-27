@@ -178,19 +178,37 @@ impl TestPanel {
 }
 
 /// What a folder on another machine shows, where tests cannot run: a card,
-/// or in a section among several folders a line.
-pub(crate) fn elsewhere(compact: bool, theme: &Theme) -> AnyElement {
+/// or in a section among several folders a line. `files_only` is the name of the host when it
+/// only transfers files, which is then said to be why.
+pub(crate) fn elsewhere(compact: bool, files_only: Option<&str>, theme: &Theme) -> AnyElement {
     if compact {
+        let line = files_only.map_or_else(
+            || "Tests run on this machine only".to_owned(),
+            |host| format!("{host} only transfers files"),
+        );
         return quiet_line(
             quiet_icon(IconName::FlaskConical, theme.muted_foreground),
-            "Tests run on this machine only",
+            &line,
             theme.muted_foreground,
             None,
         )
         .into_any_element();
     }
-    EmptyState::new(IconName::FlaskConical, "Tests run on this machine")
-        .hint("Open a folder on this computer to list its tests.")
+    let (title, hint) = match files_only {
+        Some(host) => (
+            format!("Tests cannot run on {host}"),
+            format!(
+                "{host} is an SFTP connection: it only transfers files, so nothing is run there. \
+                 Open a folder on this computer to list its tests."
+            ),
+        ),
+        None => (
+            "Tests run on this machine".to_owned(),
+            "Open a folder on this computer to list its tests.".to_owned(),
+        ),
+    };
+    EmptyState::new(IconName::FlaskConical, title)
+        .hint(hint)
         .into_any_element()
 }
 

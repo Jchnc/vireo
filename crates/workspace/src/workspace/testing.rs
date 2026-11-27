@@ -146,7 +146,12 @@ impl Workspace {
         let project = &self.projects[index];
         if !matches!(project.source, ProjectSource::Local) {
             let theme = cx.theme().clone();
-            return testing_panel::elsewhere(self.has_several_folders(), &theme);
+            let files_only = self.files_only_host(&project.root);
+            return testing_panel::elsewhere(
+                self.has_several_folders(),
+                files_only.as_deref(),
+                &theme,
+            );
         }
         let (root, panel) = (project.root.clone(), project.tests.panel.clone());
         if !project.tests.listed && panel.read(cx).is_idle() {
