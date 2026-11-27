@@ -84,7 +84,7 @@ impl Environment {
             .map_or_else(|| PathBuf::from(".ssh"), |home| home.join(".ssh"))
     }
 
-    fn default_identities(&self) -> Vec<PathBuf> {
+    pub(crate) fn default_identities(&self) -> Vec<PathBuf> {
         let dir = self.ssh_dir();
         ["id_ed25519", "id_ecdsa", "id_rsa"]
             .into_iter()
@@ -94,7 +94,7 @@ impl Environment {
     }
 }
 
-fn current_user() -> String {
+pub(crate) fn current_user() -> String {
     let names: &[&str] = if cfg!(windows) {
         &["USERNAME", "USER", "LOGNAME"]
     } else {
@@ -375,7 +375,7 @@ fn expand_tokens(text: &str, tokens: &[(char, &str)]) -> String {
     out
 }
 
-fn expand_identity(path: &str, host: &str, user: &str, env: &Environment) -> PathBuf {
+pub(crate) fn expand_identity(path: &str, host: &str, user: &str, env: &Environment) -> PathBuf {
     let home = env.home.as_deref().map(|home| home.to_string_lossy());
     let mut text = path
         .replace("%h", host)

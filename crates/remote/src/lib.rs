@@ -16,6 +16,7 @@
 mod agent;
 mod auth;
 mod config;
+mod connections;
 mod credentials;
 mod error;
 mod exec;
@@ -50,6 +51,11 @@ mod testing;
 pub use agent::AgentConfig;
 pub use auth::CREDENTIAL_SERVICE;
 pub use config::{HostConfig, Proxy, default_config_path, resolve, ssh_config_hosts};
+pub use connections::{
+    Auth, AuthChoice, Connection, ConnectionKind, Connections, DEFAULT_PORT, Draft, FORMAT_VERSION,
+    Field, FolderCheck, LoadError, Loaded, MAX_JUMPS, MAX_LABEL, Problem, Programs, RECENT_LIMIT,
+    Report, SECRET_SERVICE, SavedAnswers, Secret, Section, SectionKind, Tint, Vault, check,
+};
 pub use credentials::{CredentialStore, KeyringStore, MemoryStore};
 pub use error::RemoteError;
 pub use exec::{Collected, CommandRunner, ExecEvent, ExecStream, Wait};
