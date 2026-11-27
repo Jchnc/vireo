@@ -122,6 +122,8 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         .flex_1()
         .min_w_0()
         .h_full()
+        // What does not fit is cut, and never drawn under the entries on the right.
+        .overflow_hidden()
         .children(branch)
         .children(sync)
         .child(

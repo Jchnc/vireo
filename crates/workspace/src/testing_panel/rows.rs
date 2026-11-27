@@ -249,25 +249,28 @@ fn group_tally(counts: &Counts, narrow: bool, theme: &Theme) -> impl IntoElement
         return line.child(Spinner::new().size(12.0).color(theme.primary));
     }
     if counts.failed > 0 {
-        return line
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .items_center()
-                    .pl_1()
-                    .pr_1p5()
-                    .rounded(zoomed(8.0))
-                    .bg(theme.danger.opacity(0.16))
-                    .child(
+        // The red tint says it failed, so a narrow row keeps the pill to the count alone and
+        // leaves the room to the name.
+        let pill = h_flex()
+            .gap_0p5()
+            .items_center()
+            .rounded(zoomed(8.0))
+            .bg(theme.danger.opacity(0.16))
+            .map(|pill| {
+                if narrow {
+                    pill.px_1()
+                } else {
+                    pill.pl_1().pr_1p5().child(
                         Icon::new(IconName::CircleX)
                             .with_size(zoomed(11.0))
                             .text_color(theme.danger),
                     )
-                    .child(text(theme.danger, counts.failed.to_string())),
-            )
-            .when(!narrow, |tally| {
-                tally.child(text(muted, format!("{}/{}", counts.done(), counts.total)))
-            });
+                }
+            })
+            .child(text(theme.danger, counts.failed.to_string()));
+        return line.child(pill).when(!narrow, |tally| {
+            tally.child(text(muted, format!("{}/{}", counts.done(), counts.total)))
+        });
     }
     if counts.done() == 0 {
         return line.child(text(muted.opacity(0.8), counts.total.to_string()));

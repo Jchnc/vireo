@@ -39,8 +39,6 @@ const REFRESH: Duration = Duration::from_millis(500);
 const WIDTH: f32 = 236.0;
 /// Space between the panel and the window's edge.
 const MARGIN: f32 = 12.0;
-/// Room kept for the title bar above a panel in a top corner.
-const TOP_CLEARANCE: f32 = 34.0;
 /// Room kept for the status bar below a panel in a bottom corner.
 const BOTTOM_CLEARANCE: f32 = 26.0;
 /// Frames drawn in the sparkline, newest at the right.
@@ -271,10 +269,12 @@ impl PerfOverlay {
                 .top(drag.at.y - drag.grab.y);
         }
         let corner = self.corner;
-        let (top, bottom) = (px(TOP_CLEARANCE + MARGIN), px(BOTTOM_CLEARANCE + MARGIN));
+        // The bars above and below zoom with everything else, and the panel keeps clear of them.
+        let top = zoomed(vireo_ui::title_bar::HEIGHT + MARGIN);
+        let bottom = zoomed(BOTTOM_CLEARANCE + MARGIN);
         frame
-            .when(corner.is_right(), |el| el.right(px(MARGIN)))
-            .when(!corner.is_right(), |el| el.left(px(MARGIN)))
+            .when(corner.is_right(), |el| el.right(zoomed(MARGIN)))
+            .when(!corner.is_right(), |el| el.left(zoomed(MARGIN)))
             .when(corner.is_bottom(), |el| el.bottom(bottom))
             .when(!corner.is_bottom(), |el| el.top(top))
     }

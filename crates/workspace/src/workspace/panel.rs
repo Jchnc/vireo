@@ -79,8 +79,13 @@ impl Panel {
 /// The height between the title bar and the status bar in a window of
 /// `window_height`, and where that body ends.
 pub(super) fn body_of(window_height: f32) -> (f32, f32) {
-    let bottom = window_height - status_bar::HEIGHT;
-    (bottom - TITLE_BAR_HEIGHT, bottom)
+    body_at(window_height, zoom::factor())
+}
+
+/// [`body_of`] at the zoom `zoom`: the bars are as tall on screen as the zoom makes them.
+fn body_at(window_height: f32, zoom: f32) -> (f32, f32) {
+    let bottom = window_height - status_bar::HEIGHT * zoom;
+    (bottom - TITLE_BAR_HEIGHT * zoom, bottom)
 }
 
 impl Workspace {
@@ -224,7 +229,7 @@ mod tests {
 
     /// An 800 px window: 34 px of title bar, 24 px of status bar.
     fn window_body() -> (f32, f32) {
-        body_of(800.0)
+        body_at(800.0, 1.0)
     }
 
     #[test]
@@ -232,6 +237,13 @@ mod tests {
         let (body, bottom) = window_body();
         assert!((bottom - 776.0).abs() < f32::EPSILON);
         assert!((body - 742.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_bars_are_taller_when_zoomed() {
+        let (body, bottom) = body_at(800.0, 1.5);
+        assert!((bottom - 764.0).abs() < 0.001);
+        assert!((body - 713.0).abs() < 0.001);
     }
 
     #[test]

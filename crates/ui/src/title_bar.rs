@@ -5,8 +5,21 @@
 //! system as the caption, and the system keeps every press on the caption for itself, so a
 //! button drawn on the bar never sees its click. A control tells the bar that it takes the
 //! pointer with [`TitleBarControl::in_title_bar`].
+//!
+//! The bar is as tall as the menus and buttons in it need at the zoom: [`height`] gives it, so
+//! that what hangs under the bar (the toasts, the pickers) keeps clear of it at every zoom.
 
-use gpui_kit::{InteractiveElement, MouseButton, Window};
+use gpui_kit::{InteractiveElement, MouseButton, Pixels, Window};
+
+use crate::zoom::zoomed;
+
+/// How tall the title bar is before the zoom.
+pub const HEIGHT: f32 = 34.0;
+
+/// The height of the title bar at the zoom now.
+pub fn height() -> Pixels {
+    zoomed(HEIGHT)
+}
 
 /// What every element placed in the title bar that reacts to the pointer needs.
 pub trait TitleBarControl: InteractiveElement + Sized {

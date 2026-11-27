@@ -149,7 +149,9 @@ impl Parts {
         sidebar: Option<Pixels>,
     ) -> (TitleBar, Option<AnyElement>, Option<AnyElement>, AnyElement) {
         (
-            TitleBar::new().child(self.title()),
+            TitleBar::new()
+                .h(vireo_ui::title_bar::height())
+                .child(self.title()),
             rail.then(|| self.rail()),
             sidebar.map(|width| self.sidebar(width)),
             self.status(),

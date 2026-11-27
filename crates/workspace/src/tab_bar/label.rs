@@ -11,7 +11,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::menu::ContextMenuExt as _;
 
@@ -86,8 +86,8 @@ impl Label {
             .gap(zoomed(6.0))
             .h(zoomed(metrics.label))
             .min_w(zoomed(metrics.label))
-            .px(px(metrics.label_pad))
-            .rounded(px(metrics.label_radius))
+            .px(zoomed(metrics.label_pad))
+            .rounded(zoomed(metrics.label_radius))
             .bg(self.color)
             .text_color(ink)
             .text_size(zoomed(11.5))
@@ -95,7 +95,7 @@ impl Label {
             .hover(|style| style.opacity(0.88))
             .children(
                 self.icon
-                    .map(|icon| Icon::new(icon).with_size(px(ICON)).flex_none()),
+                    .map(|icon| Icon::new(icon).with_size(zoomed(ICON)).flex_none()),
             )
             .when(!self.name.is_empty(), |el| {
                 el.child(div().whitespace_nowrap().child(self.name.clone()))
@@ -103,7 +103,7 @@ impl Label {
             .when(self.locked, |el| {
                 el.child(
                     Icon::new(Lucide::Lock)
-                        .with_size(px(LOCK))
+                        .with_size(zoomed(LOCK))
                         .flex_none()
                         .opacity(0.8),
                 )
@@ -130,7 +130,7 @@ impl Label {
     fn heading(&self, foreground: Hsla, muted: Hsla) -> impl IntoElement + use<> {
         let mark = match self.icon {
             Some(icon) => Icon::new(icon)
-                .with_size(px(ICON))
+                .with_size(zoomed(ICON))
                 .text_color(self.color)
                 .into_any_element(),
             None => div()
@@ -172,7 +172,7 @@ impl Label {
             .when(self.locked, |el| {
                 el.child(
                     Icon::new(Lucide::Lock)
-                        .with_size(px(LOCK))
+                        .with_size(zoomed(LOCK))
                         .flex_none()
                         .text_color(muted),
                 )
@@ -191,7 +191,7 @@ impl Label {
                 } else {
                     Lucide::ChevronDown
                 })
-                .with_size(px(CHEVRON))
+                .with_size(zoomed(CHEVRON))
                 .flex_none()
                 .text_color(muted),
             )
@@ -258,7 +258,7 @@ impl Label {
             }
             Mark::Underline => base
                 .h(zoomed(self.metrics.bar))
-                .px(px(if self.is_dot() && !editing { 9.0 } else { 5.0 }))
+                .px(zoomed(if self.is_dot() && !editing { 9.0 } else { 5.0 }))
                 .border_b_1()
                 .border_color(border)
                 .child(content)
