@@ -420,7 +420,9 @@ impl EditorView {
                 .as_ref()
                 .and_then(CompletionMenu::selected_item)
                 .and_then(|item| colors(item.kind));
-            popups.extend(self.render_panel(place_panel(place, viewport).scaled(scale), tint, cx));
+            if let Some(panel) = place_panel(place, viewport) {
+                popups.extend(self.render_panel(panel.scaled(scale), tint, cx));
+            }
         }
         popups
     }
