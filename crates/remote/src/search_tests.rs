@@ -619,3 +619,32 @@ fn a_connection_for_files_does_not_search_and_says_why() {
     };
     assert!(message.contains("SSH connection"), "{message}");
 }
+
+#[test]
+fn a_connection_for_files_searches_by_reading_them_when_it_has_the_files() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    std::fs::create_dir(dir.path().join("src")).expect("makes a folder");
+    std::fs::write(
+        dir.path().join("src").join("a.rs"),
+        "let needle = 1;
+",
+    )
+    .expect("writes");
+    let search = RemoteSearch::new(
+        Arc::new(FilesOnly),
+        dir.path().to_path_buf(),
+        "/".to_owned(),
+    )
+    .reading_files_through(vireo_fs::local());
+    let found = Mutex::new(Vec::new());
+    let summary = search
+        .search(
+            &query("needle"),
+            &SearchOptions::default(),
+            &AtomicBool::new(false),
+            &|file| found.lock().unwrap().push(file.relative),
+        )
+        .expect("searches");
+    assert_eq!(*found.lock().unwrap(), ["src/a.rs"]);
+    assert_eq!(summary.matches, 1);
+}

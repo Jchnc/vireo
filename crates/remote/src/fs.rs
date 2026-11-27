@@ -81,11 +81,10 @@ impl RemoteFs {
     /// when `root` is not on this host.
     pub fn text_search(&self, root: &Path) -> Option<RemoteSearch> {
         let remote = self.to_remote(root)?;
-        Some(RemoteSearch::new(
-            Arc::new(self.session.clone()),
-            self.root.clone(),
-            remote,
-        ))
+        Some(
+            RemoteSearch::new(Arc::new(self.session.clone()), self.root.clone(), remote)
+                .reading_files_through(Arc::new(self.clone())),
+        )
     }
 
     /// Starts watching the folder `root` of this host for changes made by

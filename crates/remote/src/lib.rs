@@ -26,6 +26,7 @@ mod lsp;
 mod paths;
 mod process;
 mod prompts;
+mod read_search;
 mod runtime;
 mod search;
 mod session;
