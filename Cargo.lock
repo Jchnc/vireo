@@ -11011,10 +11011,13 @@ name = "vireo-remote"
 version = "0.0.0"
 dependencies = [
  "futures",
+ "getrandom 0.4.3",
  "keyring",
  "ropey 1.6.1",
  "russh",
  "russh-sftp",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

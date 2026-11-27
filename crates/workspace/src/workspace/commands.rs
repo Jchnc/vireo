@@ -23,23 +23,23 @@ use crate::actions::{
     GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop, GitStashShowChanges,
     GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
     ImportRequestFromCurl, InsertSnippet, NavigateBack, NavigateForward, NewBrowserTab, NewFile,
-    NewRequestTab, NewScratchDrawing, NewScratchNote, NewScratchTodoList, NewTerminal, NewWindow,
-    NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder,
-    OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile,
+    NewRemoteConnection, NewRequestTab, NewScratchDrawing, NewScratchNote, NewScratchTodoList,
+    NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder,
+    OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile,
     OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PauseDebugging, PreviousProblem,
-    PreviousTab, RandomAccent, RefreshExplorer, RefreshTests, ReloadExtensions,
-    RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetAccent, ResetZoom, RestartDebugging,
-    RestartLanguageServers, RestartTask, RestartToUpdate, RevealActiveFile, RunAllTests,
-    RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs,
-    SelectIconTheme, SelectIndentation, SelectLanguage, SelectLaunchConfiguration,
-    SelectLineEnding, SelectTheme, SendRequest, ShowAbout, ShowCommitGraph, ShowDebug,
-    ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowReplace, ShowRequests,
-    ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging,
-    StepInto, StepOut, StepOver, StopDebugging, StopTests, SwitchWindow, TerminateTask,
-    ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole, ToggleEnvValues,
-    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
-    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleTestWatch,
-    ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
+    PreviousTab, RandomAccent, RefreshExplorer, RefreshTests, ReloadExtensions, RemoteDisconnect,
+    RemoteOpenFolder, RemoteReconnect, RemoveAllBreakpoints, RemoveFolderFromWorkspace,
+    ResetAccent, ResetZoom, RestartDebugging, RestartLanguageServers, RestartTask, RestartToUpdate,
+    RevealActiveFile, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save,
+    SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectIndentation, SelectLanguage,
+    SelectLaunchConfiguration, SelectLineEnding, SelectTheme, SendRequest, ShowAbout,
+    ShowCommitGraph, ShowDebug, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding,
+    ShowRemote, ShowReplace, ShowRequests, ShowScratchpad, ShowSearch, ShowSourceControl,
+    ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging,
+    StopTests, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
+    ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
@@ -87,6 +87,7 @@ fn commands() -> Vec<Command> {
     [
         code_commands(),
         workbench_commands(),
+        remote_commands(),
         merge_commands(),
         task_commands(),
         testing_commands(),
@@ -180,10 +181,22 @@ fn request_commands() -> Vec<Command> {
     ]
 }
 
+/// Working on other machines. `ConnectToHost` keeps the name it had, so that keys bound to it
+/// still work.
+fn remote_commands() -> Vec<Command> {
+    vec![
+        command!("Remote: Connect…", ConnectToHost),
+        command!("Remote: Show Connections", ShowRemote),
+        command!("Remote: New Connection…", NewRemoteConnection),
+        command!("Remote: Open Folder on Host…", RemoteOpenFolder),
+        command!("Remote: Reconnect", RemoteReconnect),
+        command!("Remote: Disconnect", RemoteDisconnect),
+    ]
+}
+
 /// Views, panels, git, preferences, extensions and tabs.
 fn workbench_commands() -> Vec<Command> {
     vec![
-        command!("Remote: Connect to Host…", ConnectToHost),
         command!("Git: Clone Repository…", CloneRepository),
         command!("Git: Cancel Clone", CancelClone),
         command!("Help: Show Welcome / Onboarding", ShowOnboarding),

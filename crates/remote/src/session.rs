@@ -46,6 +46,11 @@ pub struct ConnectOptions {
     pub keepalive: Duration,
     /// Which SSH agent to use. Default: the system's.
     pub agent: AgentConfig,
+    /// Whether programs may be run on the host. Without it the session only
+    /// transfers files: every command, shell and terminal is refused with
+    /// [`RemoteError::ExecDisabled`], which is what an SFTP-only account or
+    /// a connection saved as file access wants. Default `true`.
+    pub exec: bool,
 }
 
 impl Default for ConnectOptions {
@@ -56,6 +61,7 @@ impl Default for ConnectOptions {
             timeout: Duration::from_secs(15),
             keepalive: Duration::from_secs(30),
             agent: AgentConfig::default(),
+            exec: true,
         }
     }
 }
@@ -67,6 +73,7 @@ impl std::fmt::Debug for ConnectOptions {
             .field("timeout", &self.timeout)
             .field("keepalive", &self.keepalive)
             .field("agent", &self.agent)
+            .field("exec", &self.exec)
             .finish_non_exhaustive()
     }
 }
@@ -116,6 +123,8 @@ struct Inner {
     _jumps: Vec<Handle>,
     sftp: tokio::sync::Mutex<Option<Arc<SftpSession>>>,
     closed: AtomicBool,
+    /// Whether commands may be run, see [`ConnectOptions::exec`].
+    exec: bool,
 }
 
 /// A connected, authenticated SSH session. Cloning shares the connection.
@@ -137,9 +146,13 @@ impl CommandRunner for Session {
     fn stream(&self, command: &str) -> ExecStream {
         self.exec_stream(command)
     }
+
+    fn allows_exec(&self) -> bool {
+        self.allows_exec()
+    }
 }
 
-async fn flatten<T>(task: Task<Result<T, RemoteError>>) -> Result<T, RemoteError> {
+pub(crate) async fn flatten<T>(task: Task<Result<T, RemoteError>>) -> Result<T, RemoteError> {
     task.await
         .unwrap_or_else(|_| Err(RemoteError::Ssh("ssh runtime stopped".to_owned())))
 }
@@ -175,6 +188,11 @@ impl Session {
     /// The host this session is connected to.
     pub fn host(&self) -> &HostConfig {
         &self.inner.host
+    }
+
+    /// Whether programs may be run on the host through this session.
+    pub fn allows_exec(&self) -> bool {
+        self.inner.exec
     }
 
     /// Whether the connection is still up.
@@ -238,7 +256,7 @@ impl Session {
     }
 
     async fn run(&self, command: String, limit: usize) -> Result<ExecOutput, RemoteError> {
-        self.ensure_connected()?;
+        self.ensure_exec()?;
         let mut channel = self
             .inner
             .handle
@@ -272,7 +290,7 @@ impl Session {
 
     /// A new channel of the connection, for a program to run on.
     pub(crate) async fn open_channel(&self) -> Result<russh::Channel<client::Msg>, RemoteError> {
-        self.ensure_connected()?;
+        self.ensure_exec()?;
         self.inner
             .handle
             .channel_open_session()
@@ -285,6 +303,16 @@ impl Session {
             Ok(())
         } else {
             Err(RemoteError::Disconnected)
+        }
+    }
+
+    /// Fails unless the connection is up and may run programs.
+    fn ensure_exec(&self) -> Result<(), RemoteError> {
+        self.ensure_connected()?;
+        if self.inner.exec {
+            Ok(())
+        } else {
+            Err(RemoteError::ExecDisabled)
         }
     }
 
@@ -352,6 +380,7 @@ async fn connect(
     let Some(handle) = hops.pop() else {
         return Err(ssh_error("no host to connect to"));
     };
+    let exec = options.exec;
 
     Ok(Session {
         inner: Arc::new(Inner {
@@ -360,6 +389,7 @@ async fn connect(
             _jumps: hops,
             sftp: tokio::sync::Mutex::new(None),
             closed: AtomicBool::new(false),
+            exec,
         }),
     })
 }

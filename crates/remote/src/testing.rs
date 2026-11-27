@@ -1015,6 +1015,7 @@ pub(crate) fn options(directory: &Path, store: Arc<dyn CredentialStore>) -> Conn
         timeout: Duration::from_secs(10),
         keepalive: Duration::from_secs(30),
         agent: AgentConfig::Disabled,
+        exec: true,
     }
 }
 

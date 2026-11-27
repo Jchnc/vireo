@@ -167,6 +167,8 @@ pub(crate) struct LspSummary {
     pub branch: Option<crate::branch_summary::BranchSummary>,
     /// The task that ran last.
     pub task: Option<super::tasks::TaskStatus>,
+    /// The host the window works on, when it is on one.
+    pub remote: Option<super::RemoteBadge>,
 }
 
 /// What the user is told when none of the servers for a language is installed on the host: which
@@ -269,6 +271,10 @@ impl Workspace {
         self.apply_extension_servers(cx);
         let root = folder.or_else(|| path.parent().map(Path::to_path_buf))?;
         if let Some(host) = self.remote_mapping(path) {
+            // A connection for files only runs nothing on the host, language servers included.
+            if !host.session().allows_exec() {
+                return None;
+            }
             return self.remote_server_for(key, &root, &host, window, cx);
         }
         let config = self.lsp.registry.find(language)?;
@@ -1373,6 +1379,7 @@ impl Workspace {
             extra: Vec::new(),
             branch: None,
             task: None,
+            remote: None,
         }
     }
 }

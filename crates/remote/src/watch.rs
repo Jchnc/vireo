@@ -179,7 +179,11 @@ impl Watcher {
     }
 
     fn run(&self) {
-        if self.has_inotify() && self.run_inotify() == Ended::Stopped {
+        // A connection for files only never starts `inotifywait`; it polls.
+        if self.config.runner.allows_exec()
+            && self.has_inotify()
+            && self.run_inotify() == Ended::Stopped
+        {
             return;
         }
         self.run_polling();

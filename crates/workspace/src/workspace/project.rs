@@ -53,6 +53,8 @@ pub(super) enum ProjectSource {
         sftp: vireo_remote::RemoteFs,
         fs_root: PathBuf,
         label: String,
+        /// The saved connection it is on, when it is one.
+        connection: Option<String>,
         /// Makes git run on the machine for the repositories of the folder, until the
         /// folder is closed.
         _git: vireo_git::Registration,
@@ -136,7 +138,7 @@ impl Workspace {
     }
 
     /// Lets go of the folders, and of what watches, indexes and searches them.
-    fn drop_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change_nav_folder(None, cx);
         self.close_task_terminals(window, cx);
         self.projects.clear();

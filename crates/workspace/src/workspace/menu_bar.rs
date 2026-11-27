@@ -81,6 +81,7 @@ impl Workspace {
             SidebarView::Bookmarks => Mark::Bookmarks,
             SidebarView::Scratchpad => Mark::Scratchpad,
             SidebarView::Requests => Mark::Requests,
+            SidebarView::Remote => Mark::Remote,
         });
         let panel = self.bottom.map(|tab| match tab {
             Tab::Terminal => Mark::Terminal,
@@ -101,6 +102,7 @@ impl Workspace {
             (self.task_status().is_some(), When::Task),
             (crate::updates::is_ready(cx), When::Update),
             (self.debug.phase().is_active(), When::Debugging),
+            (self.has_remote_folder(), When::Remote),
         ]
         .into_iter()
         .filter_map(|(holds, when)| holds.then_some(when))

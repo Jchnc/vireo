@@ -13,16 +13,20 @@ use futures::{FutureExt as _, StreamExt as _};
 use vireo_editor_view::EditorView;
 use vireo_fs::Fs;
 use vireo_remote::{
-    ConnectOptions, HostConfig, KeyringStore, PasswordAnswer, Prompts, Proxy, RemoteFs, RemoteGit,
-    Session, default_config_path, resolve, ssh_config_hosts,
+    ConnectOptions, Connection, HostConfig, PasswordAnswer, Prompts, Proxy, RemoteError, RemoteFs,
+    RemoteGit, SavedAnswers, Session, default_config_path, resolve, ssh_config_hosts,
 };
 use vireo_ui::confirm::{Kind, Prompt, alert, confirm};
+use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, SharedString, Window};
 
 use super::Workspace;
 use super::project::ProjectSource;
+use super::tasks::notify;
 use crate::actions::ConnectToHost;
-use crate::quick_input::{QuickInput, QuickInputEvent, QuickInputOptions, QuickItem};
+use crate::connections;
+use crate::quick_input::{QuickColumn, QuickInput, QuickInputEvent, QuickInputOptions, QuickItem};
+use crate::remote_panel::{kind_icon, tint_color};
 
 /// Runs when the quick input closes without an answer.
 type DismissedHook = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -41,6 +45,36 @@ pub(super) struct QuickInputHooks {
     pub highlighted: Option<HighlightedHook>,
     /// A button of a choice was clicked; the panel has closed by then.
     pub action: Option<ActionHook>,
+}
+
+/// What happens once a connection is made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Next {
+    /// Open the folder the connection is set to open, or ask for one when it has none.
+    Default,
+    /// Ask which folder to open.
+    Choose,
+    /// Open this folder of the host.
+    Folder(String),
+}
+
+/// What to connect to, and what to do then.
+pub(super) struct Attempt {
+    pub host: HostConfig,
+    pub options: ConnectOptions,
+    /// The saved connection it is, which gives it its secrets from the keychain and its place in
+    /// the Remote view.
+    pub connection: Option<Connection>,
+    pub next: Next,
+}
+
+/// How an attempt to connect went, for the Remote view and the status bar.
+pub(super) enum Attempted {
+    Started,
+    Connected,
+    /// Ended without an error: the person did not answer a question.
+    Dropped,
+    Failed(String),
 }
 
 /// A question from an SSH session waiting for the user.
@@ -119,26 +153,56 @@ impl Prompts for WindowPrompts {
 }
 
 impl Workspace {
-    /// Shows the host picker: hosts from the SSH config, or any
-    /// `user@host[:port]` typed in.
+    /// Shows the connection picker: the saved connections, then the hosts of the SSH config, or
+    /// any `user@host[:port]` typed in.
     pub(super) fn connect_to_host(
         &mut self,
         _: &ConnectToHost,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hosts = ssh_config_hosts(&default_config_path());
-        let items = hosts
+        let saved = connections::with(|saved| {
+            let mut all: Vec<Connection> = saved.all().to_vec();
+            all.sort_by_key(|connection| {
+                (
+                    !connection.favorite,
+                    std::cmp::Reverse(connection.last_used),
+                    connection.name.to_lowercase(),
+                )
+            });
+            all
+        });
+        let hosts: Vec<HostConfig> = ssh_config_hosts(&default_config_path())
+            .into_iter()
+            .filter(|host| {
+                !saved.iter().any(|connection| {
+                    connection.host.eq_ignore_ascii_case(&host.host_name)
+                        && connection.port == host.port
+                        && connection.user == host.user
+                })
+            })
+            .collect();
+        let mut items: Vec<QuickItem> = saved
             .iter()
-            .map(|host| QuickItem {
-                label: host.alias.clone().into(),
-                detail: describe_host(host).into(),
+            .map(|connection| QuickItem {
+                icon: Some(kind_icon(connection.kind)),
+                swatch: connection.tint.map(|tint| tint_color(tint, cx)),
+                label: connection.name.clone().into(),
+                detail: connection.address().into(),
+                columns: vec![QuickColumn::new(connection.kind.label(), 38.0)],
                 ..QuickItem::default()
             })
             .collect();
+        items.extend(hosts.iter().map(|host| QuickItem {
+            icon: Some(IconName::Server),
+            label: host.alias.clone().into(),
+            detail: describe_host(host).into(),
+            columns: vec![QuickColumn::new("SSH config", 70.0)],
+            ..QuickItem::default()
+        }));
         let options = QuickInputOptions {
-            title: Some("Connect to a host over SSH".into()),
-            placeholder: "user@host, or a host from your SSH config (add -J jump to hop)".into(),
+            title: Some("Connect to a remote machine".into()),
+            placeholder: "Pick a connection, or type user@host[:port] (add -J jump to hop)".into(),
             items,
             free_text: Some("Connect".into()),
             ..QuickInputOptions::default()
@@ -147,13 +211,20 @@ impl Workspace {
             options,
             window,
             cx,
-            move |this, text, item, _, window, cx| {
-                let target = item.map_or_else(
-                    || text.trim().to_owned(),
-                    |index| hosts[index].alias.clone(),
-                );
-                if !target.is_empty() {
-                    this.connect(resolve(&target, Some(&default_config_path())), window, cx);
+            move |this, text, item, _, window, cx| match item {
+                Some(index) if index < saved.len() => {
+                    this.connect_saved(&saved[index].id, Next::Default, window, cx);
+                }
+                Some(index) => {
+                    let alias = hosts[index - saved.len()].alias.clone();
+                    this.connect_config_host(&alias, window, cx);
+                }
+                None => {
+                    let target = text.trim();
+                    if !target.is_empty() {
+                        let host = resolve(target, Some(&default_config_path()));
+                        this.connect_config_host_as(host, window, cx);
+                    }
                 }
             },
         );
@@ -255,16 +326,91 @@ impl Workspace {
         cx.notify();
     }
 
-    fn connect(&mut self, host: HostConfig, window: &mut Window, cx: &mut Context<Self>) {
+    /// Connects to the saved connection `id`, and goes on as `next` says.
+    pub(super) fn connect_saved(
+        &mut self,
+        id: &str,
+        next: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection) = connections::with(|saved| saved.get(id).cloned()) else {
+            return;
+        };
+        let host = connection.host_config(Some(&default_config_path()));
+        let options = connection.connect_options(ConnectOptions::default());
+        self.connect(
+            Attempt {
+                host,
+                options,
+                connection: Some(connection),
+                next,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Connects to the host of the SSH config called `alias`, and asks which folder to open.
+    pub(super) fn connect_config_host(
+        &mut self,
+        alias: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connect_config_host_as(resolve(alias, Some(&default_config_path())), window, cx);
+    }
+
+    /// Connects to `host` as the SSH config has it, and asks which folder to open.
+    pub(super) fn connect_config_host_as(
+        &mut self,
+        host: HostConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connect(
+            Attempt {
+                host,
+                options: ConnectOptions::default(),
+                connection: None,
+                next: Next::Choose,
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn connect(
+        &mut self,
+        attempt: Attempt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Attempt {
+            host,
+            options,
+            connection,
+            next,
+        } = attempt;
         let (questions, mut asked) = mpsc::unbounded();
-        let options = ConnectOptions {
-            credentials: Arc::new(KeyringStore),
-            ..ConnectOptions::default()
+        let window_prompts: Arc<dyn Prompts> = Arc::new(WindowPrompts(questions));
+        // A saved connection is answered from the keychain before the person is asked.
+        let saved_answers = connection.as_ref().map(|connection| {
+            Arc::new(SavedAnswers::new(
+                Arc::clone(&window_prompts),
+                connections::vault(),
+                &connection.id,
+            ))
+        });
+        let prompts: Arc<dyn Prompts> = match &saved_answers {
+            Some(answers) => Arc::clone(answers) as Arc<dyn Prompts>,
+            None => window_prompts,
         };
         let label = host.alias.clone();
+        let id = connection.as_ref().map(|connection| connection.id.clone());
         self.remote_status = Some(format!("Connecting to {label}…"));
-        cx.notify();
-        let connecting = Session::connect(host, Arc::new(WindowPrompts(questions)), options);
+        self.remote_attempt(id.as_deref(), Attempted::Started, cx);
+        let connecting = Session::connect(host, prompts, options);
 
         // Questions are answered while the connection is being made.
         cx.spawn_in(window, async move |this, cx| {
@@ -285,21 +431,70 @@ impl Workspace {
                 Ok(session) => session.home_dir().await.ok(),
                 Err(_) => None,
             };
+            if let (Ok(_), Some(answers)) = (&result, saved_answers) {
+                // What the person asked to remember is kept now that the sign-in worked.
+                cx.background_spawn(async move {
+                    if let Err(error) = answers.commit() {
+                        tracing::warn!("could not keep the password: {error}");
+                    }
+                })
+                .await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.remote_status = None;
-                cx.notify();
                 match result {
-                    Ok(session) => this.choose_remote_folder(session, home, window, cx),
-                    Err(err) => alert(
-                        window,
-                        cx,
-                        &format!("Could not connect to {label}."),
-                        &err.to_string(),
-                    ),
+                    Ok(session) => {
+                        this.remote_attempt(id.as_deref(), Attempted::Connected, cx);
+                        if let Some(id) = &id {
+                            connections::change(|saved| saved.touch(id, connections::now()));
+                        }
+                        this.after_connect(session, home, connection.as_ref(), &next, window, cx);
+                    }
+                    Err(RemoteError::Cancelled | RemoteError::HostKeyRejected) => {
+                        this.remote_attempt(id.as_deref(), Attempted::Dropped, cx);
+                    }
+                    Err(err) => {
+                        let message = vireo_remote::explain(&err);
+                        this.remote_attempt(id.as_deref(), Attempted::Failed(message.clone()), cx);
+                        alert(
+                            window,
+                            cx,
+                            &format!("Could not connect to {label}."),
+                            &message,
+                        );
+                    }
                 }
             });
         })
         .detach();
+    }
+
+    /// A session is made: opens the folder `next` names, or asks for one.
+    fn after_connect(
+        &mut self,
+        session: Session,
+        home: Option<String>,
+        connection: Option<&Connection>,
+        next: &Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = connection.map(|connection| connection.id.clone());
+        let home_text = home.clone().unwrap_or_else(|| "/".to_owned());
+        let wanted = match (next, connection) {
+            (Next::Folder(path), _) => Some(path.clone()),
+            (Next::Default, Some(connection)) => Some(connection.folder_on(&home_text)),
+            _ => None,
+        };
+        if let Some(path) = wanted {
+            Self::open_remote_folder(session, path, home, id, window, cx);
+        } else {
+            let initial = connection.map_or_else(
+                || home_text.clone(),
+                |connection| connection.folder_on(&home_text),
+            );
+            self.choose_remote_folder(session, initial, id, window, cx);
+        }
     }
 
     fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
@@ -319,7 +514,7 @@ impl Workspace {
                 };
                 if changed {
                     let detail = format!(
-                        "The {algorithm} key it presented has fingerprint SHA256:{fingerprint}, \
+                        "The {algorithm} key it presented has fingerprint {fingerprint}, \
                          which does not match the one in your known_hosts file. Someone could be \
                          intercepting the connection, or the host was reinstalled. Remove the old \
                          entry from known_hosts if you trust the new key."
@@ -341,7 +536,7 @@ impl Workspace {
                 }
                 let detail = format!(
                     "This is the first connection to this host. Its {algorithm} key has \
-                     fingerprint SHA256:{fingerprint}. Connect only if it matches what the \
+                     fingerprint {fingerprint}. Connect only if it matches what the \
                      host's administrator gave you."
                 );
                 let answer = confirm(
@@ -419,10 +614,12 @@ impl Workspace {
         );
     }
 
-    fn choose_remote_folder(
+    /// Asks which folder of the host to open, starting from `initial`.
+    pub(super) fn choose_remote_folder(
         &mut self,
         session: Session,
-        home: Option<String>,
+        initial: String,
+        connection: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -430,44 +627,63 @@ impl Workspace {
         let options = QuickInputOptions {
             title: Some(format!("Folder to open on {label}").into()),
             placeholder: "/path/to/folder".into(),
-            initial: home.unwrap_or_else(|| "/".to_owned()),
+            initial,
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |_, text, _, _, window, cx| {
-            let fs = RemoteFs::new(session);
             let path = text.trim().to_owned();
-            let root = fs.to_local(&path);
-            let check = fs.metadata(&root);
-            cx.spawn_in(window, async move |this, cx| {
-                let result = check.await;
-                let _ = this.update_in(cx, |this, window, cx| match result {
-                    Ok(metadata) if metadata.kind == vireo_fs::FileKind::Dir => {
-                        let git = RemoteGit::new(fs.session().clone());
-                        let source = ProjectSource::Remote {
-                            fs_root: fs.root().to_path_buf(),
-                            sftp: fs.clone(),
-                            fs: Arc::new(fs) as Arc<dyn Fs>,
-                            label,
-                            _git: vireo_git::register(git.root().to_path_buf(), Arc::new(git)),
-                        };
-                        this.open_project(root, source, window, cx);
-                    }
-                    Ok(_) => alert(
-                        window,
-                        cx,
-                        "That is not a folder.",
-                        &format!("{path} on {label} is a file."),
-                    ),
-                    Err(err) => alert(
-                        window,
-                        cx,
-                        &format!("Could not open {path} on {label}."),
-                        &err.to_string(),
-                    ),
-                });
-            })
-            .detach();
+            Self::open_remote_folder(session, path, None, connection, window, cx);
         });
+    }
+
+    /// Opens the folder `path` of the host `session` is connected to, when it is one. A path that
+    /// is not goes back to asking, with what is wrong said, so the connection is not lost.
+    fn open_remote_folder(
+        session: Session,
+        path: String,
+        home: Option<String>,
+        connection: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = session.host().alias.clone();
+        let fs = RemoteFs::new(session);
+        let root = fs.to_local(&path);
+        let check = fs.metadata(&root);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let problem = match &result {
+                    Ok(metadata) if metadata.kind == vireo_fs::FileKind::Dir => None,
+                    Ok(_) => Some(format!("{path} on {label} is a file, not a folder.")),
+                    Err(err) => Some(format!("Could not open {path} on {label}: {err}.")),
+                };
+                if let Some(problem) = problem {
+                    notify(window, cx, &problem);
+                    let initial = home.unwrap_or_else(|| "/".to_owned());
+                    this.choose_remote_folder(
+                        fs.session().clone(),
+                        initial,
+                        connection,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                let git = RemoteGit::new(fs.session().clone());
+                let source = ProjectSource::Remote {
+                    fs_root: fs.root().to_path_buf(),
+                    sftp: fs.clone(),
+                    fs: Arc::new(fs) as Arc<dyn Fs>,
+                    label,
+                    connection,
+                    _git: vireo_git::register(git.root().to_path_buf(), Arc::new(git)),
+                };
+                this.open_project(root, source, window, cx);
+                this.remote_projects_changed(cx);
+            });
+        })
+        .detach();
     }
 
     /// Save As for a file on a remote host: the path is typed, since the

@@ -591,3 +591,31 @@ let x = 1;
     // A folder that is not on this host cannot be searched.
     assert!(fs.text_search(Path::new("/vireo-ssh/other/x")).is_none());
 }
+
+/// A host that only transfers files: it refuses every command.
+struct FilesOnly;
+
+impl CommandRunner for FilesOnly {
+    fn stream(&self, _: &str) -> ExecStream {
+        panic!("a connection for files must not be asked to run a program");
+    }
+
+    fn allows_exec(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_connection_for_files_does_not_search_and_says_why() {
+    let search = RemoteSearch::new(Arc::new(FilesOnly), root(), "/srv".to_owned());
+    let result = search.search(
+        &query("needle"),
+        &SearchOptions::default(),
+        &AtomicBool::new(false),
+        &|_| {},
+    );
+    let Err(SearchError::Failed(message)) = result else {
+        panic!("the search fails, got {result:?}");
+    };
+    assert!(message.contains("SSH connection"), "{message}");
+}

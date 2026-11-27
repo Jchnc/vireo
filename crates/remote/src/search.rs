@@ -85,6 +85,10 @@ impl RemoteSearch {
         if let Some(tool) = self.tool.get() {
             return Ok(*tool);
         }
+        if !self.runner.allows_exec() {
+            // Short, since it is read in a narrow line under the search box.
+            return Err(failed("search needs an SSH connection"));
+        }
         let output = self
             .runner
             .stream(&probe_command(&self.root))

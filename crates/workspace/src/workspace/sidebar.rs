@@ -43,6 +43,7 @@ pub(super) enum SidebarView {
     Bookmarks,
     Scratchpad,
     Requests,
+    Remote,
 }
 
 impl From<SidebarView> for SidebarPane {
@@ -56,6 +57,7 @@ impl From<SidebarView> for SidebarPane {
             SidebarView::Bookmarks => Self::Bookmarks,
             SidebarView::Scratchpad => Self::Scratchpad,
             SidebarView::Requests => Self::Requests,
+            SidebarView::Remote => Self::Remote,
         }
     }
 }
@@ -71,6 +73,7 @@ impl From<SidebarPane> for SidebarView {
             SidebarPane::Bookmarks => Self::Bookmarks,
             SidebarPane::Scratchpad => Self::Scratchpad,
             SidebarPane::Requests => Self::Requests,
+            SidebarPane::Remote => Self::Remote,
         }
     }
 }
@@ -266,6 +269,7 @@ impl Workspace {
                     .panel
                     .update(cx, |panel, cx| panel.focus_search(window, cx));
             }
+            SidebarView::Remote => self.focus_remote(window, cx),
             SidebarView::Scratchpad => {
                 // Showing it reads the files again, for another window may have changed them.
                 self.sync_scratch_project(cx);
@@ -365,6 +369,7 @@ impl Workspace {
             (SidebarView::Bookmarks, _) => "Bookmarks".into(),
             (SidebarView::Scratchpad, _) => "Scratchpad".into(),
             (SidebarView::Requests, _) => "Requests".into(),
+            (SidebarView::Remote, _) => "Remote".into(),
         }
     }
 
@@ -388,6 +393,7 @@ impl Workspace {
                 .unwrap_or_default(),
             (SidebarView::Scratchpad, _) => scratchpad::tools(&self.scratch.panel),
             (SidebarView::Requests, _) => chirp::tools(&self.requests.panel, cx),
+            (SidebarView::Remote, _) => crate::remote_panel::tools(&self.remote.panel),
             _ => Vec::new(),
         };
         let header = self.render_sidebar_header(title, tools, cx);
@@ -403,6 +409,7 @@ impl Workspace {
             SidebarView::Bookmarks => self.bookmarks.panel.clone().into_any_element(),
             SidebarView::Scratchpad => self.scratch.panel.clone().into_any_element(),
             SidebarView::Requests => self.requests.panel.clone().into_any_element(),
+            SidebarView::Remote => self.remote.panel.clone().into_any_element(),
             // Source Control reads "no repository" for itself without a folder.
             SidebarView::SourceControl if self.projects.is_empty() => div().into_any_element(),
             view => self.render_sections(view, cx),

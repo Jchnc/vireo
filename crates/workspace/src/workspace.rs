@@ -8,6 +8,7 @@ mod cloning;
 mod commands;
 mod completion;
 mod config_files;
+mod connections;
 mod copies;
 mod crumbs;
 mod debug;
@@ -105,6 +106,7 @@ use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
 use vireo_ui::{Press, ResizeHandle};
 
 use self::browser_tab::BrowserTab;
+pub(crate) use self::connections::RemoteBadge;
 use self::documents::{Closed, Documents};
 pub(crate) use self::empty_space::open_on_double_click;
 use self::git::Git;
@@ -298,6 +300,8 @@ pub struct Workspace {
     /// How wide the columns of the Commits tab are, which the tab is opened with.
     commit_columns: CommitColumns,
     remote_status: Option<String>,
+    /// The saved connections: their view in the sidebar and how each stands.
+    remote: connections::RemoteState,
     /// The developer panel of frame times and the like, while it is shown.
     perf_overlay: Option<Entity<PerfOverlay>>,
     focus_handle: FocusHandle,
@@ -400,6 +404,7 @@ impl Workspace {
             commit_details_height: COMMIT_DETAILS_HEIGHT_DEFAULT,
             commit_columns: CommitColumns::default(),
             remote_status: None,
+            remote: Self::new_remote(window, cx),
             perf_overlay: None,
             _search_events: search_events,
             focus_handle,
@@ -1679,6 +1684,7 @@ impl Workspace {
         if let Some(activity) = self.remote_activity() {
             summary.activity = Some(activity.to_string());
         }
+        summary.remote = self.remote_badge();
         let bar = status_bar::render(&shown, &summary, cx).into_any_element();
         (bar, Some((editor, shown)))
     }
@@ -1690,6 +1696,7 @@ impl Workspace {
                 activity: self.remote_activity().map(|activity| activity.to_string()),
                 branch: self.branch_summary(cx),
                 task: self.task_status(),
+                remote: self.remote_badge(),
                 ..self.lsp_summary()
             },
             cx,
@@ -1842,15 +1849,21 @@ impl Render for Workspace {
         let dragging = self.dragged_edge();
         let fills = self.panel_fills();
 
-        let root = Self::bookmark_actions(
-            Self::workbench_actions(
-                Self::group_actions(
-                    Self::layout_actions(
-                        Self::debug_actions(
-                            Self::testing_actions(
-                                Self::task_actions(
-                                    Self::stash_actions(
-                                        Self::git_actions(Self::scratch_actions(v_flex(), cx), cx),
+        let root = Self::remote_actions(
+            Self::bookmark_actions(
+                Self::workbench_actions(
+                    Self::group_actions(
+                        Self::layout_actions(
+                            Self::debug_actions(
+                                Self::testing_actions(
+                                    Self::task_actions(
+                                        Self::stash_actions(
+                                            Self::git_actions(
+                                                Self::scratch_actions(v_flex(), cx),
+                                                cx,
+                                            ),
+                                            cx,
+                                        ),
                                         cx,
                                     ),
                                     cx,
