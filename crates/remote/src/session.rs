@@ -95,6 +95,18 @@ pub struct ExecOutput {
 /// as long as they like to decide without tripping the connect timeout.
 pub(crate) struct ClientHandler {
     server_key: Arc<Mutex<Option<PublicKey>>>,
+    /// Says that the connection is over when the handler is dropped, which is when its task
+    /// ends, whether the other side hung up, the link broke or this side disconnected.
+    _ended: Ended,
+}
+
+/// Tells whoever watches that the connection it belongs to has ended, once dropped.
+struct Ended(tokio::sync::watch::Sender<bool>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
 }
 
 impl client::Handler for ClientHandler {
@@ -123,6 +135,8 @@ struct Inner {
     _jumps: Vec<Handle>,
     sftp: tokio::sync::Mutex<Option<Arc<SftpSession>>>,
     closed: AtomicBool,
+    /// Turns true once the connection has ended.
+    ended: tokio::sync::watch::Receiver<bool>,
     /// Whether commands may be run, see [`ConnectOptions::exec`].
     exec: bool,
 }
@@ -198,6 +212,17 @@ impl Session {
     /// Whether the connection is still up.
     pub fn is_connected(&self) -> bool {
         !self.inner.closed.load(Ordering::Acquire) && !self.inner.handle.is_closed()
+    }
+
+    /// Resolves once the connection has ended, however it did: the host hung up, the link
+    /// broke, or [`disconnect`](Self::disconnect) was called. It holds no part of the
+    /// connection, so waiting for it keeps nothing open.
+    pub fn lost(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let mut ended = self.inner.ended.clone();
+        async move {
+            // A sender that is gone has ended too.
+            let _ = ended.wait_for(|ended| *ended).await;
+        }
     }
 
     /// Closes the connection. File systems and commands using it fail
@@ -373,11 +398,14 @@ async fn connect(
     // its successor, so each gets its own host key check and prompts.
     let route = host.route();
     let mut hops: Vec<Handle> = Vec::with_capacity(route.len());
+    let mut ended = None;
     for hop in route {
         let stream = open_transport(hop, hops.last(), &options).await?;
-        hops.push(login(hop, stream, &*prompts, &options).await?);
+        let (handle, hop_ended) = login(hop, stream, &*prompts, &options).await?;
+        hops.push(handle);
+        ended = Some(hop_ended);
     }
-    let Some(handle) = hops.pop() else {
+    let (Some(handle), Some(ended)) = (hops.pop(), ended) else {
         return Err(ssh_error("no host to connect to"));
     };
     let exec = options.exec;
@@ -389,6 +417,7 @@ async fn connect(
             _jumps: hops,
             sftp: tokio::sync::Mutex::new(None),
             closed: AtomicBool::new(false),
+            ended,
             exec,
         }),
     })
@@ -435,10 +464,12 @@ async fn login(
     stream: DynStream,
     prompts: &dyn Prompts,
     options: &ConnectOptions,
-) -> Result<Handle, RemoteError> {
+) -> Result<(Handle, tokio::sync::watch::Receiver<bool>), RemoteError> {
     let server_key = Arc::new(Mutex::new(None));
+    let (ended, watching) = tokio::sync::watch::channel(false);
     let handler = ClientHandler {
         server_key: Arc::clone(&server_key),
+        _ended: Ended(ended),
     };
     let config = Arc::new(client_config(host, options));
 
@@ -464,7 +495,7 @@ async fn login(
         let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
         return Err(error);
     }
-    Ok(handle)
+    Ok((handle, watching))
 }
 
 fn client_config(host: &HostConfig, options: &ConnectOptions) -> client::Config {
