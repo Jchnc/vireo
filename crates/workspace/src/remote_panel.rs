@@ -89,6 +89,10 @@ pub(crate) enum RemoteEvent {
     SaveHost(String),
     /// Connect to the host of the SSH config of this name.
     ConnectHost(String),
+    /// Bring connections in from a file or another program.
+    Import,
+    /// Take connections to a file; the ids are those ticked to begin with, all when none.
+    Export(Vec<String>),
 }
 
 impl EventEmitter<RemoteEvent> for RemotePanel {}
@@ -110,8 +114,6 @@ enum Pick {
 /// A line of the list.
 #[derive(Clone)]
 enum Row {
-    /// What the saved file said was off.
-    Notice(SharedString),
     /// A part of the list: its title, how many it holds and whether they are listed.
     Section {
         fold: Fold,
@@ -136,13 +138,19 @@ pub(crate) struct RemotePanel {
     /// The hosts of the SSH config, once read.
     hosts: Option<Vec<HostConfig>>,
     rows: Vec<Row>,
+    /// What the saved file said was off, if anything.
+    notice: Option<SharedString>,
     folded: HashSet<Fold>,
     /// How many changes of the saved list the rows were worked out for.
     seen: u64,
     selected: Option<Pick>,
+    /// The row that is drawn as selected: the first that is `selected`, since a connection can be
+    /// listed twice (a favorite, or a recent one, is also in its group).
+    selected_at: Option<usize>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _typing: Subscription,
+    _changes: Subscription,
 }
 
 impl Focusable for RemotePanel {
@@ -156,6 +164,10 @@ pub(crate) fn tools(panel: &Entity<RemotePanel>) -> Vec<Tool> {
     vec![
         Tool::new("remote-new", IconName::Plus, "New Connection")
             .on_view(panel, |_, _, cx| cx.emit(RemoteEvent::New)),
+        Tool::new("remote-import", IconName::FileUp, "Import Connections…")
+            .on_view(panel, |_, _, cx| cx.emit(RemoteEvent::Import)),
+        Tool::new("remote-export", IconName::FileDown, "Export Connections…")
+            .on_view(panel, |_, _, cx| cx.emit(RemoteEvent::Export(Vec::new()))),
     ]
 }
 
@@ -197,12 +209,15 @@ impl RemotePanel {
             live: HashMap::new(),
             hosts: None,
             rows: Vec::new(),
+            notice: None,
             folded: HashSet::new(),
             seen: connections::generation(),
             selected: None,
+            selected_at: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _typing: typing,
+            _changes: connections::on_change(cx, Self::rebuild),
         };
         Self::read_hosts(cx);
         panel.rebuild(cx);
@@ -257,9 +272,8 @@ impl RemotePanel {
         self.filtered = self.query(cx);
         let query = self.filtered.clone();
         let mut rows = Vec::new();
-        if let Some(notice) = connections::notice() {
-            rows.push(Row::Notice(notice.into()));
-        }
+        // What the saved file said was off is drawn above the list, being taller than a row.
+        self.notice = connections::notice().map(SharedString::from);
         let (saved, shown) = connections::with(|saved| {
             let mut shown = Vec::new();
             let sections = saved.sections(&query);
@@ -317,7 +331,7 @@ impl RemotePanel {
             }
         }
         if nothing_saved && query.is_empty() && !hosts.is_empty() && connections::writable() {
-            rows.insert(usize::from(connections::notice().is_some()), Row::Invite);
+            rows.insert(0, Row::Invite);
         }
         if !hosts.is_empty() {
             let open = !self.folded.contains(&Fold::SshConfig);
@@ -332,6 +346,16 @@ impl RemotePanel {
             }
         }
         self.rows = rows;
+        self.selected_at = self
+            .selected
+            .as_ref()
+            .and_then(|pick| first_row_of(&self.rows, pick));
+    }
+
+    /// Selects `pick`.
+    fn select(&mut self, pick: Pick) {
+        self.selected_at = first_row_of(&self.rows, &pick);
+        self.selected = Some(pick);
     }
 
     fn toggle(&mut self, fold: &Fold, cx: &mut Context<Self>) {
@@ -370,7 +394,7 @@ impl RemotePanel {
             Some(at) => at.saturating_add_signed(by).min(picks.len() - 1),
         };
         let (row, pick) = picks[next].clone();
-        self.selected = Some(pick);
+        self.select(pick);
         self.scroll
             .scroll_to_item(row, gpui::ScrollStrategy::Center);
         cx.notify();
@@ -454,6 +478,11 @@ impl RemotePanel {
                 MenuItem::new("Duplicate")
                     .icon(IconName::CopyPlus)
                     .on_view(&panel, emit(RemoteEvent::Duplicate)),
+            )
+            .item(
+                MenuItem::new("Export…")
+                    .icon(IconName::FileDown)
+                    .on_view(&panel, emit(|id| RemoteEvent::Export(vec![id]))),
             )
             .item(
                 MenuItem::new(match connection.kind {
@@ -551,13 +580,13 @@ impl RemotePanel {
                         row.child(kind_label(connection.kind, theme.muted_foreground))
                     }),
             )
-            .selected(self.selected == Some(Pick::Saved(id.clone())))
+            .selected(self.selected_at == Some(at))
             .focused(focused)
             .actions(buttons.into_iter().flatten())
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| {
-                    this.selected = Some(Pick::Saved(id.clone()));
+                    this.select(Pick::Saved(id.clone()));
                     cx.emit(RemoteEvent::Connect(id.clone()));
                 }
             }));
@@ -606,11 +635,11 @@ impl RemotePanel {
             .icon_opacity(0.7)
             .label(SharedString::from(alias.clone()))
             .detail(SharedString::from(address))
-            .selected(self.selected == Some(Pick::Host(alias.clone())))
+            .selected(self.selected_at == Some(at))
             .focused(focused)
             .actions([connect, save])
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(Pick::Host(alias.clone()));
+                this.select(Pick::Host(alias.clone()));
                 cx.emit(RemoteEvent::ConnectHost(alias.clone()));
             }))
             .into_any_element()
@@ -618,9 +647,6 @@ impl RemotePanel {
 
     fn render_row(&self, at: usize, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.rows.get(at)? {
-            Row::Notice(text) => EmptyNote::new(text.clone())
-                .icon(IconName::TriangleAlert)
-                .into_any_element(),
             Row::Section {
                 fold,
                 title,
@@ -664,6 +690,13 @@ impl RemotePanel {
             )
             .into_any_element()
     }
+}
+
+/// The first row that is `pick`: a connection listed twice (as a favorite and in its group, or as
+/// a recent one) is selected where it is listed first, and not in both.
+fn first_row_of(rows: &[Row], pick: &Pick) -> Option<usize> {
+    rows.iter()
+        .position(|row| RemotePanel::pick_of(row).as_ref() == Some(pick))
 }
 
 /// Whether a host of the SSH config is what the filter looks for.
@@ -743,18 +776,8 @@ impl Render for RemotePanel {
         }
         let searching = !self.filtered.is_empty();
         let hosts_read = self.hosts.is_some();
-        let only_notices = self.rows.iter().all(|row| matches!(row, Row::Notice(_)));
-        let body: AnyElement = if only_notices && (hosts_read || searching) {
-            let notices = self.rows.iter().filter_map(|row| match row {
-                Row::Notice(text) => {
-                    Some(EmptyNote::new(text.clone()).icon(IconName::TriangleAlert))
-                }
-                _ => None,
-            });
-            v_flex()
-                .children(notices)
-                .child(Self::render_empty(searching, cx))
-                .into_any_element()
+        let body: AnyElement = if self.rows.is_empty() && (hosts_read || searching) {
+            Self::render_empty(searching, cx)
         } else {
             scrolled(
                 uniform_list(
@@ -790,6 +813,11 @@ impl Render for RemotePanel {
                     ),
                 ),
             ))
+            .children(
+                self.notice
+                    .clone()
+                    .map(|notice| EmptyNote::new(notice).icon(IconName::TriangleAlert)),
+            )
             .child(div().flex_1().min_h_0().child(body))
     }
 }
@@ -816,6 +844,27 @@ mod tests {
             assert!(host_matches(&host, query), "{query}");
         }
         assert!(!host_matches(&host, "staging"));
+    }
+
+    #[test]
+    fn a_connection_listed_twice_is_selected_in_the_first_place_only() {
+        let saved = |id: &str| {
+            Row::Saved(Box::new(Connection {
+                id: id.into(),
+                ..Connection::default()
+            }))
+        };
+        let rows = [
+            Row::Invite,
+            saved("a"),
+            saved("b"),
+            saved("a"),
+            Row::Host(Box::new(host("devbox", "10.0.0.5", "ana"))),
+        ];
+        assert_eq!(first_row_of(&rows, &Pick::Saved("a".into())), Some(1));
+        assert_eq!(first_row_of(&rows, &Pick::Saved("b".into())), Some(2));
+        assert_eq!(first_row_of(&rows, &Pick::Host("devbox".into())), Some(4));
+        assert_eq!(first_row_of(&rows, &Pick::Saved("gone".into())), None);
     }
 
     #[test]

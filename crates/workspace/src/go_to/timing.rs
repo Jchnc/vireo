@@ -70,6 +70,7 @@ fn commands(count: usize) -> Vec<CommandEntry> {
             keys: None,
             frecency: 0.0,
             suggested: false,
+            aliases: &[],
         })
         .collect()
 }

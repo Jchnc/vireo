@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use vireo_remote::{Connections, KeyringStore, LoadError, Vault};
+use vireo_ui::gpui::{App, Context, Global, Subscription};
 
 use crate::persist;
 
@@ -115,6 +116,25 @@ pub(crate) fn change<R>(edit: impl FnOnce(&mut Connections) -> R) -> Option<R> {
         });
     }
     Some(result)
+}
+
+/// Set whenever the saved connections change, so that every window can list them anew: a window
+/// watches for it with [`on_change`].
+struct Announced;
+
+impl Global for Announced {}
+
+/// Tells every window that the saved connections changed.
+pub(crate) fn announce(cx: &mut App) {
+    cx.set_global(Announced);
+}
+
+/// Runs `then` whenever the saved connections change, in this window or another.
+pub(crate) fn on_change<T: 'static>(
+    cx: &mut Context<T>,
+    then: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global::<Announced>(then)
 }
 
 /// How many changes were made in this run, by any window.

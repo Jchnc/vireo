@@ -11182,6 +11182,7 @@ dependencies = [
  "vireo-update",
  "vireo-webview",
  "which",
+ "zeroize",
 ]
 
 [[package]]

@@ -6,7 +6,6 @@
 //! saved or tried, and what is wrong is said under the field. Trying a connection runs a real
 //! sign-in with what is typed, and says what works.
 
-use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,12 +21,11 @@ use vireo_ui::form::{
     Button, ButtonKind, CheckField, FieldSize, Segment, SegmentedControl, TextArea, TextField,
 };
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::dialog::DialogEntrance;
 use vireo_ui::gpui::component::input::{InputState, TextareaState};
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
     px,
@@ -37,14 +35,12 @@ use vireo_ui::popup_scrollbar;
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
+use crate::card::{self, Answer, INSET, finding, labeled};
 use crate::connections;
 use crate::remote_panel::tint_color;
 
 /// Width of the card.
 const WIDTH: f32 = 600.0;
-
-/// Room around the content of the card.
-const INSET: f32 = 22.0;
 
 /// Height from which the body of the card scrolls.
 const BODY_MAX_HEIGHT: f32 = 520.0;
@@ -79,59 +75,22 @@ pub(crate) struct Outcome {
 
 /// Opens the form over the window.
 pub(crate) fn ask(window: &mut Window, cx: &mut App, form: Form) -> Task<Option<Outcome>> {
-    let (sender, receiver) = oneshot::channel();
-    let pending = Rc::new(Pending(RefCell::new(Some(sender))));
+    let (answer, receiver) = Answer::channel();
     let editing = form.connection.is_some();
-    let body = cx.new(|cx| Body::new(form, pending.clone(), window, cx));
-    let on_ok = {
+    let body = cx.new(|cx| Body::new(form, answer.clone(), window, cx));
+    let accept = {
         let body = body.clone();
-        move |_: &_, window: &mut Window, cx: &mut App| {
+        move |window: &mut Window, cx: &mut App| {
             body.update(cx, |body, cx| body.save(window, cx));
-            // The card closes itself once there is an answer.
-            false
         }
     };
-    let on_cancel = {
-        let pending = pending.clone();
-        move |_: &_, _: &mut Window, _: &mut App| pending.send(None)
-    };
-    let first = body.read(cx).name.focus_handle(cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let theme = cx.theme();
-        let (surface, radius) = (theme.popover, theme.radius_lg);
-        let body = body.clone();
-        dialog
-            .w(zoomed(WIDTH))
-            .p_0()
-            .bg(surface)
-            .rounded(radius)
-            .centered()
-            .close_button(false)
-            .overlay_closable(false)
-            .entrance(DialogEntrance::FadeSlide)
-            .on_ok(on_ok.clone())
-            .on_cancel(on_cancel.clone())
-            .content(move |content, _, _| content.child(body.clone()))
-    });
+    let cancel = move |_: &mut Window, _: &mut App| answer.send(None);
+    card::open(window, cx, WIDTH, &body, accept, cancel);
     if !editing {
+        let first = body.read(cx).name.focus_handle(cx);
         window.defer(cx, move |window, cx| window.focus(&first, cx));
     }
     cx.spawn(async move |_| receiver.await.unwrap_or(None))
-}
-
-/// Where the answer goes, until it was given.
-struct Pending(RefCell<Option<oneshot::Sender<Option<Outcome>>>>);
-
-impl Pending {
-    /// Delivers `answer`; whether it was the first, so that a button and a key pressed together
-    /// answer once.
-    fn send(&self, answer: Option<Outcome>) -> bool {
-        let Some(sender) = self.0.borrow_mut().take() else {
-            return false;
-        };
-        let _ = sender.send(answer);
-        true
-    }
 }
 
 /// A question a test asked, which the card puts to the person.
@@ -199,7 +158,7 @@ struct Body {
     original: Option<Connection>,
     saved: Vec<Connection>,
     groups: Vec<String>,
-    pending: Rc<Pending>,
+    answer: Rc<Answer<Outcome>>,
     name: Entity<InputState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -242,7 +201,12 @@ fn field(
 }
 
 impl Body {
-    fn new(form: Form, pending: Rc<Pending>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        form: Form,
+        answer: Rc<Answer<Outcome>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let draft = form
             .connection
             .as_ref()
@@ -308,7 +272,7 @@ impl Body {
             original: form.connection,
             saved: form.saved,
             groups: form.groups,
-            pending,
+            answer,
             problems: Vec::new(),
             test: Test::Idle,
             question: None,
@@ -409,13 +373,13 @@ impl Body {
                 .flatten(),
             connection,
         };
-        if self.pending.send(Some(outcome)) {
+        if self.answer.send(Some(outcome)) {
             window.close_dialog(cx);
         }
     }
 
     fn cancel(&self, window: &mut Window, cx: &mut App) {
-        if self.pending.send(None) {
+        if self.answer.send(None) {
             window.close_dialog(cx);
         }
     }
@@ -511,7 +475,6 @@ impl Body {
     // --- Rendering ---------------------------------------------------------
 
     fn header(&self, cx: &App) -> AnyElement {
-        let theme = cx.theme();
         let (title, hint) = if self.saved_id().is_some() {
             (
                 "Edit Connection",
@@ -523,55 +486,7 @@ impl Body {
                 "Save a machine to come back to in one click. Passwords and passphrases are kept in your system keychain, never in a file.",
             )
         };
-        v_flex()
-            .gap_1()
-            .px(zoomed(INSET))
-            .pt(zoomed(INSET))
-            .pb_3()
-            .child(
-                div()
-                    .text_size(zoomed(15.0))
-                    .line_height(zoomed(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(zoomed(13.0))
-                    .line_height(zoomed(19.0))
-                    .text_color(theme.muted_foreground)
-                    .child(hint),
-            )
-            .into_any_element()
-    }
-
-    /// A field with its label above it and, when there is one, a line of help under it.
-    fn labeled(
-        label: &'static str,
-        help: Option<SharedString>,
-        field: impl IntoElement,
-        cx: &App,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_size(zoomed(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child(label),
-            )
-            .child(field)
-            .children(help.map(|help| {
-                div()
-                    .text_size(zoomed(12.0))
-                    .line_height(zoomed(17.0))
-                    .text_color(theme.muted_foreground.opacity(0.9))
-                    .child(help)
-            }))
-            .into_any_element()
+        card::header(title, hint, cx)
     }
 
     fn text_field(
@@ -601,7 +516,7 @@ impl Body {
             this.test = Test::Idle;
             cx.notify();
         }));
-        Self::labeled(
+        labeled(
             "Kind",
             Some(self.kind.summary().into()),
             div().child(control),
@@ -625,7 +540,7 @@ impl Body {
             this.test = Test::Idle;
             cx.notify();
         }));
-        let mut section = v_flex().gap_3().child(Self::labeled(
+        let mut section = v_flex().gap_3().child(labeled(
             "Sign in with",
             matches!(self.auth, AuthChoice::Agent)
                 .then(|| "The running SSH agent, then the default keys in ~/.ssh.".into()),
@@ -640,7 +555,7 @@ impl Body {
                     .icon(IconName::FolderOpen)
                     .on_click(cx.listener(|_, _, window, cx| Self::pick_key_file(window, cx)));
                 section = section
-                    .child(Self::labeled(
+                    .child(labeled(
                         "Key file",
                         None,
                         h_flex()
@@ -654,7 +569,7 @@ impl Body {
                             .child(browse),
                         cx,
                     ))
-                    .child(Self::labeled(
+                    .child(labeled(
                         "Passphrase",
                         Some(secret_help(self.kept.1, "the key has none").into()),
                         self.text_field("connection-passphrase", &self.passphrase, None),
@@ -662,7 +577,7 @@ impl Body {
                     ));
             }
             AuthChoice::Password => {
-                section = section.child(Self::labeled(
+                section = section.child(labeled(
                     "Password",
                     Some(secret_help(self.kept.0, "you are asked each time").into()),
                     self.text_field("connection-password", &self.password, None),
@@ -707,7 +622,7 @@ impl Body {
         for (at, tint) in Tint::ALL.into_iter().enumerate() {
             row = row.child(dot(at + 1, Some(tint), cx));
         }
-        Self::labeled("Color", None, row, cx)
+        labeled("Color", None, row, cx)
     }
 
     /// The groups already in use, to pick instead of typing.
@@ -748,13 +663,13 @@ impl Body {
         let address = h_flex()
             .gap_3()
             .items_start()
-            .child(div().flex_1().min_w_0().child(Self::labeled(
+            .child(div().flex_1().min_w_0().child(labeled(
                 "Host",
                 None,
                 self.text_field("connection-host", &self.host, Some(Field::Host)),
                 cx,
             )))
-            .child(div().w(zoomed(96.0)).flex_none().child(Self::labeled(
+            .child(div().w(zoomed(96.0)).flex_none().child(labeled(
                 "Port",
                 None,
                 self.text_field("connection-port", &self.port, Some(Field::Port)),
@@ -762,7 +677,7 @@ impl Body {
             )));
         let group = v_flex()
             .gap_1p5()
-            .child(Self::labeled(
+            .child(labeled(
                 "Group",
                 None,
                 self.text_field("connection-group-field", &self.group, Some(Field::Group)),
@@ -771,7 +686,7 @@ impl Body {
             .children(self.group_suggestions(cx));
         v_flex()
             .gap_3()
-            .child(Self::labeled(
+            .child(labeled(
                 "Name",
                 None,
                 self.text_field("connection-name", &self.name, Some(Field::Name)),
@@ -779,20 +694,20 @@ impl Body {
             ))
             .child(self.kind_control(cx))
             .child(address)
-            .child(Self::labeled(
+            .child(labeled(
                 "User",
                 None,
                 self.text_field("connection-user", &self.user, Some(Field::User)),
                 cx,
             ))
             .child(self.auth_section(cx))
-            .child(Self::labeled(
+            .child(labeled(
                 "Jump hosts",
                 Some("Hosts to hop through on the way, outermost first. Optional.".into()),
                 self.text_field("connection-jumps", &self.jump_hosts, Some(Field::JumpHosts)),
                 cx,
             ))
-            .child(Self::labeled(
+            .child(labeled(
                 "Folder to open",
                 None,
                 self.text_field("connection-folder", &self.folder, Some(Field::Folder)),
@@ -809,7 +724,7 @@ impl Body {
                         })),
                 ),
             )
-            .child(Self::labeled(
+            .child(labeled(
                 "Notes",
                 None,
                 TextArea::new("connection-notes", &self.notes).size(FieldSize::Medium),
@@ -818,30 +733,12 @@ impl Body {
             .into_any_element()
     }
 
-    /// A line of the result of a test: a mark, and what it says.
-    fn finding(icon: IconName, tone: Hsla, text: impl Into<SharedString>, cx: &App) -> AnyElement {
-        h_flex()
-            .items_start()
-            .gap_2()
-            .text_size(zoomed(12.5))
-            .line_height(zoomed(18.0))
-            .text_color(cx.theme().foreground.opacity(0.92))
-            .child(
-                div()
-                    .flex_none()
-                    .pt(px(2.0))
-                    .child(Icon::new(icon).size(zoomed(13.0)).text_color(tone)),
-            )
-            .child(div().flex_1().min_w_0().child(text.into()))
-            .into_any_element()
-    }
-
     /// What a test found, as lines.
     fn findings(&self, report: &Report, cx: &App) -> Vec<AnyElement> {
         let theme = cx.theme();
         let draft = self.draft(cx);
         let mut lines = vec![
-            Self::finding(
+            finding(
                 IconName::CircleCheck,
                 theme.success,
                 format!(
@@ -851,7 +748,7 @@ impl Body {
                 ),
                 cx,
             ),
-            Self::finding(
+            finding(
                 IconName::CircleCheck,
                 theme.success,
                 format!("Files work over SFTP. The home folder is {}.", report.home),
@@ -859,13 +756,13 @@ impl Body {
             ),
         ];
         lines.push(match &report.programs {
-            Programs::NotWanted => Self::finding(
+            Programs::NotWanted => finding(
                 IconName::Info,
                 theme.muted_foreground,
                 "Nothing is run on the host: no terminal, git or search there, as chosen.",
                 cx,
             ),
-            Programs::Allowed { system } => Self::finding(
+            Programs::Allowed { system } => finding(
                 IconName::CircleCheck,
                 theme.success,
                 match system {
@@ -874,7 +771,7 @@ impl Body {
                 },
                 cx,
             ),
-            Programs::Refused(reason) => Self::finding(
+            Programs::Refused(reason) => finding(
                 IconName::TriangleAlert,
                 theme.warning,
                 format!(
@@ -887,19 +784,19 @@ impl Body {
         let folder = draft.folder.trim();
         match report.folder {
             FolderCheck::NotSet => {}
-            FolderCheck::Found => lines.push(Self::finding(
+            FolderCheck::Found => lines.push(finding(
                 IconName::CircleCheck,
                 theme.success,
                 format!("{folder} is there."),
                 cx,
             )),
-            FolderCheck::Missing => lines.push(Self::finding(
+            FolderCheck::Missing => lines.push(finding(
                 IconName::TriangleAlert,
                 theme.warning,
                 format!("There is no {folder} on the host."),
                 cx,
             )),
-            FolderCheck::NotAFolder => lines.push(Self::finding(
+            FolderCheck::NotAFolder => lines.push(finding(
                 IconName::TriangleAlert,
                 theme.warning,
                 format!("{folder} is a file, not a folder."),
@@ -942,7 +839,7 @@ impl Body {
         let changed = asked.changed;
         v_flex()
             .gap_2()
-            .child(Self::finding(IconName::ShieldCheck, tone, title, cx))
+            .child(finding(IconName::ShieldCheck, tone, title, cx))
             .child(
                 div()
                     .pl(zoomed(21.0))
@@ -992,7 +889,7 @@ impl Body {
             ],
             (None, Test::Done(result)) => match result.as_ref() {
                 Ok(report) => self.findings(report, cx),
-                Err(message) => vec![Self::finding(
+                Err(message) => vec![finding(
                     IconName::CircleX,
                     theme.danger,
                     message.clone(),
@@ -1056,46 +953,25 @@ impl Body {
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let radius = theme.radius_lg;
-        h_flex()
-            .px(zoomed(INSET))
-            .py_3p5()
-            .gap_3()
-            .justify_between()
-            .items_center()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.foreground.opacity(0.035))
-            .rounded_b(radius)
+        let note = if self.problems.is_empty() {
+            ""
+        } else {
+            "Some fields need a look before this can be saved."
+        };
+        let buttons = h_flex()
+            .gap_2()
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(zoomed(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child(if self.problems.is_empty() {
-                        String::new()
-                    } else {
-                        "Some fields need a look before this can be saved.".to_owned()
-                    }),
+                Button::new("connection-cancel", "Cancel")
+                    .size(FieldSize::Large)
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("connection-cancel", "Cancel")
-                            .size(FieldSize::Large)
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
-                    )
-                    .child(
-                        Button::new("connection-save", "Save")
-                            .kind(ButtonKind::Primary)
-                            .size(FieldSize::Large)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    ),
-            )
-            .into_any_element()
+                Button::new("connection-save", "Save")
+                    .kind(ButtonKind::Primary)
+                    .size(FieldSize::Large)
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+            );
+        card::footer(note, buttons, cx)
     }
 }
 

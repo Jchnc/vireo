@@ -18,26 +18,27 @@ use crate::actions::{
     CloseAllTabs, CloseBottomPanel, CloseFolder, CloseOtherTabs, CloseTab, CloseTabsToRight,
     CloseWindow, CollapseAllFolders, CommandPalette, CompareActiveFileWith, ConfigureLaunch,
     ConfigureSnippets, ConfigureTasks, ConnectToHost, CopyRequestAsCurl, Exit, ExplainError,
-    FocusActiveEditor, FocusBreadcrumbs, FocusNextPart, FocusPreviousPart, FocusProblems,
-    FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitStash, GitStashApply, GitStashBranch,
-    GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop, GitStashShowChanges,
-    GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace,
-    ImportRequestFromCurl, InsertSnippet, NavigateBack, NavigateForward, NewBrowserTab, NewFile,
-    NewRemoteConnection, NewRequestTab, NewScratchDrawing, NewScratchNote, NewScratchTodoList,
-    NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder,
-    OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile,
-    OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PauseDebugging, PreviousProblem,
-    PreviousTab, RandomAccent, RefreshExplorer, RefreshTests, ReloadExtensions, RemoteDisconnect,
-    RemoteOpenFolder, RemoteReconnect, RemoveAllBreakpoints, RemoveFolderFromWorkspace,
-    ResetAccent, ResetZoom, RestartDebugging, RestartLanguageServers, RestartTask, RestartToUpdate,
-    RevealActiveFile, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save,
-    SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectIndentation, SelectLanguage,
-    SelectLaunchConfiguration, SelectLineEnding, SelectTheme, SendRequest, ShowAbout,
-    ShowCommitGraph, ShowDebug, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding,
-    ShowRemote, ShowReplace, ShowRequests, ShowScratchpad, ShowSearch, ShowSourceControl,
-    ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging,
-    StopTests, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
-    ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    ExportRemoteConnections, FocusActiveEditor, FocusBreadcrumbs, FocusNextPart, FocusPreviousPart,
+    FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitStash, GitStashApply,
+    GitStashBranch, GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop,
+    GitStashShowChanges, GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile,
+    GoToSymbolInWorkspace, ImportRemoteConnections, ImportRequestFromCurl, InsertSnippet,
+    NavigateBack, NavigateForward, NewBrowserTab, NewFile, NewRemoteConnection, NewRequestTab,
+    NewScratchDrawing, NewScratchNote, NewScratchTodoList, NewTerminal, NewWindow, NextProblem,
+    NextTab, Open, OpenChanges, OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow,
+    OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile, OpenSettings, OpenSettingsJson,
+    OpenWorkspaceFile, PauseDebugging, PreviousProblem, PreviousTab, RandomAccent, RefreshExplorer,
+    RefreshTests, ReloadExtensions, RemoteDisconnect, RemoteOpenFolder, RemoteReconnect,
+    RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetAccent, ResetZoom, RestartDebugging,
+    RestartLanguageServers, RestartTask, RestartToUpdate, RevealActiveFile, RunAllTests,
+    RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs,
+    SelectIconTheme, SelectIndentation, SelectLanguage, SelectLaunchConfiguration,
+    SelectLineEnding, SelectTheme, SendRequest, ShowAbout, ShowCommitGraph, ShowDebug,
+    ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowRemote, ShowReplace,
+    ShowRequests, ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting,
+    StartDebugging, StepInto, StepOut, StepOver, StopDebugging, StopTests, SwitchWindow,
+    TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole,
+    ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
@@ -72,13 +73,19 @@ const SUGGESTED_COMMANDS: [&str; 5] = [
 struct Command {
     label: &'static str,
     action: fn() -> Box<dyn Action>,
+    /// Other names the palette finds it under.
+    aliases: &'static [&'static str],
 }
 
 macro_rules! command {
     ($label:literal, $action:expr) => {
+        command!($label, $action, [])
+    };
+    ($label:literal, $action:expr, $aliases:expr) => {
         Command {
             label: $label,
             action: || Box::new($action),
+            aliases: &$aliases,
         }
     };
 }
@@ -185,9 +192,15 @@ fn request_commands() -> Vec<Command> {
 /// still work.
 fn remote_commands() -> Vec<Command> {
     vec![
-        command!("Remote: Connect…", ConnectToHost),
+        command!(
+            "Remote: Connect…",
+            ConnectToHost,
+            ["Connect to Host", "Remote: Connect to Host"]
+        ),
         command!("Remote: Show Connections", ShowRemote),
         command!("Remote: New Connection…", NewRemoteConnection),
+        command!("Remote: Import Connections…", ImportRemoteConnections),
+        command!("Remote: Export Connections…", ExportRemoteConnections),
         command!("Remote: Open Folder on Host…", RemoteOpenFolder),
         command!("Remote: Reconnect", RemoteReconnect),
         command!("Remote: Disconnect", RemoteDisconnect),
@@ -488,6 +501,7 @@ impl Workspace {
                 keys: shortcut(&*(command.action)(), cx).map(Into::into),
                 frecency: habits.score(Kind::Command, command.label, now),
                 suggested: SUGGESTED_COMMANDS.contains(&command.label),
+                aliases: command.aliases,
             })
             .collect();
         if let Some(extensions) = cx.try_global::<crate::extensions::Extensions>() {
@@ -497,6 +511,7 @@ impl Workspace {
                 keys: None,
                 frecency: habits.score(Kind::Extension, id, now),
                 suggested: false,
+                aliases: &[],
             }));
         }
         entries

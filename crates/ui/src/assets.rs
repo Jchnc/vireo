@@ -248,6 +248,9 @@ icon_assets!(
         Plug,
         StarOff,
         Unplug,
+        ShieldAlert,
+        Terminal,
+        HardDriveUpload,
     ]
 );
 

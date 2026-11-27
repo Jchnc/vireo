@@ -81,6 +81,8 @@ impl Workspace {
     pub(super) fn remote_actions(root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(Self::show_remote))
             .on_action(cx.listener(Self::new_remote_connection))
+            .on_action(cx.listener(Self::import_remote_connections))
+            .on_action(cx.listener(Self::export_remote_connections))
             .on_action(cx.listener(Self::remote_disconnect))
             .on_action(cx.listener(Self::remote_reconnect))
             .on_action(cx.listener(Self::remote_open_folder))
@@ -121,7 +123,7 @@ impl Workspace {
             RemoteEvent::New => Self::edit_connection(None, window, cx),
             RemoteEvent::Duplicate(id) => {
                 saved::change(|saved| saved.duplicate(id));
-                self.sync_remote(cx);
+                self.connections_changed(cx);
             }
             RemoteEvent::Delete(id) => Self::delete_connection(id.clone(), window, cx),
             RemoteEvent::CopyCommand(id) => {
@@ -136,8 +138,10 @@ impl Workspace {
             RemoteEvent::Disconnect(id) => self.disconnect_remote(Some(id.as_str()), window, cx),
             RemoteEvent::ToggleFavorite(id) => {
                 saved::change(|saved| saved.toggle_favorite(id));
-                self.sync_remote(cx);
+                self.connections_changed(cx);
             }
+            RemoteEvent::Import => Self::import_connections(window, cx),
+            RemoteEvent::Export(ids) => Self::export_connections(ids.clone(), window, cx),
             RemoteEvent::SaveHost(alias) => Self::save_config_host(alias, window, cx),
             RemoteEvent::ConnectHost(alias) => self.connect_config_host(alias, window, cx),
         }
@@ -233,7 +237,7 @@ impl Workspace {
             }
         })
         .detach();
-        self.sync_remote(cx);
+        self.connections_changed(cx);
     }
 
     /// Asks whether to delete the connection `id`, and deletes it, and what is kept for it in the
@@ -268,7 +272,7 @@ impl Workspace {
             .detach();
             let _ = this.update(cx, |this, cx| {
                 saved::change(|saved| saved.remove(&id));
-                this.sync_remote(cx);
+                this.connections_changed(cx);
             });
         })
         .detach();
@@ -305,6 +309,23 @@ impl Workspace {
     pub(super) fn remote_projects_changed(&mut self, cx: &mut Context<Self>) {
         self.sync_terminal_hosts(cx);
         self.sync_remote(cx);
+    }
+
+    /// The saved connections changed: every window lists them anew, this one too.
+    pub(super) fn connections_changed(&mut self, cx: &mut Context<Self>) {
+        saved::announce(cx);
+        self.sync_remote(cx);
+    }
+
+    /// Tells the Remote view when `session` is lost, as it happens, so that the list and the
+    /// status bar say so without waiting to be drawn again.
+    pub(super) fn watch_session(session: &vireo_remote::Session, cx: &mut Context<Self>) {
+        let lost = session.lost();
+        cx.spawn(async move |this, cx| {
+            lost.await;
+            let _ = this.update(cx, Self::remote_projects_changed);
+        })
+        .detach();
     }
 
     /// Tells the Remote view how the connections stand, and to list them again.
@@ -364,6 +385,12 @@ impl Workspace {
                     if own == id && sftp.session().is_connected()
             )
         })
+    }
+
+    /// Why nothing can run on the host of `path`, when it is on one that only transfers files.
+    pub(super) fn files_only_host(&self, path: &std::path::Path) -> Option<String> {
+        let host = self.remote_mapping(path)?;
+        (!host.session().allows_exec()).then(|| host.session().host().alias.clone())
     }
 
     /// Whether a folder of the window is on a host.

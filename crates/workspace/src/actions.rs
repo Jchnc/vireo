@@ -48,6 +48,8 @@ actions!(
         ConnectToHost,
         ShowRemote,
         NewRemoteConnection,
+        ImportRemoteConnections,
+        ExportRemoteConnections,
         RemoteDisconnect,
         RemoteReconnect,
         RemoteOpenFolder,
