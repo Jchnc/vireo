@@ -13,12 +13,12 @@ use vireo_scratchpad::{Element, FileRef, LINE_HEIGHT, Pt, SCHEME, Shape, text_ex
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     App, Context, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement as _, Styled as _, WeakEntity, Window, div, point, px,
+    ParentElement as _, Styled as _, TextAlign, WeakEntity, Window, div, point, px,
 };
 use vireo_ui::menu::Menu;
 
 use super::{DrawEvent, DrawView};
-use crate::scratchpad::canvas::{Align, Block, chip_in, ink_color};
+use crate::scratchpad::canvas::{Align, Block, chip_in, ink_color, ui_font};
 use crate::scratchpad::chip_menu::{self, ChipAction, OnAction, removal};
 use crate::scratchpad::ref_field::{Ask, BLOCK_SIDE, Candidate};
 
@@ -38,6 +38,15 @@ pub(super) enum Words {
     Text(u64),
     /// The label of a shape, by its key.
     Label(u64),
+}
+
+/// Where the box that is typed in is put.
+#[derive(Clone, Copy)]
+enum Anchor {
+    /// Its top left corner is where the words start.
+    Corner(Pt),
+    /// Its middle is where the middle of the words is.
+    Middle(Pt),
 }
 
 /// A chip of the words of an element, as the pointer meets it.
@@ -69,11 +78,9 @@ impl DrawView {
         let view = self.view();
         let color = cx.theme().foreground;
         let over = point(px(local[0]), px(local[1]));
+        let canvas_at = view.to_canvas(local);
+        let font = ui_font(cx);
         self.board.elements().iter().rev().find_map(|element| {
-            // Turned words are drawn from outlines, with no chips in them.
-            if element.angle != 0.0 {
-                return None;
-            }
             let (words, text, at, size, align) =
                 if let Shape::Text { at, text, size } = &element.shape {
                     (Words::Text(element.key), text, *at, *size, Align::Left)
@@ -92,15 +99,20 @@ impl DrawView {
             if !text.contains(SCHEME) {
                 return None;
             }
-            let origin = view.to_screen(at);
-            let block = Block {
-                text,
-                at: point(px(origin[0]), px(origin[1])),
-                size: px(size * view.zoom),
-                align,
-                color,
+            let (reference, link) = if element.angle == 0.0 {
+                let origin = view.to_screen(at);
+                let block = Block {
+                    text,
+                    at: point(px(origin[0]), px(origin[1])),
+                    size: px(size * view.zoom),
+                    align,
+                    color,
+                };
+                chip_in(window, cx, &block, over)?
+            } else {
+                // Turned words are set from outlines, whose chips are where they are drawn.
+                element.chip_at(font.as_deref()?, canvas_at)?
             };
-            let (reference, link) = chip_in(window, cx, &block, over)?;
             Some(ChipUnder {
                 words,
                 reference,
@@ -215,6 +227,19 @@ impl DrawView {
         taken
     }
 
+    /// Whether the words are typed about their middle, which is where the words of a shape and
+    /// the words of a text that is turned are: the box is centered there, with its lines.
+    fn typed_about_middle(&self, words: Words) -> bool {
+        match words {
+            Words::New(_) => false,
+            Words::Label(_) => true,
+            Words::Text(key) => self
+                .board
+                .element(key)
+                .is_some_and(|element| element.angle != 0.0),
+        }
+    }
+
     /// Starts typing new text with its top left corner at `at`.
     pub(super) fn begin_text(&mut self, at: Pt, window: &mut Window, cx: &mut Context<Self>) {
         self.start_typing(Words::New(at), "", window, cx);
@@ -269,6 +294,14 @@ impl DrawView {
     ) {
         self.commit_words(window, cx);
         self.editing = Some(words);
+        // The lines of a label are centered, as they are on the shape, and so are those of text
+        // that is turned, which is typed about its middle.
+        let align = if self.typed_about_middle(words) {
+            TextAlign::Center
+        } else {
+            TextAlign::Left
+        };
+        self.words.set_align(align);
         self.words.set_text(text, window, cx);
         // A box that has not been drawn yet does not take the focus.
         let input = self.words.input().clone();
@@ -350,41 +383,53 @@ impl DrawView {
         let theme = cx.theme().clone();
         let view = self.view();
         let typed = self.words.text(cx);
-        let (at, size, ink, centered) = match editing {
-            Words::New(at) => (at, self.style.text_size, self.style.ink, false),
+        let (anchor, size, ink) = match editing {
+            Words::New(at) => (Anchor::Corner(at), self.style.text_size, self.style.ink),
             Words::Text(key) => {
                 let element = self.board.element(key)?;
                 let Shape::Text { at, size, .. } = &element.shape else {
                     return None;
                 };
-                (*at, *size, element.ink, false)
+                // Text that is turned is typed about its middle, which is what it stays turned
+                // about, so the box is where the text will be and not where it was before it
+                // was turned.
+                let anchor = match element.frame() {
+                    Some(frame) if element.angle != 0.0 => Anchor::Middle(frame.center),
+                    _ => Anchor::Corner(*at),
+                };
+                (anchor, *size, element.ink)
             }
             Words::Label(key) => {
                 let element = self.board.element(key)?;
-                (element.middle()?, element.label_size, element.ink, true)
+                (
+                    Anchor::Middle(element.middle()?),
+                    element.label_size,
+                    element.ink,
+                )
             }
         };
         let font = (size * view.zoom).max(10.0);
         let extent = text_extent(&typed, size);
         let text_width = extent[0] * view.zoom;
-        let width = if centered {
-            text_width + 2.0 * BLOCK_SIDE + ROOM
-        } else {
-            (text_width + ROOM).max(LEAST_WIDTH)
-        };
         // The rows of what is typed, a new line that has no letters yet included.
         let rows = typed.split('\n').count().clamp(1, MOST_ROWS);
         #[allow(clippy::cast_precision_loss)]
         let height = rows as f32 * font * LINE_HEIGHT;
-        let local = view.to_screen(at);
-        // The letters start where those of the committed text will, a side of room in.
-        let (left, top) = if centered {
-            (
-                local[0] - text_width / 2.0 - BLOCK_SIDE,
-                local[1] - height / 2.0,
-            )
-        } else {
-            (local[0] - BLOCK_SIDE, local[1])
+        let (left, top, width) = match anchor {
+            Anchor::Corner(at) => {
+                let local = view.to_screen(at);
+                // The letters start where those of the committed text will, a side of room in.
+                (
+                    local[0] - BLOCK_SIDE,
+                    local[1],
+                    (text_width + ROOM).max(LEAST_WIDTH),
+                )
+            }
+            Anchor::Middle(middle) => {
+                let local = view.to_screen(middle);
+                let width = text_width + 2.0 * BLOCK_SIDE + ROOM;
+                (local[0] - width / 2.0, local[1] - height / 2.0, width)
+            }
         };
         Some(
             div()

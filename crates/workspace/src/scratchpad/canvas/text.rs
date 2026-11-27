@@ -39,7 +39,7 @@ pub(in crate::scratchpad) struct Block<'a> {
 
 /// The lines of `block`, each laid out with the references in it as chips, and how far its
 /// left edge is from the left of the box.
-fn lay_lines(window: &Window, cx: &App, block: &Block<'_>) -> Vec<(Laid, Pixels)> {
+fn lay_lines<'a>(window: &Window, cx: &App, block: &Block<'a>) -> Vec<(Laid<'a>, Pixels)> {
     block
         .text
         .lines()

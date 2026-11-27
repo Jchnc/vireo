@@ -164,8 +164,9 @@ impl DrawView {
                     Some(map) => map.to,
                     None => frame.moved(shift),
                 };
-                // What is dragged shows its own outline.
-                let hide = matches!(self.gesture, Gesture::Moving(_));
+                // What is dragged shows its own outline, and what is typed in has the box it is
+                // typed in, which the handles would be around.
+                let hide = matches!(self.gesture, Gesture::Moving(_)) || self.editing.is_some();
                 chrome.frame = Some((
                     frame,
                     if hide { Held::Nothing } else { held },

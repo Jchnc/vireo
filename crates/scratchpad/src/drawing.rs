@@ -34,3 +34,9 @@ pub use style::{
 };
 pub use view::{MAX_ZOOM, MIN_ZOOM, View};
 pub use xform::{Frame, Handle, MIN_SIDE, Map, TURN_REACH, handle_at, snapped_angle, turn_handle};
+mod chips;
+pub use chips::{
+    CHIP_ALPHA, CHIP_HEIGHT, CHIP_ICON, CHIP_LABEL, CHIP_LABEL_LINE, CHIP_PAD, CHIP_ROUND, ChipBox,
+    Placed, lay_line,
+};
+pub use words::{ChipDrawing, WordsDrawing};

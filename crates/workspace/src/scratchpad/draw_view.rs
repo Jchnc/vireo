@@ -393,7 +393,7 @@ impl DrawView {
             bounds: Rc::default(),
             pointer: None,
             hover: None,
-            words: RefField::new(words).lined(LINE_HEIGHT),
+            words: RefField::new(words).lined(LINE_HEIGHT).fitted(),
             editing: None,
             home,
             tracker,

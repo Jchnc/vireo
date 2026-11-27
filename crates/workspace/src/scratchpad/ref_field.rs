@@ -21,7 +21,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, InteractiveElement as _,
     IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    StatefulInteractiveElement as _, Styled as _, TextAlign, Window, canvas, div, px,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::overlay::overlay;
@@ -124,6 +124,7 @@ pub(crate) trait FieldState: Sized + 'static {
     fn widget(
         state: &Entity<Self>,
         sizes: (Pixels, Option<Pixels>),
+        align: TextAlign,
         chip: impl Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement + 'static,
         open: impl Fn(&InlineTokenClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement;
@@ -181,6 +182,7 @@ macro_rules! field_state {
             fn widget(
                 state: &Entity<Self>,
                 (text_size, line_height): (Pixels, Option<Pixels>),
+                align: TextAlign,
                 chip: impl Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement + 'static,
                 open: impl Fn(&InlineTokenClickEvent, &mut Window, &mut App) + 'static,
             ) -> AnyElement {
@@ -192,6 +194,10 @@ macro_rules! field_state {
                     .size_full()
                     .text_size(text_size)
                     .when_some(line_height, |widget, height| widget.line_height(height))
+                    .when(
+                        align == TextAlign::Center,
+                        vireo_ui::gpui::Styled::text_center,
+                    )
                     .token(chip)
                     .on_token_click(open)
                     .into_any_element()
@@ -218,6 +224,10 @@ pub(crate) struct RefField<S: FieldState = InputState> {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// How tall a line is as a multiple of the letters, when it is not the input's own.
     line_height: Option<f32>,
+    /// Whether the chips are drawn in proportion to the letters, as the canvas draws them.
+    fitted: bool,
+    /// How the lines sit in the width of the field.
+    align: TextAlign,
 }
 
 impl<S: FieldState> RefField<S> {
@@ -228,7 +238,16 @@ impl<S: FieldState> RefField<S> {
             taken_at: None,
             bounds: Rc::default(),
             line_height: None,
+            fitted: false,
+            align: TextAlign::Left,
         }
+    }
+
+    /// The field with its chips drawn as the canvas draws them, in proportion to its letters.
+    #[must_use]
+    pub(crate) fn fitted(mut self) -> Self {
+        self.fitted = true;
+        self
     }
 
     /// The field with its lines `factor` times as tall as its letters.
@@ -245,6 +264,11 @@ impl<S: FieldState> RefField<S> {
     /// The text of the field, with its references as the links they are kept as.
     pub(crate) fn text(&self, cx: &App) -> String {
         self.input.read(cx).text()
+    }
+
+    /// Sets how the lines of the field sit in its width.
+    pub(crate) fn set_align(&mut self, align: TextAlign) {
+        self.align = align;
     }
 
     /// Puts `text` in the field, its references as chips.
@@ -379,17 +403,20 @@ impl<S: FieldState> RefField<S> {
     ) -> AnyElement {
         let id = id.into();
         let tracker = tracker.clone();
+        let fitted = self.fitted;
         let measured = Rc::clone(&self.bounds);
         let input = S::widget(
             &self.input,
             (text_size, self.line_height.map(|factor| text_size * factor)),
+            self.align,
             move |token, _, cx| {
                 let reference = FileRef::from_uri(token.token().id())
                     .unwrap_or_else(|| FileRef::new(None, token.token().label(), None, ""));
                 let state = tracker.update(cx, |tracker, cx| {
                     tracker.state(&reference, home.as_deref(), cx)
                 });
-                chip(("ref-token", token.range().start), &reference, state).into_any_element()
+                let chip = chip(("ref-token", token.range().start), &reference, state);
+                if fitted { chip.fitted(text_size) } else { chip }.into_any_element()
             },
             move |event: &InlineTokenClickEvent, window, cx| {
                 if let Some(reference) = FileRef::from_uri(event.token().id()) {

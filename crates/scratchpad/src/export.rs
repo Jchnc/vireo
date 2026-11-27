@@ -8,7 +8,7 @@ use tiny_skia::{
 };
 use ttf_parser::Face;
 
-use crate::drawing::{Element, HATCH_WIDTH, Ink, Saved, Seg, Shape, TINT_ALPHA};
+use crate::drawing::{CHIP_ALPHA, Element, HATCH_WIDTH, Ink, Saved, Seg, Shape, TINT_ALPHA};
 use crate::images::{ImageStore, MAX_PIXELS};
 
 /// The room left around the elements, in canvas units.
@@ -222,8 +222,17 @@ fn draw(
     if let Some(path) = build(&parts.solid) {
         pixmap.fill_path(&path, &ink, FillRule::Winding, transform, None);
     }
-    if let Some(path) = font.and_then(|font| build(&element.words_outline(font))) {
-        pixmap.fill_path(&path, &ink, FillRule::Winding, transform, None);
+    if let Some(words) = font.map(|font| element.words(font)) {
+        // The pill of a chip is the gray of the interface's chips, faint behind its label.
+        let pill = palette.paint(Ink::Gray, CHIP_ALPHA * opacity);
+        for chip in &words.chips {
+            if let Some(path) = build(&chip.pill_path()) {
+                pixmap.fill_path(&path, &pill, FillRule::Winding, transform, None);
+            }
+        }
+        if let Some(path) = build(&words.letters) {
+            pixmap.fill_path(&path, &ink, FillRule::Winding, transform, None);
+        }
     }
 }
 

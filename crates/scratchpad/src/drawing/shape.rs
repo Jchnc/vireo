@@ -456,13 +456,24 @@ impl Element {
     }
 
     /// The element with its text changed, under the name `id`; the same element for anything
-    /// but text.
+    /// but text. Text that is turned stays about the same middle, which is what it turns about,
+    /// so that it grows and shrinks where it is seen and not toward a corner it is not seen by.
     #[must_use]
     pub fn with_text(&self, text: &str, id: u64) -> Self {
         let mut next = self.clone();
         next.id = id;
-        if let Shape::Text { text: own, .. } = &mut next.shape {
+        let middle = self.frame().map(|frame| frame.center);
+        if let Shape::Text {
+            at,
+            text: own,
+            size,
+        } = &mut next.shape
+        {
             text.trim_matches(['\n', '\r']).trim_end().clone_into(own);
+            if let Some(middle) = middle.filter(|_| self.angle != 0.0) {
+                let extent = text_extent(own, *size);
+                *at = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
+            }
         }
         next
     }
@@ -944,6 +955,26 @@ mod tests {
         assert!(!picture.meets([400.0, 400.0], [500.0, 500.0]));
         assert!(picture.within([0.0, 0.0], [400.0, 400.0]));
         assert!(!picture.within([0.0, 0.0], [250.0, 250.0]));
+    }
+
+    #[test]
+    fn turned_text_keeps_its_middle_when_its_words_change() {
+        let mut turned = element(Shape::text([100.0, 100.0], "one", 20.0).expect("not blank"));
+        turned.angle = 0.5;
+        let before = turned.frame().expect("a box").center;
+        let longer = turned.with_text("a much longer line", 2);
+        let after = longer.frame().expect("a box").center;
+        assert!(
+            (before[0] - after[0]).abs() < 1e-3 && (before[1] - after[1]).abs() < 1e-3,
+            "{before:?} {after:?}"
+        );
+        // Upright text grows to the right of the corner it starts at.
+        let upright = element(Shape::text([100.0, 100.0], "one", 20.0).expect("not blank"));
+        let wider = upright.with_text("a much longer line", 3);
+        let Shape::Text { at, .. } = wider.shape else {
+            panic!("text");
+        };
+        assert!((at[0] - 100.0).abs() < 1e-4 && (at[1] - 100.0).abs() < 1e-4);
     }
 
     #[test]
