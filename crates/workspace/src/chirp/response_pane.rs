@@ -328,7 +328,7 @@ impl ChirpView {
                     .items_center()
                     .rounded(theme.radius)
                     .bg(tint.opacity(0.14))
-                    .child(div().size(px(6.0)).rounded_full().bg(tint))
+                    .child(div().size(zoomed(6.0)).rounded_full().bg(tint))
                     .child(
                         div()
                             .text_size(zoomed(12.5))

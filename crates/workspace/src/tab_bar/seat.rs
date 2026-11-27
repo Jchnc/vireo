@@ -6,7 +6,7 @@
 //! the last tab the rounded end, and the tabs between them only the lines
 //! along top and bottom. The pieces overlap by a pixel so no seam shows.
 
-use vireo_ui::gpui::{Styled, px};
+use vireo_ui::gpui::Styled;
 
 use super::style::{BORDER, Capsule, Metrics};
 use vireo_ui::zoom::zoomed;
@@ -121,16 +121,16 @@ pub(super) fn frame_element<E: Styled>(
 ) -> E {
     let frame = seat.frame(metrics, dot);
     let mut element = element
-        .pl(px(frame.left))
-        .pr(px(frame.right))
-        .ml(px(-frame.overlap));
+        .pl(zoomed(frame.left))
+        .pr(zoomed(frame.right))
+        .ml(zoomed(-frame.overlap));
     if let Some(height) = frame.height {
         element = element.h(zoomed(height));
     }
     let Some(tint) = tint.filter(|_| frame.capsule) else {
         return element;
     };
-    let radius = px(metrics.capsule_radius());
+    let radius = zoomed(metrics.capsule_radius());
     element = element
         .bg(tint.fill)
         .border_color(tint.edge)
