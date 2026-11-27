@@ -183,7 +183,8 @@ pub(crate) struct QuickInputOptions {
     pub initial: String,
     /// Hide the typed characters.
     pub masked: bool,
-    /// The text typed is not a search, so the field has no magnifier before it.
+    /// The text typed is not a search, so the field has no magnifier before it. Neither has a
+    /// field with nothing to filter, such as the new name of a branch or of a symbol.
     pub plain: bool,
     /// Choices filtered by the typed text.
     pub items: Vec<QuickItem>,
@@ -198,6 +199,13 @@ pub(crate) struct QuickInputOptions {
     pub empty_text: Option<SharedString>,
     /// Choice highlighted when the panel opens, when nothing is typed.
     pub highlighted: Option<usize>,
+}
+
+impl QuickInputOptions {
+    /// Whether what is typed searches a list, which the magnifier before the field says.
+    fn searches(&self) -> bool {
+        !self.masked && !self.plain && !self.items.is_empty()
+    }
 }
 
 /// How the panel closed.
@@ -687,7 +695,7 @@ impl Render for QuickInput {
         let input = palette_field(
             "quick-input",
             &self.input,
-            !self.options.masked && !self.options.plain,
+            self.options.searches(),
             INPUT_HEIGHT - 1.0,
             13.5,
         );
@@ -744,6 +752,28 @@ mod tests {
             detail: detail.to_owned().into(),
             ..QuickItem::default()
         }
+    }
+
+    #[test]
+    fn only_a_field_that_filters_a_list_shows_the_magnifier() {
+        let named = QuickInputOptions::default();
+        assert!(!named.searches());
+        let picking = QuickInputOptions {
+            items: vec![item("File: Save", "")],
+            ..QuickInputOptions::default()
+        };
+        assert!(picking.searches());
+        let plain = QuickInputOptions {
+            plain: true,
+            ..picking
+        };
+        assert!(!plain.searches());
+        let secret = QuickInputOptions {
+            masked: true,
+            items: vec![item("a", "")],
+            ..QuickInputOptions::default()
+        };
+        assert!(!secret.searches());
     }
 
     #[test]
