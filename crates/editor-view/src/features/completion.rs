@@ -398,6 +398,8 @@ impl EditorView {
         let scale = zoom::factor();
         let size = window.viewport_size();
         let viewport = Viewport {
+            // The title bar and the tabs are not covered.
+            top: zoom::unscale(layout.bounds.top().as_f32()),
             width: zoom::unscale(size.width.as_f32()),
             // The status bar is not covered.
             height: zoom::unscale(size.height.as_f32()) - STATUS_BAR_HEIGHT,
@@ -420,7 +422,7 @@ impl EditorView {
                 .as_ref()
                 .and_then(CompletionMenu::selected_item)
                 .and_then(|item| colors(item.kind));
-            if let Some(panel) = place_panel(place, viewport) {
+            if let Some(panel) = place_panel(place, line, viewport) {
                 popups.extend(self.render_panel(panel.scaled(scale), tint, cx));
             }
         }
