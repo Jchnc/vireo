@@ -8,13 +8,19 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
+argon2.workspace = true
+base64.workspace = true
 futures.workspace = true
 getrandom.workspace = true
+ignore.workspace = true
 keyring.workspace = true
+roxmltree.workspace = true
 russh.workspace = true
 russh-sftp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -22,6 +28,10 @@ vireo-fs.workspace = true
 vireo-git.workspace = true
 vireo-lsp.workspace = true
 vireo-search.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
 
 [dev-dependencies]
 ropey.workspace = true

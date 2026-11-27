@@ -312,6 +312,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -11010,14 +11011,20 @@ dependencies = [
 name = "vireo-remote"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
+ "argon2",
+ "base64 0.22.1",
  "futures",
  "getrandom 0.4.3",
+ "ignore",
  "keyring",
  "ropey 1.6.1",
+ "roxmltree 0.21.2",
  "russh",
  "russh-sftp",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -11028,6 +11035,8 @@ dependencies = [
  "vireo-lsp",
  "vireo-search",
  "which",
+ "winreg",
+ "zeroize",
 ]
 
 [[package]]
@@ -12858,6 +12867,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 
