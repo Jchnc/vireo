@@ -10,6 +10,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
@@ -111,15 +112,9 @@ const GROUPS: [&[ToolSpec]; 3] = [
     ],
 ];
 
-/// A surface that floats over the canvas: flat, with a hairline, over everything under it.
+/// A surface that floats over the canvas: the popover of the menus, over everything under it.
 pub(super) fn floating(theme: &Theme) -> Div {
-    div()
-        .occlude()
-        .bg(theme.popover)
-        .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius_lg)
-        .shadow_sm()
+    popover(div().occlude(), theme, Surface::Large)
 }
 
 fn rule(theme: &Theme) -> Div {

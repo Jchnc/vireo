@@ -34,6 +34,7 @@ use super::preview::Place;
 use super::query::{Jump, Mode, Query, split_jump};
 use super::tools::{answer_hits, answers, suggestion_hits, suggestions};
 use crate::quick_input::palette_field;
+use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 mod strips;
@@ -1126,7 +1127,7 @@ impl Render for GoTo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
-        let (popover, text_color) = (theme.popover, theme.popover_foreground);
+        let surface = popover(v_flex(), theme, Surface::Large);
         let typed = self.text(cx);
         let query = Query::parse(&typed);
 
@@ -1185,7 +1186,7 @@ impl Render for GoTo {
         };
         let footer = self.render_footer(&query, panel >= FOOTER_ROOM, cx);
 
-        v_flex()
+        surface
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -1203,12 +1204,6 @@ impl Render for GoTo {
             .w(zoomed(WIDTH))
             .max_w(relative(NARROWEST_SHARE))
             .overflow_hidden()
-            .rounded(zoomed(10.0))
-            .border_1()
-            .border_color(border)
-            .bg(popover)
-            .text_color(text_color)
-            .shadow_lg()
             .child(
                 h_flex()
                     .h(zoomed(INPUT_HEIGHT))

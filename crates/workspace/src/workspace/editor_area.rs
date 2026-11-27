@@ -537,7 +537,7 @@ fn render_drop_zone(drop: DropTarget, theme: &Theme) -> AnyElement {
                         .text_color(theme.primary_foreground)
                         .text_size(zoomed(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .shadow_md()
+                        .shadow(vireo_ui::surface::shadow(theme.is_dark()))
                         .child(zone_label(drop.zone, drop.files, drop.copy)),
                 ),
         )

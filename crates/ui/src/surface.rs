@@ -27,8 +27,9 @@ impl Surface {
     }
 }
 
-/// Soft drop shadow, stronger on dark themes where it has less to show on.
-pub(crate) fn shadow(dark: bool) -> Vec<BoxShadow> {
+/// Soft drop shadow, stronger on dark themes where it has less to show on. What floats and is
+/// not a popover, such as the label of a drop, takes the same one.
+pub fn shadow(dark: bool) -> Vec<BoxShadow> {
     let (edge, spread) = if dark { (0.30, 0.50) } else { (0.10, 0.16) };
     vec![
         BoxShadow {
