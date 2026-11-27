@@ -20,6 +20,9 @@ use vireo_ui::zoom::zoomed;
 
 pub(crate) const HEIGHT: f32 = vireo_ui::list::STATUS_BAR_HEIGHT;
 
+/// The least the branch keeps of its width in a narrow bar: its icon and the start of its name.
+const BRANCH_MIN_WIDTH: f32 = 88.0;
+
 /// What the status bar shows of the editor it is for, which is when it has to be drawn again
 /// for the editor: the cursor blinks and scrolls and selects without changing any of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +111,9 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         StatusItem::new("branch")
             .icon(IconName::GitBranch)
             .child(branch.name.clone())
+            .truncate()
+            // The name gives way to a narrow bar, but not to nothing.
+            .min_w(zoomed(BRANCH_MIN_WIDTH))
             .tooltip("Checkout to…")
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(CheckoutBranch), cx);
@@ -157,22 +163,33 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
                 .extra
                 .iter()
                 .enumerate()
-                .map(|(index, text)| StatusItem::new(("status-extra", index)).child(text.clone())),
+                .map(|(index, text)| StatusItem::new(("status-extra", index))
+                    .child(text.clone())
+                    .truncate()),
         )
         .when_some(summary.stopped.clone(), |el, (name, reason)| {
             el.child(stopped_server(&name, &reason, cx))
         })
         .when_some(summary.activity.clone(), |el, activity| {
             el.child(
-                StatusItem::new("status-activity").child(
-                    h_flex().gap_1p5().child(Spinner::new().size(12.0)).child(
-                        div()
+                StatusItem::new("status-activity")
+                    // The last to be seen when the bar is narrow: its text gives way first.
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
                             .min_w_0()
-                            .max_w(zoomed(320.0))
-                            .truncate()
-                            .child(activity),
+                            .child(div().flex_none().child(Spinner::new().size(12.0)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w(zoomed(320.0))
+                                    .truncate()
+                                    .child(activity),
+                            ),
                     ),
-                ),
             )
         })
         .into_any_element()
@@ -202,6 +219,7 @@ fn task_item(task: &TaskStatus, cx: &App) -> impl IntoElement + use<> {
                 .icon_color(color)
                 .tooltip(outcome.describe(&task.name, took))
                 .child(format!("{} · {}", task.name, duration_text(took)))
+                .truncate()
         }
     }
 }
@@ -238,6 +256,7 @@ fn stopped_server(name: &str, reason: &str, cx: &App) -> impl IntoElement {
         .icon(IconName::TriangleAlert)
         .icon_color(warning)
         .child(format!("{name} stopped"))
+        .truncate()
         .tooltip(tip)
         .on_click(|_, window, cx| {
             window.dispatch_action(Box::new(crate::actions::RestartLanguageServers), cx);

@@ -46,6 +46,7 @@ pub struct StatusItem {
     icon_color: Option<Hsla>,
     chip: bool,
     focusable: bool,
+    truncate: bool,
     tooltip: Option<Tip>,
     on_click: Option<Handler>,
     style: StyleRefinement,
@@ -61,6 +62,7 @@ impl StatusItem {
             icon_color: None,
             chip: false,
             focusable: false,
+            truncate: false,
             tooltip: None,
             on_click: None,
             style: StyleRefinement::default(),
@@ -94,6 +96,14 @@ impl StatusItem {
     #[must_use]
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.focusable = focusable;
+        self
+    }
+
+    /// Lets the entry give way when its bar is too narrow for it: the text is cut short with an
+    /// ellipsis, and the icon stays. For text; other content is only cut off.
+    #[must_use]
+    pub fn truncate(mut self) -> Self {
+        self.truncate = true;
         self
     }
 
@@ -136,15 +146,22 @@ impl RenderOnce for StatusItem {
         let color = self.icon_color.unwrap_or(theme.muted_foreground);
         let radius = (theme.radius - zoomed(2.0)).max(zoomed(2.0));
         let clickable = self.on_click.is_some();
+        let truncate = self.truncate;
         let item = div()
             .id(self.id.clone())
             .flex()
-            .flex_none()
             .items_center()
             .px_2()
             .gap_1()
             .whitespace_nowrap()
             .rounded(radius)
+            .map(|el| {
+                if truncate {
+                    el.flex_shrink(1.0).min_w_0().overflow_hidden()
+                } else {
+                    el.flex_none()
+                }
+            })
             .h(zoomed(if self.chip {
                 FieldSize::Small.height()
             } else {
@@ -159,7 +176,13 @@ impl RenderOnce for StatusItem {
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(zoomed(ICON)).flex_none().text_color(color))
             })
-            .children(self.children);
+            .map(|el| {
+                if truncate {
+                    el.child(div().min_w_0().truncate().children(self.children))
+                } else {
+                    el.children(self.children)
+                }
+            });
         let item = match self.tooltip {
             Some(tip) => tip::attach(item, &self.id, tip, window, cx),
             None => item,
