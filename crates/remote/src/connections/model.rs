@@ -166,11 +166,12 @@ pub struct Connection {
     /// The group the connection is listed under; empty for none.
     pub group: String,
     /// The color it is marked with.
-    #[serde(deserialize_with = "lenient")]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub tint: Option<Tint>,
     /// Whether it is listed first.
     pub favorite: bool,
     /// When it was last connected to, in seconds since the epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used: Option<u64>,
     /// Free text kept with the connection.
     pub notes: String,

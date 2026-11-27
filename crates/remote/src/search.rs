@@ -86,10 +86,8 @@ impl RemoteSearch {
             return Ok(*tool);
         }
         if !self.runner.allows_exec() {
-            return Err(failed(
-                "searching runs a program on the host, which this connection does not allow; \
-                 connect over SSH instead of SFTP to search there",
-            ));
+            // Short, since it is read in a narrow line under the search box.
+            return Err(failed("search needs an SSH connection"));
         }
         let output = self
             .runner

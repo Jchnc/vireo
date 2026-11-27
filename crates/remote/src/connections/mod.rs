@@ -12,7 +12,7 @@ mod model;
 mod secrets;
 mod store;
 
-pub use check::{FolderCheck, Programs, Report, check};
+pub use check::{FolderCheck, Programs, Report, check, explain};
 pub use draft::{AuthChoice, Draft, Field, MAX_JUMPS, MAX_LABEL, Problem};
 pub use model::{Auth, Connection, ConnectionKind, DEFAULT_PORT, Tint};
 pub use secrets::{SECRET_SERVICE, SavedAnswers, Secret, Vault};

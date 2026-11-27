@@ -617,5 +617,5 @@ fn a_connection_for_files_does_not_search_and_says_why() {
     let Err(SearchError::Failed(message)) = result else {
         panic!("the search fails, got {result:?}");
     };
-    assert!(message.contains("does not allow"), "{message}");
+    assert!(message.contains("SSH connection"), "{message}");
 }

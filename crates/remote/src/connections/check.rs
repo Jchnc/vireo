@@ -90,6 +90,44 @@ pub fn check(
     }))
 }
 
+/// What went wrong, and what to look at, in words for the person who set the connection up.
+pub fn explain(error: &RemoteError) -> String {
+    match error {
+        RemoteError::Connect(source) => format!(
+            "Could not reach the host: {source}. Check the address and the port, and that the host is up."
+        ),
+        RemoteError::Timeout => {
+            "The host did not answer in time. Check the address and the port, and any jump hosts."
+                .to_owned()
+        }
+        RemoteError::HostKeyRejected => {
+            "The host's key was not trusted, so nothing was sent.".to_owned()
+        }
+        RemoteError::HostKeyChanged { fingerprint } => format!(
+            "The host's key has changed ({fingerprint}). Someone could be intercepting the connection, or the host was reinstalled. Nothing was sent; if you trust the new key, remove the old entry of this host from your known_hosts file."
+        ),
+        RemoteError::AuthFailed { methods_tried } if methods_tried.is_empty() => {
+            "The host accepts none of the ways Vireo can sign in. Check the way to sign in."
+                .to_owned()
+        }
+        RemoteError::AuthFailed { methods_tried } => format!(
+            "The host refused the sign-in (tried {}). Check the user and the way to sign in.",
+            methods_tried.join(", ")
+        ),
+        RemoteError::Cancelled => {
+            "A password or a passphrase was needed and none was given.".to_owned()
+        }
+        RemoteError::Sftp(message) => format!(
+            "Signed in, but the file transfer (SFTP) failed: {message}. The host may not offer SFTP to this user."
+        ),
+        RemoteError::Ssh(message) => format!("The connection failed: {message}."),
+        RemoteError::Unsupported(message) => format!("Not supported: {message}."),
+        RemoteError::ExecDisabled
+        | RemoteError::OutputTooLarge { .. }
+        | RemoteError::Disconnected => error.to_string(),
+    }
+}
+
 async fn inspect(
     connection: &Connection,
     session: &Session,
@@ -264,6 +302,23 @@ mod tests {
         assert!(vault.has(&id, Secret::Password));
         // The file the connections are saved in has no trace of the secret.
         assert!(!saved.to_json().expect("serializes").contains("s3cret"));
+    }
+
+    #[test]
+    fn every_failure_has_words_that_say_what_to_look_at() {
+        let tried = RemoteError::AuthFailed {
+            methods_tried: vec!["agent".into(), "password".into()],
+        };
+        assert!(explain(&tried).contains("tried agent, password"));
+        let changed = RemoteError::HostKeyChanged {
+            fingerprint: "SHA256:abc".into(),
+        };
+        assert!(
+            explain(&changed).contains("SHA256:abc") && explain(&changed).contains("known_hosts")
+        );
+        assert!(explain(&RemoteError::Timeout).contains("did not answer"));
+        assert!(explain(&RemoteError::Sftp("no subsystem".into())).contains("no subsystem"));
+        assert!(explain(&RemoteError::Cancelled).contains("passphrase"));
     }
 
     #[test]

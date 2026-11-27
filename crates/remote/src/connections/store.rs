@@ -58,7 +58,7 @@ pub struct Connections {
 }
 
 /// What a listing gathers connections under.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SectionKind {
     /// The connections marked as favorites.
     Favorites,

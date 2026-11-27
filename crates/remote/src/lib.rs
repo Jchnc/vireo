@@ -55,6 +55,7 @@ pub use connections::{
     Auth, AuthChoice, Connection, ConnectionKind, Connections, DEFAULT_PORT, Draft, FORMAT_VERSION,
     Field, FolderCheck, LoadError, Loaded, MAX_JUMPS, MAX_LABEL, Problem, Programs, RECENT_LIMIT,
     Report, SECRET_SERVICE, SavedAnswers, Secret, Section, SectionKind, Tint, Vault, check,
+    explain,
 };
 pub use credentials::{CredentialStore, KeyringStore, MemoryStore};
 pub use error::RemoteError;

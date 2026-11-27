@@ -78,10 +78,24 @@ impl RemoteGit {
     fn start(&self, command: &str) -> Process {
         self.session.spawn(Some(command), None)
     }
+
+    /// Fails, saying why, when the connection only transfers files: git is a program of the
+    /// host.
+    fn allowed(&self) -> Result<(), GitError> {
+        if self.session.allows_exec() {
+            Ok(())
+        } else {
+            Err(GitError::Backend(
+                "source control needs a program on the host, and this connection only transfers files"
+                    .to_owned(),
+            ))
+        }
+    }
 }
 
 impl Runner for RemoteGit {
     fn run(&self, workdir: &Path, request: &Request<'_>) -> Result<Output, GitError> {
+        self.allowed()?;
         let command = self.command_line(
             workdir,
             request.args,
@@ -106,6 +120,7 @@ impl Runner for RemoteGit {
     }
 
     fn stream(&self, workdir: &Path, args: &[OsString]) -> Result<Box<dyn Streaming>, GitError> {
+        self.allowed()?;
         let command = self.command_line(workdir, args, true, true)?;
         let Process { events, input } = self.start(&command);
         input.close();
