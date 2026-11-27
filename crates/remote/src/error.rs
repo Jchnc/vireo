@@ -45,6 +45,10 @@ pub enum RemoteError {
     /// `ProxyJump`.
     #[error("unsupported: {0}")]
     Unsupported(String),
+    /// The connection was made for files only, and refuses to run programs
+    /// on the host.
+    #[error("this connection transfers files only and does not run programs on the host")]
+    ExecDisabled,
     /// The session is closed.
     #[error("disconnected")]
     Disconnected,
@@ -56,7 +60,7 @@ impl From<RemoteError> for io::Error {
             RemoteError::Timeout => io::ErrorKind::TimedOut,
             RemoteError::Disconnected => io::ErrorKind::NotConnected,
             RemoteError::Cancelled => io::ErrorKind::Interrupted,
-            RemoteError::Unsupported(_) => io::ErrorKind::Unsupported,
+            RemoteError::Unsupported(_) | RemoteError::ExecDisabled => io::ErrorKind::Unsupported,
             RemoteError::HostKeyRejected | RemoteError::HostKeyChanged { .. } => {
                 io::ErrorKind::PermissionDenied
             }

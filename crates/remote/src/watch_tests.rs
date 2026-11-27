@@ -356,3 +356,47 @@ fn an_inotifywait_that_keeps_failing_is_replaced_by_polling() {
     assert_eq!(changes[0].kind, ChangeKind::Modified);
     drop(watcher);
 }
+
+/// A host that only transfers files.
+struct FilesOnly;
+
+impl CommandRunner for FilesOnly {
+    fn stream(&self, _: &str) -> ExecStream {
+        panic!("a connection for files must not be asked to run a program");
+    }
+
+    fn allows_exec(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_connection_for_files_polls_without_starting_a_program() {
+    use crate::testing::{KeyLogin, ServerOptions};
+
+    let login = KeyLogin::with(ServerOptions::default());
+    let session = login.connect();
+    let fs = Arc::new(crate::RemoteFs::new(session.clone()));
+    let (sender, receiver) = mpsc::channel();
+    let _watcher = RemoteWatcher::start(
+        WatchConfig {
+            runner: Arc::new(FilesOnly),
+            fs: fs.clone(),
+            fs_root: fs.root().to_path_buf(),
+            root: "/home/tester".to_owned(),
+            targets: WatchTargets::default(),
+            pace: PollPace {
+                fastest: Duration::from_millis(20),
+                slowest: Duration::from_millis(40),
+            },
+        },
+        move |changes| {
+            let _ = sender.send(changes);
+        },
+    )
+    .expect("starts");
+    // Polling has nothing to look at until it is told what to, and the
+    // runner panics if it is asked for a program: that no panic follows is
+    // the proof.
+    assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
+}

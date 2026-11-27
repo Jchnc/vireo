@@ -119,4 +119,11 @@ pub trait CommandRunner: Send + Sync + 'static {
     /// goes. Failing to start is reported as a message on standard error
     /// followed by an [`ExecEvent::Exit`] of `None`.
     fn stream(&self, command: &str) -> ExecStream;
+
+    /// Whether programs may be run at all. A runner that only transfers
+    /// files says no, so that callers choose what works without them
+    /// instead of starting a command that is bound to be refused.
+    fn allows_exec(&self) -> bool {
+        true
+    }
 }
