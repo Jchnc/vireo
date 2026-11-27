@@ -35,6 +35,9 @@ use crate::actions::{
     ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
 use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
+use crate::actions::{
+    NewRemoteConnection, RemoteDisconnect, RemoteOpenFolder, RemoteReconnect, ShowRemote,
+};
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
 use crate::workspace_file::{is_workspace_file, name_of};
@@ -58,6 +61,8 @@ pub(crate) enum When {
     Update,
     /// A program is being debugged.
     Debugging,
+    /// A folder on a remote host is open.
+    Remote,
 }
 
 /// A setting a command turns on and off, which shows as a checkmark.
@@ -77,6 +82,7 @@ pub(crate) enum Mark {
     Bookmarks,
     Scratchpad,
     Requests,
+    Remote,
     Terminal,
     Problems,
     DebugConsole,
@@ -194,7 +200,7 @@ const FILE: &[Node] = &[
     )),
     Node::Item(command!("Clone Repository…", CloneRepository)),
     Node::Recent("Open Recent"),
-    Node::Item(command!("Connect to Host…", ConnectToHost)),
+    Node::Submenu("Remote", REMOTE),
     Node::Separator,
     Node::Submenu("Workspace", WORKSPACE),
     Node::Separator,
@@ -353,6 +359,7 @@ const VIEW: &[Node] = &[
     Node::Item(command!("Requests", ShowRequests).marked(Mark::Requests)),
     Node::Item(command!("Bookmarks", ShowBookmarks).marked(Mark::Bookmarks)),
     Node::Item(command!("Scratchpad", ShowScratchpad).marked(Mark::Scratchpad)),
+    Node::Item(command!("Remote", ShowRemote).marked(Mark::Remote)),
     Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
     Node::Item(command!("Debug Console", ToggleDebugConsole).marked(Mark::DebugConsole)),
     Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
@@ -402,6 +409,16 @@ const GO: &[Node] = &[
     Node::Item(command!("Previous Problem", PreviousProblem)),
     Node::Separator,
     Node::Submenu("Bookmarks", BOOKMARKS),
+];
+
+const REMOTE: &[Node] = &[
+    Node::Item(command!("Connect…", ConnectToHost)),
+    Node::Item(command!("New Connection…", NewRemoteConnection)),
+    Node::Item(command!("Show Remote", ShowRemote).marked(Mark::Remote)),
+    Node::Separator,
+    Node::Item(command!("Open Folder on Host…", RemoteOpenFolder).when(When::Remote)),
+    Node::Item(command!("Reconnect", RemoteReconnect).when(When::Remote)),
+    Node::Item(command!("Disconnect", RemoteDisconnect).when(When::Remote)),
 ];
 
 const BOOKMARKS: &[Node] = &[
@@ -524,7 +541,8 @@ impl Facts {
             | Mark::Debug
             | Mark::Bookmarks
             | Mark::Scratchpad
-            | Mark::Requests => self.sidebar == Some(mark),
+            | Mark::Requests
+            | Mark::Remote => self.sidebar == Some(mark),
             Mark::Terminal | Mark::Problems | Mark::DebugConsole => self.panel == Some(mark),
         }
     }
