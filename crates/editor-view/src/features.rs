@@ -267,6 +267,16 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// Whether the `.` that follows `before`, the text of its line, is the point of a number such as
+/// `1.`, `0x1F.` or `1_000.`, and not the access of a member: the word it follows starts with a
+/// digit and is not itself a field after another `.`, as the `0` of `x.0.` is, which has members
+/// of its own.
+fn is_decimal_point(before: &str) -> bool {
+    let rest = before.trim_end_matches(is_word_char);
+    let word = &before[rest.len()..];
+    word.starts_with(|c: char| c.is_ascii_digit()) && !rest.ends_with('.')
+}
+
 /// Whether `typed`, the text from inside the parentheses of a call to the cursor, has gone
 /// past the `)` that closes it: a `)` that nothing in it opened. Parentheses in a string do not
 /// count.
@@ -517,10 +527,24 @@ impl EditorView {
             }
         } else {
             self.features.menu = None;
-            if !c.is_whitespace() {
+            let decimal_point = c == '.' && self.after_number();
+            if !c.is_whitespace() && !decimal_point {
                 self.request_completions(Some(c), cx);
             }
         }
+    }
+
+    /// Whether the `.` just typed continues a number, which has no members worth asking for:
+    /// the `1.` of `1.0`. Ctrl+Space still asks.
+    fn after_number(&self) -> bool {
+        let buffer = self.editor.buffer();
+        let rope = buffer.rope();
+        let dot = self.editor().selections().newest().head.saturating_sub(1);
+        let line_start = rope.line_to_byte(rope.byte_to_line(dot));
+        // A number is short; the start of a long line is not read.
+        let from = rope.byte_to_char(dot).saturating_sub(64);
+        let from = rope.char_to_byte(from).max(line_start);
+        is_decimal_point(&buffer.slice(from..dot).to_string())
     }
 
     // ---- rendering ----
@@ -688,6 +712,22 @@ mod tests {
             .collect();
         messages.sort();
         messages
+    }
+
+    #[test]
+    fn a_point_after_digits_is_a_decimal_point_and_asks_for_nothing() {
+        for number in ["1", "12", "0x1F", "1_000", "1e5", "x + 1", "(2", "[3, 4"] {
+            assert!(is_decimal_point(number), "{number:?}");
+        }
+    }
+
+    #[test]
+    fn a_point_after_a_name_or_a_field_is_a_member_access() {
+        for access in [
+            "x", "value1", "_1", "self", "x.0", "t.0.1", "1.0", ")", "]", "", "x + ",
+        ] {
+            assert!(!is_decimal_point(access), "{access:?}");
+        }
     }
 
     #[test]
