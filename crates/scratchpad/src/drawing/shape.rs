@@ -163,6 +163,14 @@ pub struct Element {
     /// Whether an elbow arrow leaves along the vertical axis rather than the horizontal one.
     #[serde(default, skip_serializing_if = "is_default")]
     pub vertical: bool,
+    /// How far the run across of an elbow arrow is moved from halfway between its ends, along
+    /// the axis it leaves by.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bend: f32,
+    /// The corners of the route of an elbow arrow between its ends, when it is not the usual
+    /// one: bent, or around the shapes it is tied to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waypoints: Vec<Pt>,
     /// The groups the element is in, the innermost first, by name. What is in a group is picked,
     /// moved, turned and deleted with the rest of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -362,6 +370,8 @@ impl Element {
             end_bind: None,
             route: style.route,
             vertical: false,
+            bend: 0.0,
+            waypoints: Vec::new(),
             groups: Vec::new(),
         };
         if element.route == Route::Elbow {
@@ -668,6 +678,7 @@ impl Element {
             Shape::Arrow { from, to } => {
                 *from = at(from);
                 *to = at(to);
+                next.waypoints.iter_mut().for_each(|p| *p = at(p));
             }
             Shape::Rect { min, max }
             | Shape::Diamond { min, max }
@@ -726,6 +737,7 @@ impl Element {
             Shape::Arrow { from, to } => {
                 by(from);
                 by(to);
+                next.waypoints.iter_mut().for_each(by);
             }
             Shape::Rect { min, max }
             | Shape::Diamond { min, max }
@@ -984,7 +996,7 @@ mod tests {
             frame,
             super::super::xform::Handle::SouthEast,
             [200.0, 300.0],
-            false,
+            (false, false),
         );
         let rect = element(Shape::rect([0.0, 0.0], [100.0, 100.0]).expect("big enough"));
         let (min, max) = rect.mapped(&map, 5).extent();

@@ -246,6 +246,8 @@ enum Gesture {
         keep_ratio: bool,
         /// Whether the proportions are kept whatever is held, as they are for text.
         forced: bool,
+        /// Whether the box grows to both sides of its middle, which alt asks for.
+        from_center: bool,
     },
     /// Dragging the handle that turns the box around what is picked, which the pointer was at
     /// `from_angle` from the middle of when it went down.
@@ -254,6 +256,11 @@ enum Gesture {
         from_angle: f32,
         to: Pt,
         snap: bool,
+    },
+    /// Dragging the run across of the elbow arrow `key` to `to`.
+    Bending {
+        key: u64,
+        to: Pt,
     },
     /// Dragging an end of the arrow `key` to `to`, to be tied to `tie`.
     Dragging {
@@ -606,6 +613,7 @@ impl DrawView {
             (Gesture::Resizing { handle, .. }, _) => self.hit_cursor(select::Hit::Resize(*handle)),
             (Gesture::Turning { .. }, _) => self.hit_cursor(select::Hit::Turn),
             (Gesture::Dragging { .. }, _) => CursorStyle::Crosshair,
+            (Gesture::Bending { .. }, _) => self.hit_cursor(select::Hit::Bend),
             (_, Tool::Select) => self.hover.unwrap_or(CursorStyle::Arrow),
             _ => CursorStyle::Crosshair,
         }

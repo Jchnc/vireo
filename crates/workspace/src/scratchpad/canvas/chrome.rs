@@ -41,6 +41,9 @@ pub(in crate::scratchpad) struct Chrome {
     pub frame: Option<(Oriented, Held, bool)>,
     /// The two ends of a line that is picked alone, which are held to move them.
     pub ends: Option<[Pt; 2]>,
+    /// The middle of the run across of an elbow arrow that is picked alone, which is held to bend
+    /// it.
+    pub bend: Option<Pt>,
     /// The corners of the shape that an end of an arrow would be tied to.
     pub tie: Option<[Pt; 4]>,
     /// What the picked elements line up with.
@@ -133,6 +136,17 @@ pub(in crate::scratchpad) fn paint_chrome(
                 1.5,
             ));
         }
+    }
+    if let Some(middle) = chrome.bend {
+        let at = frame.to_window(middle);
+        let side = px(HANDLE - 2.0);
+        window.paint_quad(solid(
+            Bounds::centered_at(at, size(side, side)),
+            2.0,
+            surface,
+            accent,
+            1.5,
+        ));
     }
     for guide in &chrome.guides {
         let (a, b) = if guide.vertical {

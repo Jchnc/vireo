@@ -90,7 +90,7 @@ fn perf_of_a_drawing_of_a_thousand_elements() {
     let keys: Vec<u64> = elements.iter().map(|e| e.key).take(300).collect();
     let set: HashSet<u64> = keys.iter().copied().collect();
     let frame = super::selection_frame(elements, &set).expect("picked");
-    let resize = Map::resizing(frame, Handle::SouthEast, [9000.0, 5000.0], false);
+    let resize = Map::resizing(frame, Handle::SouthEast, [9000.0, 5000.0], (false, false));
     timed("preview resizing 300 elements", 50, || {
         board.preview(&keys, &resize)
     });

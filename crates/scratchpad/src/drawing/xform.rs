@@ -201,23 +201,34 @@ impl Map {
     }
 
     /// The map that results from dragging `handle` of a box to the canvas point `to`: the side or
-    /// the corner across stays where it is. With `keep_ratio` the box keeps its proportions, and
+    /// the corner across stays where it is, or with `from_center` the middle of the box does, and
+    /// the box grows to both sides of it. With `keep_ratio` the box keeps its proportions, and
     /// dragging past the side across turns the box over.
-    pub fn resizing(frame: Frame, handle: Handle, to: Pt, keep_ratio: bool) -> Self {
+    pub fn resizing(
+        frame: Frame,
+        handle: Handle,
+        to: Pt,
+        (keep_ratio, from_center): (bool, bool),
+    ) -> Self {
         let [sx, sy] = handle.sides();
         let pointer = frame.to_local(to);
-        // The place of the side across, which is where the pointer is measured from.
-        let anchor = [-sx * frame.half[0], -sy * frame.half[1]];
+        // The place of the side across, which is where the pointer is measured from, and how
+        // many times the way from it to the pointer the box grows.
+        let (anchor, growth) = if from_center {
+            ([0.0, 0.0], 2.0)
+        } else {
+            ([-sx * frame.half[0], -sy * frame.half[1]], 1.0)
+        };
         let mut span = [
             if sx == 0.0 {
                 2.0 * frame.half[0]
             } else {
-                (pointer[0] - anchor[0]) * sx
+                (pointer[0] - anchor[0]) * sx * growth
             },
             if sy == 0.0 {
                 2.0 * frame.half[1]
             } else {
-                (pointer[1] - anchor[1]) * sy
+                (pointer[1] - anchor[1]) * sy * growth
             },
         ];
         let flip = [span[0] < 0.0, span[1] < 0.0];
@@ -229,8 +240,9 @@ impl Map {
                 (2.0 * frame.half[1] * ratio).max(MIN_SIDE),
             ];
         }
-        // The middle of the new box in the old box's own turn: halfway between the anchor and
-        // the far side, which is on the pointer's side of the anchor.
+        // The middle of the new box in the old box's own turn: the old middle when it grows from
+        // there, else halfway between the anchor and the far side, which is on the pointer's side
+        // of the anchor.
         let way = |side: f32, flipped: bool| match (side == 0.0, flipped) {
             (true, _) => 0.0,
             (false, false) => side,
@@ -240,18 +252,22 @@ impl Map {
             anchor[0] + way(sx, flip[0]) * span[0],
             anchor[1] + way(sy, flip[1]) * span[1],
         ];
-        let middle = [
-            if sx == 0.0 {
-                0.0
-            } else {
-                f32::midpoint(anchor[0], far[0])
-            },
-            if sy == 0.0 {
-                0.0
-            } else {
-                f32::midpoint(anchor[1], far[1])
-            },
-        ];
+        let middle = if from_center {
+            [0.0, 0.0]
+        } else {
+            [
+                if sx == 0.0 {
+                    0.0
+                } else {
+                    f32::midpoint(anchor[0], far[0])
+                },
+                if sy == 0.0 {
+                    0.0
+                } else {
+                    f32::midpoint(anchor[1], far[1])
+                },
+            ]
+        };
         Self {
             from: frame,
             to: Frame {
@@ -359,17 +375,17 @@ mod tests {
 
     #[test]
     fn dragging_a_corner_keeps_the_opposite_corner_in_place() {
-        let map = Map::resizing(frame(), Handle::SouthEast, [400.0, 260.0], false);
+        let map = Map::resizing(frame(), Handle::SouthEast, [400.0, 260.0], (false, false));
         assert!(close(map.point([100.0, 100.0]), [100.0, 100.0]));
         assert!(close(map.point([300.0, 200.0]), [400.0, 260.0]));
-        let map = Map::resizing(frame(), Handle::NorthWest, [50.0, 70.0], false);
+        let map = Map::resizing(frame(), Handle::NorthWest, [50.0, 70.0], (false, false));
         assert!(close(map.point([300.0, 200.0]), [300.0, 200.0]));
         assert!(close(map.point([100.0, 100.0]), [50.0, 70.0]));
     }
 
     #[test]
     fn dragging_a_side_changes_only_that_side() {
-        let map = Map::resizing(frame(), Handle::East, [500.0, 999.0], false);
+        let map = Map::resizing(frame(), Handle::East, [500.0, 999.0], (false, false));
         assert!(close(map.point([300.0, 150.0]), [500.0, 150.0]));
         assert!(close(map.point([100.0, 100.0]), [100.0, 100.0]));
         assert!(close(map.point([100.0, 200.0]), [100.0, 200.0]));
@@ -377,10 +393,10 @@ mod tests {
 
     #[test]
     fn dragging_past_the_opposite_side_turns_the_box_over_and_never_collapses_it() {
-        let map = Map::resizing(frame(), Handle::SouthEast, [40.0, 30.0], false);
+        let map = Map::resizing(frame(), Handle::SouthEast, [40.0, 30.0], (false, false));
         assert!(close(map.point([100.0, 100.0]), [100.0, 100.0]));
         assert!(close(map.point([300.0, 200.0]), [40.0, 30.0]));
-        let tiny = Map::resizing(frame(), Handle::SouthEast, [100.0, 100.0], false);
+        let tiny = Map::resizing(frame(), Handle::SouthEast, [100.0, 100.0], (false, false));
         assert!(
             tiny.to.half[0] * 2.0 >= MIN_SIDE - 1e-3 && tiny.to.half[1] * 2.0 >= MIN_SIDE - 1e-3
         );
@@ -388,12 +404,45 @@ mod tests {
 
     #[test]
     fn keeping_the_ratio_follows_the_longer_way_the_pointer_went() {
-        let map = Map::resizing(frame(), Handle::SouthEast, [500.0, 210.0], true);
+        let map = Map::resizing(frame(), Handle::SouthEast, [500.0, 210.0], (true, false));
         assert!(
             close(map.point([300.0, 200.0]), [500.0, 300.0]),
             "{:?}",
             map.point([300.0, 200.0])
         );
+    }
+
+    #[test]
+    fn dragging_a_corner_from_the_center_grows_the_box_to_both_sides() {
+        let map = Map::resizing(frame(), Handle::SouthEast, [350.0, 225.0], (false, true));
+        assert!(close(map.to.center, [200.0, 150.0]), "{:?}", map.to.center);
+        assert!(close(map.point([300.0, 200.0]), [350.0, 225.0]));
+        assert!(close(map.point([100.0, 100.0]), [50.0, 75.0]));
+        // A side that is held alone changes alone, and the opposite side moves as far.
+        let side = Map::resizing(frame(), Handle::East, [340.0, 999.0], (false, true));
+        assert!(close(side.point([300.0, 150.0]), [340.0, 150.0]));
+        assert!(close(side.point([100.0, 150.0]), [60.0, 150.0]));
+        assert!(close(side.point([200.0, 100.0]), [200.0, 100.0]));
+    }
+
+    #[test]
+    fn the_ratio_is_kept_when_resizing_from_the_center_too() {
+        let map = Map::resizing(frame(), Handle::SouthEast, [400.0, 210.0], (true, true));
+        let [sx, sy] = map.stretch();
+        assert!((sx - sy).abs() < 1e-4, "{sx} {sy}");
+        assert!(close(map.to.center, frame().center));
+        // The way the pointer went further is the one that counts: 100 right of the middle.
+        assert!((map.to.half[0] - 200.0).abs() < 1e-3, "{:?}", map.to.half);
+    }
+
+    #[test]
+    fn a_turned_box_is_resized_from_its_center_in_its_own_turn() {
+        let turned = frame().turned(std::f32::consts::FRAC_PI_2);
+        let grown = turned.to_canvas([turned.half[0] + 30.0, turned.half[1]]);
+        let map = Map::resizing(turned, Handle::SouthEast, grown, (false, true));
+        assert!(close(map.to.center, turned.center));
+        assert!((map.to.half[0] - (turned.half[0] + 30.0)).abs() < 1e-3);
+        assert!((map.to.angle - turned.angle).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -403,7 +452,7 @@ mod tests {
         let corner = turned.handle_at(Handle::SouthEast);
         let anchor = turned.handle_at(Handle::NorthWest);
         let grown = turned.to_canvas([turned.half[0] + 50.0, turned.half[1]]);
-        let map = Map::resizing(turned, Handle::SouthEast, grown, false);
+        let map = Map::resizing(turned, Handle::SouthEast, grown, (false, false));
         assert!(close(map.point(anchor), anchor), "the anchor stays");
         assert!(close(map.point(corner), grown));
         assert!((map.to.angle - turned.angle).abs() < f32::EPSILON);

@@ -30,6 +30,8 @@ pub(super) enum Hit {
     Turn,
     /// An end of a line that is picked alone: its start when true.
     End(bool),
+    /// The run across of an elbow arrow that is picked alone.
+    Bend,
 }
 
 impl DrawView {
@@ -92,6 +94,8 @@ impl DrawView {
                 Some(Hit::End(false))
             } else if near(from) {
                 Some(Hit::End(true))
+            } else if arrow.bend_handle().is_some_and(|(middle, _)| near(middle)) {
+                Some(Hit::Bend)
             } else {
                 None
             };
@@ -115,6 +119,10 @@ impl DrawView {
         match hit {
             Hit::Turn => CursorStyle::PointingHand,
             Hit::End(_) => CursorStyle::Crosshair,
+            Hit::Bend => match self.lone_arrow().and_then(|arrow| arrow.bend_handle()) {
+                Some((_, true)) => CursorStyle::ResizeLeftRight,
+                _ => CursorStyle::ResizeUpDown,
+            },
             Hit::Resize(handle) => {
                 let angle = self.held_frame().map_or(0.0, |(frame, ..)| frame.angle);
                 let [sx, sy] = handle.sides();
@@ -178,6 +186,10 @@ impl DrawView {
             {
                 let at = |p: Pt| [p[0] + shift[0], p[1] + shift[1]];
                 chrome.ends = Some([at(from), at(to)]);
+                chrome.bend = self
+                    .live_arrow(arrow)
+                    .bend_handle()
+                    .map(|(middle, _)| at(middle));
             }
         }
         match &self.gesture {
@@ -238,6 +250,11 @@ impl DrawView {
                     put(arrow.id, Some(self.dragged_end(arrow, *start, *to, *tie)));
                 }
             }
+            Gesture::Bending { key, to } => {
+                if let Some(arrow) = self.board.element(*key) {
+                    put(arrow.id, Some(self.dragged_bend(arrow, *to)));
+                }
+            }
             _ => {}
         }
         if let Some(editing) = &self.editing {
@@ -255,6 +272,7 @@ impl DrawView {
                 to,
                 tie,
             } if *key == arrow.key => self.dragged_end(arrow, *start, *to, *tie),
+            Gesture::Bending { key, to } if *key == arrow.key => self.dragged_bend(arrow, *to),
             Gesture::Moving(moving) if self.picked().contains(&arrow.key) => {
                 arrow.moved(moving.delta, arrow.id)
             }
@@ -265,6 +283,13 @@ impl DrawView {
     /// The arrow with the end `start` at `to`, tied to `tie`, and put on what it is tied to.
     fn dragged_end(&self, arrow: &Element, start: bool, to: Pt, tie: Option<u64>) -> Element {
         vireo_scratchpad::follow(&arrow.with_end(start, to, tie), |key| {
+            self.board.element(key).map(AsRef::as_ref)
+        })
+    }
+
+    /// The arrow with its run across put at `to`, and kept clear of nothing but what it is tied to.
+    fn dragged_bend(&self, arrow: &Element, to: Pt) -> Element {
+        vireo_scratchpad::follow(&arrow.with_bend_at(to, arrow.id), |key| {
             self.board.element(key).map(AsRef::as_ref)
         })
     }
@@ -347,7 +372,13 @@ pub(super) fn map_of(gesture: &Gesture) -> Option<Map> {
             to,
             keep_ratio,
             forced,
-        } => Some(Map::resizing(*frame, *handle, *to, *keep_ratio || *forced)),
+            from_center,
+        } => Some(Map::resizing(
+            *frame,
+            *handle,
+            *to,
+            (*keep_ratio || *forced, *from_center),
+        )),
         Gesture::Turning {
             frame,
             from_angle,
@@ -400,6 +431,7 @@ mod tests {
             to: [200.0, 100.0],
             keep_ratio: false,
             forced: false,
+            from_center: false,
         };
         let map = map_of(&gesture).expect("a map");
         assert_eq!(map.point([100.0, 100.0]), [200.0, 100.0]);
@@ -414,9 +446,40 @@ mod tests {
             to: [200.0, 100.0],
             keep_ratio: false,
             forced: true,
+            from_center: false,
         };
         let map = map_of(&gesture).expect("a map");
         let [sx, sy] = map.stretch();
+        assert!((sx - sy).abs() < 1e-4, "{sx} {sy}");
+    }
+
+    #[test]
+    fn holding_alt_resizes_the_box_from_its_middle() {
+        let gesture = Gesture::Resizing {
+            frame: frame(),
+            handle: Handle::SouthEast,
+            to: [150.0, 120.0],
+            keep_ratio: false,
+            forced: false,
+            from_center: true,
+        };
+        let map = map_of(&gesture).expect("a map");
+        assert_eq!(map.to.center, frame().center);
+        assert_eq!(map.point([100.0, 100.0]), [150.0, 120.0]);
+        assert_eq!(map.point([0.0, 0.0]), [-50.0, -20.0]);
+    }
+
+    #[test]
+    fn shift_still_keeps_the_proportions_with_alt_held() {
+        let gesture = Gesture::Resizing {
+            frame: frame(),
+            handle: Handle::SouthEast,
+            to: [200.0, 130.0],
+            keep_ratio: true,
+            forced: false,
+            from_center: true,
+        };
+        let [sx, sy] = map_of(&gesture).expect("a map").stretch();
         assert!((sx - sy).abs() < 1e-4, "{sx} {sy}");
     }
 

@@ -114,7 +114,10 @@ impl DrawView {
             return self.double_click(at, window, cx);
         }
         if let Some(hit) = self.hit_at(at) {
-            return self.hold(hit, at, shift);
+            if event.modifiers.alt && matches!(hit, Hit::Resize(_)) {
+                cx.emit(DrawEvent::AltUsed);
+            }
+            return self.hold(hit, at, (shift, event.modifiers.alt));
         }
         let zoom = self.view().zoom;
         if let Some(key) = pick(self.board.elements(), at, PICK_SLACK / zoom) {
@@ -175,7 +178,7 @@ impl DrawView {
     }
 
     /// What holding a handle of what is picked starts.
-    fn hold(&self, hit: Hit, at: Pt, shift: bool) -> Gesture {
+    fn hold(&self, hit: Hit, at: Pt, (shift, alt): (bool, bool)) -> Gesture {
         let frame = self.picked_frame();
         match (hit, frame) {
             (Hit::Resize(handle), Some(frame)) => Gesture::Resizing {
@@ -186,7 +189,14 @@ impl DrawView {
                 forced: self
                     .picked_elements()
                     .any(|e| matches!(e.shape, Shape::Text { .. })),
+                from_center: alt,
             },
+            (Hit::Bend, _) => self
+                .lone_arrow()
+                .map_or(Gesture::Idle, |arrow| Gesture::Bending {
+                    key: arrow.key,
+                    to: at,
+                }),
             (Hit::Turn, Some(frame)) => Gesture::Turning {
                 frame,
                 from_angle: pointer_angle(frame.center, at),
@@ -325,14 +335,23 @@ impl DrawView {
                 frame,
                 handle,
                 forced,
+                from_center,
                 ..
-            } => Gesture::Resizing {
-                frame,
-                handle,
-                to: self.placed(at),
-                keep_ratio: shift,
-                forced,
-            },
+            } => {
+                // Alt taken for the first time in the drag is one that is not a tap of the menu.
+                if event.modifiers.alt && !from_center {
+                    cx.emit(DrawEvent::AltUsed);
+                }
+                Gesture::Resizing {
+                    frame,
+                    handle,
+                    to: self.placed(at),
+                    keep_ratio: shift,
+                    forced,
+                    from_center: event.modifiers.alt,
+                }
+            }
+            Gesture::Bending { key, .. } => Gesture::Bending { key, to: at },
             Gesture::Turning {
                 frame, from_angle, ..
             } => Gesture::Turning {
@@ -452,6 +471,11 @@ impl DrawView {
                 tie,
             } => {
                 if self.board.move_end(key, start, to, tie) {
+                    self.changed(cx);
+                }
+            }
+            Gesture::Bending { key, to } => {
+                if self.board.bend(key, to) {
                     self.changed(cx);
                 }
             }
