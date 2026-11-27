@@ -98,7 +98,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, AnyWindowHandle, AppContext as _, Context, Div, Entity, EntityId, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _,
-    PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
 use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
@@ -142,11 +142,10 @@ use crate::view_state::{
     COMMIT_DETAILS_HEIGHT_DEFAULT, CommitColumns, DIFF_SHARE_DEFAULT, PREVIEW_SHARE,
     PREVIEW_SHARE_DEFAULT,
 };
+use vireo_ui::title_bar::HEIGHT as TITLE_BAR_HEIGHT;
 use vireo_ui::zoom::zoomed;
 
 const UNTITLED: &str = "Untitled";
-// Where the quick-open panel hangs from: just below the title bar.
-const TITLE_BAR_HEIGHT: f32 = 34.0;
 
 // Continuation run once a save or a confirmation completes. Boxed so that
 // chained confirmations (saving several files in turn) have a nameable type.
@@ -1607,9 +1606,12 @@ impl Workspace {
         );
         // A visit of the welcome page covers the tabs, so no file is named.
         let file = file.filter(|_| !self.is_visiting_welcome());
-        self.menu_bar.update(cx, |bar, cx| {
-            bar.set_layout(settings::menu_bar_style(cx).layout(), cx);
-        });
+        let layout = menu_bar::fitted_layout(
+            settings::menu_bar_style(cx).layout(),
+            window.viewport_size().width.as_f32(),
+        );
+        self.menu_bar
+            .update(cx, |bar, cx| bar.set_layout(layout, cx));
         let folder = folder.map(|folder| self.title_folder(folder.into(), window, cx));
         let theme = cx.theme();
         let title = h_flex()
@@ -1628,6 +1630,8 @@ impl Workspace {
             .flex_1()
             .h_full()
             .min_w_0()
+            // What does not fit is cut, and never drawn under the window controls.
+            .overflow_hidden()
             .items_center()
             .gap(zoomed(6.0))
             .child(Self::render_logo(cx))
@@ -1804,7 +1808,7 @@ impl Workspace {
 fn picker_overlay(picker: impl IntoElement) -> Div {
     div()
         .absolute()
-        .top(px(TITLE_BAR_HEIGHT + 8.0))
+        .top(zoomed(TITLE_BAR_HEIGHT + 8.0))
         .left_0()
         .right_0()
         .flex()

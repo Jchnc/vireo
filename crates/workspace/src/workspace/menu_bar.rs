@@ -10,7 +10,7 @@ use vireo_ui::gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
     ModifiersChangedEvent, ParentElement as _, Styled as _, WeakEntity, Window, div,
 };
-use vireo_ui::menu::{Build, MenuBar};
+use vireo_ui::menu::{Build, Layout, MenuBar};
 
 use super::Workspace;
 use super::sidebar::SidebarView;
@@ -25,6 +25,24 @@ use vireo_ui::zoom::zoomed;
 
 /// Side of the logo in the title bar.
 const LOGO_SIZE: f32 = 18.0;
+
+/// The width a window needs, at a zoom of one, to show every title of the menu bar beside the
+/// history buttons, the name of the folder and the window controls.
+const FULL_BAR_FROM: f32 = 700.0;
+
+/// How the menu bar is drawn in a window `width` wide: the titles in a row give way to the one
+/// button that opens them when the window is too narrow for the row at the zoom now.
+pub(super) fn fitted_layout(wanted: Layout, width: f32) -> Layout {
+    layout_at(wanted, width, vireo_ui::zoom::factor())
+}
+
+fn layout_at(wanted: Layout, width: f32, zoom: f32) -> Layout {
+    if wanted == Layout::Full && width < FULL_BAR_FROM * zoom {
+        Layout::Compact
+    } else {
+        wanted
+    }
+}
 
 impl Workspace {
     /// The menu bar of the title bar, whose menus show how the window stands each time one opens.
@@ -276,5 +294,28 @@ impl Workspace {
         self.menu_bar
             .update(cx, |bar, cx| bar.modifiers_changed(event, window, cx));
         self.file_drag_modifiers_changed(event.modifiers.alt, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_titles_give_way_to_one_button_when_the_window_is_narrow() {
+        assert_eq!(layout_at(Layout::Full, 900.0, 1.0), Layout::Full);
+        assert_eq!(layout_at(Layout::Full, 640.0, 1.0), Layout::Compact);
+    }
+
+    #[test]
+    fn the_zoom_makes_the_row_need_more_room() {
+        assert_eq!(layout_at(Layout::Full, 900.0, 1.5), Layout::Compact);
+        assert_eq!(layout_at(Layout::Full, 1100.0, 1.5), Layout::Full);
+    }
+
+    #[test]
+    fn a_layout_that_was_asked_for_is_never_widened() {
+        assert_eq!(layout_at(Layout::Compact, 2000.0, 1.0), Layout::Compact);
+        assert_eq!(layout_at(Layout::Hidden, 300.0, 1.0), Layout::Hidden);
     }
 }

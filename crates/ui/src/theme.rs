@@ -1,9 +1,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::{
-    TITLE_BAR_HEIGHT, Theme as ComponentTheme, ThemeConfig, ThemeConfigColors, ThemeMode,
-};
+use gpui_kit::component::{Theme as ComponentTheme, ThemeConfig, ThemeConfigColors, ThemeMode};
 use gpui_kit::{App, Global, Rgba, SharedString, WindowBackgroundAppearance, rgba};
 use vireo_theme::{Appearance, Backdrop, Color, Fonts, Theme};
 
@@ -91,12 +89,12 @@ const NOTIFICATION_WIDTH: f32 = 382.0;
 const NOTIFICATION_MARGIN: f32 = 16.0;
 
 /// Lays the notifications out at the zoom now: the component library gives them a width and
-/// margins in pixels. The title bar they stay clear of does not zoom.
+/// margins in pixels. The title bar they stay clear of zooms with them.
 fn zoom_notifications(component: &mut ComponentTheme) {
     let settings = &mut component.notification;
     settings.width = zoom::zoomed(NOTIFICATION_WIDTH);
     let margin = zoom::zoomed(NOTIFICATION_MARGIN);
-    settings.margins.top = TITLE_BAR_HEIGHT + margin;
+    settings.margins.top = crate::title_bar::height() + margin;
     settings.margins.right = margin;
     settings.margins.bottom = margin;
     settings.margins.left = margin;
