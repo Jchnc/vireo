@@ -1,11 +1,10 @@
 //! Where the completion menu and its panel go in the window.
 //!
 //! Plain numbers in, plain numbers out, in the sizes the interface is written in; a zoomed window
-//! scales the places that come out, and unscales the window and the line that go in: the menu hangs under the line being
-//! typed, or over it when the window ends first, and the panel goes beside
-//! it where there is room, else on the side of the menu that is away from
-//! the line. The menu never covers what is being typed, and neither does the
-//! panel.
+//! scales the places that come out, and unscales the window and the line that go in. The menu hangs
+//! under the line being typed, or over it when the window ends first, and the panel goes beside it
+//! where there is room, else on the side of the menu that is away from the line, else across the
+//! line from the menu. The menu never covers what is being typed, and neither does the panel.
 
 /// Space kept between the popups and the edge of the window.
 const MARGIN: f32 = 8.0;
@@ -53,6 +52,9 @@ impl Frame {
 /// bottom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Viewport {
+    /// Where the room starts: the top of the editor, so that the title bar
+    /// and the tabs stay uncovered.
+    pub top: f32,
     pub width: f32,
     pub height: f32,
 }
@@ -89,7 +91,7 @@ pub(super) fn place_menu(line: Line, size: (f32, f32), window: Viewport) -> Menu
     let below = line.y + line.height + LINE_GAP;
     let room_below = window.height - below - MARGIN;
     let above = line.y - height - LINE_GAP;
-    let above_line = height > room_below && above > MARGIN;
+    let above_line = height > room_below && above > window.top + MARGIN;
     let x = (line.x - MARGIN)
         .min(window.width - MARGIN - width)
         .max(MARGIN);
@@ -115,6 +117,12 @@ pub(super) enum Side {
     Below,
     /// Over the menu, when it is over the line and there is no room beside it.
     Above,
+    /// Under the line, when the menu is over it and there is no room beside
+    /// or over the menu.
+    UnderLine,
+    /// Over the line, when the menu is under it and there is no room beside
+    /// or under the menu.
+    OverLine,
 }
 
 /// Where the panel goes and how big it may be.
@@ -146,17 +154,18 @@ impl PanelPlace {
 
 /// Where the panel of `menu` goes. Beside the menu when the window has room
 /// for it, on the right first; otherwise over or under the menu, away from
-/// the line, as wide as the menu. Nowhere when the window ends before there
-/// is room for it there, as a panel pushed back inside would cover the menu.
-pub(super) fn place_panel(menu: MenuPlace, window: Viewport) -> Option<PanelPlace> {
+/// the line; otherwise on the far side of the line, over the text that is
+/// there, as wide as the menu. Nowhere when no side has room for it, as a
+/// panel pushed back inside would cover the menu, the line, or the title bar.
+pub(super) fn place_panel(menu: MenuPlace, line: Line, window: Viewport) -> Option<PanelPlace> {
     let frame = menu.frame;
-    let tallest = PANEL_MAX_HEIGHT.min(window.height - 2.0 * MARGIN);
+    let tallest = PANEL_MAX_HEIGHT.min(window.height - window.top - 2.0 * MARGIN);
     let beside = |side: Side, x: f32| {
         // Over the line the panel is level with the bottom of the menu, and
         // grows up from it; otherwise it hangs from the top of the menu. It
         // is as tall as the room that is left on the way it grows.
         let (y, room) = if menu.above_line {
-            (frame.bottom(), frame.bottom() - MARGIN)
+            (frame.bottom(), frame.bottom() - window.top - MARGIN)
         } else {
             (frame.y, window.height - frame.y - MARGIN)
         };
@@ -175,23 +184,32 @@ pub(super) fn place_panel(menu: MenuPlace, window: Viewport) -> Option<PanelPlac
     if frame.x - GAP - PANEL_WIDTH >= MARGIN {
         return Some(beside(Side::Left, frame.x - GAP - PANEL_WIDTH));
     }
-    let (side, y, room) = if menu.above_line {
-        (Side::Above, frame.y - GAP, frame.y - GAP - MARGIN)
+    // Over the menu's own side first, then across the line from it.
+    let over = |side: Side, bottom: f32| (side, bottom, bottom - window.top - MARGIN, true);
+    let under = |side: Side, top: f32| (side, top, window.height - top - MARGIN, false);
+    let line_bottom = line.y + line.height + GAP;
+    let candidates = if menu.above_line {
+        [
+            over(Side::Above, frame.y - GAP),
+            under(Side::UnderLine, line_bottom),
+        ]
     } else {
-        (
-            Side::Below,
-            frame.bottom() + GAP,
-            window.height - frame.bottom() - GAP - MARGIN,
-        )
+        [
+            under(Side::Below, frame.bottom() + GAP),
+            over(Side::OverLine, line.y - GAP),
+        ]
     };
-    (room >= PANEL_MIN_HEIGHT).then(|| PanelPlace {
-        side,
-        x: frame.x,
-        y,
-        width: frame.width,
-        max_height: tallest.min(room),
-        grows_up: menu.above_line,
-    })
+    candidates
+        .into_iter()
+        .find(|&(_, _, room, _)| room >= PANEL_MIN_HEIGHT)
+        .map(|(side, y, room, grows_up)| PanelPlace {
+            side,
+            x: frame.x,
+            y,
+            width: frame.width,
+            max_height: tallest.min(room),
+            grows_up,
+        })
 }
 
 #[cfg(test)]
@@ -199,6 +217,7 @@ mod tests {
     use super::*;
 
     const WINDOW: Viewport = Viewport {
+        top: 0.0,
         width: 1200.0,
         height: 800.0,
     };
@@ -212,8 +231,9 @@ mod tests {
     fn a_zoomed_window_has_the_places_scaled_and_the_layout_unchanged() {
         // The same window and line in the sizes the interface is written in: at twice the zoom the
         // places come out twice as large, and nowhere else than where they are at zoom one.
-        let menu = place_menu(line(300.0, 100.0), MENU, WINDOW);
-        let panel = place_panel(menu, WINDOW).expect("room for the panel");
+        let typed = line(300.0, 100.0);
+        let menu = place_menu(typed, MENU, WINDOW);
+        let panel = place_panel(menu, typed, WINDOW).expect("room for the panel");
         let (big_menu, big_panel) = (menu.scaled(2.0), panel.scaled(2.0));
         assert_eq!(big_menu.frame.x, menu.frame.x * 2.0);
         assert_eq!(big_menu.frame.height, MENU.1 * 2.0);
@@ -266,8 +286,9 @@ mod tests {
 
     #[test]
     fn the_panel_is_beside_the_menu_when_there_is_room() {
-        let menu = place_menu(line(300.0, 100.0), MENU, WINDOW);
-        let panel = place_panel(menu, WINDOW).expect("room for the panel");
+        let typed = line(300.0, 100.0);
+        let menu = place_menu(typed, MENU, WINDOW);
+        let panel = place_panel(menu, typed, WINDOW).expect("room for the panel");
         assert_eq!(panel.side, Side::Right);
         assert_eq!((panel.x, panel.y), (292.0 + 420.0 + 4.0, 122.0));
         assert_eq!(panel.width, PANEL_WIDTH);
@@ -276,8 +297,9 @@ mod tests {
 
     #[test]
     fn the_panel_flips_to_the_left_when_the_right_ends_first() {
-        let menu = place_menu(line(600.0, 100.0), MENU, WINDOW);
-        let panel = place_panel(menu, WINDOW).expect("room for the panel");
+        let typed = line(600.0, 100.0);
+        let menu = place_menu(typed, MENU, WINDOW);
+        let panel = place_panel(menu, typed, WINDOW).expect("room for the panel");
         assert_eq!(panel.side, Side::Left);
         assert_eq!(panel.x, 592.0 - 4.0 - PANEL_WIDTH);
         assert_eq!(panel.y, menu.frame.y);
@@ -286,11 +308,13 @@ mod tests {
     #[test]
     fn the_panel_goes_under_the_menu_when_neither_side_has_room() {
         let narrow = Viewport {
+            top: 0.0,
             width: 600.0,
             height: 800.0,
         };
-        let menu = place_menu(line(100.0, 100.0), MENU, narrow);
-        let panel = place_panel(menu, narrow).expect("room for the panel");
+        let typed = line(100.0, 100.0);
+        let menu = place_menu(typed, MENU, narrow);
+        let panel = place_panel(menu, typed, narrow).expect("room for the panel");
         assert_eq!(panel.side, Side::Below);
         assert_eq!((panel.x, panel.width), (menu.frame.x, 420.0));
         assert_eq!(panel.y, menu.frame.bottom() + 4.0);
@@ -300,19 +324,22 @@ mod tests {
 
     #[test]
     fn over_the_line_the_panel_grows_upward_and_never_covers_it() {
-        let menu = place_menu(line(300.0, 700.0), MENU, WINDOW);
+        let typed = line(300.0, 700.0);
+        let menu = place_menu(typed, MENU, WINDOW);
         assert!(menu.above_line);
-        let beside = place_panel(menu, WINDOW).expect("room for the panel");
+        let beside = place_panel(menu, typed, WINDOW).expect("room for the panel");
         assert_eq!(beside.side, Side::Right);
         assert!(beside.grows_up);
         assert_eq!(beside.y, menu.frame.bottom());
 
         let narrow = Viewport {
+            top: 0.0,
             width: 600.0,
             height: 800.0,
         };
-        let menu = place_menu(line(100.0, 700.0), MENU, narrow);
-        let above = place_panel(menu, narrow).expect("room for the panel");
+        let typed = line(100.0, 700.0);
+        let menu = place_menu(typed, MENU, narrow);
+        let above = place_panel(menu, typed, narrow).expect("room for the panel");
         assert_eq!(above.side, Side::Above);
         assert!(above.grows_up);
         assert_eq!(above.y, menu.frame.y - 4.0);
@@ -323,43 +350,107 @@ mod tests {
     #[test]
     fn a_short_window_limits_the_panel_to_what_it_has() {
         let short = Viewport {
+            top: 0.0,
             width: 1200.0,
             height: 200.0,
         };
-        let menu = place_menu(line(300.0, 20.0), (420.0, 100.0), short);
-        let panel = place_panel(menu, short).expect("room for the panel");
+        let typed = line(300.0, 20.0);
+        let menu = place_menu(typed, (420.0, 100.0), short);
+        let panel = place_panel(menu, typed, short).expect("room for the panel");
         assert_eq!(panel.max_height, 200.0 - 42.0 - 8.0);
     }
 
     #[test]
     fn the_panel_beside_the_menu_ends_inside_the_window() {
-        let menu = place_menu(line(300.0, 480.0), MENU, WINDOW);
-        let panel = place_panel(menu, WINDOW).expect("room for the panel");
+        let typed = line(300.0, 480.0);
+        let menu = place_menu(typed, MENU, WINDOW);
+        let panel = place_panel(menu, typed, WINDOW).expect("room for the panel");
         assert_eq!(panel.side, Side::Right);
         assert!(panel.y + panel.max_height <= WINDOW.height - 8.0);
-        let over = place_menu(line(300.0, 700.0), MENU, WINDOW);
-        let panel = place_panel(over, WINDOW).expect("room for the panel");
+        let typed = line(300.0, 700.0);
+        let over = place_menu(typed, MENU, WINDOW);
+        let panel = place_panel(over, typed, WINDOW).expect("room for the panel");
         assert!(panel.y - panel.max_height >= 8.0);
     }
 
     #[test]
-    fn a_window_too_short_over_the_menu_has_no_panel() {
-        // A narrow window, and a menu over the line near the top of it: the panel would have to
+    fn a_menu_under_the_line_with_no_room_below_it_leaves_the_panel_over_the_line() {
+        let narrow = Viewport {
+            top: 0.0,
+            width: 600.0,
+            height: 500.0,
+        };
+        let typed = line(100.0, 200.0);
+        let menu = place_menu(typed, MENU, narrow);
+        assert!(!menu.above_line);
+        let panel = place_panel(menu, typed, narrow).expect("room over the line");
+        assert_eq!(panel.side, Side::OverLine);
+        assert!(panel.grows_up);
+        assert_eq!((panel.x, panel.width), (menu.frame.x, menu.frame.width));
+        // It hangs from the top of the line and never reaches the menu below it.
+        assert_eq!(panel.y, typed.y - 4.0);
+        assert!(panel.y <= typed.y);
+        assert!(panel.y - panel.max_height >= 8.0);
+    }
+
+    #[test]
+    fn a_menu_over_the_line_with_no_room_above_it_leaves_the_panel_under_the_line() {
+        let narrow = Viewport {
+            top: 0.0,
+            width: 600.0,
+            height: 500.0,
+        };
+        let typed = line(100.0, 260.0);
+        let menu = place_menu(typed, MENU, narrow);
+        assert!(menu.above_line);
+        let panel = place_panel(menu, typed, narrow).expect("room under the line");
+        assert_eq!(panel.side, Side::UnderLine);
+        assert!(!panel.grows_up);
+        assert_eq!((panel.x, panel.width), (menu.frame.x, menu.frame.width));
+        // It starts under the line and ends inside the window, clear of the menu above.
+        assert_eq!(panel.y, typed.y + typed.height + 4.0);
+        assert!(panel.y > menu.frame.bottom());
+        assert!(panel.y + panel.max_height <= narrow.height - 8.0);
+    }
+
+    #[test]
+    fn the_panel_stays_under_the_top_of_the_editor() {
+        // The title bar and the tabs are above `top`: the room over the line ends there.
+        let editor = Viewport {
+            top: 150.0,
+            width: 600.0,
+            height: 520.0,
+        };
+        let typed = line(100.0, 250.0);
+        let menu = place_menu(typed, MENU, editor);
+        assert!(!menu.above_line);
+        assert_eq!(place_panel(menu, typed, editor), None);
+        let taller = Viewport { top: 0.0, ..editor };
+        assert!(place_panel(menu, typed, taller).is_some());
+    }
+
+    #[test]
+    fn a_window_with_no_room_on_any_side_has_no_panel() {
+        // A narrow window, and a menu over the line near the bottom of it: the panel would have to
         // be pushed back inside, over the menu.
         let narrow = Viewport {
+            top: 0.0,
             width: 600.0,
             height: 300.0,
         };
-        let menu = place_menu(line(100.0, 270.0), MENU, narrow);
+        let typed = line(100.0, 270.0);
+        let menu = place_menu(typed, MENU, narrow);
         assert!(menu.above_line);
-        assert_eq!(place_panel(menu, narrow), None);
+        assert_eq!(place_panel(menu, typed, narrow), None);
         // Under the line the same goes for a window that ends soon after the menu.
         let short = Viewport {
+            top: 0.0,
             width: 600.0,
             height: 380.0,
         };
-        let menu = place_menu(line(100.0, 20.0), MENU, short);
+        let typed = line(100.0, 20.0);
+        let menu = place_menu(typed, MENU, short);
         assert!(!menu.above_line);
-        assert_eq!(place_panel(menu, short), None);
+        assert_eq!(place_panel(menu, typed, short), None);
     }
 }
