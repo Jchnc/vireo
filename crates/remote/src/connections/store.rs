@@ -93,6 +93,8 @@ impl Connections {
     /// [`LoadError`] when the text is not a file of this format, or is of a
     /// newer one.
     pub fn parse(text: &str) -> Result<Loaded, LoadError> {
+        // Editors on Windows put a byte order mark at the start of a file.
+        let text = text.trim_start_matches('\u{feff}');
         if text.trim().is_empty() {
             return Ok(Loaded::default());
         }
@@ -538,6 +540,18 @@ mod tests {
         );
         // Older files without a version still load.
         assert!(Connections::parse(r#"{"connections":[{"name":"x"}]}"#).is_ok());
+    }
+
+    #[test]
+    fn a_file_saved_with_a_byte_order_mark_still_loads() {
+        let text = format!(
+            "\u{feff}{}",
+            r#"{"version":1,"connections":[{"name":"x"}]}"#
+        );
+        let loaded = Connections::parse(&text).expect("parses");
+        assert_eq!(loaded.connections.all().len(), 1);
+        let empty = Connections::parse("\u{feff}").expect("empty");
+        assert_eq!(empty.connections.all().len(), 0);
     }
 
     #[test]

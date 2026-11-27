@@ -9,10 +9,12 @@
 
 pub mod archive;
 mod merge;
+mod open;
 mod seal;
 pub mod sources;
 mod strength;
 
 pub use merge::{Imported, OnDuplicate, Stored};
+pub use open::{Opening, open_file};
 pub use seal::{Failure as SealFailure, KdfParams};
 pub use strength::{MIN_PASSPHRASE, Strength};

@@ -292,6 +292,8 @@ pub struct Opened {
 /// # Errors
 /// [`ReadError`] when it is not a file of this format, or is of a newer version.
 pub fn read(text: &str) -> Result<Opened, ReadError> {
+    // Editors on Windows put a byte order mark at the start of a file.
+    let text = text.trim_start_matches('\u{feff}');
     let document: Document =
         serde_json::from_str(text).map_err(|error| ReadError::NotOurs(error.to_string()))?;
     if document.format != FORMAT {
@@ -536,6 +538,14 @@ mod tests {
             "{:?}",
             opened.skipped
         );
+    }
+
+    #[test]
+    fn a_file_saved_with_a_byte_order_mark_is_still_ours() {
+        let a = connection("a", Auth::Password);
+        let text = write(&[&a], None).expect("writes");
+        let opened = read(&format!("\u{feff}{text}")).expect("reads");
+        assert_eq!(opened.connections.len(), 1);
     }
 
     #[test]
