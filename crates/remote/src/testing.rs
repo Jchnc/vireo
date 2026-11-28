@@ -61,6 +61,11 @@ pub(crate) struct ServerOptions {
     /// the sandbox directory. Needs a POSIX shell on the machine the tests
     /// run on.
     pub run_shell: bool,
+    /// Serve this folder as the host's `/` instead of an empty temporary one, which is for
+    /// trying the server by hand (see `qa_server`).
+    pub sandbox: Option<PathBuf>,
+    /// Listen on this port instead of any free one; 0 for any.
+    pub port: u16,
 }
 
 pub(crate) struct ServerState {
@@ -82,7 +87,10 @@ pub(crate) struct TestServer {
     pub port: u16,
     pub state: Arc<ServerState>,
     pub host_key: PublicKey,
-    sandbox: TempDir,
+    /// Where the host's `/` is on the real disk.
+    sandbox: PathBuf,
+    /// Keeps a temporary sandbox until the server is dropped.
+    _temporary: Option<TempDir>,
     accept: tokio::task::JoinHandle<()>,
 }
 
@@ -98,8 +106,16 @@ pub(crate) fn generate_key() -> PrivateKey {
 
 impl TestServer {
     pub(crate) fn start(options: ServerOptions) -> Self {
-        let sandbox = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(sandbox.path().join("home").join(USER)).unwrap();
+        let temporary = options
+            .sandbox
+            .is_none()
+            .then(|| tempfile::tempdir().unwrap());
+        let sandbox = options
+            .sandbox
+            .clone()
+            .or_else(|| temporary.as_ref().map(|dir| dir.path().to_path_buf()))
+            .unwrap();
+        std::fs::create_dir_all(sandbox.join("home").join(USER)).unwrap();
 
         let host_keys = if options.host_keys.is_empty() {
             vec![generate_key()]
@@ -121,13 +137,13 @@ impl TestServer {
             ..server::Config::default()
         });
 
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", options.port)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
 
         let state = Arc::new(ServerState {
             options,
-            sandbox: sandbox.path().to_path_buf(),
+            sandbox: sandbox.clone(),
             auth_attempts: AtomicUsize::new(0),
             password_attempts: AtomicUsize::new(0),
             rename_refusals: AtomicUsize::new(0),
@@ -160,13 +176,14 @@ impl TestServer {
             state,
             host_key,
             sandbox,
+            _temporary: temporary,
             accept,
         }
     }
 
     /// Where a remote path lives on the real disk.
     pub(crate) fn on_disk(&self, remote: &str) -> PathBuf {
-        local_path(self.sandbox.path(), remote)
+        local_path(&self.sandbox, remote)
     }
 
     pub(crate) fn host(&self, alias: &str, identity_files: Vec<PathBuf>) -> HostConfig {

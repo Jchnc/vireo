@@ -47,6 +47,8 @@ mod lsp_tests;
 #[cfg(test)]
 mod process_tests;
 #[cfg(test)]
+mod qa_server;
+#[cfg(test)]
 mod testing;
 
 pub use agent::AgentConfig;
