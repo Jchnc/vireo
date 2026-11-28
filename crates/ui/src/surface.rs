@@ -4,8 +4,9 @@
 //! popup of an editor read as one family: a flat popover color, a one pixel border and a soft
 //! shadow that is stronger on a dark theme, where it has less to show on.
 
-use gpui_kit::component::Theme;
-use gpui_kit::{BoxShadow, FontWeight, Pixels, Styled, hsla, point, px};
+use gpui_kit::component::dialog::{Dialog, DialogEntrance};
+use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::{App, BoxShadow, FontWeight, Pixels, Styled, hsla, point, px};
 
 use crate::zoom::zoomed;
 
@@ -68,6 +69,23 @@ pub fn popover<E: Styled>(element: E, theme: &Theme, surface: Surface) -> E {
         .border_color(theme.border)
         .rounded(surface.radius(theme))
         .shadow(shadow(theme.is_dark()))
+}
+
+/// Dresses `dialog` as a card over the window, which is a [`Surface::Large`] popover that is
+/// `width` wide before the zoom: the popover fill and corners, the border and the shadow of the
+/// theme, which the dialog layer takes from [`shadow`] as the other popups do, and no padding
+/// of its own, since what a card holds lays itself out. It opens in the middle of the window
+/// without a close button, so that Escape and the buttons of its content are the ways out.
+pub fn card(dialog: Dialog, width: f32, cx: &App) -> Dialog {
+    let theme = cx.theme();
+    dialog
+        .w(zoomed(width))
+        .p_0()
+        .bg(theme.popover)
+        .rounded(Surface::Large.radius(theme))
+        .centered()
+        .close_button(false)
+        .entrance(DialogEntrance::FadeSlide)
 }
 
 #[cfg(test)]

@@ -34,7 +34,6 @@ use std::rc::Rc;
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -46,6 +45,7 @@ use vireo_theme::Color;
 
 use crate::form::{Button, ButtonKind, CheckField, FieldSize};
 use crate::scrollbar::{SCROLLBAR_GUTTER, popup_scrollbar};
+use crate::surface;
 use crate::theme::{ActiveVireoTheme as _, color};
 use crate::zoom::zoomed;
 
@@ -314,18 +314,9 @@ pub fn confirm(window: &mut Window, cx: &mut App, request: Prompt) -> Task<Answe
                 let primary = body.read(cx).primary_focus.clone();
                 primary.focus(window, cx);
             }
-            let theme = cx.theme();
-            let (surface, radius) = (theme.popover, theme.radius_lg);
             let body = body.clone();
-            dialog
-                .w(zoomed(WIDTH))
-                .p_0()
-                .bg(surface)
-                .rounded(radius)
-                .centered()
-                .close_button(false)
+            surface::card(dialog, WIDTH, cx)
                 .overlay_closable(backdrop)
-                .entrance(DialogEntrance::FadeSlide)
                 .on_ok(on_ok.clone())
                 .on_cancel(on_cancel.clone())
                 .content(move |content, _, _| content.child(body.clone()))

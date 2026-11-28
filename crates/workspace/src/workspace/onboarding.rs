@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use vireo_ui::focus::FocusRing as _;
 use vireo_ui::form::{Button, ButtonKind, FieldSize, Segment, SegmentedControl};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::dialog::DialogEntrance;
 use vireo_ui::gpui::component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -30,6 +29,7 @@ use vireo_ui::gpui::{
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
     Stateful, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, ease_out_quint, px,
 };
+use vireo_ui::surface;
 use vireo_ui::zoom::zoomed;
 
 use super::Workspace;
@@ -668,18 +668,9 @@ impl Workspace {
         self.onboarding = Some(onboarding.downgrade());
         let shown = onboarding.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
-            let theme = cx.theme();
-            let (surface, radius) = (theme.popover, theme.radius_lg);
             let (next, content) = (shown.clone(), shown.clone());
-            dialog
-                .w(zoomed(WIDTH))
-                .p_0()
-                .bg(surface)
-                .rounded(radius)
-                .centered()
-                .close_button(false)
+            surface::card(dialog, WIDTH, cx)
                 .overlay_closable(false)
-                .entrance(DialogEntrance::FadeSlide)
                 .on_ok(move |_, window, cx| next.update(cx, |this, cx| this.advance(window, cx)))
                 .on_cancel(|_, _, _| {
                     mark_done();

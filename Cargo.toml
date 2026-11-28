@@ -220,7 +220,11 @@ strip = "none"
 #
 # The toast stack clips the toasts behind the front one to its height, so
 # that a taller one does not poke out below the collapsed stack.
+#
+# The dialogs take their shadow from the application, as the toasts do, so that they
+# cast the shadow of the other popups, not the one their library hard-codes.
 [patch.crates-io]
 tree-sitter-properties = { path = "vendor/tree-sitter-properties" }
 tree-sitter-http = { path = "vendor/tree-sitter-http" }
 gpui-base = { path = "vendor/gpui-base" }
+gpui-component = { path = "vendor/gpui-component" }
