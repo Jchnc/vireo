@@ -119,6 +119,7 @@ pub fn init(cx: &mut App) {
     remote_panel::init(cx);
     quick_input::init(cx);
     connection_import::init(cx);
+    connections::watch(cx);
     workspace::init_links(cx);
     terminal_panel::init(cx);
     // Last, so that every default binding is in place to override.
