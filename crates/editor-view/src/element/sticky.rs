@@ -16,7 +16,7 @@ use super::{
     EditorElement, Grid, HINT_INSET, HINT_OPACITY, HINT_PAD, HINT_RADIUS, Numbers, number_line,
     paint_line, shape_text,
 };
-use crate::geometry::{GUTTER_PADDING_RIGHT, count_f32, floor_index};
+use crate::geometry::{count_f32, floor_index, gutter_padding_right};
 use crate::lines::{ShapedRow, TextStyle};
 use crate::sticky::{Stack, pins_by_kind};
 use crate::view::{BAR_THICKNESS, EditorView};
@@ -269,7 +269,7 @@ impl EditorView {
             line_height: px(grid.line_height),
             text_left: grid.bounds.left() + px(grid.gutter),
             origin_x: grid.origin_x,
-            number_right: grid.bounds.left() + px(numbers.gutter - GUTTER_PADDING_RIGHT),
+            number_right: grid.bounds.left() + px(numbers.gutter - gutter_padding_right()),
             lines,
             hovered: self.sticky.hovered,
             pill_glyph,

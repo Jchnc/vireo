@@ -13,16 +13,16 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::Grid;
-use crate::geometry::GUTTER_PADDING_LEFT;
+use crate::geometry::gutter_padding_left;
 use crate::rows::Visible;
 use crate::runs::{RunState, describe};
 use crate::view::EditorView;
 use vireo_ui::tip::Tip;
+use vireo_ui::zoom::zoomed;
 
-/// Side of the icon; the button is the whole left padding of the gutter,
+/// Side of the icon, before the zoom; the button is the whole left padding of the gutter,
 /// which holds no numbers.
 const ICON: f32 = 12.0;
-const SLOT: f32 = GUTTER_PADDING_LEFT;
 /// How much of the muted text color an idle play icon keeps.
 const IDLE_OPACITY: f32 = 0.5;
 /// How much of the accent color the button under the pointer gets behind it.
@@ -59,7 +59,7 @@ impl RunButtons {
 
     pub(super) fn paint(&self, window: &mut Window, cx: &App) {
         if let Some((bounds, color)) = self.lit {
-            window.paint_quad(fill(bounds, color).corner_radii(px(HOVER_RADIUS)));
+            window.paint_quad(fill(bounds, color).corner_radii(zoomed(HOVER_RADIUS)));
         }
         // The icons hold still when the user asked for less motion.
         let moving = self.spinning() && !cx.reduce_motion();
@@ -148,14 +148,14 @@ impl EditorView {
             let (icon, tint) = look(runnable.kind, item.state, lit, cx);
             let slot = Bounds::new(
                 point(grid.bounds.left(), grid.row_top(item.line)),
-                size(px(SLOT), px(grid.line_height)),
+                size(px(gutter_padding_left()), px(grid.line_height)),
             );
             if lit {
                 let accent = Hsla::from(color(cx.vireo_theme().colors.accent));
                 out.lit = Some((slot, accent.opacity(HOVER_OPACITY)));
             }
             out.icons.push(Icon {
-                bounds: Bounds::centered_at(slot.center(), size(px(ICON), px(ICON))),
+                bounds: Bounds::centered_at(slot.center(), size(zoomed(ICON), zoomed(ICON))),
                 path: icon.path(),
                 color: tint,
                 spinning: !lit && item.state == Some(RunState::Running),

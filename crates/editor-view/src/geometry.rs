@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 use unicode_width::UnicodeWidthChar;
+use vireo_ui::zoom;
 
 /// Lines longer than this are shaped only up to this many display bytes, which
 /// keeps minified files from stalling a frame.
@@ -28,10 +29,10 @@ pub(crate) const WINDOW_MARGIN: usize = 256;
 pub(crate) const MAX_COLORED_BYTES: usize = 4 * 1024;
 
 const MIN_GUTTER_DIGITS: usize = 3;
-pub(crate) const GUTTER_PADDING_LEFT: f32 = 16.0;
-pub(crate) const GUTTER_PADDING_RIGHT: f32 = 20.0;
+const GUTTER_PADDING_LEFT: f32 = 16.0;
+const GUTTER_PADDING_RIGHT: f32 = 20.0;
 /// Width of the column of fold chevrons, between the numbers and the marks.
-pub(crate) const FOLD_COLUMN: f32 = 16.0;
+const FOLD_COLUMN: f32 = 16.0;
 pub(crate) const MIN_THUMB_LENGTH: f32 = 28.0;
 
 /// Converts a row or column count to pixels; counts stay far below 2^24.
@@ -175,12 +176,25 @@ fn digit_count(mut n: usize) -> usize {
     digits
 }
 
-/// Width of the gutter without line numbers: room for the change marks.
-const MARKS_GUTTER: f32 = GUTTER_PADDING_RIGHT;
+/// Room left of the line numbers, for the dots of breakpoints and the play buttons, at the zoom
+/// now: the gutter and its marks grow with the text.
+pub(crate) fn gutter_padding_left() -> f32 {
+    zoom::scale(GUTTER_PADDING_LEFT)
+}
+
+/// Room right of the line numbers, for the bars of changed lines and the marks beside them, at the
+/// zoom now.
+pub(crate) fn gutter_padding_right() -> f32 {
+    zoom::scale(GUTTER_PADDING_RIGHT)
+}
 
 /// Width of the fold column, which only exists while folding is on.
 pub(crate) fn fold_width(folding: bool) -> f32 {
-    if folding { FOLD_COLUMN } else { 0.0 }
+    if folding {
+        zoom::scale(FOLD_COLUMN)
+    } else {
+        0.0
+    }
 }
 
 /// Width of the line number gutter including its padding and a fold column
@@ -188,10 +202,10 @@ pub(crate) fn fold_width(folding: bool) -> f32 {
 /// `numbers` is off.
 pub(crate) fn gutter_width(line_count: usize, digit_width: f32, numbers: bool, folds: f32) -> f32 {
     if !numbers {
-        return MARKS_GUTTER + folds;
+        return gutter_padding_right() + folds;
     }
     let digits = digit_count(line_count).max(MIN_GUTTER_DIGITS);
-    GUTTER_PADDING_LEFT + count_f32(digits) * digit_width + folds + GUTTER_PADDING_RIGHT
+    gutter_padding_left() + count_f32(digits) * digit_width + folds + gutter_padding_right()
 }
 
 /// Display width of a line's leading spaces and tabs, or `None` for a
@@ -423,7 +437,7 @@ mod tests {
         assert!(gutter_width(1000, 10.0, true, 0.0) > gutter_width(999, 10.0, true, 0.0));
         assert_eq!(
             gutter_width(100_000, 10.0, true, 0.0),
-            GUTTER_PADDING_LEFT + 60.0 + GUTTER_PADDING_RIGHT
+            gutter_padding_left() + 60.0 + gutter_padding_right()
         );
     }
 

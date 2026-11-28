@@ -14,6 +14,7 @@ use vireo_ui::gpui::{
     Styled as _, TextAlign, UnderlineStyle, Window, div, fill, point, px, relative, size,
 };
 use vireo_ui::tip::{self, Tip};
+use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::accents;
@@ -24,7 +25,7 @@ use crate::appearance::{
 use crate::features::{LineChangeKind, severity_color};
 use crate::find::FindBar;
 use crate::geometry::{
-    GUTTER_PADDING_RIGHT, MAX_SHAPED_BYTES, WINDOWED_LINE_BYTES, count_f32, fold_width,
+    MAX_SHAPED_BYTES, WINDOWED_LINE_BYTES, count_f32, fold_width, gutter_padding_right,
     gutter_width, indent_columns, reveal, visible_rows, wrap_columns,
 };
 use crate::lines::{Changes, ShapedRow, Stamps, TextStyle};
@@ -1178,7 +1179,7 @@ impl EditorView {
             return marks;
         };
         let colors = &cx.vireo_theme().colors;
-        let x = grid.bounds.left() + px(gutter - GUTTER_PADDING_RIGHT + MARKER_GAP);
+        let x = grid.bounds.left() + px(gutter - gutter_padding_right()) + zoomed(MARKER_GAP);
         let hunks = &self.changes.hunks;
         // Hunks are in order, so those above the viewport are skipped unseen.
         let above = hunks.partition_point(|hunk| (hunk.rows.end as usize) < shown_first);
@@ -1194,17 +1195,21 @@ impl EditorView {
                 LineChangeKind::Deleted => colors.error,
             }));
             let tone = if hovered { brightened(base) } else { base };
-            let grow = if hovered { px(HOVER_GROWTH) } else { px(0.0) };
+            let grow = if hovered {
+                zoomed(HOVER_GROWTH)
+            } else {
+                px(0.0)
+            };
             let bar = if hunk.kind == LineChangeKind::Deleted {
                 if !rows.contains(start) {
                     continue;
                 }
-                let top = grid.row_top(start) - px(MARKER_WIDTH);
+                let top = grid.row_top(start) - zoomed(MARKER_WIDTH);
                 Bounds::new(
                     point(x - grow, top - grow),
                     size(
-                        px(MARKER_WIDTH * 2.0) + grow * 2.0,
-                        px(MARKER_WIDTH * 2.0) + grow * 2.0,
+                        zoomed(MARKER_WIDTH * 2.0) + grow * 2.0,
+                        zoomed(MARKER_WIDTH * 2.0) + grow * 2.0,
                     ),
                 )
             } else {
@@ -1220,11 +1225,11 @@ impl EditorView {
                 }
                 Bounds::new(
                     point(x - grow, top),
-                    size(px(MARKER_WIDTH) + grow * 2.0, height),
+                    size(zoomed(MARKER_WIDTH) + grow * 2.0, height),
                 )
             };
             marks.bars.push((bar, tone));
-            let reach = px(HIT_REACH);
+            let reach = zoomed(HIT_REACH);
             marks.hits.push((
                 Bounds::new(
                     point(bar.left() - reach, bar.top()),
@@ -1613,7 +1618,7 @@ fn line_numbers(
     if !numbers.mode.shown() {
         return Vec::new();
     }
-    let right = grid.bounds.left() + px(numbers.gutter - GUTTER_PADDING_RIGHT);
+    let right = grid.bounds.left() + px(numbers.gutter - gutter_padding_right());
     rows.iter()
         .map(|row| {
             let active = cursor_rows.binary_search(&row).is_ok();

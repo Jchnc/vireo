@@ -8,10 +8,11 @@ use vireo_ui::gpui::{
     point, px, size,
 };
 use vireo_ui::tip::Tip;
+use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::{Grid, tip_over};
-use crate::geometry::GUTTER_PADDING_RIGHT;
+use crate::geometry::gutter_padding_right;
 use crate::rows::Visible;
 use crate::view::EditorView;
 
@@ -85,7 +86,7 @@ impl EditorView {
             return out;
         }
         out.color = Hsla::from(color(cx.vireo_theme().colors.accent));
-        let strip = grid.bounds.left() + px(grid.gutter - GUTTER_PADDING_RIGHT);
+        let strip = grid.bounds.left() + px(grid.gutter - gutter_padding_right());
         for mark in self.current_bookmarks() {
             if !rows.contains(mark.line) {
                 continue;
@@ -93,12 +94,15 @@ impl EditorView {
             let top = grid.row_top(mark.line);
             let line_height = px(grid.line_height);
             let hit = Bounds::new(
-                point(strip + px(HIT_LEFT), top),
-                size(px(GUTTER_PADDING_RIGHT - HIT_LEFT), line_height),
+                point(strip + zoomed(HIT_LEFT), top),
+                size(px(gutter_padding_right()) - zoomed(HIT_LEFT), line_height),
             );
-            let slot = Bounds::new(point(strip + px(LEFT), top), size(px(ICON), line_height));
+            let slot = Bounds::new(
+                point(strip + zoomed(LEFT), top),
+                size(zoomed(ICON), line_height),
+            );
             out.icons.push((
-                Bounds::centered_at(slot.center(), size(px(ICON), px(ICON))),
+                Bounds::centered_at(slot.center(), size(zoomed(ICON), zoomed(ICON))),
                 IconName::Bookmark.path(),
             ));
             let tip = Tip::new(mark.label.as_deref().unwrap_or("Bookmark"));

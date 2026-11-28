@@ -7,10 +7,11 @@ use vireo_ui::gpui::{
     App, Bounds, Context, Hsla, Pixels, Point, ShapedLine, SharedString, TransformationMatrix,
     Window, fill, point, px, size,
 };
+use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::{Grid, paint_line, shape_text};
-use crate::geometry::{GUTTER_PADDING_RIGHT, count_f32};
+use crate::geometry::{count_f32, gutter_padding_right};
 use crate::lines::{ShapedRow, TextStyle};
 use crate::rows::Visible;
 use crate::view::EditorView;
@@ -110,7 +111,7 @@ impl EditorView {
             return marks;
         }
         let number = Hsla::from(color(colors.editor_line_number));
-        let right = grid.bounds.left() + px(grid.gutter - GUTTER_PADDING_RIGHT);
+        let right = grid.bounds.left() + px(grid.gutter - gutter_padding_right());
         let left = right - px(grid.folds);
         for (line, shaped_row) in rows.iter().zip(shaped) {
             let folded = self.folds.folded_at(line).is_some();
@@ -127,7 +128,7 @@ impl EditorView {
                     (IconName::ChevronDown, number)
                 };
                 marks.chevrons.push((
-                    Bounds::centered_at(slot.center(), size(px(ICON), px(ICON))),
+                    Bounds::centered_at(slot.center(), size(zoomed(ICON), zoomed(ICON))),
                     icon.path(),
                     color,
                 ));
