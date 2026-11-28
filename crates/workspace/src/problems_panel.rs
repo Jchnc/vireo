@@ -18,18 +18,16 @@ use vireo_ui::gpui::{
 };
 
 use vireo_ui::form::IconButton;
-use vireo_ui::list::{CountBadge, Disclosure, ListRow};
+use vireo_ui::list::{CountBadge, Disclosure, ListRow, Scope, TREE_GROUP};
 use vireo_ui::scrolled;
 
 use crate::bottom_tabs;
 use crate::file_icons;
+use crate::tree_guides::{self, indent};
 use vireo_ui::zoom::zoomed;
 
 /// Side of the slot at the end of a row that holds the button that explains it.
 const EXPLAIN_SIDE: f32 = 20.0;
-
-/// How far the related places of a problem are set in, to stand under its message.
-const RELATED_INDENT: f32 = 18.0;
 
 /// How serious a problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,6 +133,26 @@ enum Row {
     },
 }
 
+impl Row {
+    /// How many folders the row is in: a problem is in its file, and the places it points at are
+    /// in the problem.
+    fn depth(self) -> usize {
+        match self {
+            Self::File(_) => 0,
+            Self::Problem { .. } => 1,
+            Self::Related { .. } => 2,
+        }
+    }
+}
+
+/// The problem, or the place of a problem, last clicked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Picked {
+    problem: Key,
+    /// The place it points at, if that is what was clicked.
+    related: Option<usize>,
+}
+
 /// Names a problem for as long as the list is read again with it in: where it is and what it
 /// says, which an update keeps while the places in the lists of problems change.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -156,12 +174,19 @@ impl Key {
     }
 }
 
-/// The rows of `files`, top to bottom: each file, its problems and, under those `open`, the
-/// places they point at.
-fn rows_of(files: &[(PathBuf, Vec<Problem>)], open: &HashSet<Key>) -> Vec<Row> {
+/// The rows of `files`, top to bottom: each file, its problems unless it is `folded`, and, under
+/// those `open`, the places they point at.
+fn rows_of(
+    files: &[(PathBuf, Vec<Problem>)],
+    open: &HashSet<Key>,
+    folded: &HashSet<PathBuf>,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     for (file, (path, problems)) in files.iter().enumerate() {
         rows.push(Row::File(file));
+        if folded.contains(path) {
+            continue;
+        }
         for (index, problem) in problems.iter().enumerate() {
             rows.push(Row::Problem { file, index });
             if open.contains(&Key::of(path, problem)) {
@@ -179,7 +204,11 @@ pub(crate) struct ProblemsPanel {
     names: Vec<(SharedString, SharedString)>,
     /// The problems whose related places are listed under them.
     open: HashSet<Key>,
+    /// The files whose problems are folded away.
+    folded: HashSet<PathBuf>,
     rows: Vec<Row>,
+    /// What was clicked, which the guide of its file or problem shows around.
+    picked: Option<Picked>,
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     /// Whether the panel fills the window's body, for the header's button.
@@ -200,7 +229,9 @@ impl ProblemsPanel {
             files: Vec::new(),
             names: Vec::new(),
             open: HashSet::new(),
+            folded: HashSet::new(),
             rows: Vec::new(),
+            picked: None,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             maximized: false,
@@ -236,9 +267,67 @@ impl ProblemsPanel {
             .flat_map(|(path, problems)| problems.iter().map(|problem| Key::of(path, problem)))
             .collect();
         self.open.retain(|key| present.contains(key));
+        self.folded
+            .retain(|path| files.iter().any(|(listed, _)| listed == path));
         self.files = files;
-        self.rows = rows_of(&self.files, &self.open);
+        self.rows = rows_of(&self.files, &self.open, &self.folded);
         cx.notify();
+    }
+
+    /// Hides the problems of a file, or lists them again.
+    fn toggle_file(&mut self, file: usize, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.files.get(file) else {
+            return;
+        };
+        if !self.folded.remove(path) {
+            self.folded.insert(path.clone());
+        }
+        self.rows = rows_of(&self.files, &self.open, &self.folded);
+        cx.notify();
+    }
+
+    /// Picks the problem `index` of `file`, or its place `related`, which tints its row and shows
+    /// the guide around it stronger.
+    fn pick(&mut self, file: usize, index: usize, related: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(problem) = self.key_of(file, index) {
+            self.picked = Some(Picked { problem, related });
+            cx.notify();
+        }
+    }
+
+    /// Whether `row` is the one picked.
+    fn is_picked(&self, row: Row) -> bool {
+        let Some(picked) = &self.picked else {
+            return false;
+        };
+        let (file, index, related) = match row {
+            Row::File(_) => return false,
+            Row::Problem { file, index } => (file, index, None),
+            Row::Related { file, index, at } => (file, index, Some(at)),
+        };
+        picked.related == related && self.key_of(file, index).as_ref() == Some(&picked.problem)
+    }
+
+    /// The key of the problem `index` of `file`.
+    fn key_of(&self, file: usize, index: usize) -> Option<Key> {
+        let (path, problems) = self.files.get(file)?;
+        Some(Key::of(path, problems.get(index)?))
+    }
+
+    /// The file or problem around the picked row, whose guide shows stronger, as far as the rows
+    /// before `limit`.
+    fn guide_scope(&self, limit: usize, cx: &App) -> Option<Scope> {
+        let selected = self
+            .picked
+            .as_ref()
+            .and_then(|_| self.rows.iter().position(|&row| self.is_picked(row)));
+        tree_guides::scope(
+            self.rows.len(),
+            selected,
+            limit,
+            |row| self.rows[row].depth(),
+            cx,
+        )
     }
 
     /// Lists the related places of a problem under it, or stops listing them.
@@ -253,7 +342,7 @@ impl ProblemsPanel {
         if !self.open.remove(&key) {
             self.open.insert(key);
         }
-        self.rows = rows_of(&self.files, &self.open);
+        self.rows = rows_of(&self.files, &self.open, &self.folded);
         cx.notify();
     }
 
@@ -262,10 +351,19 @@ impl ProblemsPanel {
         range: Range<usize>,
         cx: &mut Context<Self>,
     ) -> Vec<impl IntoElement + use<>> {
+        let scope = self.guide_scope(range.end, cx);
         range
             .filter_map(|at| {
-                let row = ListRow::new(("problem-row", at)).w_full();
-                Some(match *self.rows.get(at)? {
+                let line = *self.rows.get(at)?;
+                let row = ListRow::new(("problem-row", at))
+                    .w_full()
+                    .indent(indent(line.depth()))
+                    .when_some(
+                        tree_guides::guides(at, line.depth(), scope.as_ref(), cx),
+                        ListRow::guides,
+                    )
+                    .selected(self.is_picked(line));
+                Some(match line {
                     Row::File(file) => self.render_file(row, file, cx),
                     Row::Problem { file, index } => self.render_problem(row, at, (file, index), cx),
                     Row::Related { file, index, at } => {
@@ -277,14 +375,20 @@ impl ProblemsPanel {
     }
 
     /// The row of a file: its name, where it is and how many problems it has.
-    fn render_file(&self, row: ListRow, file: usize, cx: &App) -> AnyElement {
+    fn render_file(&self, row: ListRow, file: usize, cx: &mut Context<Self>) -> AnyElement {
         let (name, dir) = &self.names[file];
-        row.clickable(false)
-            .file_icon(file_icons::of_name(name, IconName::File, cx))
-            .label(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
-            .detail(dir.clone())
-            .trailing(CountBadge::new(self.files[file].1.len()))
-            .into_any_element()
+        let open = !self.folded.contains(&self.files[file].0);
+        row.disclosure(if open {
+            Disclosure::Expanded
+        } else {
+            Disclosure::Collapsed
+        })
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(file, cx)))
+        .file_icon(file_icons::of_name(name, IconName::File, cx))
+        .label(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
+        .detail(dir.clone())
+        .trailing(CountBadge::new(self.files[file].1.len()))
+        .into_any_element()
     }
 
     /// The row of a related place, under its problem: what the tool says of it, and where it is.
@@ -296,8 +400,7 @@ impl ProblemsPanel {
     ) -> AnyElement {
         let related = &self.files[file].1[index].related[at];
         let (path, position) = (related.path.clone(), related.position);
-        row.indent(RELATED_INDENT)
-            .disclosure(Disclosure::Leaf)
+        row.disclosure(Disclosure::Leaf)
             .icon(IconName::CornerDownRight)
             .label(related.message.clone())
             .trailing(
@@ -305,7 +408,8 @@ impl ProblemsPanel {
                     .text_color(cx.theme().muted_foreground)
                     .child(related.place.clone()),
             )
-            .on_click(cx.listener(move |_, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick(file, index, Some(at), cx);
                 cx.emit(ProblemsEvent::Open {
                     path: path.clone(),
                     range: lsp_types::Range::new(position, position),
@@ -384,7 +488,8 @@ impl ProblemsPanel {
                     )
                     .child(explain),
             )
-            .on_click(cx.listener(move |_, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick(file, index, None, cx);
                 cx.emit(ProblemsEvent::Open {
                     path: path.clone(),
                     range,
@@ -417,6 +522,7 @@ impl Render for ProblemsPanel {
                 .p_1(),
                 &self.scroll,
             )
+            .group(TREE_GROUP)
             .into_any_element()
         };
         v_flex()
@@ -497,7 +603,7 @@ mod tests {
     fn related_places_are_listed_only_under_a_problem_that_is_open() {
         let files = files();
         assert_eq!(
-            rows_of(&files, &HashSet::new()),
+            rows_of(&files, &HashSet::new(), &HashSet::new()),
             [
                 Row::File(0),
                 Row::Problem { file: 0, index: 0 },
@@ -508,7 +614,7 @@ mod tests {
         );
         let open = HashSet::from([Key::of(&files[0].0, &files[0].1[0])]);
         assert_eq!(
-            rows_of(&files, &open),
+            rows_of(&files, &open, &HashSet::new()),
             [
                 Row::File(0),
                 Row::Problem { file: 0, index: 0 },
@@ -533,7 +639,39 @@ mod tests {
     fn a_problem_without_related_places_has_nothing_to_list_when_open() {
         let files = files();
         let open = HashSet::from([Key::of(&files[0].0, &files[0].1[1])]);
-        assert_eq!(rows_of(&files, &open), rows_of(&files, &HashSet::new()));
+        assert_eq!(
+            rows_of(&files, &open, &HashSet::new()),
+            rows_of(&files, &HashSet::new(), &HashSet::new())
+        );
+    }
+
+    #[test]
+    fn a_folded_file_lists_none_of_its_problems() {
+        let files = files();
+        let folded = HashSet::from([files[0].0.clone()]);
+        assert_eq!(
+            rows_of(&files, &HashSet::new(), &folded),
+            [
+                Row::File(0),
+                Row::File(1),
+                Row::Problem { file: 1, index: 0 }
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_are_as_deep_as_what_holds_them() {
+        assert_eq!(Row::File(0).depth(), 0);
+        assert_eq!(Row::Problem { file: 0, index: 0 }.depth(), 1);
+        assert_eq!(
+            Row::Related {
+                file: 0,
+                index: 0,
+                at: 0
+            }
+            .depth(),
+            2
+        );
     }
 
     #[test]
