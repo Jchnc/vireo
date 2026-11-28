@@ -49,7 +49,11 @@ struct RequestTab {
 
 impl Workspace {
     pub(super) fn new_requests(window: &mut Window, cx: &mut Context<Self>) -> RequestsState {
-        let hub = cx.new(|_| Hub::new());
+        let hub = cx.new(|cx| {
+            let mut hub = Hub::new();
+            hub.reveal_history(cx);
+            hub
+        });
         let panel = cx.new(|cx| RequestsPanel::new(hub.clone(), window, cx));
         let events = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
             this.requests_panel_event(event, window, cx);

@@ -1,6 +1,7 @@
 //! The history of what was sent: the requests as they were written, which variables they named
 //! and not what these were worth, and how each answer went.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::day;
 use crate::model::Request;
+use crate::secrets;
 
 /// How many requests the history keeps.
 pub const LIMIT: usize = 200;
@@ -124,6 +126,41 @@ impl History {
         self.items.clear();
     }
 
+    /// A copy that holds no secret: each one the requests carry (see [`secrets`]) is given to
+    /// `keep`, which keeps it somewhere and answers the id of the place, or `None` when it could
+    /// not be kept, and a placeholder with that id stands in its place.
+    #[must_use]
+    pub fn concealed(&self, mut keep: impl FnMut(&str) -> Option<String>) -> Self {
+        let mut copy = self.clone();
+        for item in &mut copy.items {
+            secrets::conceal(&mut item.request, &mut keep);
+        }
+        copy
+    }
+
+    /// Puts back the secrets whose placeholders the requests hold: `lookup` is given the id of
+    /// each and answers the secret, or `None` when it is not to be found.
+    pub fn reveal(&mut self, mut lookup: impl FnMut(&str) -> Option<String>) {
+        for item in &mut self.items {
+            secrets::reveal(&mut item.request, &mut lookup);
+        }
+    }
+
+    /// The ids of the secrets the requests have placeholders for.
+    pub fn secret_ids(&self) -> BTreeSet<String> {
+        self.items
+            .iter()
+            .flat_map(|item| secrets::ids(&item.request))
+            .collect()
+    }
+
+    /// Whether a request holds a secret as plain text.
+    pub fn holds_secrets(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| secrets::holds_secret(&item.request))
+    }
+
     /// Reads the history kept at `path`; an empty one when there is none or it cannot be read.
     pub fn load(path: &Path) -> Self {
         std::fs::read_to_string(path)
@@ -207,6 +244,39 @@ mod tests {
         );
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(History::load(&path), History::default());
+    }
+
+    #[test]
+    fn a_concealed_history_keeps_no_secret_and_reveals_them_again() {
+        let mut signed = item("https://ana:hunter2@api.test/x", 1);
+        signed
+            .request
+            .headers
+            .push(crate::Header::new("Authorization", "Bearer abc"));
+        let mut history = History::default();
+        history.push(item("http://plain/", 0));
+        history.push(signed);
+        assert!(history.holds_secrets());
+
+        let mut kept = Vec::new();
+        let concealed = history.concealed(|secret| {
+            kept.push(secret.to_owned());
+            Some(format!("id{}", kept.len()))
+        });
+        assert!(!concealed.holds_secrets());
+        let written = serde_json::to_string(&concealed).unwrap();
+        assert!(
+            !written.contains("hunter2") && !written.contains("abc"),
+            "{written}"
+        );
+        assert_eq!(
+            concealed.secret_ids().into_iter().collect::<Vec<_>>(),
+            ["id1", "id2"]
+        );
+
+        let mut back = concealed;
+        back.reveal(|id| kept.get(id[2..].parse::<usize>().ok()? - 1).cloned());
+        assert_eq!(back, history);
     }
 
     #[test]
