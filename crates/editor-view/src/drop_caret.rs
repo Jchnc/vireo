@@ -134,17 +134,23 @@ impl EditorView {
     }
 
     /// Writes `text` at `offset`, as an undo step of its own, and leaves the
-    /// cursor after it. Returns whether it was written.
+    /// cursor after it. `comma_back` is how many bytes before `offset` a comma
+    /// goes as well, for the entry of a list that lacks it. Returns whether it
+    /// was written.
     pub fn insert_dropped(
         &mut self,
         offset: usize,
         text: &str,
+        comma_back: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         self.hide_drop_caret(cx);
         window.focus(&self.focus_handle, cx);
-        self.apply(window, cx, |editor| editor.insert_at(offset, text))
+        let comma = comma_back.and_then(|back| Some((offset.checked_sub(back)?, ",")));
+        self.apply(window, cx, |editor| {
+            editor.insert_at_mending(offset, text, comma)
+        })
     }
 
     /// The caret and its hint, over the text.
