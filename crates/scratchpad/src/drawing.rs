@@ -5,6 +5,7 @@ mod board;
 mod chips;
 mod geometry;
 mod group;
+mod metrics;
 mod path;
 #[cfg(test)]
 mod perf;
@@ -26,6 +27,7 @@ pub use chips::{
 };
 pub use geometry::{Pt, finish_stroke, simplify};
 pub use group::Groups;
+pub use metrics::{use_font, width_of};
 pub use path::{
     HATCH_WIDTH, Parts, Seg, TINT_ALPHA, arrow_head, corner_radius, flatten, head_length,
 };

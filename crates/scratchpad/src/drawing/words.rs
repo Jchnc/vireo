@@ -12,13 +12,11 @@ use ttf_parser::{Face, OutlineBuilder};
 
 use super::chips::{CHIP_LABEL, CHIP_LABEL_LINE, CHIP_ROUND, ChipBox, Placed, lay_line};
 use super::geometry::{Pt, rotate};
+use super::metrics::{MISSING, advance as glyph_advance};
 use super::path::{Seg, rect_path};
 use super::shape::{Element, LINE_HEIGHT, Shape, text_extent};
 use super::xform::Frame;
 use crate::FileRef;
-
-/// How wide a letter the font has no glyph for is taken to be, in letter heights.
-const MISSING: f32 = 0.5;
 
 /// A chip as it is drawn turned: where it is, and what it points at.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,14 +183,7 @@ fn boxed(at: Pt, size: Pt) -> Frame {
 
 /// How far the letters of `line` set at `size` reach.
 fn advance(face: &Face<'_>, line: &str, size: f32) -> f32 {
-    let scale = size / f32::from(face.units_per_em());
-    line.chars()
-        .map(|ch| {
-            face.glyph_index(ch)
-                .and_then(|glyph| face.glyph_hor_advance(glyph))
-                .map_or(size * MISSING, |units| f32::from(units) * scale)
-        })
-        .sum()
+    line.chars().map(|ch| glyph_advance(face, ch)).sum::<f32>() * size
 }
 
 /// The outlines of one line set at `size` with its box's top left at `at`, on the baseline the
