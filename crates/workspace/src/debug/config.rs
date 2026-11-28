@@ -38,9 +38,11 @@ pub(crate) const TEMPLATE: &str = "\
 //
 // Each configuration has:
 //   name           what the list shows; required, and different for each configuration
-//   adapter        codelldb, lldb-dap, debugpy, js-debug or java; chosen by the program when left out
+//   adapter        codelldb, lldb-dap, debugpy, js-debug or java (Java and Kotlin); chosen by the
+//                  program when left out
 //   program        the executable, or the script of Python, Node and TypeScript; required to
-//                  launch (Java names its class with mainClass, or the file it is in here)
+//                  launch (Java and Kotlin name their class with mainClass, or the file it is in here;
+//                  the build tool of the project builds it and says where its libraries are)
 //   args           words passed to the program
 //   cwd            the folder to run in; the project's by default
 //   env            environment variables, as { \"NAME\": \"value\" }
@@ -54,7 +56,8 @@ pub(crate) const TEMPLATE: &str = "\
 // To attach, use \"request\": \"attach\" with \"pid\" (LLDB, js-debug) or, for a Python program
 // that runs `python -m debugpy --listen`, \"adapter\": \"debugpy\" with \"port\" (and \"host\"),
 // or for a Node program started with `node --inspect`, \"adapter\": \"js-debug\" with \"port\".
-// \"Add Launch Configuration\" adds a starting point for Rust, Python, Node or TypeScript.
+// \"Add Launch Configuration\" adds a starting point for Rust, Python, Node, TypeScript, Java or
+// Kotlin.
 // ${workspaceFolder} stands for the project's folder.
 {
     \"configurations\": [
@@ -79,7 +82,7 @@ pub(crate) struct Template {
 }
 
 /// The starting points, for the languages that can be debugged.
-pub(crate) const TEMPLATES: [Template; 9] = [
+pub(crate) const TEMPLATES: [Template; 11] = [
     Template {
         label: "Node: launch a program",
         detail: "Runs a script with Node, and debugs it",
@@ -153,13 +156,33 @@ pub(crate) const TEMPLATES: [Template; 9] = [
 }"#,
     },
     Template {
-        label: "Java: launch a class",
-        detail: "Runs a class with a main method, through the Java language server",
+        label: "Java or Kotlin: launch a program",
+        detail: "Builds the project, then runs the class of a file that has a main function",
         text: r#"{
-    "name": "Debug Java class",
+    "name": "Debug Java or Kotlin program",
     "adapter": "java",
-    "mainClass": "Main",
+    "program": "${workspaceFolder}/src/main/java/app/Main.java",
     "args": []
+}"#,
+    },
+    Template {
+        label: "Java or Kotlin: launch a class by its name",
+        detail: "For a class that no single file names, or a project with several programs",
+        text: r#"{
+    "name": "Debug Java or Kotlin class",
+    "adapter": "java",
+    "mainClass": "app.Main",
+    "args": []
+}"#,
+    },
+    Template {
+        label: "Java or Kotlin: attach to a program",
+        detail: "Joins a program started with -agentlib:jdwp=transport=dt_socket,server=y,address=5005",
+        text: r#"{
+    "name": "Attach to Java",
+    "adapter": "java",
+    "request": "attach",
+    "port": 5005
 }"#,
     },
     Template {
@@ -413,7 +436,7 @@ mod tests {
         assert_eq!(parsed.problems[1].message, "the name is empty");
         assert_eq!(
             parsed.problems[2].message,
-            "the adapter \"gdb\" is not one of codelldb, lldb-dap, debugpy and js-debug"
+            "the adapter \"gdb\" is not one of codelldb, lldb-dap, debugpy, js-debug and java"
         );
         assert_eq!(
             parsed.problems[3].located(),

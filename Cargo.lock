@@ -10807,6 +10807,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "vireo-jvm",
  "vireo-lsp",
  "which",
 ]
@@ -10906,6 +10907,19 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "vireo-jvm"
+version = "0.0.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "which",
 ]
 
 [[package]]
@@ -11167,6 +11181,7 @@ dependencies = [
  "vireo-format",
  "vireo-fs",
  "vireo-git",
+ "vireo-jvm",
  "vireo-language",
  "vireo-lsp",
  "vireo-markdown",

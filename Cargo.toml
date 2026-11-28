@@ -21,6 +21,7 @@ vireo-extensions = { path = "crates/extensions" }
 vireo-format = { path = "crates/format" }
 vireo-fs = { path = "crates/fs" }
 vireo-git = { path = "crates/git" }
+vireo-jvm = { path = "crates/jvm" }
 vireo-language = { path = "crates/language" }
 vireo-lsp = { path = "crates/lsp" }
 vireo-markdown = { path = "crates/markdown" }

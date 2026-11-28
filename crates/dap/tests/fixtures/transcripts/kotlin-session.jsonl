@@ -1,0 +1,56 @@
+{"from":"sent","message":{"arguments":{"adapterID":"jvm","clientID":"vireo","clientName":"Vireo","columnsStartAt1":true,"linesStartAt1":true,"pathFormat":"path","supportsRunInTerminalRequest":true,"supportsStartDebuggingRequest":true,"supportsVariablePaging":false,"supportsVariableType":true},"command":"initialize","seq":1,"type":"request"},"n":0}
+{"from":"received","message":{"body":{"exceptionBreakpointFilters":[{"default":true,"filter":"uncaught","label":"Uncaught Exceptions"},{"default":false,"filter":"caught","label":"Caught Exceptions"}],"supportsConditionalBreakpoints":true,"supportsConfigurationDoneRequest":true,"supportsEvaluateForHovers":true,"supportsExceptionInfoRequest":true,"supportsHitConditionalBreakpoints":true,"supportsLogPoints":true,"supportsSetVariable":true,"supportsTerminateRequest":true},"command":"initialize","request_seq":1,"seq":1,"success":true,"type":"response"},"n":1}
+{"from":"sent","message":{"arguments":{"args":[],"classPaths":["${WORK}\\out.jar"],"console":"internalConsole","cwd":"${WORK}","env":{},"mainClass":"demo.GreeterKt","name":"demo.GreeterKt","projectRoot":"${WORK}","request":"launch","stopOnEntry":false,"type":"java"},"command":"launch","seq":2,"type":"request"},"n":2}
+{"from":"received","message":{"command":"launch","request_seq":2,"seq":2,"success":true,"type":"response"},"n":3}
+{"from":"received","message":{"event":"initialized","seq":3,"type":"event"},"n":4}
+{"from":"sent","message":{"arguments":{"breakpoints":[{"line":8},{"line":17}],"source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}},"command":"setBreakpoints","seq":3,"type":"request"},"n":5}
+{"from":"received","message":{"body":{"breakpoints":[{"id":1,"line":8,"verified":false},{"id":2,"line":17,"verified":false}]},"command":"setBreakpoints","request_seq":3,"seq":4,"success":true,"type":"response"},"n":6}
+{"from":"sent","message":{"arguments":{"filters":["uncaught"]},"command":"setExceptionBreakpoints","seq":4,"type":"request"},"n":7}
+{"from":"received","message":{"command":"setExceptionBreakpoints","request_seq":4,"seq":5,"success":true,"type":"response"},"n":8}
+{"from":"sent","message":{"command":"configurationDone","seq":5,"type":"request"},"n":9}
+{"from":"received","message":{"command":"configurationDone","request_seq":5,"seq":6,"success":true,"type":"response"},"n":10}
+{"from":"received","message":{"body":{"breakpoint":{"id":1,"line":8,"verified":true},"reason":"changed"},"event":"breakpoint","seq":7,"type":"event"},"n":11}
+{"from":"received","message":{"body":{"breakpoint":{"id":2,"line":17,"verified":true},"reason":"changed"},"event":"breakpoint","seq":8,"type":"event"},"n":12}
+{"from":"received","message":{"body":{"breakpoint":{"id":1,"line":8,"verified":true},"reason":"changed"},"event":"breakpoint","seq":9,"type":"event"},"n":13}
+{"from":"received","message":{"body":{"breakpoint":{"id":2,"line":17,"verified":true},"reason":"changed"},"event":"breakpoint","seq":10,"type":"event"},"n":14}
+{"from":"received","message":{"body":{"category":"stdout","output":"Hello, Kotlin\r\n"},"event":"output","seq":11,"type":"event"},"n":15}
+{"from":"received","message":{"body":{"allThreadsStopped":true,"hitBreakpointIds":[2],"reason":"breakpoint","threadId":1},"event":"stopped","seq":12,"type":"event"},"n":16}
+{"from":"sent","message":{"arguments":{"levels":20,"threadId":1},"command":"stackTrace","seq":6,"type":"request"},"n":17}
+{"from":"received","message":{"body":{"stackFrames":[{"column":1,"id":1,"line":17,"name":"GreeterKt.main","source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}},{"column":1,"id":2,"line":0,"name":"GreeterKt.main","source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}}],"totalFrames":2},"command":"stackTrace","request_seq":6,"seq":13,"success":true,"type":"response"},"n":18}
+{"from":"sent","message":{"arguments":{"frameId":1},"command":"scopes","seq":7,"type":"request"},"n":19}
+{"from":"received","message":{"body":{"scopes":[{"expensive":false,"name":"Locals","variablesReference":3}]},"command":"scopes","request_seq":7,"seq":14,"success":true,"type":"response"},"n":20}
+{"from":"sent","message":{"arguments":{"variablesReference":3},"command":"variables","seq":8,"type":"request"},"n":21}
+{"from":"received","message":{"body":{"variables":[{"evaluateName":"items","name":"items","type":"java.util.Arrays$ArrayList","value":"ArrayList@419 size = 2","variablesReference":4},{"evaluateName":"greet","name":"greet","type":"demo.GreeterKt$$Lambda.0x00000000100436a0","value":"0x00000000100436a0@420","variablesReference":5}]},"command":"variables","request_seq":8,"seq":15,"success":true,"type":"response"},"n":22}
+{"from":"sent","message":{"arguments":{"context":"watch","expression":"items.size()","frameId":1},"command":"evaluate","seq":9,"type":"request"},"n":23}
+{"from":"received","message":{"body":{"result":"2","type":"int","variablesReference":0},"command":"evaluate","request_seq":9,"seq":16,"success":true,"type":"response"},"n":24}
+{"from":"sent","message":{"arguments":{"threadId":1},"command":"continue","seq":10,"type":"request"},"n":25}
+{"from":"received","message":{"body":{"allThreadsContinued":true},"command":"continue","request_seq":10,"seq":17,"success":true,"type":"response"},"n":26}
+{"from":"received","message":{"body":{"allThreadsStopped":true,"hitBreakpointIds":[1],"reason":"breakpoint","threadId":1},"event":"stopped","seq":18,"type":"event"},"n":27}
+{"from":"sent","message":{"arguments":{"levels":20,"threadId":1},"command":"stackTrace","seq":11,"type":"request"},"n":28}
+{"from":"received","message":{"body":{"stackFrames":[{"column":1,"id":6,"line":8,"name":"GreeterKt.total","source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}},{"column":1,"id":7,"line":17,"name":"GreeterKt.main","source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}},{"column":1,"id":8,"line":0,"name":"GreeterKt.main","source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}}],"totalFrames":3},"command":"stackTrace","request_seq":11,"seq":19,"success":true,"type":"response"},"n":29}
+{"from":"sent","message":{"arguments":{"frameId":6},"command":"scopes","seq":12,"type":"request"},"n":30}
+{"from":"received","message":{"body":{"scopes":[{"expensive":false,"name":"Locals","variablesReference":9}]},"command":"scopes","request_seq":12,"seq":20,"success":true,"type":"response"},"n":31}
+{"from":"sent","message":{"arguments":{"variablesReference":9},"command":"variables","seq":13,"type":"request"},"n":32}
+{"from":"received","message":{"body":{"variables":[{"evaluateName":"items","name":"items","type":"java.util.Arrays$ArrayList","value":"ArrayList@419 size = 2","variablesReference":10},{"evaluateName":"sum","name":"sum","type":"int","value":"0","variablesReference":0},{"evaluateName":"item","name":"item","type":"demo.Item","value":"Item@425 \"Item(name=apple, price=3)\"","variablesReference":11}]},"command":"variables","request_seq":13,"seq":21,"success":true,"type":"response"},"n":33}
+{"from":"sent","message":{"arguments":{"context":"watch","expression":"item.price * 2 + sum","frameId":6},"command":"evaluate","seq":14,"type":"request"},"n":34}
+{"from":"received","message":{"body":{"result":"6","type":"int","variablesReference":0},"command":"evaluate","request_seq":14,"seq":22,"success":true,"type":"response"},"n":35}
+{"from":"sent","message":{"arguments":{"threadId":1},"command":"continue","seq":15,"type":"request"},"n":36}
+{"from":"received","message":{"body":{"allThreadsContinued":true},"command":"continue","request_seq":15,"seq":23,"success":true,"type":"response"},"n":37}
+{"from":"received","message":{"body":{"allThreadsStopped":true,"hitBreakpointIds":[1],"reason":"breakpoint","threadId":1},"event":"stopped","seq":24,"type":"event"},"n":38}
+{"from":"sent","message":{"arguments":{"levels":20,"threadId":1},"command":"stackTrace","seq":16,"type":"request"},"n":39}
+{"from":"received","message":{"body":{"stackFrames":[{"column":1,"id":12,"line":8,"name":"GreeterKt.total","source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}},{"column":1,"id":13,"line":17,"name":"GreeterKt.main","source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}},{"column":1,"id":14,"line":0,"name":"GreeterKt.main","source":{"name":"Greeter.kt","path":"${WORK}\\Greeter.kt"}}],"totalFrames":3},"command":"stackTrace","request_seq":16,"seq":25,"success":true,"type":"response"},"n":40}
+{"from":"sent","message":{"arguments":{"frameId":12},"command":"scopes","seq":17,"type":"request"},"n":41}
+{"from":"received","message":{"body":{"scopes":[{"expensive":false,"name":"Locals","variablesReference":15}]},"command":"scopes","request_seq":17,"seq":26,"success":true,"type":"response"},"n":42}
+{"from":"sent","message":{"arguments":{"variablesReference":15},"command":"variables","seq":18,"type":"request"},"n":43}
+{"from":"received","message":{"body":{"variables":[{"evaluateName":"items","name":"items","type":"java.util.Arrays$ArrayList","value":"ArrayList@419 size = 2","variablesReference":16},{"evaluateName":"sum","name":"sum","type":"int","value":"3","variablesReference":0},{"evaluateName":"item","name":"item","type":"demo.Item","value":"Item@427 \"Item(name=pear, price=5)\"","variablesReference":17}]},"command":"variables","request_seq":18,"seq":27,"success":true,"type":"response"},"n":44}
+{"from":"sent","message":{"arguments":{"threadId":1},"command":"next","seq":19,"type":"request"},"n":45}
+{"from":"received","message":{"command":"next","request_seq":19,"seq":28,"success":true,"type":"response"},"n":46}
+{"from":"received","message":{"body":{"allThreadsStopped":true,"reason":"step","threadId":1},"event":"stopped","seq":29,"type":"event"},"n":47}
+{"from":"sent","message":{"arguments":{"threadId":1},"command":"continue","seq":20,"type":"request"},"n":48}
+{"from":"received","message":{"body":{"allThreadsContinued":true},"command":"continue","request_seq":20,"seq":30,"success":true,"type":"response"},"n":49}
+{"from":"received","message":{"body":{"category":"stdout","output":"total = 8\r\n"},"event":"output","seq":31,"type":"event"},"n":50}
+{"from":"received","message":{"body":{"exitCode":0},"event":"exited","seq":32,"type":"event"},"n":51}
+{"from":"received","message":{"event":"terminated","seq":33,"type":"event"},"n":52}
+{"from":"sent","message":{"command":"terminate","seq":21,"type":"request"},"n":53}
+{"from":"received","message":{"command":"terminate","request_seq":21,"seq":34,"success":true,"type":"response"},"n":54}
+{"from":"sent","message":{"arguments":{"terminateDebuggee":true},"command":"disconnect","seq":22,"type":"request"},"n":55}

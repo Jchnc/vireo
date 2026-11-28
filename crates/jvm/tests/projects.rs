@@ -1,0 +1,447 @@
+//! Debugging what build tools make: Kotlin compiled by `kotlinc`, a Maven project and a Gradle
+//! project of Kotlin, each with the libraries the tool says it has. These are not part of the
+//! normal test run: they need the tools, which are named by environment variables, and a JDK.
+//! Run them with `cargo test -p vireo-jvm --test projects -- --ignored --test-threads 1`:
+//!
+//! - `VIREO_TEST_KOTLIN`: the folder a Kotlin compiler is unpacked to (it has `bin` and `lib`).
+//! - `VIREO_TEST_MAVEN`: the folder of a Maven (it has `bin/mvn`).
+//! - `VIREO_TEST_GRADLE`: the folder of a Gradle (it has `bin/gradle`).
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::json;
+use support::{Session, jdk, locals, value_of};
+use vireo_jvm::build::{self, Kotlin, Module, Tool};
+use vireo_jvm::classpath;
+use vireo_jvm::jdk::Jdk;
+
+const GREETER: &str = include_str!("fixtures/kotlin/Greeter.kt");
+
+fn tool(variable: &str, program: &str) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os(variable)?);
+    let names = if cfg!(windows) {
+        vec![format!("{program}.cmd"), format!("{program}.bat")]
+    } else {
+        vec![program.to_owned()]
+    };
+    names
+        .into_iter()
+        .map(|name| home.join("bin").join(name))
+        .find(|path| path.is_file())
+}
+
+/// Runs a build command to its end.
+fn run(program: &Path, args: &[String], dir: &Path, jdk: &Jdk) {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env("JAVA_HOME", &jdk.home)
+        .output()
+        .expect("the build tool runs");
+    assert!(
+        output.status.success(),
+        "{} failed:\n{}\n{}",
+        program.display(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Copies a folder of fixtures.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a folder");
+    for entry in std::fs::read_dir(from).expect("a folder").flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("a copy");
+        }
+    }
+}
+
+fn fixtures(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+fn line_of(text: &str, needle: &str) -> usize {
+    text.lines()
+        .position(|line| line.contains(needle))
+        .expect("the line")
+        + 1
+}
+
+/// Starts a session of `class`, with a breakpoint on each of `lines` of `source`, and
+/// runs to the first.
+fn debug(
+    class: &str,
+    class_path: &[String],
+    source: &Path,
+    lines: &[usize],
+    root: &Path,
+) -> (Session, u64) {
+    let mut session = Session::start();
+    session.request("initialize", &json!({"adapterID": "java"}));
+    session.request(
+        "launch",
+        &json!({"mainClass": class, "classPaths": class_path, "cwd": root, "projectRoot": root}),
+    );
+    session.event("initialized");
+    let breakpoints: Vec<_> = lines.iter().map(|line| json!({"line": line})).collect();
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": source}, "breakpoints": breakpoints}),
+    );
+    session.request("configurationDone", &json!({}));
+    let stopped = session.event("stopped");
+    assert_eq!(stopped["reason"], "breakpoint");
+    let thread = stopped["threadId"].as_u64().expect("a thread");
+    (session, thread)
+}
+
+#[test]
+#[ignore = "needs a JDK and the Kotlin compiler"]
+fn kotlin_breakpoints_bind_in_the_kt_file_and_show_kotlin_values() {
+    let (Some(jdk), Some(home)) = (jdk(), std::env::var_os("VIREO_TEST_KOTLIN")) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_KOTLIN is not set");
+        return;
+    };
+    let kotlin = Kotlin {
+        compiler: PathBuf::from(&home).join("bin").join(if cfg!(windows) {
+            "kotlinc.bat"
+        } else {
+            "kotlinc"
+        }),
+        home: PathBuf::from(&home),
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let source = folder.path().join("src").join("Greeter.kt");
+    std::fs::create_dir_all(source.parent().expect("a parent")).expect("src");
+    std::fs::write(&source, GREETER).expect("the source");
+    let out = folder.path().join("out");
+    let command = build::kotlinc(&kotlin, &folder.path().join("src"), &out, &[]);
+    run(&command.program, &command.args, &command.cwd, &jdk);
+
+    let mut class_path = vec![out.display().to_string()];
+    class_path.extend(
+        kotlin
+            .libraries()
+            .iter()
+            .map(|jar| jar.display().to_string()),
+    );
+    let lines = [
+        line_of(GREETER, "sum += item.price"),
+        line_of(GREETER, "\"Hello, $who\""),
+    ];
+    let (mut session, thread) = debug(
+        "demo.GreeterKt",
+        &class_path,
+        &source,
+        &lines,
+        folder.path(),
+    );
+
+    // The line that makes the lambda stops in `main`, and the lambda's own body after it.
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "GreeterKt.main");
+    assert_eq!(trace["stackFrames"][0]["line"], lines[1]);
+    assert!(
+        trace["stackFrames"][0]["source"]["path"]
+            .as_str()
+            .expect("a path")
+            .ends_with("Greeter.kt")
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("stopped");
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "who"), "\"Kotlin\"");
+    session.request("continue", &json!({"threadId": thread}));
+    let stopped = session.event("stopped");
+    assert_eq!(stopped["reason"], "breakpoint");
+
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "GreeterKt.total");
+    assert_eq!(trace["stackFrames"][0]["line"], lines[0]);
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "sum"), "0");
+    // A data class tells what it holds.
+    assert!(
+        value_of(&variables, "item").contains("Item(name=apple, price=3)"),
+        "{variables:?}"
+    );
+    let frame = trace["stackFrames"][0]["id"].clone();
+    let result = session.request(
+        "evaluate",
+        &json!({"expression": "item.price * 2 + sum", "frameId": frame, "context": "watch"}),
+    );
+    assert_eq!(result["result"], "6");
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("stopped");
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "sum"), "3");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": source}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(session.output.contains("total = 8"), "{}", session.output);
+}
+
+#[test]
+#[ignore = "needs a JDK and Maven"]
+fn a_maven_project_is_built_and_debugged_with_its_libraries() {
+    let (Some(jdk), Some(mvn)) = (jdk(), tool("VIREO_TEST_MAVEN", "mvn")) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_MAVEN is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    copy(&fixtures("maven"), folder.path());
+    let module = Module {
+        dir: folder.path().to_path_buf(),
+        tool: Tool::Maven,
+    };
+    run(
+        &mvn,
+        &["-q".into(), "-B".into(), "compile".into()],
+        folder.path(),
+        &jdk,
+    );
+    let cache = folder.path().join("cache");
+    let libraries = classpath::libraries(&module, &mvn, &jdk, &cache).expect("the libraries");
+    assert!(
+        libraries
+            .class_path
+            .iter()
+            .any(|path| path.contains("guava")),
+        "{libraries:?}"
+    );
+    assert!(
+        libraries
+            .source_paths
+            .iter()
+            .any(|path| path.ends_with("java")),
+        "{libraries:?}"
+    );
+    // The answer is kept: the tool is not run again.
+    let again =
+        classpath::libraries(&module, Path::new("missing-tool"), &jdk, &cache).expect("cached");
+    assert_eq!(again, libraries);
+
+    let source = folder.path().join("src/main/java/demo/App.java");
+    let text = std::fs::read_to_string(&source).expect("the source");
+    let line = line_of(&text, "total += value");
+    let (mut session, thread) = debug(
+        "demo.App",
+        &libraries.class_path,
+        &source,
+        &[line],
+        folder.path(),
+    );
+    let variables = locals(&mut session, thread);
+    let values = value_of(&variables, "values");
+    assert!(
+        values.contains("RegularImmutableList") || values.contains("ImmutableList"),
+        "{values}"
+    );
+    assert_eq!(value_of(&variables, "total"), "0");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": source}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(session.output.contains("sum = 12"), "{}", session.output);
+}
+
+#[test]
+#[ignore = "needs a JDK and Gradle"]
+fn a_gradle_project_of_kotlin_is_built_and_debugged_with_its_libraries() {
+    let (Some(jdk), Some(gradle)) = (jdk(), tool("VIREO_TEST_GRADLE", "gradle")) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_GRADLE is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    copy(&fixtures("gradle"), folder.path());
+    let module = Module {
+        dir: folder.path().to_path_buf(),
+        tool: Tool::Gradle,
+    };
+    run(
+        &gradle,
+        &["-q".into(), "--console=plain".into(), "classes".into()],
+        folder.path(),
+        &jdk,
+    );
+    let cache = folder.path().join("cache");
+    let libraries = classpath::libraries(&module, &gradle, &jdk, &cache).expect("the libraries");
+    assert!(
+        libraries
+            .class_path
+            .iter()
+            .any(|path| path.contains("guava")),
+        "{libraries:?}"
+    );
+    assert!(
+        libraries
+            .class_path
+            .iter()
+            .any(|path| path.contains("kotlin-stdlib")),
+        "{libraries:?}"
+    );
+
+    let source = folder.path().join("src/main/kotlin/demo/Main.kt");
+    let text = std::fs::read_to_string(&source).expect("the source");
+    let line = line_of(&text, "out.add(value * 2)");
+    let (mut session, thread) = debug(
+        "demo.MainKt",
+        &libraries.class_path,
+        &source,
+        &[line],
+        folder.path(),
+    );
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "MainKt.double");
+    assert_eq!(trace["stackFrames"][1]["name"], "MainKt.main");
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "value"), "1");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": source}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("doubled = [2, 4, 6]"),
+        "{}",
+        session.output
+    );
+}
+
+/// A free port.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a port")
+        .local_addr()
+        .expect("an address")
+        .port()
+}
+
+/// Runs the test of `source` at `line` that a build tool started, which waits for the debugger on
+/// `port`, to its end, with the debugger attached.
+fn debug_tests(
+    tool: std::process::Child,
+    port: u16,
+    source: &Path,
+    line: usize,
+    root: &Path,
+) -> (Session, u64, std::process::Child) {
+    let mut session = Session::start();
+    session.request("initialize", &json!({"adapterID": "java"}));
+    // The build comes first, so the debugger tries until the tests wait for it.
+    session.request(
+        "attach",
+        &json!({"hostName": "127.0.0.1", "port": port, "projectRoot": root, "timeout": 300_000}),
+    );
+    session.event("initialized");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": source}, "breakpoints": [{"line": line}]}),
+    );
+    session.request("configurationDone", &json!({}));
+    let stopped = session.event("stopped");
+    assert_eq!(stopped["reason"], "breakpoint");
+    let thread = stopped["threadId"].as_u64().expect("a thread");
+    (session, thread, tool)
+}
+
+#[test]
+#[ignore = "needs a JDK and Maven"]
+fn a_maven_test_is_debugged_through_the_option_of_its_test_plugin() {
+    let (Some(jdk), Some(mvn)) = (jdk(), tool("VIREO_TEST_MAVEN", "mvn")) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_MAVEN is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    copy(&fixtures("maven"), folder.path());
+    let port = free_port();
+    let tool = Command::new(&mvn)
+        .args([
+            "-q".to_owned(),
+            "-B".to_owned(),
+            "test".to_owned(),
+            "-Dtest=AppTest#sumsTheValues".to_owned(),
+            format!("-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{port}"),
+        ])
+        .current_dir(folder.path())
+        .env("JAVA_HOME", &jdk.home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("maven runs");
+    let source = folder.path().join("src/test/java/demo/AppTest.java");
+    let text = std::fs::read_to_string(&source).expect("the source");
+    let line = line_of(&text, "assertEquals(expected, actual)");
+    let (mut session, thread, mut tool) = debug_tests(tool, port, &source, line, folder.path());
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "expected"), "12");
+    assert_eq!(value_of(&variables, "actual"), "12");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": source}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(tool.wait().expect("maven ends").success());
+}
+
+#[test]
+#[ignore = "needs a JDK and Gradle"]
+fn a_gradle_test_is_debugged_through_a_script_that_makes_its_test_tasks_wait() {
+    let (Some(jdk), Some(gradle)) = (jdk(), tool("VIREO_TEST_GRADLE", "gradle")) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_GRADLE is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    copy(&fixtures("gradle"), folder.path());
+    let port = free_port();
+    let script = folder.path().join("debug.gradle");
+    std::fs::write(&script, classpath::gradle_debug_script(port)).expect("the script");
+    let tool = Command::new(&gradle)
+        .args([
+            "-q".to_owned(),
+            "--console=plain".to_owned(),
+            "-I".to_owned(),
+            script.display().to_string(),
+            "test".to_owned(),
+            "--tests".to_owned(),
+            "demo.MainTest.doublesTheValues".to_owned(),
+        ])
+        .current_dir(folder.path())
+        .env("JAVA_HOME", &jdk.home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("gradle runs");
+    let source = folder.path().join("src/test/kotlin/demo/MainTest.kt");
+    let text = std::fs::read_to_string(&source).expect("the source");
+    let line = line_of(&text, "assertEquals(listOf(2, 4, 6), result)");
+    let (mut session, thread, mut tool) = debug_tests(tool, port, &source, line, folder.path());
+    let variables = locals(&mut session, thread);
+    assert!(
+        value_of(&variables, "result").contains("size = 3"),
+        "{variables:?}"
+    );
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": source}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(tool.wait().expect("gradle ends").success());
+}

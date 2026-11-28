@@ -11,7 +11,6 @@ use std::sync::Arc;
 use super::{JavaBuild, JsRunner, Select, Setup};
 use crate::tasks::detect::{CrateTarget, TargetKind, read_targets};
 use crate::testing::java::Build;
-use vireo_language::scan;
 
 /// What was worked out for a file.
 pub(crate) struct Resolved {
@@ -45,7 +44,7 @@ pub(crate) fn resolve(
             file: relative(&file, &root).to_owned(),
         }),
         "Go" => Ok(go(&file, &root, |path| Path::new(path).is_file())),
-        "Java" => Ok(java(
+        "Java" | "Kotlin" => Ok(java(
             &file,
             &root,
             |path| Path::new(path).is_file(),
@@ -172,7 +171,7 @@ pub(super) fn javascript(file: &str, root: &str, read: impl Fn(&str) -> Option<S
     }
 }
 
-/// How to run the Java program of `file`: by the build tool of the closest
+/// How to run the Java or Kotlin program of `file`: by the build tool of the closest
 /// Maven or Gradle project around it, when that tool can start the class. A
 /// Gradle project can when its `application` plugin names the class, as `run`
 /// starts what the build file says; Maven's exec plugin starts any class.
@@ -206,18 +205,16 @@ pub(super) fn java(
     }
 }
 
-/// The class that the Java source `file`, which holds `text`, is named after,
+/// The class that starts the program of the Java or Kotlin source `file`, which holds `text`,
 /// with the package it declares.
 fn class_of(file: &str, text: &str) -> String {
-    let name = file
-        .rsplit('/')
-        .next()
-        .and_then(|name| name.strip_suffix(".java"))
-        .unwrap_or_default();
-    match scan::package_of(text) {
-        Some(package) if !name.is_empty() => format!("{package}.{name}"),
-        _ => name.to_owned(),
-    }
+    let file = Path::new(file);
+    let class = if vireo_jvm::build::is_kotlin(file) {
+        vireo_jvm::mains::kotlin_class(file, text)
+    } else {
+        vireo_jvm::mains::java_class(file, text)
+    };
+    class.unwrap_or_default()
 }
 
 /// The runner a `package.json` depends on, or runs in its `test` script.

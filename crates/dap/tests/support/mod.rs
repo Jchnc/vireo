@@ -444,7 +444,7 @@ pub struct Scenario {
 }
 
 /// Every session there is.
-pub const SCENARIOS: [Scenario; 10] = [
+pub const SCENARIOS: [Scenario; 12] = [
     Scenario {
         name: "debugpy-session",
         plan: python_session_plan,
@@ -495,7 +495,211 @@ pub const SCENARIOS: [Scenario; 10] = [
         plan: lldb_dap_session_plan,
         drive: lldb_dap_session,
     },
+    Scenario {
+        name: "java-session",
+        plan: java_demo_plan,
+        drive: java_demo,
+    },
+    Scenario {
+        name: "kotlin-session",
+        plan: kotlin_greeter_plan,
+        drive: kotlin_greeter,
+    },
 ];
+
+const DEMO_JAVA: &str = include_str!("../fixtures/Demo.java");
+const GREETER_KT: &str = include_str!("../fixtures/Greeter.kt");
+
+/// The line of `text` that holds `needle`, from one.
+fn line_of(text: &str, needle: &str) -> usize {
+    text.lines()
+        .position(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle}"))
+        + 1
+}
+
+/// The arguments that launch the class `class` of Java or Kotlin, whose classes are in `entry`,
+/// a folder or a jar of `work`.
+fn jvm_arguments(work: &Path, class: &str, entry: &str) -> Value {
+    json!({
+        "name": class, "type": "java", "request": "launch", "mainClass": class,
+        "classPaths": [work.join(entry)], "cwd": work, "projectRoot": work, "args": [],
+        "env": {}, "stopOnEntry": false, "console": "internalConsole",
+    })
+}
+
+/// `Demo`, a Java program with breakpoints in `main` and in the method it calls.
+fn java_demo_plan(work: &Path) -> Plan {
+    let source = work.join("Demo.java");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(
+        &source,
+        Breakpoint::new(line_of(DEMO_JAVA, "total += square(i)")),
+    );
+    breakpoints.set(
+        &source,
+        Breakpoint {
+            condition: Some("n == 2".to_owned()),
+            ..Breakpoint::new(line_of(DEMO_JAVA, "int result"))
+        },
+    );
+    breakpoints.set(
+        &source,
+        Breakpoint {
+            log_message: Some("logged {i}".to_owned()),
+            ..Breakpoint::new(line_of(DEMO_JAVA, "System.out.println(\"round"))
+        },
+    );
+    plan("jvm", jvm_arguments(work, "Demo", "out"), breakpoints)
+}
+
+/// Stops, variables of every shape, expressions, a conditional breakpoint, a logpoint,
+/// stepping, a change of a variable, and the exception that ends the program.
+fn java_demo(mut run: Run, work: &Path) {
+    let _ = work;
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.name, "Demo.main");
+    assert_eq!(top.line, line_of(DEMO_JAVA, "total += square(i)"));
+    let locals = run.locals(top.id, "locals");
+    assert_eq!(variable(&locals, "total").value, "0");
+    assert_eq!(variable(&locals, "text").value, "\"hello\"");
+    assert_eq!(variable(&locals, "color").value, "Color.GREEN");
+    let numbers = run.children(variable(&locals, "numbers").variables_reference);
+    assert_eq!(variable(&numbers, "[1]").value, "5");
+    let list = variable(&locals, "list");
+    assert!(list.value.ends_with("size = 3"), "{list:?}");
+    assert_eq!(run.children(list.variables_reference)[2].value, "3");
+    let ann = run.children(variable(&locals, "ann").variables_reference);
+    assert_eq!(variable(&ann, "age").value, "30");
+    // The three contexts an expression is read in.
+    assert_eq!(run.evaluate(top.id, "list.size() * 2", "watch"), "6");
+    assert_eq!(
+        run.evaluate(top.id, "ann.name.toUpperCase()", "repl"),
+        "\"ANN\""
+    );
+    assert_eq!(run.evaluate(top.id, "numbers[2]", "hover"), "6");
+    run.set_and_check(top.id, "locals", "total", "100");
+
+    // Into the call: its breakpoint's condition is false for the first two calls.
+    run.step::<StepIn>(thread);
+    let frames = run.frames(thread);
+    assert_eq!(
+        (frames[0].name.as_str(), frames[1].name.as_str()),
+        ("Demo.square", "Demo.main")
+    );
+    run.step::<Next>(thread);
+    assert_eq!(
+        variable(&run.locals(run.top(thread).id, "locals"), "result").value,
+        "0"
+    );
+    run.step::<StepOut>(thread);
+    assert_eq!(run.top(thread).name, "Demo.main");
+
+    // The breakpoint of `square` waits for the call with 2; the loop's own stops first.
+    for _ in 0..2 {
+        run.go::<Continue>(thread);
+        let stop = run.stops("breakpoint");
+        assert_eq!(run.top(stop.thread_id.expect("a thread")).name, "Demo.main");
+    }
+    run.go::<Continue>(thread);
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.name, "Demo.square");
+    assert_eq!(variable(&run.locals(top.id, "locals"), "n").value, "2");
+
+    // The loop ends, and the exception nobody catches stops the program.
+    run.go::<Continue>(thread);
+    let stop = run.stops("exception");
+    let thread = stop.thread_id.expect("a thread");
+    let info = block_on(
+        run.client()
+            .request::<ExceptionInfo>(&ThreadArguments { thread_id: thread }),
+    )
+    .expect("exception info");
+    assert_eq!(info.exception_id, "java.lang.IllegalStateException");
+    let message = info.details.and_then(|details| details.message);
+    assert_eq!(message.as_deref(), Some("boom"));
+    run.go::<Continue>(thread);
+    run.terminates();
+    let printed = run.output.replace("\r\n", "\n");
+    assert!(printed.contains("logged 0"), "{printed}");
+    assert!(printed.contains("round 2"), "{printed}");
+    assert_eq!(run.exited, Some(1));
+    run.end();
+}
+
+/// `GreeterKt`, a Kotlin program: breakpoints in a function, in a lambda and in `main`.
+fn kotlin_greeter_plan(work: &Path) -> Plan {
+    let source = work.join("Greeter.kt");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(
+        &source,
+        Breakpoint::new(line_of(GREETER_KT, "sum += item.price")),
+    );
+    breakpoints.set(
+        &source,
+        Breakpoint::new(line_of(GREETER_KT, "val result = total")),
+    );
+    // The jar has the Kotlin runtime in it.
+    plan(
+        "jvm",
+        jvm_arguments(work, "demo.GreeterKt", "out.jar"),
+        breakpoints,
+    )
+}
+
+/// Breakpoints bind in the `.kt` file, and the values are Kotlin's.
+fn kotlin_greeter(mut run: Run, work: &Path) {
+    let _ = work;
+    // The call is on the line that stops first, in `main`.
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.name, "GreeterKt.main");
+    assert_eq!(top.line, line_of(GREETER_KT, "val result = total"));
+    assert!(top.source.as_ref().is_some_and(|source| {
+        source
+            .path
+            .as_ref()
+            .is_some_and(|path| path.ends_with("Greeter.kt"))
+    }));
+    let items = run.locals(top.id, "locals");
+    assert_eq!(run.evaluate(top.id, "items.size()", "watch"), "2");
+    assert!(
+        variable(&items, "items").value.ends_with("size = 2"),
+        "{items:?}"
+    );
+
+    // Then the loop of `total`, which reads each item.
+    run.go::<Continue>(thread);
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.name, "GreeterKt.total");
+    assert_eq!(top.line, line_of(GREETER_KT, "sum += item.price"));
+    let locals = run.locals(top.id, "locals");
+    assert_eq!(variable(&locals, "sum").value, "0");
+    assert!(
+        variable(&locals, "item")
+            .value
+            .contains("Item(name=apple, price=3)")
+    );
+    assert_eq!(run.evaluate(top.id, "item.price * 2 + sum", "watch"), "6");
+    run.go::<Continue>(thread);
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(variable(&run.locals(top.id, "locals"), "sum").value, "3");
+    run.step::<Next>(thread);
+    run.go::<Continue>(thread);
+    run.terminates();
+    assert!(run.output.contains("Hello, Kotlin"), "{}", run.output);
+    assert!(run.output.contains("total = 8"), "{}", run.output);
+    run.end();
+}
 
 /// Breakpoints on the line that calls `total` (so that stepping in has somewhere to go), on
 /// its loop under a condition, and a logpoint on the first loop.

@@ -3,8 +3,10 @@
 //! and objects of a file and those nested in them, which are named as the
 //! compiler names them, `Outer$Inner`. A class with tests is a group too.
 //!
-//! Kotlin's programs are not found: a file has no one program to start from
-//! its source, as Java's `java File.java` does.
+//! A program is the `main` function at the top of a file, which the compiler
+//! makes a method of the class it makes of the file. A file has no one program
+//! to start from its source as Java's `java File.java` does, so these are run
+//! and debugged by the build tool or the debugger.
 
 use ropey::Rope;
 use tree_sitter as ts;
@@ -21,13 +23,41 @@ const BODIES: &[&str] = &["class_body", "enum_class_body"];
 pub(super) fn find(root: ts::Node<'_>, rope: &Rope) -> Vec<Runnable> {
     let mut out = Vec::new();
     let mut cursor = root.walk();
-    for node in root
-        .children(&mut cursor)
-        .filter(|node| TYPES.contains(&node.kind()))
-    {
-        declared_in(node, rope, "", &mut out);
+    for node in root.children(&mut cursor) {
+        if TYPES.contains(&node.kind()) {
+            declared_in(node, rope, "", &mut out);
+        } else if let Some(name) = main_of(node, rope) {
+            out.push(Runnable {
+                kind: RunnableKind::Main,
+                line: line_of(name),
+                path: vec!["main".to_owned()],
+            });
+        }
     }
     out
+}
+
+/// The name of the function `node` when it is `main` of a program: at the top of a file, taking
+/// the arguments or nothing.
+fn main_of<'a>(node: ts::Node<'a>, rope: &Rope) -> Option<ts::Node<'a>> {
+    let name = node
+        .child_by_field_name("name")
+        .filter(|_| node.kind() == "function_declaration")?;
+    if text(rope, name) != "main" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let parameters = node
+        .children(&mut cursor)
+        .find(|child| child.kind() == "function_value_parameters")?;
+    let count = {
+        let mut inner = parameters.walk();
+        parameters
+            .children(&mut inner)
+            .filter(|child| child.kind() == "parameter")
+            .count()
+    };
+    (count <= 1).then_some(name)
 }
 
 /// Adds the tests of the type `node`, and of the types inside it, named by
@@ -240,8 +270,30 @@ annotation class Test
             [
                 (RunnableKind::Group, 0, "ObjectTest".to_owned()),
                 (RunnableKind::Test, 2, "ObjectTest/runs".to_owned()),
+                (RunnableKind::Main, 17, "main".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_main_at_the_top_of_a_file_is_a_program_and_one_inside_a_class_is_not() {
+        let source = "package demo
+
+fun main(args: Array<String>) {
+}
+
+suspend fun other() {}
+
+class Tool {
+    fun main() {}
+}
+";
+        assert_eq!(kotlin(source), [(RunnableKind::Main, 2, "main".to_owned())]);
+        assert_eq!(
+            kotlin("fun main() {}"),
+            [(RunnableKind::Main, 0, "main".to_owned())]
+        );
+        assert_eq!(kotlin("fun main(a: Int, b: Int) {}"), Vec::new());
     }
 
     #[test]

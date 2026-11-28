@@ -8,6 +8,7 @@ use vireo_editor_view::{EditorView, RunAction, RunState as ItemState, Runnable, 
 use vireo_language::scan;
 use vireo_ui::gpui::{AppContext as _, ClipboardItem, Context, Entity, Window};
 
+use super::super::debug::{Jvm, JvmTarget, Launch};
 use super::{Origin, RunState, notify, shell_of_tasks};
 use crate::tasks::runnable::resolve::{Resolved, resolve};
 use crate::tasks::runnable::results;
@@ -116,14 +117,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if waiting.action == RunAction::Debug {
-            notify(
-                window,
-                cx,
-                &format!("Debugging {language} tests is not available yet. Run the test instead."),
-            );
-            return;
-        }
         let Some(panel) = self.test_panel_of(&waiting.root) else {
             notify(window, cx, "The tests of this folder cannot be run here.");
             return;
@@ -171,9 +164,59 @@ impl Workspace {
         if waiting.action == RunAction::CopyCommand {
             let whole = waiting.runnable.kind == RunnableKind::Group;
             Self::copy_listed_command(&waiting.root, &cases, whole, window, cx);
+        } else if waiting.action == RunAction::Debug {
+            let whole = waiting.runnable.kind == RunnableKind::Group;
+            self.debug_listed_tests(&waiting.root, &cases, whole, language, window, cx);
         } else {
             self.run_tests(&waiting.root, &RunRequest::Chosen(indices), window, cx);
         }
+    }
+
+    /// Debugs `cases`, which are all of one tool and project: the tests of the tools that a
+    /// debugger can follow, which are run by the tool as the Test Explorer runs them, with the
+    /// debugger joining the program that runs them.
+    fn debug_listed_tests(
+        &mut self,
+        root: &Path,
+        cases: &[TestCase],
+        whole: bool,
+        language: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(case) = cases.first() else {
+            return;
+        };
+        let Some(runner) = runner::by_id(case.runner).filter(|runner| runner.id() == "java") else {
+            notify(
+                window,
+                cx,
+                &format!("Debugging {language} tests is not available yet. Run the test instead."),
+            );
+            return;
+        };
+        let dir = if case.project.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(&case.project)
+        };
+        let task = runner.command(
+            &dir,
+            &Selection {
+                cases: cases.iter().collect(),
+                whole,
+                everything: false,
+            },
+        );
+        let name = match cases {
+            [only] => only.name.clone(),
+            many => format!("{} tests", many.len()),
+        };
+        let launch = Launch::Jvm(Box::new(Jvm {
+            name: format!("Debug {name}"),
+            target: JvmTarget::Tests { task, dir },
+        }));
+        self.begin_debug(&launch, root, window, cx);
     }
 
     /// Puts on the clipboard the command that runs `cases`, which are all of

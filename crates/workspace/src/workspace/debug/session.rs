@@ -505,6 +505,10 @@ impl Workspace {
     pub(super) fn end_debug_session(&mut self, announce: bool, cx: &mut Context<Self>) {
         let had = self.debug.session.take();
         let waiting = self.debug.pending.take();
+        // The build tool that runs tests under the debugger goes with the session.
+        if let Some(task) = self.debug.test_task.take() {
+            self.stop_task(&task, cx);
+        }
         let was_on = had.is_some() || waiting.is_some();
         // The programs that were run in a terminal go with the session.
         if let Some(session) = &had {
