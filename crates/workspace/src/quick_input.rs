@@ -23,6 +23,8 @@ use vireo_ui::surface::{Surface, popover};
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
+use crate::ghost;
+
 const KEY_CONTEXT: &str = "QuickInput";
 const WIDTH: f32 = 600.0;
 const INPUT_HEIGHT: f32 = 40.0;
@@ -367,7 +369,25 @@ impl QuickInput {
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.report_highlight(cx);
+        self.show_ghost(cx);
         cx.notify();
+    }
+
+    /// Suggests in the field the rest of the label that what is typed begins: the one of the
+    /// choice the selection rests on first, then the others in the order listed. Free text has
+    /// no label to complete.
+    fn show_ghost(&self, cx: &mut Context<Self>) {
+        let typed = self.text(cx);
+        let labels = self
+            .rows
+            .get(self.selected)
+            .into_iter()
+            .chain(&self.rows)
+            .filter_map(|row| match row {
+                Row::Item(item, _) => Some(self.options.items[*item].label.as_ref()),
+                Row::Free(_) => None,
+            });
+        ghost::show(&self.input, ghost::complete(&typed, labels), cx);
     }
 
     fn report_highlight(&self, cx: &mut Context<Self>) {
@@ -416,6 +436,7 @@ impl QuickInput {
             self.scroll
                 .scroll_to_item(self.selected, ScrollStrategy::Nearest);
             self.report_highlight(cx);
+            self.show_ghost(cx);
             cx.notify();
         }
     }
@@ -426,6 +447,7 @@ impl QuickInput {
             self.scroll
                 .scroll_to_item(self.selected, ScrollStrategy::Nearest);
             self.report_highlight(cx);
+            self.show_ghost(cx);
             cx.notify();
         }
     }

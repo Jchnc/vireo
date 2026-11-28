@@ -43,6 +43,7 @@ use crate::actions::{
     ExportSettings, ImportSettings, OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettingsJson,
     ResetSettings, SelectIconTheme, SelectTheme, ShowKeybindings,
 };
+use crate::ghost;
 use crate::settings::catalogue::{
     CATALOGUE, Kind, Scope, Section, SettingSpec, groups, matches_query,
 };
@@ -264,6 +265,13 @@ impl Row {
             Self::Link(link) => matches_query(query, &[link.title, link.description, link.button]),
         }
     }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Setting(spec) => spec.title,
+            Self::Link(link) => link.title,
+        }
+    }
 }
 
 /// Rows listed together under one title.
@@ -322,6 +330,15 @@ fn listing(page: Page, query: &str, target: Target) -> Vec<(Page, Vec<Group>)> {
             (!rows.is_empty()).then(|| (page, vec![Group { title: None, rows }]))
         })
         .collect()
+}
+
+/// The titles of the rows `listed` holds, in the order they are listed.
+fn titles_of(listed: &[(Page, Vec<Group>)]) -> impl Iterator<Item = &'static str> + '_ {
+    listed
+        .iter()
+        .flat_map(|(_, groups)| groups)
+        .flat_map(|group| &group.rows)
+        .map(|row| row.title())
 }
 
 /// One entry of a dropdown.
@@ -422,8 +439,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
-        let mut subscriptions = vec![cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+        let mut subscriptions = vec![cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.suggest_title(cx);
                 cx.emit(SettingsEvent::Moved);
                 cx.notify();
             }
@@ -512,6 +530,14 @@ impl SettingsView {
         };
         this.reload(window, cx);
         this
+    }
+
+    /// Suggests in the search field the rest of the title of the first setting it lists that
+    /// what is typed begins.
+    fn suggest_title(&self, cx: &mut Context<Self>) {
+        let typed = self.query.read(cx).value().to_string();
+        let listed = listing(self.page, &typed, self.target);
+        ghost::show(&self.query, ghost::complete(&typed, titles_of(&listed)), cx);
     }
 
     /// Moves the cursor into the search field.
@@ -1462,6 +1488,19 @@ mod tests {
             keys(&keyboard[0].1),
             ["Keyboard Shortcuts", "Keyboard Shortcuts File"]
         );
+    }
+
+    #[test]
+    fn a_search_suggests_the_rest_of_the_first_title_it_begins() {
+        let page = Page::Section(Section::Window);
+        let suggest = |typed: &str| {
+            let listed = listing(page, typed, Target::User);
+            ghost::complete(typed, titles_of(&listed))
+        };
+        assert_eq!(suggest("color th").as_deref(), Some("eme"));
+        assert_eq!(suggest("word w").as_deref(), Some("rap"));
+        assert_eq!(suggest("zzzz"), None);
+        assert_eq!(suggest(""), None);
     }
 
     #[test]
