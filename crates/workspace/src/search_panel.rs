@@ -26,12 +26,13 @@ use vireo_ui::gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
     UniformListScrollHandle, Window, actions, div, uniform_list,
 };
-use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::list::{Disclosure, Guides, ListRow, Scope, TREE_GROUP};
 use vireo_ui::loading::{Loading, SkeletonRows};
 use vireo_ui::sidebar::{EmptyState, SummaryLine, controls, toolbar};
 use vireo_ui::tool_strip::Tool;
 
 use crate::file_icons;
+use crate::tree_guides::{self, indent};
 
 mod filters;
 mod replace;
@@ -45,9 +46,6 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 // How often results found on the worker thread are pulled into the view.
 const POLL: Duration = Duration::from_millis(40);
 const TEXT_SIZE: f32 = 12.5;
-/// Space that sets a result line in under the name of its file: the icon and
-/// its gap.
-const LINE_INDENT: f32 = 20.0;
 // Context kept before the first match when a line is cut for display.
 const LEAD_CONTEXT: usize = 24;
 const ELLIPSIS: &str = "\u{2026}";
@@ -663,16 +661,45 @@ impl SearchPanel {
 
     fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
+        let scope = self.guide_scope(range.end, cx);
         range
             .filter_map(|index| {
                 let row = *self.rows.get(index)?;
+                let guides = tree_guides::guides(index, self.depth(row), scope.as_ref(), cx);
                 Some(match row {
                     Row::Root(root) => self.render_root(index, root, cx),
-                    Row::File(file) => self.render_file(index, file, cx),
-                    Row::Line { file, line } => self.render_line(index, file, line, &theme, cx),
+                    Row::File(file) => self.render_file(index, file, guides, cx),
+                    Row::Line { file, line } => {
+                        self.render_line(index, (file, line), guides, &theme, cx)
+                    }
                 })
             })
             .collect()
+    }
+
+    /// How many folders a row is in, see [`depth_of`].
+    fn depth(&self, row: Row) -> usize {
+        depth_of(row, self.roots.len() > 1)
+    }
+
+    /// The file around the selected line, whose guide shows stronger, as far as the rows before
+    /// `limit`.
+    fn guide_scope(&self, limit: usize, cx: &App) -> Option<Scope> {
+        let (path, number) = self.selected.as_ref()?;
+        let selected = self.rows.iter().position(|row| match *row {
+            Row::Line { file, line } => {
+                let group = &self.files[file];
+                &group.path == path && group.lines[line].line == *number
+            }
+            _ => false,
+        });
+        tree_guides::scope(
+            self.rows.len(),
+            selected,
+            limit,
+            |row| self.depth(self.rows[row]),
+            cx,
+        )
     }
 
     /// The header over the results of one folder, when there are several.
@@ -717,7 +744,13 @@ impl SearchPanel {
             .into_any_element()
     }
 
-    fn render_file(&self, index: usize, file: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_file(
+        &self,
+        index: usize,
+        file: usize,
+        guides: Option<Guides>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let group = &self.files[file];
         let replace = self.show_replace.then(|| {
             IconButton::new(("replace-file", index), IconName::ReplaceAll)
@@ -729,6 +762,8 @@ impl SearchPanel {
         });
         ListRow::new(("file", index))
             .w_full()
+            .indent(indent(self.depth(Row::File(file))))
+            .when_some(guides, ListRow::guides)
             .disclosure(if group.collapsed {
                 Disclosure::Collapsed
             } else {
@@ -751,8 +786,8 @@ impl SearchPanel {
     fn render_line(
         &self,
         index: usize,
-        file: usize,
-        line: usize,
+        (file, line): (usize, usize),
+        guides: Option<Guides>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -772,9 +807,10 @@ impl SearchPanel {
         });
         ListRow::new(("line", index))
             .w_full()
-            // Lines sit under the file name, past the chevron and icon.
+            // Lines sit one level in under their file, as the guide of its chevron shows.
             .disclosure(Disclosure::Leaf)
-            .indent(LINE_INDENT)
+            .indent(indent(self.depth(Row::Line { file, line })))
+            .when_some(guides, ListRow::guides)
             .selected(is_selected)
             .label(div().text_color(theme.foreground).child(self.line_text(hit, theme)))
             .actions(replace)
@@ -830,6 +866,7 @@ impl Render for SearchPanel {
                 .flex_1()
                 .min_h(zoomed(0.0))
                 .child(list)
+                .group(TREE_GROUP)
                 .vertical_scrollbar(&self.scroll)
                 .into_any_element()
         };
@@ -931,6 +968,17 @@ fn flatten(
         }
     }
     rows
+}
+
+// How many levels a row is in: the files are under the header of their folder when there are
+// `headers`, and the lines are under their file.
+fn depth_of(row: Row, headers: bool) -> usize {
+    let files = usize::from(headers);
+    match row {
+        Row::Root(_) => 0,
+        Row::File(_) => files,
+        Row::Line { .. } => files + 1,
+    }
 }
 
 // Prepares a matched line for a single-line row: leading whitespace goes,
@@ -1038,6 +1086,16 @@ mod tests {
 
     fn one_range(range: Range<usize>) -> Vec<Range<usize>> {
         std::iter::once(range).collect()
+    }
+
+    #[test]
+    fn lines_are_a_level_in_under_their_file_and_files_under_their_folder() {
+        let line = Row::Line { file: 0, line: 0 };
+        assert_eq!(depth_of(Row::File(0), false), 0);
+        assert_eq!(depth_of(line, false), 1);
+        assert_eq!(depth_of(Row::Root(0), true), 0);
+        assert_eq!(depth_of(Row::File(0), true), 1);
+        assert_eq!(depth_of(line, true), 2);
     }
 
     #[test]
