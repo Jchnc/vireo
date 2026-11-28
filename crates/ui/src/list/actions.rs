@@ -1,5 +1,6 @@
 //! The buttons a row shows while the pointer is on it.
 
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::{
     App, Div, HitboxBehavior, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, canvas, div,
@@ -68,9 +69,22 @@ fn tray(group: &'static str) -> Stateful<Div> {
         .items_center()
         .gap(zoomed(GAP))
         .pl(zoomed(LEAD))
-        .absolute()
+        .refine_style(&park(StyleRefinement::default()))
         .invisible()
         .group_hover(group, take_room)
+}
+
+/// Where the buttons wait while they are out of the flow of the row: at its end, as tall as it.
+///
+/// Whether the row is hovered is not known when it is laid out until the pointer has moved, so
+/// a frame can paint the buttons that the layout kept out of the flow, and an element out of the
+/// flow with no place of its own is put at the start of the row, over its chevron and its
+/// name, where a click on the row would reach a button instead: the one that stages every file
+/// of a section, in the Source Control view. At the end of the row it is only where the buttons
+/// go anyway. The offsets mean nothing once the buttons are in the flow again, which is
+/// [`take_room`].
+fn park(style: StyleRefinement) -> StyleRefinement {
+    style.absolute().top_0().right_0().bottom_0()
 }
 
 /// A layer over the row that has a frame drawn again when the pointer comes on the row or
@@ -118,7 +132,7 @@ pub(super) fn take_room(style: StyleRefinement) -> StyleRefinement {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Position, Visibility};
+    use gpui_kit::{Position, Visibility, px};
 
     use super::*;
 
@@ -127,6 +141,19 @@ mod tests {
         let style = give_way(StyleRefinement::default());
         assert_eq!(style.position, Some(Position::Absolute));
         assert_eq!(style.visibility, Some(Visibility::Hidden));
+    }
+
+    #[test]
+    fn buttons_out_of_the_flow_wait_at_the_end_of_the_row_not_at_its_start() {
+        let style = park(StyleRefinement::default());
+        assert_eq!(style.position, Some(Position::Absolute));
+        let zero = Some(px(0.0).into());
+        assert_eq!(style.inset.right, zero);
+        // Pinned to the top and the bottom, the buttons are centered in the height of the row.
+        assert_eq!((style.inset.top, style.inset.bottom), (zero, zero));
+        // Nothing pins them to the start, which is where an element with no place of its own
+        // is put.
+        assert_eq!(style.inset.left, None);
     }
 
     #[test]
