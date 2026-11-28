@@ -182,10 +182,10 @@ impl Draft {
         let user = self.user.trim().to_owned();
         if user.is_empty() {
             problems.push(problem(Field::User, "Enter the user to sign in as."));
-        } else if user.contains(['@', ':']) || user.contains(char::is_whitespace) {
+        } else if user.contains(['@', ':']) {
             problems.push(problem(
                 Field::User,
-                "The user is the name alone, with no @, colon or spaces.",
+                "The user is the name alone, with no @ or colon.",
             ));
         }
         let auth = self.auth(&mut problems);
@@ -259,10 +259,14 @@ impl Draft {
             .filter(|hop| !hop.is_empty())
             .map(str::to_owned)
             .collect();
-        if jumps.iter().any(|hop| hop.contains(char::is_whitespace)) {
+        // A user name may have a space in it, an address never does.
+        if jumps.iter().any(|hop| {
+            let address = hop.rsplit_once('@').map_or(hop.as_str(), |(_, rest)| rest);
+            address.contains(char::is_whitespace)
+        }) {
             problems.push(problem(
                 Field::JumpHosts,
-                "Separate jump hosts with commas; a host has no spaces.",
+                "Separate jump hosts with commas; an address has no spaces.",
             ));
         } else if jumps.len() > MAX_JUMPS {
             problems.push(problem(
@@ -412,6 +416,21 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         assert_eq!(fields(draft.build(&[])), [Field::JumpHosts]);
+    }
+
+    #[test]
+    fn a_user_and_a_jump_user_may_have_spaces_but_an_address_may_not() {
+        let mut draft = filled();
+        draft.user = "Ana Lopez".into();
+        draft.jump_hosts = "Ana Lopez@gate:2022, inner".into();
+        let connection = draft.build(&[]).expect("valid");
+        assert_eq!(connection.user, "Ana Lopez");
+        assert_eq!(connection.jump_hosts, ["Ana Lopez@gate:2022", "inner"]);
+        draft.jump_hosts = "Ana Lopez@the gate".into();
+        assert_eq!(fields(draft.build(&[])), [Field::JumpHosts]);
+        draft.jump_hosts = String::new();
+        draft.user = "ana@corp".into();
+        assert_eq!(fields(draft.build(&[])), [Field::User]);
     }
 
     #[test]

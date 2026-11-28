@@ -131,10 +131,34 @@ pub fn ssh_config_hosts(path: &Path) -> Vec<HostConfig> {
 /// configuration, applying the matching `Host` blocks of `config_path`
 /// (default `~/.ssh/config`). Explicit user and port in `target` beat the file.
 pub fn resolve(target: &str, config_path: Option<&Path>) -> HostConfig {
+    let (env, text) = load(config_path);
+    resolve_in(target, &text, &env)
+}
+
+/// Like [`resolve`] for one saved jump host: the whole text is the host, so
+/// a user name with a space in it (Windows has them) stays in one piece, and
+/// no `-J` is looked for in it.
+pub(crate) fn resolve_hop(hop: &str, config_path: Option<&Path>) -> HostConfig {
+    let (env, text) = load(config_path);
+    resolve_hop_in(hop, &text, &env)
+}
+
+fn load(config_path: Option<&Path>) -> (Environment, String) {
     let env = Environment::current();
     let path = config_path.map_or_else(|| env.ssh_dir().join("config"), Path::to_path_buf);
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    resolve_in(target, &text, &env)
+    (env, text)
+}
+
+pub(crate) fn resolve_hop_in(hop: &str, text: &str, env: &Environment) -> HostConfig {
+    let hop = unquote(hop.trim());
+    build(
+        hop,
+        &Target::parse(hop),
+        &parse(text),
+        env,
+        &mut vec![hop.to_owned()],
+    )
 }
 
 pub(crate) fn hosts_in(text: &str, env: &Environment) -> Vec<HostConfig> {
@@ -163,40 +187,78 @@ pub(crate) fn hosts_in(text: &str, env: &Environment) -> Vec<HostConfig> {
 }
 
 pub(crate) fn resolve_in(target: &str, text: &str, env: &Environment) -> HostConfig {
-    let (target, jump) = split_jump_flag(target.trim());
+    let (target, jump) = split_jump_flag(target);
     let blocks = parse(text);
     let mut host = build(
-        target,
-        &Target::parse(target),
+        &target,
+        &Target::parse(&target),
         &blocks,
         env,
-        &mut vec![target.to_owned()],
+        &mut vec![target.clone()],
     );
     if let Some(jump) = jump {
         // Typed jump hosts beat the file, like `ssh -J`.
-        host.proxy = jump_proxy(jump, &blocks, env, &mut vec![target.to_owned()]);
+        host.proxy = jump_proxy(&jump, &blocks, env, &mut vec![target]);
     }
     host
 }
 
 /// Splits a typed `target -J jump,hosts` into its parts. `-J` may come
 /// before or after the target, as on the `ssh` command line.
-fn split_jump_flag(text: &str) -> (&str, Option<&str>) {
-    let mut words = text.split_whitespace();
-    let (mut target, mut jump) = (None, None);
+///
+/// A user name may contain spaces: without a `-J` the whole text is the
+/// target, and with one the words that are not part of it are, so only the
+/// jump list needs quotes (`-J "Ana Lopez@gate"`).
+fn split_jump_flag(text: &str) -> (String, Option<String>) {
+    let text = text.trim();
+    let mut words = shell_words(text).into_iter();
+    let (mut target, mut jump) = (Vec::new(), None);
+    let mut flagged = false;
     while let Some(word) = words.next() {
         if word == "-J" {
+            flagged = true;
             jump = words.next();
         } else if let Some(spec) = word.strip_prefix("-J") {
-            jump = Some(spec);
-        } else if target.is_none() {
-            target = Some(word);
+            flagged = true;
+            jump = Some(spec.to_owned());
+        } else {
+            target.push(word);
         }
     }
-    match target {
-        Some(target) => (target, jump.filter(|jump| !jump.is_empty())),
-        None => (text, None),
+    if !flagged || target.is_empty() {
+        return (unquote(text).to_owned(), None);
     }
+    (target.join(" "), jump.filter(|jump| !jump.is_empty()))
+}
+
+/// Splits `text` at white space, keeping what is inside double quotes
+/// together and dropping the quotes.
+fn shell_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut started) = (false, false);
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            c => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
 }
 
 /// A typed destination split into its parts.
@@ -330,7 +392,11 @@ fn jump_proxy(
         return None;
     }
     let mut hops = Vec::new();
-    for hop in list.split(',').map(str::trim).filter(|hop| !hop.is_empty()) {
+    for hop in list
+        .split(',')
+        .map(|hop| unquote(hop.trim()))
+        .filter(|hop| !hop.is_empty())
+    {
         if visiting.iter().any(|seen| seen == hop) {
             continue;
         }
@@ -351,11 +417,17 @@ fn command_proxy(command: &str, host: &str, port: u16, user: &str) -> Option<Pro
 }
 
 /// Replaces `%x` tokens by the value listed for `x`; `%%` is a percent sign
-/// and unknown tokens are kept as written.
+/// and unknown tokens are kept as written. A value with white space in it,
+/// such as a Windows user name, is put in quotes unless the command already
+/// has it in some, so it stays one word for the shell.
 fn expand_tokens(text: &str, tokens: &[(char, &str)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
+    let mut quoted = false;
     while let Some(c) = chars.next() {
+        if c == '"' {
+            quoted = !quoted;
+        }
         if c != '%' {
             out.push(c);
             continue;
@@ -364,7 +436,13 @@ fn expand_tokens(text: &str, tokens: &[(char, &str)]) -> String {
             Some('%') | None => out.push('%'),
             Some(token) => {
                 if let Some((_, value)) = tokens.iter().find(|(name, _)| *name == token) {
-                    out.push_str(value);
+                    if !quoted && value.contains(char::is_whitespace) {
+                        out.push('"');
+                        out.push_str(value);
+                        out.push('"');
+                    } else {
+                        out.push_str(value);
+                    }
                 } else {
                     out.push('%');
                     out.push(token);
@@ -752,6 +830,59 @@ Host b
 
         let none = resolve_in("mid -J none", CHAIN, &env());
         assert_eq!(none.proxy, None);
+    }
+
+    #[test]
+    fn a_user_name_with_a_space_is_one_target() {
+        let spaced = resolve_in("Ana Lopez@box:2200", "", &env());
+        assert_eq!(
+            (spaced.user.as_str(), spaced.host_name.as_str(), spaced.port),
+            ("Ana Lopez", "box", 2200)
+        );
+        let quoted = resolve_in("\"Ana Lopez@box\" -J \"Bo Li@gate,hop\"", "", &env());
+        assert_eq!(quoted.user, "Ana Lopez");
+        assert_eq!(route_names(&quoted), ["Bo Li@gate", "hop", "Ana Lopez@box"]);
+        assert_eq!(quoted.route()[0].user, "Bo Li");
+        let loose = resolve_in("Ana Lopez@box -J gate", "", &env());
+        assert_eq!(loose.user, "Ana Lopez");
+        assert_eq!(route_names(&loose), ["gate", "Ana Lopez@box"]);
+    }
+
+    #[test]
+    fn a_saved_hop_is_never_taken_for_a_command_line() {
+        let hop = resolve_hop_in("Bo Li@gate:2022", "", &env());
+        assert_eq!(hop.alias, "Bo Li@gate:2022");
+        assert_eq!((hop.user.as_str(), hop.port), ("Bo Li", 2022));
+        let quoted = resolve_hop_in("\"Bo Li@gate\"", "", &env());
+        assert_eq!(
+            (quoted.user.as_str(), quoted.host_name.as_str()),
+            ("Bo Li", "gate")
+        );
+        // A hop that merely looks like a flag is a host name, not an option.
+        assert_eq!(resolve_hop_in("-Jx", "", &env()).host_name, "-Jx");
+    }
+
+    #[test]
+    fn a_proxy_command_gets_a_spaced_user_as_one_word() {
+        let text = "Host far
+  User Ana Lopez
+  ProxyCommand ssh -W %h:%p %r@gate
+Host quoted
+  User Ana Lopez
+  ProxyCommand ssh -W %h:%p \"%r@gate\"
+";
+        assert_eq!(
+            resolve_in("far", text, &env()).proxy,
+            Some(Proxy::Command(
+                "ssh -W far:22 \"Ana Lopez\"@gate".to_owned()
+            ))
+        );
+        assert_eq!(
+            resolve_in("quoted", text, &env()).proxy,
+            Some(Proxy::Command(
+                "ssh -W quoted:22 \"Ana Lopez@gate\"".to_owned()
+            ))
+        );
     }
 
     #[test]
