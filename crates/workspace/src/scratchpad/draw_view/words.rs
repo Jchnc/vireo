@@ -14,11 +14,14 @@ use vireo_scratchpad::{
 };
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
-    App, Context, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement as _, Styled as _, TextAlign, WeakEntity, Window, div, point, px,
+    AnyElement, App, Context, Div, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, Keystroke, ParentElement as _, Styled as _, TextAlign, WeakEntity, Window, div,
+    point, px,
 };
 use vireo_ui::menu::Menu;
+use vireo_ui::zoom::scale;
 
+use super::bars::floating;
 use super::{DrawEvent, DrawView};
 use crate::scratchpad::canvas::{Align, Block, chip_in, ink_color, ui_font};
 use crate::scratchpad::chip_menu::{self, ChipAction, OnAction, removal};
@@ -30,6 +33,16 @@ pub(super) const MOST_ROWS: usize = 16;
 const LEAST_WIDTH: f32 = 120.0;
 /// How much room the box keeps beyond what is typed, in pixels.
 const ROOM: f32 = 48.0;
+/// How high the letters are in the box that is typed in beside turned words, in pixels at a zoom
+/// of one: the box does not turn, so it is set in the size of the interface and not that of the
+/// canvas.
+const BESIDE_LETTERS: f32 = 14.0;
+/// How far the box that is typed in beside turned words is from them, in pixels.
+const BESIDE_GAP: f32 = 14.0;
+/// How near the edge of the canvas the box beside turned words may come, in pixels.
+const BESIDE_EDGE: f32 = 8.0;
+/// The room around the field in the box beside turned words, in pixels.
+const BESIDE_PAD: f32 = 6.0;
 
 /// What is being typed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +62,9 @@ enum Anchor {
     Corner(Pt),
     /// Its middle is where the middle of the words is.
     Middle(Pt),
+    /// It is beside the box of the words, which is turned, and does not stand over them: the box
+    /// is that of the words in the window, from its top left to its bottom right.
+    Beside((Pt, Pt)),
 }
 
 /// A chip of the words of an element, as the pointer meets it.
@@ -248,17 +264,45 @@ impl DrawView {
         taken
     }
 
-    /// Whether the words are typed about their middle, which is where the words of a shape and
-    /// the words of a text that is turned are: the box is centered there, with its lines.
-    fn typed_about_middle(&self, words: Words) -> bool {
-        match words {
-            Words::New(_) => false,
-            Words::Label(_) => true,
-            Words::Text(key) => self
-                .board
-                .element(key)
-                .is_some_and(|element| element.angle != 0.0),
-        }
+    /// Whether the words are typed about their middle, which is where the words of a shape are:
+    /// the box is centered there, with its lines.
+    fn typed_about_middle(words: Words) -> bool {
+        matches!(words, Words::Label(_))
+    }
+
+    /// The element whose words are being typed, as it will be when they are kept, when it is
+    /// turned. A window cannot turn the box that is typed in, so the words are shown turned where
+    /// they are, as they are typed, and the box is beside them.
+    pub(super) fn turned_words(&self, typed: &str) -> Option<Element> {
+        let (key, is_text) = match self.editing? {
+            Words::New(_) => return None,
+            Words::Text(key) => (key, true),
+            Words::Label(key) => (key, false),
+        };
+        let element = self.board.element(key)?;
+        let typed = if is_text {
+            element.with_text(typed, element.id)
+        } else {
+            element.with_label(typed, element.id)
+        };
+        (typed.angle != 0.0).then_some(typed)
+    }
+
+    /// The box around `element` in the canvas, as it is turned: its top left corner and its
+    /// bottom right, in pixels.
+    fn screen_box(&self, element: &Element) -> Option<(Pt, Pt)> {
+        let view = self.view();
+        let corners = element.frame()?.corners().map(|p| view.to_screen(p));
+        Some(
+            corners
+                .iter()
+                .fold(([f32::MAX; 2], [f32::MIN; 2]), |(min, max), p| {
+                    (
+                        [min[0].min(p[0]), min[1].min(p[1])],
+                        [max[0].max(p[0]), max[1].max(p[1])],
+                    )
+                }),
+        )
     }
 
     /// Starts typing new text with its top left corner at `at`.
@@ -317,7 +361,7 @@ impl DrawView {
         self.editing = Some(words);
         // The lines of a label are centered, as they are on the shape, and so are those of text
         // that is turned, which is typed about its middle.
-        let align = if self.typed_about_middle(words) {
+        let align = if Self::typed_about_middle(words) {
             TextAlign::Center
         } else {
             TextAlign::Left
@@ -405,26 +449,82 @@ impl DrawView {
     }
 
     /// Hides what the box that is typed in stands over: the text that is being typed over, and
-    /// the label that is being typed again.
-    pub(super) fn hide_edited(&self, editing: &Words, put: &mut impl FnMut(u64, Option<Element>)) {
-        match editing {
-            Words::New(_) => {}
-            Words::Text(key) => {
-                if let Some(element) = self.board.element(*key) {
-                    put(element.id, None);
-                }
-            }
-            Words::Label(key) => {
-                if let Some(element) = self.board.element(*key) {
-                    let mut bare = (**element).clone();
-                    bare.label.clear();
-                    put(element.id, Some(bare));
-                }
-            }
+    /// the label that is being typed again. Words that are turned are not stood over, so they
+    /// are shown as they are typed, as `turned` has them.
+    pub(super) fn hide_edited(
+        &self,
+        editing: &Words,
+        turned: Option<&Element>,
+        put: &mut impl FnMut(u64, Option<Element>),
+    ) {
+        let key = match editing {
+            Words::New(_) => return,
+            Words::Text(key) | Words::Label(key) => *key,
+        };
+        let Some(element) = self.board.element(key) else {
+            return;
+        };
+        if let Some(turned) = turned {
+            put(element.id, Some(turned.clone()));
+        } else if matches!(editing, Words::Text(_)) {
+            put(element.id, None);
+        } else {
+            let mut bare = (**element).clone();
+            bare.label.clear();
+            put(element.id, Some(bare));
         }
     }
 
-    /// The box that is typed in, at the place the words will have on the canvas.
+    /// The field the words are typed in, with letters `font` pixels high in `color`.
+    fn typing_field(&self, font: f32, color: Hsla, cx: &mut Context<Self>) -> Div {
+        div()
+            .text_size(px(font))
+            .text_color(color)
+            .line_height(px(font * LINE_HEIGHT))
+            .child(self.words.render(
+                "draw-text",
+                (&self.tracker, self.home.clone()),
+                px(font),
+                {
+                    let (opening, acting) = (cx.entity().downgrade(), cx.entity().downgrade());
+                    let open = move |link, _: &mut Window, cx: &mut App| {
+                        let _ = opening.update(cx, |_, cx| {
+                            cx.emit(DrawEvent::Chip {
+                                link,
+                                action: ChipAction::Open,
+                            });
+                        });
+                    };
+                    let act: OnChip = Rc::new(move |link, range, action, window, cx| {
+                        let _ = acting.update(cx, |this, cx| {
+                            this.typed_chip_acted((link, range), action, window, cx);
+                        });
+                    });
+                    (open, act)
+                },
+                {
+                    let view = cx.entity().downgrade();
+                    move |index, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.words.pick(index, window, cx);
+                            cx.notify();
+                        });
+                    }
+                },
+                cx,
+            ))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.words.key(event, window, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if event.keystroke.key == "escape" {
+                    this.commit_words(window, cx);
+                }
+            }))
+    }
+
+    /// The box that is typed in, at the place the words will have on the canvas, or beside them
+    /// when they are turned.
     pub(super) fn render_words_box(
         &self,
         cx: &mut Context<Self>,
@@ -433,6 +533,13 @@ impl DrawView {
         let theme = cx.theme().clone();
         let view = self.view();
         let typed = self.words.text(cx);
+        let turned = self.turned_words(&typed);
+        let beside = || {
+            turned
+                .as_ref()
+                .and_then(|element| self.screen_box(element))
+                .map(Anchor::Beside)
+        };
         let (anchor, size, ink) = match editing {
             Words::New(at) => (Anchor::Corner(at), self.style.text_size, self.style.ink),
             Words::Text(key) => {
@@ -440,36 +547,44 @@ impl DrawView {
                 let Shape::Text { at, size, .. } = &element.shape else {
                     return None;
                 };
-                // Text that is turned is typed about its middle, which is what it stays turned
-                // about, so the box is where the text will be and not where it was before it
-                // was turned.
-                let anchor = match element.frame() {
-                    Some(frame) if element.angle != 0.0 => Anchor::Middle(frame.center),
-                    _ => Anchor::Corner(*at),
-                };
-                (anchor, *size, element.ink)
+                (beside().unwrap_or(Anchor::Corner(*at)), *size, element.ink)
             }
             Words::Label(key) => {
                 let element = self.board.element(key)?;
                 (
-                    Anchor::Middle(element.middle()?),
+                    beside().unwrap_or(Anchor::Middle(element.middle()?)),
                     element.label_size,
                     element.ink,
                 )
             }
         };
-        let font = (size * view.zoom).max(10.0);
-        let extent = text_extent(&typed, size);
-        let text_width = extent[0] * view.zoom;
+        let font = match anchor {
+            Anchor::Beside(_) => scale(BESIDE_LETTERS),
+            _ => (size * view.zoom).max(10.0),
+        };
+        let text_width = text_extent(&typed, font)[0];
         // The rows of what is typed, a new line that has no letters yet included.
         let rows = typed.split('\n').count().clamp(1, MOST_ROWS);
         #[allow(clippy::cast_precision_loss)]
         let height = rows as f32 * font * LINE_HEIGHT;
-        let (left, top, width) = match anchor {
+        let field = self.typing_field(font, ink_color(ink, &theme), cx);
+        let underlined = |field: Div, left: f32, top: f32, width: f32| -> AnyElement {
+            field
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .border_b_1()
+                .border_color(theme.primary)
+                .into_any_element()
+        };
+        Some(match anchor {
             Anchor::Corner(at) => {
                 let local = view.to_screen(at);
                 // The letters start where those of the committed text will, a side of room in.
-                (
+                underlined(
+                    field,
                     local[0] - BLOCK_SIDE,
                     local[1],
                     (text_width + ROOM).max(LEAST_WIDTH),
@@ -478,61 +593,74 @@ impl DrawView {
             Anchor::Middle(middle) => {
                 let local = view.to_screen(middle);
                 let width = text_width + 2.0 * BLOCK_SIDE + ROOM;
-                (local[0] - width / 2.0, local[1] - height / 2.0, width)
+                underlined(
+                    field,
+                    local[0] - width / 2.0,
+                    local[1] - height / 2.0,
+                    width,
+                )
             }
-        };
-        Some(
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(width))
-                .border_b_1()
-                .border_color(theme.primary)
-                .text_size(px(font))
-                .text_color(ink_color(ink, &theme))
-                .h(px(height))
-                .line_height(px(font * LINE_HEIGHT))
-                .child(self.words.render(
-                    "draw-text",
-                    (&self.tracker, self.home.clone()),
-                    px(font),
-                    {
-                        let (opening, acting) = (cx.entity().downgrade(), cx.entity().downgrade());
-                        let open = move |link, _: &mut Window, cx: &mut App| {
-                            let _ = opening.update(cx, |_, cx| {
-                                cx.emit(DrawEvent::Chip {
-                                    link,
-                                    action: ChipAction::Open,
-                                });
-                            });
-                        };
-                        let act: OnChip = Rc::new(move |link, range, action, window, cx| {
-                            let _ = acting.update(cx, |this, cx| {
-                                this.typed_chip_acted((link, range), action, window, cx);
-                            });
-                        });
-                        (open, act)
-                    },
-                    {
-                        let view = cx.entity().downgrade();
-                        move |index, window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.words.pick(index, window, cx);
-                                cx.notify();
-                            });
-                        }
-                    },
-                    cx,
-                ))
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if this.words.key(event, window, cx) {
-                        cx.stop_propagation();
-                        cx.notify();
-                    } else if event.keystroke.key == "escape" {
-                        this.commit_words(window, cx);
-                    }
-                })),
-        )
+            Anchor::Beside(words) => {
+                let width = (text_width + 2.0 * BLOCK_SIDE + ROOM).max(LEAST_WIDTH);
+                let card = (width + 2.0 * BESIDE_PAD, height + 2.0 * BESIDE_PAD);
+                let at = beside_box(words, card, self.canvas_size());
+                floating(&theme)
+                    .absolute()
+                    .left(px(at[0]))
+                    .top(px(at[1]))
+                    .p(px(BESIDE_PAD))
+                    .child(field.w(px(width)).h(px(height)))
+                    .into_any_element()
+            }
+        })
+    }
+}
+
+/// Where a box `size` big goes beside the box `words`, which it is typed for, in a canvas of
+/// the size `canvas`: its middle under them and a gap from them, or above them when there is no
+/// room under them, and kept a little way in from the edges of the canvas. Its top left corner.
+fn beside_box(words: (Pt, Pt), size: (f32, f32), canvas: Pt) -> Pt {
+    let (width, height) = size;
+    let middle = f32::midpoint(words.0[0], words.1[0]);
+    let left = (middle - width / 2.0).min(canvas[0] - width - BESIDE_EDGE);
+    let below = words.1[1] + BESIDE_GAP;
+    let top = if below + height + BESIDE_EDGE <= canvas[1] {
+        below
+    } else {
+        words.0[1] - BESIDE_GAP - height
+    };
+    [left.max(BESIDE_EDGE), top.max(BESIDE_EDGE)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CANVAS: Pt = [800.0, 600.0];
+
+    #[test]
+    fn a_box_goes_under_the_words_centered_on_them() {
+        let at = beside_box(([300.0, 100.0], [500.0, 160.0]), (200.0, 40.0), CANVAS);
+        assert_eq!(at, [300.0, 160.0 + BESIDE_GAP]);
+    }
+
+    #[test]
+    fn a_box_that_does_not_fit_under_the_words_goes_above_them() {
+        let at = beside_box(([300.0, 500.0], [500.0, 560.0]), (200.0, 40.0), CANVAS);
+        assert_eq!(at, [300.0, 500.0 - BESIDE_GAP - 40.0]);
+    }
+
+    #[test]
+    fn a_box_is_kept_inside_the_canvas() {
+        let at = beside_box(([-100.0, 100.0], [20.0, 160.0]), (200.0, 40.0), CANVAS);
+        assert!((at[0] - BESIDE_EDGE).abs() < f32::EPSILON, "{at:?}");
+        let at = beside_box(([700.0, 100.0], [900.0, 160.0]), (200.0, 40.0), CANVAS);
+        assert!(
+            (at[0] - (800.0 - 200.0 - BESIDE_EDGE)).abs() < f32::EPSILON,
+            "{at:?}"
+        );
+        // Words above the canvas, with no room above them, still leave the box in view.
+        let at = beside_box(([300.0, -300.0], [500.0, -200.0]), (200.0, 40.0), CANVAS);
+        assert!(at[1] >= BESIDE_EDGE, "{at:?}");
     }
 }

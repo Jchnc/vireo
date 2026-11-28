@@ -171,7 +171,7 @@ impl DrawView {
 
     /// What is drawn over the elements: the outline of what is picked, the handles that hold
     /// it, and what a drag in progress shows.
-    pub(super) fn chrome(&self) -> Chrome {
+    pub(super) fn chrome(&self, turned: Option<&Element>) -> Chrome {
         let mut chrome = Chrome::default();
         let map = self.live_map();
         let shift = match &self.gesture {
@@ -213,6 +213,10 @@ impl DrawView {
                     .collect();
             }
         }
+        // Words that are turned are typed where they are, and the box around them grows with them.
+        if let Some(frame) = turned.and_then(Element::frame) {
+            chrome.frame = Some((frame, Held::Nothing, false));
+        }
         match &self.gesture {
             Gesture::Marquee { from, to, .. } => chrome.marquee = Some((*from, *to)),
             Gesture::Moving(moving) => chrome.guides.clone_from(&moving.guides),
@@ -230,7 +234,7 @@ impl DrawView {
 
     /// What stands in for elements while something is being done to them, by their names:
     /// what they are becoming, or nothing for what is hidden.
-    pub(super) fn standing_in(&self) -> HashMap<u64, Option<Element>> {
+    pub(super) fn standing_in(&self, turned: Option<&Element>) -> HashMap<u64, Option<Element>> {
         let mut standing = HashMap::new();
         let mut put = |old: u64, new: Option<Element>| {
             standing.insert(old, new);
@@ -279,7 +283,7 @@ impl DrawView {
             _ => {}
         }
         if let Some(editing) = &self.editing {
-            self.hide_edited(editing, &mut put);
+            self.hide_edited(editing, turned, &mut put);
         }
         standing
     }

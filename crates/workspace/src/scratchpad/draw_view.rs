@@ -647,10 +647,13 @@ impl DrawView {
             _ => None,
         };
         let theme = cx.theme();
+        let turned = self
+            .editing
+            .and_then(|_| self.turned_words(&self.words.text(cx)));
         Shown {
-            chrome: self.chrome(),
+            chrome: self.chrome(turned.as_ref()),
             moving,
-            standing_in: self.standing_in(),
+            standing_in: self.standing_in(turned.as_ref()),
             grid: self
                 .grid
                 .then(|| (Grid { gap: GRID }, theme.border.opacity(0.5))),
