@@ -402,6 +402,7 @@ impl Workspace {
                 .unwrap_or_default(),
             debug: self.debug.panel.read(cx).folded_names(),
             scratchpad: self.scratch.panel.read(cx).folded_names(),
+            remote: self.remote.panel.read(cx).folded_names(),
         }
     }
 
@@ -419,6 +420,9 @@ impl Workspace {
         self.scratch
             .panel
             .update(cx, |panel, cx| panel.fold_names(&folded.scratchpad, cx));
+        self.remote
+            .panel
+            .update(cx, |panel, cx| panel.fold_names(&folded.remote, cx));
     }
 
     /// Schedules a write when the layout is not the one seen last. Called as

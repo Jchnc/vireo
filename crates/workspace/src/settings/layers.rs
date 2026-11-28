@@ -861,6 +861,13 @@ pub fn apply_user_file_at_startup(text: Option<&str>, cx: &mut App) {
             }
         }
     }
+    if result.is_ok() {
+        // What the settings no longer name is forgotten from the keychain.
+        let text = text.map(str::to_owned);
+        cx.background_executor()
+            .spawn(async move { secrets::forget_orphans(text.as_deref()) })
+            .detach();
+    }
     if result
         .as_ref()
         .map_or(true, |analysis| analysis.ignored() > 0)

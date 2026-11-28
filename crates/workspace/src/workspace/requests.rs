@@ -23,7 +23,8 @@ use crate::actions::{
     CopyRequestAsCurl, ImportRequestFromCurl, NewRequestTab, SendRequest, ShowRequests,
 };
 use crate::chirp::{
-    ChirpEvent, ChirpView, Hub, Opened, Origin, PanelEvent, RequestsPanel, SavedAs, Snapshot, Split,
+    ChirpEvent, ChirpView, Hub, HubEvent, Opened, Origin, PanelEvent, RequestsPanel, SavedAs,
+    Snapshot, Split,
 };
 use crate::group::Batch;
 use crate::view_state::RequestsLayout;
@@ -34,6 +35,7 @@ pub(super) struct RequestsState {
     /// The Requests view of the sidebar.
     pub(super) panel: Entity<RequestsPanel>,
     tabs: Vec<RequestTab>,
+    _hub_events: Subscription,
     /// How the last send of each request of each file went, which the buttons in the gutter
     /// show, by the key of the request.
     states: HashMap<PathBuf, HashMap<String, RunState>>,
@@ -46,12 +48,51 @@ struct RequestTab {
     _subscriptions: Vec<Subscription>,
 }
 
+/// How many variables the hint about secrets in the shared file names before it says how many
+/// more there are.
+const HINTED: usize = 3;
+
+/// What is said when the shared file of environments holds secrets in plain text.
+fn shared_secrets_message(names: &[String]) -> String {
+    let shown = names
+        .iter()
+        .take(HINTED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = names.len().saturating_sub(HINTED);
+    let listed = if more > 0 {
+        format!("{shown} and {more} more")
+    } else {
+        shown
+    };
+    format!(
+        "{} holds secrets in plain text ({listed}). It is shared, so Vireo leaves it as it is: \
+         move them to {} to keep them in your keychain.",
+        vireo_chirp::env::PUBLIC_FILE,
+        vireo_chirp::env::PRIVATE_FILE,
+    )
+}
+
+/// The calm hint that goes with [`shared_secrets_message`].
+fn shared_secrets_hint(names: &[String]) -> Toast {
+    Toast::info(shared_secrets_message(names)).title("Secrets in a shared file")
+}
+
 impl Workspace {
     pub(super) fn new_requests(window: &mut Window, cx: &mut Context<Self>) -> RequestsState {
         let hub = cx.new(|cx| {
             let mut hub = Hub::new();
             hub.reveal_history(cx);
             hub
+        });
+        let hub_events = cx.subscribe_in(&hub, window, |_, _, event: &HubEvent, window, cx| {
+            if let HubEvent::SharedSecrets(names) = event {
+                window.push_notification(
+                    shared_secrets_hint(names).replacing::<HubEvent>().fading(),
+                    cx,
+                );
+            }
         });
         let panel = cx.new(|cx| RequestsPanel::new(hub.clone(), window, cx));
         let events = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
@@ -61,6 +102,7 @@ impl Workspace {
             hub,
             panel,
             tabs: Vec::new(),
+            _hub_events: hub_events,
             states: HashMap::new(),
             _events: events,
         }
@@ -662,4 +704,20 @@ enum Which<'a> {
     Key(&'a str, usize),
     /// The one that holds a line.
     Line(usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hint_names_a_few_variables_and_the_file_to_move_them_to() {
+        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let few = shared_secrets_message(&names(&["dev.token", "dev.api_key"]));
+        assert!(few.contains("(dev.token, dev.api_key)"), "{few}");
+        assert!(few.contains("http-client.env.json"), "{few}");
+        assert!(few.contains("http-client.private.env.json"), "{few}");
+        let many = shared_secrets_message(&names(&["a", "b", "c", "d", "e"]));
+        assert!(many.contains("(a, b, c and 2 more)"), "{many}");
+    }
 }

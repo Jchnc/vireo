@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use russh::keys::known_hosts::{known_host_keys_path, learn_known_hosts_path};
@@ -127,8 +127,8 @@ impl client::Handler for ClientHandler {
 
 pub(crate) type Handle = client::Handle<ClientHandler>;
 
+/// One connection to the host: what ends when the link does.
 struct Inner {
-    host: HostConfig,
     handle: Handle,
     /// The jump hosts the connection is forwarded through. They must stay
     /// open as long as `handle` is used.
@@ -141,16 +141,30 @@ struct Inner {
     exec: bool,
 }
 
-/// A connected, authenticated SSH session. Cloning shares the connection.
+/// What a [`Session`] and all its clones share.
+struct Shared {
+    /// The host the session was made for. Its alias names the virtual root the files of the host
+    /// appear under, so it stays as it was when the connection is replaced.
+    host: HostConfig,
+    /// The connection in use, which [`Session::reattach`] replaces.
+    current: RwLock<Arc<Inner>>,
+}
+
+/// A connected, authenticated SSH session. Cloning shares the session.
+///
+/// A session is a stable handle onto a connection that can be replaced: file systems, searches,
+/// watchers and the like hold clones of it, so when the link is lost and made again
+/// ([`reattach`](Self::reattach)) every one of them uses the new connection without being
+/// told.
 #[derive(Clone)]
 pub struct Session {
-    inner: Arc<Inner>,
+    shared: Arc<Shared>,
 }
 
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")
-            .field("host", &self.inner.host.alias)
+            .field("host", &self.shared.host.alias)
             .field("connected", &self.is_connected())
             .finish()
     }
@@ -201,29 +215,65 @@ impl Session {
 
     /// The host this session is connected to.
     pub fn host(&self) -> &HostConfig {
-        &self.inner.host
+        &self.shared.host
     }
 
     /// Whether programs may be run on the host through this session.
     pub fn allows_exec(&self) -> bool {
-        self.inner.exec
+        self.inner().exec
     }
 
-    /// Whether `other` is the same connection as this one, not another to the same host.
+    /// The connection in use now.
+    fn inner(&self) -> Arc<Inner> {
+        Arc::clone(
+            &self
+                .shared
+                .current
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// Whether `other` is this session, not another to the same host.
     pub fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 
     /// Whether the connection is still up.
     pub fn is_connected(&self) -> bool {
-        !self.inner.closed.load(Ordering::Acquire) && !self.inner.handle.is_closed()
+        let inner = self.inner();
+        !inner.closed.load(Ordering::Acquire) && !inner.handle.is_closed()
     }
 
-    /// Resolves once the connection has ended, however it did: the host hung up, the link
-    /// broke, or [`disconnect`](Self::disconnect) was called. It holds no part of the
-    /// connection, so waiting for it keeps nothing open.
+    /// Whether [`disconnect`](Self::disconnect) ended the connection in use, as opposed to the
+    /// link breaking or the host hanging up.
+    pub fn is_hung_up(&self) -> bool {
+        self.inner().closed.load(Ordering::Acquire)
+    }
+
+    /// Makes the connection of `fresh`, a session just made to the same host, the one this
+    /// session uses from now on, and hangs up the one it had. Everything holding a clone of
+    /// this session carries on over the new connection; `fresh` itself is not needed anymore.
+    pub fn reattach(&self, fresh: &Self) {
+        let new = fresh.inner();
+        let old = std::mem::replace(
+            &mut *self
+                .shared
+                .current
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            new,
+        );
+        hang_up(old);
+    }
+
+    /// Resolves once the connection in use has ended, however it did: the host hung up, the
+    /// link broke, or [`disconnect`](Self::disconnect) was called. It holds no part of the
+    /// connection, so waiting for it keeps nothing open. A connection that
+    /// [`reattach`](Self::reattach) replaced ends too, so what was lost is told apart from what
+    /// was replaced with [`is_connected`](Self::is_connected).
     pub fn lost(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
-        let mut ended = self.inner.ended.clone();
+        let mut ended = self.inner().ended.clone();
         async move {
             // A sender that is gone has ended too.
             let _ = ended.wait_for(|ended| *ended).await;
@@ -233,15 +283,7 @@ impl Session {
     /// Closes the connection. File systems and commands using it fail
     /// afterwards.
     pub fn disconnect(&self) {
-        self.inner.closed.store(true, Ordering::Release);
-        let inner = Arc::clone(&self.inner);
-        // Fire and forget: a connection that is already gone needs no goodbye.
-        drop(runtime::spawn(async move {
-            let _ = inner
-                .handle
-                .disconnect(Disconnect::ByApplication, "", "en")
-                .await;
-        }));
+        hang_up(self.inner());
     }
 
     /// The remote user's home directory as an absolute POSIX path.
@@ -288,7 +330,7 @@ impl Session {
     async fn run(&self, command: String, limit: usize) -> Result<ExecOutput, RemoteError> {
         self.ensure_exec()?;
         let mut channel = self
-            .inner
+            .inner()
             .handle
             .channel_open_session()
             .await
@@ -321,7 +363,7 @@ impl Session {
     /// A new channel of the connection, for a program to run on.
     pub(crate) async fn open_channel(&self) -> Result<russh::Channel<client::Msg>, RemoteError> {
         self.ensure_exec()?;
-        self.inner
+        self.inner()
             .handle
             .channel_open_session()
             .await
@@ -339,7 +381,7 @@ impl Session {
     /// Fails unless the connection is up and may run programs.
     fn ensure_exec(&self) -> Result<(), RemoteError> {
         self.ensure_connected()?;
-        if self.inner.exec {
+        if self.inner().exec {
             Ok(())
         } else {
             Err(RemoteError::ExecDisabled)
@@ -350,13 +392,13 @@ impl Session {
     /// users of the session.
     pub(crate) async fn sftp(&self) -> Result<Arc<SftpSession>, RemoteError> {
         self.ensure_connected()?;
-        let mut slot = self.inner.sftp.lock().await;
+        let inner = self.inner();
+        let mut slot = inner.sftp.lock().await;
         if let Some(sftp) = slot.as_ref() {
             return Ok(Arc::clone(sftp));
         }
         let open = async {
-            let channel = self
-                .inner
+            let channel = inner
                 .handle
                 .channel_open_session()
                 .await
@@ -384,7 +426,8 @@ impl Session {
     /// Forgets `stale` so the next [`Session::sftp`] opens a new channel.
     /// Does nothing if another task already replaced it.
     pub(crate) async fn reset_sftp(&self, stale: &Arc<SftpSession>) {
-        let mut slot = self.inner.sftp.lock().await;
+        let inner = self.inner();
+        let mut slot = inner.sftp.lock().await;
         if slot
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, stale))
@@ -415,17 +458,32 @@ async fn connect(
     };
     let exec = options.exec;
 
+    let inner = Inner {
+        handle,
+        _jumps: hops,
+        sftp: tokio::sync::Mutex::new(None),
+        closed: AtomicBool::new(false),
+        ended,
+        exec,
+    };
     Ok(Session {
-        inner: Arc::new(Inner {
+        shared: Arc::new(Shared {
             host,
-            handle,
-            _jumps: hops,
-            sftp: tokio::sync::Mutex::new(None),
-            closed: AtomicBool::new(false),
-            ended,
-            exec,
+            current: RwLock::new(Arc::new(inner)),
         }),
     })
+}
+
+/// Ends `connection`: what uses it fails from now on.
+fn hang_up(connection: Arc<Inner>) {
+    connection.closed.store(true, Ordering::Release);
+    // Fire and forget: a connection that is already gone needs no goodbye.
+    drop(runtime::spawn(async move {
+        let _ = connection
+            .handle
+            .disconnect(Disconnect::ByApplication, "", "en")
+            .await;
+    }));
 }
 
 /// The stream that carries the SSH connection to `hop`: forwarded by the

@@ -94,11 +94,14 @@ pub(super) struct Project {
     watch_targets: Option<WatchTargets>,
     /// Ignore files read while listing a remote folder.
     ignore: IgnoreCache,
+    /// Where the watcher reports changes to, kept to start a new watcher on.
+    changes: mpsc::UnboundedSender<Vec<PathChange>>,
     /// The remote file index is out of date.
     index_stale: bool,
     /// A task is listing the remote folder again for the index.
     rescanning: bool,
-    _watcher: Option<Watching>,
+    /// Notices what other programs change in the folder; a new one replaces it.
+    watcher: Option<Watching>,
     _panel_events: Subscription,
     _tasks: Vec<Task<()>>,
 }
@@ -340,7 +343,7 @@ impl Workspace {
 
         let (sender, mut receiver) = mpsc::unbounded::<Vec<PathChange>>();
         let watch_targets = remote_fs.is_some().then(WatchTargets::default);
-        let watcher = start_watching(&root, &source, watch_targets.as_ref(), sender);
+        let watcher = start_watching(&root, &source, watch_targets.as_ref(), sender.clone());
         let changes = cx.spawn_in(window, {
             let root = root.clone();
             async move |this, cx| {
@@ -378,9 +381,10 @@ impl Workspace {
             updating: false,
             watch_targets,
             ignore,
+            changes: sender,
             index_stale: false,
             rescanning: false,
-            _watcher: watcher,
+            watcher,
             _panel_events: panel_events,
             _tasks: tasks,
         });
@@ -601,6 +605,68 @@ impl Workspace {
         for editor in gone {
             self.remove_item(&editor, window, cx);
         }
+    }
+
+    /// The connection `session` of the folders on a host was replaced by a new one: what was
+    /// waiting on the old one carries on. The watchers start over, since what they ran on the
+    /// host ended with the connection, the lists of files and folders are read again, and the
+    /// files that are open are read again unless they have edits, which are kept as they are.
+    /// Returns the roots of the folders on the session.
+    pub(super) fn session_replaced(
+        &mut self,
+        session: &vireo_remote::Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for project in &mut self.projects {
+            let ProjectSource::Remote { sftp, .. } = &project.source else {
+                continue;
+            };
+            if !sftp.session().is_same(session) {
+                continue;
+            }
+            // The old watcher stops when it is dropped.
+            project.watcher = start_watching(
+                &project.root,
+                &project.source,
+                project.watch_targets.as_ref(),
+                project.changes.clone(),
+            );
+            project.index_stale = true;
+            project.panel.update(cx, ProjectPanel::refresh);
+            roots.push(project.root.clone());
+        }
+        for root in &roots {
+            self.rescan_remote_index(root, cx);
+            self.refresh_git_of(root, cx);
+        }
+        let open: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| item.editor.clone())
+            .filter(|editor| !editor.read(cx).editor().is_dirty())
+            .filter_map(|editor| {
+                let path = editor.read(cx).path()?.to_path_buf();
+                let fs = self.remote_fs(&path)?;
+                roots
+                    .iter()
+                    .any(|root| path.starts_with(root))
+                    .then_some((editor, path, fs))
+            })
+            .collect();
+        for (editor, path, fs) in open {
+            Self::reload_remote(
+                &editor,
+                fs.as_ref(),
+                path,
+                false,
+                window,
+                cx,
+                Box::new(|_, _, _, _| {}),
+            );
+        }
+        roots
     }
 
     /// Takes in what other programs changed in the folder `root`.

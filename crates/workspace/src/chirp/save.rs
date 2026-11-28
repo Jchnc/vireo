@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use vireo_chirp::Request;
 use vireo_chirp::collection::At;
+use vireo_chirp::{Request, secrets};
 use vireo_ui::gpui::{App, Context, Window};
 
 use super::view::ChirpView;
@@ -53,6 +53,40 @@ pub(crate) struct Snapshot {
     /// The name the tab was given.
     #[serde(default)]
     pub title: Option<String>,
+}
+
+impl Snapshot {
+    /// The two requests, which hold the same kinds of secret.
+    fn requests_mut(&mut self) -> [&mut Request; 2] {
+        [&mut self.request, &mut self.baseline]
+    }
+
+    /// Replaces the secrets of the requests by what `keep` says stands for them, so that a file
+    /// the snapshot is written to has none.
+    pub(crate) fn conceal(&mut self, keep: &mut impl FnMut(&str) -> Option<String>) {
+        for request in self.requests_mut() {
+            secrets::conceal(request, keep);
+        }
+    }
+
+    /// Puts back the secrets of the requests that `lookup` knows by id.
+    pub(crate) fn reveal(&mut self, lookup: &mut impl FnMut(&str) -> Option<String>) {
+        for request in self.requests_mut() {
+            secrets::reveal(request, lookup);
+        }
+    }
+
+    /// The ids of the secrets the placeholders of the requests stand for.
+    pub(crate) fn secret_ids(&self) -> Vec<String> {
+        let mut ids = secrets::ids(&self.request);
+        ids.extend(secrets::ids(&self.baseline));
+        ids
+    }
+
+    /// Whether a request holds a secret in plain text.
+    pub(crate) fn holds_secret(&self) -> bool {
+        secrets::holds_secret(&self.request) || secrets::holds_secret(&self.baseline)
+    }
 }
 
 impl ChirpView {
@@ -154,6 +188,42 @@ mod tests {
         assert_eq!(bare.at().title, None);
         assert_eq!(bare.at().line, 7);
         assert_eq!(bare.name(), None);
+    }
+
+    #[test]
+    fn a_snapshot_is_written_without_its_secrets_and_gets_them_back() {
+        let mut request = Request::get("https://api.test/x?api_key=abc");
+        request
+            .headers
+            .push(vireo_chirp::Header::new("Authorization", "Bearer tok"));
+        let mut snapshot = Snapshot {
+            baseline: request.clone(),
+            request,
+            saved_as: None,
+            title: None,
+        };
+        let original = snapshot.clone();
+        assert!(snapshot.holds_secret());
+
+        let mut kept = Vec::new();
+        snapshot.conceal(&mut |secret| {
+            kept.push(secret.to_owned());
+            Some(format!("s{}", kept.len()))
+        });
+        assert!(!snapshot.holds_secret());
+        let written = serde_json::to_string(&snapshot).unwrap();
+        assert!(
+            !written.contains("abc") && !written.contains("tok"),
+            "{written}"
+        );
+        // The two requests are the same request, and so are what stands for them.
+        assert_eq!(snapshot.secret_ids().len(), 4);
+
+        snapshot.reveal(&mut |id| {
+            let at: usize = id[1..].parse().ok()?;
+            kept.get(at - 1).cloned()
+        });
+        assert_eq!(snapshot, original);
     }
 
     #[test]

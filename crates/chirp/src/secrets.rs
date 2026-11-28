@@ -146,12 +146,25 @@ pub fn conceal(request: &mut Request, keep: &mut impl FnMut(&str) -> Option<Stri
 /// Puts back the secrets of `request` that `lookup` knows by id; the others stay placeholders.
 pub fn reveal(request: &mut Request, lookup: &mut impl FnMut(&str) -> Option<String>) {
     for header in &mut request.headers {
-        header.value = revealed(&header.value, lookup);
+        header.value = reveal_text(&header.value, lookup);
     }
-    request.url = revealed(&request.url, lookup);
+    request.url = reveal_text(&request.url, lookup);
 }
 
-fn revealed(text: &str, lookup: &mut impl FnMut(&str) -> Option<String>) -> String {
+/// The id of the secret when `text` is a placeholder and nothing else.
+pub fn placeholder_id(text: &str) -> Option<&str> {
+    let id = text.strip_prefix(OPENING)?.strip_suffix(CLOSING)?;
+    (!id.is_empty() && !id.contains(CLOSING)).then_some(id)
+}
+
+/// Whether `text` is a value that should be kept in a keychain: some text that is not a variable,
+/// not a placeholder already, and not only the name of a way to sign in.
+pub fn is_plain_secret(text: &str) -> bool {
+    placeholder_id(text).is_none() && is_secret(text)
+}
+
+/// `text` with the placeholders that `lookup` knows by id replaced by their secrets.
+pub fn reveal_text(text: &str, lookup: &mut impl FnMut(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find(OPENING) {
@@ -172,22 +185,25 @@ fn revealed(text: &str, lookup: &mut impl FnMut(&str) -> Option<String>) -> Stri
 
 /// The ids of the secrets whose placeholders `request` holds.
 pub fn ids(request: &Request) -> Vec<String> {
-    let mut found = Vec::new();
     let texts = request
         .headers
         .iter()
         .map(|header| header.value.as_str())
         .chain([request.url.as_str()]);
-    for text in texts {
-        let mut rest = text;
-        while let Some(open) = rest.find(OPENING) {
-            let after = &rest[open + OPENING.len()..];
-            let Some(close) = after.find(CLOSING) else {
-                break;
-            };
-            found.push(after[..close].to_owned());
-            rest = &after[close + CLOSING.len()..];
-        }
+    texts.flat_map(ids_in).collect()
+}
+
+/// The ids of the secrets whose placeholders `text` holds.
+pub fn ids_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find(OPENING) {
+        let after = &rest[open + OPENING.len()..];
+        let Some(close) = after.find(CLOSING) else {
+            break;
+        };
+        found.push(after[..close].to_owned());
+        rest = &after[close + CLOSING.len()..];
     }
     found
 }
@@ -309,6 +325,19 @@ mod tests {
         conceal(&mut one, &mut |_| None);
         assert_eq!(one.headers[0].value, "");
         assert!(!holds_secret(&one));
+    }
+
+    #[test]
+    fn a_value_is_a_placeholder_only_when_it_is_nothing_else() {
+        assert_eq!(placeholder_id("{{vireo-secret:ab12}}"), Some("ab12"));
+        assert_eq!(placeholder_id("Bearer {{vireo-secret:ab12}}"), None);
+        assert_eq!(placeholder_id("{{vireo-secret:}}"), None);
+        assert_eq!(placeholder_id("{{token}}"), None);
+        assert!(is_plain_secret("hunter2"));
+        assert!(!is_plain_secret("{{vireo-secret:ab12}}"));
+        assert!(!is_plain_secret("{{token}}"));
+        assert!(!is_plain_secret(""));
+        assert_eq!(ids_in("a{{vireo-secret:x}}b{{vireo-secret:y}}"), ["x", "y"]);
     }
 
     #[test]

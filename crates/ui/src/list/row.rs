@@ -275,7 +275,9 @@ impl ListRow {
     }
 
     /// A row that is shown but cannot be chosen: its content is faded, and it neither tints nor
-    /// shows a hand under the pointer. Say why with a tip over the row.
+    /// shows a hand under the pointer. Say why with a tip over the row, and, where the keys can
+    /// highlight it, in a line of the list that tells it for the row that is highlighted, since
+    /// a tip is only for the pointer.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         if disabled && self.role != Role::Header {

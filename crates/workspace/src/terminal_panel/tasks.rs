@@ -97,7 +97,7 @@ impl TerminalPanel {
             self.start_again(index, task, &options, clear, json, cx);
             index
         } else {
-            let mut session = self.spawn_session(&options, json, cx);
+            let mut session = self.spawn_session(&options, json, None, cx);
             session.task = Some(TaskSession::new(task, OutputReader::default()));
             self.sessions.push(session);
             self.sessions.len() - 1
@@ -142,7 +142,7 @@ impl TerminalPanel {
             if let Some(terminal) = self.sessions[index].terminal.as_mut() {
                 terminal.kill();
             }
-            let mut session = self.spawn_session(options, json, cx);
+            let mut session = self.spawn_session(options, json, None, cx);
             session.task = Some(TaskSession::new(task, OutputReader::default()));
             self.sessions[index] = session;
             return;

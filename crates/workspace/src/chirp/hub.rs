@@ -2,7 +2,7 @@
 //! sent, the environment chosen, the options of the engine, the collections of the folder, the
 //! way the tabs are split, and the answers of the requests that were named.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,8 +12,9 @@ use vireo_chirp::history::{History, Item};
 use vireo_chirp::{Answer, Environments, Options, Request, Session};
 use vireo_ui::gpui::{AppContext as _, Context, Task};
 
+use super::environments;
 use super::save::SavedAs;
-use super::vault::HistoryVault;
+use super::vault::{Owner, Vault};
 
 /// How wide the request may be, as the share of the tab it and the answer divide.
 pub(crate) const SHARE: std::ops::RangeInclusive<f32> = 0.15..=0.85;
@@ -71,7 +72,7 @@ pub(crate) struct Hub {
     pub history: History,
     history_path: PathBuf,
     /// Where the secrets of the history are kept: the file has none.
-    vault: Arc<HistoryVault>,
+    vault: Arc<Vault>,
     /// How the engine goes about a request.
     pub options: Options,
     /// The environment chosen, by name.
@@ -90,12 +91,17 @@ pub(crate) struct Hub {
     /// The answers of the requests that were named, for `{{name.response.body.$.id}}`.
     pub answers: HashMap<String, Answer>,
     writing: Option<Task<()>>,
+    /// The shared files of environments that were said to hold secrets, so that it is said once.
+    told: HashSet<PathBuf>,
 }
 
 /// What the hub tells.
 pub(crate) enum HubEvent {
     /// The history, the collections or the environments changed.
     Changed,
+    /// The shared file of environments holds secrets in plain text, which are left where they
+    /// are: the variables are named, as `set.name`. Said once for each file.
+    SharedSecrets(Vec<String>),
 }
 
 impl vireo_ui::gpui::EventEmitter<HubEvent> for Hub {}
@@ -115,7 +121,7 @@ impl Hub {
             session: Arc::new(Session::default()),
             history: History::load(&history_path),
             history_path,
-            vault: HistoryVault::system(),
+            vault: Vault::system(),
             options: Options::default(),
             environment: None,
             environments: Environments::default(),
@@ -125,6 +131,7 @@ impl Hub {
             split: Split::default(),
             answers: HashMap::new(),
             writing: None,
+            told: HashSet::new(),
         }
     }
 
@@ -150,22 +157,23 @@ impl Hub {
             return;
         };
         let reading = {
-            let root = root.clone();
+            let (root, vault) = (root.clone(), Arc::clone(&self.vault));
             cx.background_spawn(async move {
                 let collections = collection::list_project(&root);
                 let folder = root.join(collection::FOLDER);
-                let environments = Environments::find(&folder, Some(&root));
+                let environments = environments::load(&vault, &folder, Some(&root));
                 (collections, environments)
             })
         };
         cx.spawn(async move |this, cx| {
-            let (collections, environments) = reading.await;
+            let (collections, loaded) = reading.await;
             let _ = this.update(cx, |this, cx| {
                 if this.root.as_deref() != Some(root.as_path()) {
                     return;
                 }
                 this.collections = collections;
-                this.environments = environments;
+                this.tell_of_shared_secrets(&loaded, cx);
+                this.environments = loaded.environments;
                 this.loaded = true;
                 if this
                     .environment
@@ -187,7 +195,9 @@ impl Hub {
         let Some(directory) = file.parent() else {
             return;
         };
-        let found = Environments::find(directory, self.root.as_deref());
+        let loaded = environments::load(&self.vault, directory, self.root.as_deref());
+        self.tell_of_shared_secrets(&loaded, cx);
+        let found = loaded.environments;
         if found.is_empty() || found == self.environments {
             return;
         }
@@ -201,6 +211,47 @@ impl Hub {
         }
         cx.emit(HubEvent::Changed);
         cx.notify();
+    }
+
+    /// Says, the first time for each shared file, that it holds secrets in plain text.
+    fn tell_of_shared_secrets(&mut self, loaded: &environments::Loaded, cx: &mut Context<Self>) {
+        let Some(folder) = loaded.environments.folder() else {
+            return;
+        };
+        let file = folder.join(vireo_chirp::env::PUBLIC_FILE);
+        if !loaded.exposed.is_empty() && self.told.insert(file) {
+            cx.emit(HubEvent::SharedSecrets(loaded.exposed.clone()));
+        }
+    }
+
+    /// Keeps the value of the variable `name` of the environment `environment` in the keychain,
+    /// as `secret` says, or in the file as it is. The environments are read again once the file
+    /// is written.
+    pub(crate) fn set_secret(
+        &mut self,
+        environment: Option<&str>,
+        name: String,
+        secret: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(defined) = self.environments.definition(environment, &name) else {
+            return;
+        };
+        let Some(folder) = self.environments.folder().map(Path::to_path_buf) else {
+            return;
+        };
+        let vault = Arc::clone(&self.vault);
+        cx.spawn(async move |this, cx| {
+            let changed = cx
+                .background_spawn(async move {
+                    environments::set_secret(&vault, &folder, &defined, &name, secret)
+                })
+                .await;
+            if changed {
+                let _ = this.update(cx, Self::reload);
+            }
+        })
+        .detach();
     }
 
     /// Chooses the environment, or none.
@@ -220,7 +271,9 @@ impl Hub {
         }
         let vault = Arc::clone(&self.vault);
         cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move { vault.read(&ids) }).await;
+            let found = cx
+                .background_spawn(async move { vault.read(&Owner::History, &ids) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 // What was sent meanwhile is in the history as well: the secrets go where their
                 // placeholders are now.

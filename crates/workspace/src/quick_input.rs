@@ -10,7 +10,7 @@ use vireo_ui::form::{CheckField, FieldSize, IconButton, SearchField, TextField};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
-use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -70,6 +70,8 @@ pub(crate) struct QuickItem {
     /// The same cell of every row lines up, so they suit tabular details.
     pub columns: Vec<QuickColumn>,
     /// Shown on hover, for a label that may be cut off, or to say why the choice is disabled.
+    /// The reason of a disabled choice is also written under the list while the choice is
+    /// highlighted, for whoever uses the keys.
     pub tooltip: Option<SharedString>,
     /// Listed but not offered: faded, and neither Enter nor a click chooses it.
     pub disabled: bool,
@@ -689,6 +691,37 @@ impl QuickInput {
         }
     }
 
+    /// Why the highlighted choice cannot be chosen, when it is one of those and says why.
+    fn disabled_reason(&self) -> Option<SharedString> {
+        reason_of(&self.rows, &self.options.items, self.selected)
+    }
+
+    /// The reason the highlighted choice is disabled, in a quiet line under the list: the tip
+    /// over the row is only there for the pointer.
+    fn render_reason(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let reason = self.disabled_reason()?;
+        let theme = cx.theme().clone();
+        Some(
+            h_flex()
+                .id("quick-reason")
+                .px_3()
+                .py_2()
+                .gap_2()
+                .items_start()
+                .border_t_1()
+                .border_color(theme.border)
+                .text_size(zoomed(11.5))
+                .text_color(theme.muted_foreground)
+                .child(
+                    Icon::new(IconName::Info)
+                        .with_size(zoomed(13.0))
+                        .flex_none()
+                        .mt(zoomed(1.0)),
+                )
+                .child(div().min_w_0().flex_1().child(reason)),
+        )
+    }
+
     fn render_remember(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme().clone();
         self.options.remember.is_some().then(|| {
@@ -713,6 +746,15 @@ impl QuickInput {
                 )
         })
     }
+}
+
+/// Why the choice of the row `selected` cannot be chosen, when it is disabled and says why.
+fn reason_of(rows: &[Row], items: &[QuickItem], selected: usize) -> Option<SharedString> {
+    let Row::Item(item, _) = rows.get(selected)? else {
+        return None;
+    };
+    let item = items.get(*item)?;
+    item.disabled.then(|| item.tooltip.clone()).flatten()
 }
 
 /// The text field of a palette, `height` tall and with text of size `text`:
@@ -755,6 +797,7 @@ impl Render for QuickInput {
         );
 
         let list = self.render_list(cx);
+        let reason = self.render_reason(cx);
         let remember = self.render_remember(cx);
 
         popover(v_flex(), &theme, Surface::Large)
@@ -791,6 +834,7 @@ impl Render for QuickInput {
                     .child(input),
             )
             .children(list)
+            .children(reason)
             .children(remember)
             .child(vireo_ui::occlusion::occluder(zoomed(8.0)))
     }
@@ -806,6 +850,40 @@ mod tests {
             detail: detail.to_owned().into(),
             ..QuickItem::default()
         }
+    }
+
+    #[test]
+    fn the_reason_of_a_disabled_choice_is_told_while_it_is_highlighted() {
+        let blocked = QuickItem {
+            disabled: true,
+            tooltip: Some("Needs a running program".into()),
+            ..item("Debug: Pause", "")
+        };
+        let items = [
+            item("Debug: Start", ""),
+            blocked,
+            QuickItem {
+                tooltip: Some("A long label".into()),
+                ..item("Debug: Stop", "")
+            },
+            QuickItem {
+                disabled: true,
+                ..item("Debug: Step", "")
+            },
+        ];
+        let rows: Vec<Row> = (0..items.len())
+            .map(|at| Row::Item(at, Vec::new()))
+            .collect();
+        let reason = |selected| reason_of(&rows, &items, selected).map(|text| text.to_string());
+        assert_eq!(reason(0), None);
+        assert_eq!(reason(1).as_deref(), Some("Needs a running program"));
+        // A tip on a choice that is not disabled is only for the pointer, and a disabled choice
+        // that does not say why has nothing to tell.
+        assert_eq!(reason(2), None);
+        assert_eq!(reason(3), None);
+        assert_eq!(reason(9), None);
+        let free = [Row::Free("hint".into())];
+        assert_eq!(reason_of(&free, &items, 0), None);
     }
 
     #[test]
