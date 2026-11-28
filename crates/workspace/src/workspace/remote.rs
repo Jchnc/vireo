@@ -23,6 +23,8 @@ use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, SharedStr
 use super::Workspace;
 use super::project::ProjectSource;
 use super::tasks::notify;
+use zeroize::Zeroizing;
+
 use crate::actions::ConnectToHost;
 use crate::connections;
 use crate::quick_input::{QuickColumn, QuickInput, QuickInputEvent, QuickInputOptions, QuickItem};
@@ -89,7 +91,7 @@ enum Question {
     },
     Passphrase {
         key: PathBuf,
-        reply: oneshot::Sender<Option<String>>,
+        reply: oneshot::Sender<Option<Zeroizing<String>>>,
     },
     Password {
         user: String,
@@ -141,7 +143,7 @@ impl Prompts for WindowPrompts {
         )
     }
 
-    fn passphrase(&self, key_path: &Path) -> BoxFuture<'static, Option<String>> {
+    fn passphrase(&self, key_path: &Path) -> BoxFuture<'static, Option<Zeroizing<String>>> {
         let key = key_path.to_path_buf();
         self.ask(|reply| Question::Passphrase { key, reply }, None)
     }
@@ -297,7 +299,7 @@ impl Workspace {
                     remember,
                 } => {
                     if let Some(then) = then.take() {
-                        then(this, text.clone(), *item, *remember, window, cx);
+                        then(this, text.to_string(), *item, *remember, window, cx);
                     }
                 }
                 QuickInputEvent::Dismissed => {
@@ -585,7 +587,7 @@ impl Workspace {
         title: String,
         placeholder: &'static str,
         remember: Option<bool>,
-        answer: impl FnOnce(Option<(String, bool)>) + 'static,
+        answer: impl FnOnce(Option<(Zeroizing<String>, bool)>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -605,7 +607,7 @@ impl Workspace {
             cx,
             move |_, text, _, remember, _, _| {
                 if let Some(answer) = take(&answer) {
-                    answer(Some((text, remember)));
+                    answer(Some((Zeroizing::new(text), remember)));
                 }
             },
             move |_, _, _| {

@@ -38,6 +38,8 @@ use vireo_ui::zoom::zoomed;
 use crate::card::{self, Answer, INSET, finding, labeled};
 use crate::connections;
 use crate::remote_panel::tint_color;
+use crate::secret_field;
+use zeroize::Zeroizing;
 
 /// Width of the card.
 const WIDTH: f32 = 600.0;
@@ -68,9 +70,9 @@ pub(crate) struct Outcome {
     /// The connection the form describes.
     pub connection: Connection,
     /// The password typed, to be kept in the keychain.
-    pub password: Option<String>,
+    pub password: Option<Zeroizing<String>>,
     /// The key passphrase typed, to be kept in the keychain.
-    pub passphrase: Option<String>,
+    pub passphrase: Option<Zeroizing<String>>,
 }
 
 /// Opens the form over the window.
@@ -84,7 +86,12 @@ pub(crate) fn ask(window: &mut Window, cx: &mut App, form: Form) -> Task<Option<
             body.update(cx, |body, cx| body.save(window, cx));
         }
     };
-    let cancel = move |_: &mut Window, _: &mut App| answer.send(None);
+    let cancel = {
+        let body = body.clone();
+        move |window: &mut Window, cx: &mut App| {
+            body.update(cx, |body, cx| body.dismiss(window, cx))
+        }
+    };
     card::open(window, cx, WIDTH, &body, accept, cancel);
     if !editing {
         let first = body.read(cx).name.focus_handle(cx);
@@ -107,8 +114,8 @@ struct Asked {
 /// key on to the card.
 struct FormPrompts {
     asks: mpsc::UnboundedSender<Asked>,
-    password: Option<String>,
-    passphrase: Option<String>,
+    password: Option<Zeroizing<String>>,
+    passphrase: Option<Zeroizing<String>>,
 }
 
 impl Prompts for FormPrompts {
@@ -132,7 +139,7 @@ impl Prompts for FormPrompts {
         async move { answer.await.unwrap_or(false) }.boxed()
     }
 
-    fn passphrase(&self, _: &Path) -> BoxFuture<'static, Option<String>> {
+    fn passphrase(&self, _: &Path) -> BoxFuture<'static, Option<Zeroizing<String>>> {
         let answer = self.passphrase.clone();
         async move { answer }.boxed()
     }
@@ -246,8 +253,8 @@ impl Body {
                 &draft.key_file,
                 false,
             ),
-            passphrase: field(window, cx, "Passphrase of the key, if it has one", "", true),
-            password: field(window, cx, "Password", "", true),
+            passphrase: secret_field::new("Passphrase of the key, if it has one", window, cx),
+            password: secret_field::new("Password", window, cx),
             jump_hosts: field(
                 window,
                 cx,
@@ -319,11 +326,6 @@ impl Body {
         input.read(cx).value().to_string()
     }
 
-    fn secret(input: &Entity<InputState>, cx: &App) -> Option<String> {
-        let value = Self::text(input, cx);
-        (!value.is_empty()).then_some(value)
-    }
-
     /// What is typed, as a draft.
     fn draft(&self, cx: &App) -> Draft {
         Draft {
@@ -366,22 +368,35 @@ impl Body {
         };
         let outcome = Outcome {
             password: (self.auth == AuthChoice::Password)
-                .then(|| Self::secret(&self.password, cx))
+                .then(|| secret_field::typed_or_none(&self.password, cx))
                 .flatten(),
             passphrase: (self.auth == AuthChoice::KeyFile)
-                .then(|| Self::secret(&self.passphrase, cx))
+                .then(|| secret_field::typed_or_none(&self.passphrase, cx))
                 .flatten(),
             connection,
         };
+        self.wipe(window, cx);
         if self.answer.send(Some(outcome)) {
             window.close_dialog(cx);
         }
     }
 
+    /// Gives up: what was typed is forgotten, and the answer is nothing. Whether the card may
+    /// close, which it may unless it answered already.
+    fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.wipe(window, cx);
+        self.answer.send(None)
+    }
+
     fn cancel(&self, window: &mut Window, cx: &mut App) {
-        if self.answer.send(None) {
+        if self.dismiss(window, cx) {
             window.close_dialog(cx);
         }
+    }
+
+    /// Forgets the password and the passphrase typed.
+    fn wipe(&self, window: &mut Window, cx: &mut App) {
+        secret_field::wipe(&[&self.password, &self.passphrase], window, cx);
     }
 
     fn pick_key_file(window: &mut Window, cx: &mut Context<Self>) {
@@ -413,8 +428,8 @@ impl Body {
             return;
         };
         let (password, passphrase) = (
-            Self::secret(&self.password, cx),
-            Self::secret(&self.passphrase, cx),
+            secret_field::typed_or_none(&self.password, cx),
+            secret_field::typed_or_none(&self.passphrase, cx),
         );
         let (asks, mut asked) = mpsc::unbounded();
         let typed = password.is_some() || passphrase.is_some();
@@ -1011,7 +1026,7 @@ mod tests {
         let (asks, mut asked) = mpsc::unbounded();
         let prompts = FormPrompts {
             asks,
-            password: Some("pw".into()),
+            password: Some(Zeroizing::new("pw".to_owned())),
             passphrase: None,
         };
         let host_key = prompts.confirm_host_key("box", 22, "ssh-ed25519", "abc", false);
@@ -1021,7 +1036,7 @@ mod tests {
         assert!(futures::executor::block_on(host_key));
         let password = futures::executor::block_on(prompts.password("ana", "box"));
         assert_eq!(
-            password.map(|answer| answer.password),
+            password.map(|answer| answer.password.to_string()),
             Some("pw".to_owned())
         );
         assert_eq!(

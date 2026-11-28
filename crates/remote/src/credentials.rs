@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// Where saved SSH passwords live.
+use zeroize::Zeroizing;
+
+/// Where saved SSH passwords live. What is read comes back in memory that is zeroed when it is
+/// dropped.
 ///
 /// Calls may block (OS keyring), so the crate invokes them off its async
 /// workers. Implementations must not panic.
 pub trait CredentialStore: Send + Sync {
     /// The secret saved for `account` under `service`, if any.
-    fn get(&self, service: &str, account: &str) -> Option<String>;
+    fn get(&self, service: &str, account: &str) -> Option<Zeroizing<String>>;
 
     /// Saves or replaces a secret.
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String>;
@@ -28,12 +31,12 @@ impl KeyringStore {
 }
 
 impl CredentialStore for KeyringStore {
-    fn get(&self, service: &str, account: &str) -> Option<String> {
+    fn get(&self, service: &str, account: &str) -> Option<Zeroizing<String>> {
         let entry = Self::entry(service, account)
             .inspect_err(|error| tracing::debug!(%error, "keyring unavailable"))
             .ok()?;
         match entry.get_password() {
-            Ok(secret) => Some(secret),
+            Ok(secret) => Some(Zeroizing::new(secret)),
             Err(keyring::Error::NoEntry) => None,
             Err(error) => {
                 tracing::debug!(%error, "keyring read failed");
@@ -60,7 +63,7 @@ impl CredentialStore for KeyringStore {
 /// the user does not want anything saved.
 #[derive(Debug, Default)]
 pub struct MemoryStore {
-    secrets: Mutex<HashMap<(String, String), String>>,
+    secrets: Mutex<HashMap<(String, String), Zeroizing<String>>>,
 }
 
 impl MemoryStore {
@@ -69,7 +72,7 @@ impl MemoryStore {
         Self::default()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), String>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Zeroizing<String>>> {
         // A poisoned map still holds consistent strings.
         self.secrets
             .lock()
@@ -78,15 +81,17 @@ impl MemoryStore {
 }
 
 impl CredentialStore for MemoryStore {
-    fn get(&self, service: &str, account: &str) -> Option<String> {
+    fn get(&self, service: &str, account: &str) -> Option<Zeroizing<String>> {
         self.lock()
             .get(&(service.to_owned(), account.to_owned()))
             .cloned()
     }
 
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        self.lock()
-            .insert((service.to_owned(), account.to_owned()), secret.to_owned());
+        self.lock().insert(
+            (service.to_owned(), account.to_owned()),
+            Zeroizing::new(secret.to_owned()),
+        );
         Ok(())
     }
 
@@ -142,19 +147,31 @@ mod tests {
             .set(&service.0, passphrase, "open sesame")
             .expect("saved");
         assert_eq!(
-            store.get(&service.0, password).as_deref(),
+            store
+                .get(&service.0, password)
+                .as_deref()
+                .map(String::as_str),
             Some("hunter2 ünï")
         );
         store
             .set(&service.0, password, "changed")
             .expect("replaced");
-        assert_eq!(store.get(&service.0, password).as_deref(), Some("changed"));
+        assert_eq!(
+            store
+                .get(&service.0, password)
+                .as_deref()
+                .map(String::as_str),
+            Some("changed")
+        );
 
         store.delete(&service.0, password).expect("deleted");
         assert_eq!(store.get(&service.0, password), None);
         // The entry beside it was not touched, and forgetting twice is not an error.
         assert_eq!(
-            store.get(&service.0, passphrase).as_deref(),
+            store
+                .get(&service.0, passphrase)
+                .as_deref()
+                .map(String::as_str),
             Some("open sesame")
         );
         store.delete(&service.0, password).expect("deleted again");

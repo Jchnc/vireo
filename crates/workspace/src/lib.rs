@@ -53,6 +53,7 @@ mod roots;
 mod scm_panel;
 mod scratchpad;
 mod search_panel;
+mod secret_field;
 mod session;
 mod settings;
 mod settings_view;

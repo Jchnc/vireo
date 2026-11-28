@@ -230,8 +230,11 @@ impl Workspace {
         };
         connection.id = id;
         cx.background_spawn(async move {
-            let result =
-                saved::vault().apply(&connection, password.as_deref(), passphrase.as_deref());
+            let result = saved::vault().apply(
+                &connection,
+                password.as_deref().map(String::as_str),
+                passphrase.as_deref().map(String::as_str),
+            );
             if let Err(error) = result {
                 tracing::warn!("could not keep the secret in the keychain: {error}");
             }

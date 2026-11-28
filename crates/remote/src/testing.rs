@@ -36,6 +36,7 @@ use crate::exec::{CommandRunner, ExecEvent, ExecStream};
 use crate::prompts::{PasswordAnswer, Prompts};
 use crate::runtime;
 use crate::session::{ConnectOptions, Session};
+use zeroize::Zeroizing;
 
 /// The only account the server knows.
 pub(crate) const USER: &str = "tester";
@@ -895,7 +896,7 @@ impl russh_sftp::server::Handler for SftpServer {
 #[derive(Default)]
 pub(crate) struct ScriptedPrompts {
     trust_unknown_hosts: AtomicBool,
-    passphrases: Mutex<VecDeque<Option<String>>>,
+    passphrases: Mutex<VecDeque<Option<Zeroizing<String>>>>,
     passwords: Mutex<VecDeque<Option<PasswordAnswer>>>,
     pub host_key_calls: Mutex<Vec<HostKeyCall>>,
     pub passphrase_calls: AtomicUsize,
@@ -924,10 +925,11 @@ impl ScriptedPrompts {
     }
 
     pub(crate) fn expect_passphrases(&self, answers: &[Option<&str>]) {
-        self.passphrases
-            .lock()
-            .unwrap()
-            .extend(answers.iter().map(|a| a.map(str::to_owned)));
+        self.passphrases.lock().unwrap().extend(
+            answers
+                .iter()
+                .map(|a| a.map(|text| Zeroizing::new(text.to_owned()))),
+        );
     }
 
     pub(crate) fn expect_passwords(&self, answers: &[Option<(&str, bool)>]) {
@@ -936,7 +938,7 @@ impl ScriptedPrompts {
             .unwrap()
             .extend(answers.iter().map(|answer| {
                 answer.map(|(password, remember)| PasswordAnswer {
-                    password: password.to_owned(),
+                    password: Zeroizing::new(password.to_owned()),
                     remember,
                 })
             }));
@@ -975,7 +977,7 @@ impl Prompts for ScriptedPrompts {
         async move { answer }.boxed()
     }
 
-    fn passphrase(&self, _key_path: &Path) -> BoxFuture<'static, Option<String>> {
+    fn passphrase(&self, _key_path: &Path) -> BoxFuture<'static, Option<Zeroizing<String>>> {
         self.passphrase_calls.fetch_add(1, Ordering::SeqCst);
         let answer = self.passphrases.lock().unwrap().pop_front().flatten();
         async move { answer }.boxed()

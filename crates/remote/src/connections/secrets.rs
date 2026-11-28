@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use zeroize::Zeroizing;
 
 use super::model::{Auth, Connection};
 use crate::credentials::CredentialStore;
@@ -66,7 +67,7 @@ impl Vault {
     }
 
     /// The secret kept for the connection, if any.
-    pub fn get(&self, id: &str, secret: Secret) -> Option<String> {
+    pub fn get(&self, id: &str, secret: Secret) -> Option<Zeroizing<String>> {
         self.store.get(SECRET_SERVICE, &secret.account(id))
     }
 
@@ -149,7 +150,7 @@ struct State {
     /// Secrets already offered, which must not be offered again.
     offered: Vec<Secret>,
     /// What the user typed and asked to remember.
-    pending: Option<String>,
+    pending: Option<Zeroizing<String>>,
 }
 
 impl SavedAnswers {
@@ -184,7 +185,7 @@ impl SavedAnswers {
         id: String,
         secret: Secret,
         state: Arc<Mutex<State>>,
-    ) -> Option<String> {
+    ) -> Option<Zeroizing<String>> {
         let offered = lock(&state).offered.contains(&secret);
         let work = move || {
             if offered {
@@ -220,7 +221,7 @@ impl Prompts for SavedAnswers {
             .confirm_host_key(host, port, algorithm, fingerprint_sha256, changed)
     }
 
-    fn passphrase(&self, key_path: &Path) -> BoxFuture<'static, Option<String>> {
+    fn passphrase(&self, key_path: &Path) -> BoxFuture<'static, Option<Zeroizing<String>>> {
         let saved = Self::saved(
             self.vault.clone(),
             self.id.clone(),
@@ -272,7 +273,7 @@ mod tests {
     /// Prompts that answer what they were told and count the questions.
     struct Asked {
         password: Option<PasswordAnswer>,
-        passphrase: Option<String>,
+        passphrase: Option<Zeroizing<String>>,
         questions: AtomicUsize,
     }
 
@@ -280,10 +281,10 @@ mod tests {
         fn new(password: Option<(&str, bool)>, passphrase: Option<&str>) -> Arc<Self> {
             Arc::new(Self {
                 password: password.map(|(password, remember)| PasswordAnswer {
-                    password: password.to_owned(),
+                    password: Zeroizing::new(password.to_owned()),
                     remember,
                 }),
-                passphrase: passphrase.map(str::to_owned),
+                passphrase: passphrase.map(|text| Zeroizing::new(text.to_owned())),
                 questions: AtomicUsize::new(0),
             })
         }
@@ -301,7 +302,7 @@ mod tests {
             async { true }.boxed()
         }
 
-        fn passphrase(&self, _: &Path) -> BoxFuture<'static, Option<String>> {
+        fn passphrase(&self, _: &Path) -> BoxFuture<'static, Option<Zeroizing<String>>> {
             self.questions.fetch_add(1, Ordering::SeqCst);
             let answer = self.passphrase.clone();
             async move { answer }.boxed()
@@ -331,13 +332,19 @@ mod tests {
         let (vault, store) = vault();
         vault.set("c1", Secret::Password, "hunter2").expect("saved");
         assert_eq!(
-            vault.get("c1", Secret::Password).as_deref(),
+            vault
+                .get("c1", Secret::Password)
+                .as_deref()
+                .map(String::as_str),
             Some("hunter2")
         );
         assert_eq!(vault.get("c2", Secret::Password), None);
         assert_eq!(vault.get("c1", Secret::Passphrase), None);
         assert_eq!(
-            store.get(SECRET_SERVICE, "c1/password").as_deref(),
+            store
+                .get(SECRET_SERVICE, "c1/password")
+                .as_deref()
+                .map(String::as_str),
             Some("hunter2")
         );
         vault
@@ -370,7 +377,10 @@ mod tests {
             .expect("applied");
         assert!(!vault.has("c1", Secret::Password));
         assert_eq!(
-            vault.get("c1", Secret::Passphrase).as_deref(),
+            vault
+                .get("c1", Secret::Passphrase)
+                .as_deref()
+                .map(String::as_str),
             Some("phrase")
         );
         connection.auth = Auth::Agent;
@@ -386,12 +396,12 @@ mod tests {
         let prompts = SavedAnswers::new(inner.clone(), vault.clone(), "c1");
 
         let first = block_on(prompts.password("ana", "box")).expect("answers");
-        assert_eq!(first.password, "old");
+        assert_eq!(first.password.as_str(), "old");
         assert_eq!(inner.questions.load(Ordering::SeqCst), 0);
 
         // Asked again, so the server refused it: it is forgotten and the user asked.
         let second = block_on(prompts.password("ana", "box")).expect("answers");
-        assert_eq!(second.password, "new");
+        assert_eq!(second.password.as_str(), "new");
         assert_eq!(inner.questions.load(Ordering::SeqCst), 1);
         assert!(!vault.has("c1", Secret::Password));
     }
@@ -408,7 +418,13 @@ mod tests {
             "not before the login worked"
         );
         prompts.commit().expect("committed");
-        assert_eq!(vault.get("c1", Secret::Password).as_deref(), Some("typed"));
+        assert_eq!(
+            vault
+                .get("c1", Secret::Password)
+                .as_deref()
+                .map(String::as_str),
+            Some("typed")
+        );
 
         // Not asked to remember: nothing is kept.
         let (vault, _) = self::vault();
@@ -431,10 +447,20 @@ mod tests {
         let inner = Asked::new(None, Some("typed"));
         let prompts = SavedAnswers::new(inner.clone(), vault, "c1");
         let key = Path::new("id_ed25519");
-        assert_eq!(block_on(prompts.passphrase(key)).as_deref(), Some("phrase"));
+        assert_eq!(
+            block_on(prompts.passphrase(key))
+                .as_deref()
+                .map(String::as_str),
+            Some("phrase")
+        );
         assert_eq!(inner.questions.load(Ordering::SeqCst), 0);
         // Once it failed, the user is asked.
-        assert_eq!(block_on(prompts.passphrase(key)).as_deref(), Some("typed"));
+        assert_eq!(
+            block_on(prompts.passphrase(key))
+                .as_deref()
+                .map(String::as_str),
+            Some("typed")
+        );
         assert_eq!(inner.questions.load(Ordering::SeqCst), 1);
     }
 }
