@@ -42,13 +42,29 @@ pub enum Expr {
     Cast(String, Box<Expr>),
     /// `target = value`.
     Assign(Box<Expr>, Box<Expr>),
+    /// `value instanceof Type`, which Kotlin writes `value is Type`.
+    InstanceOf(Box<Expr>, String),
+    /// `new Type(arguments)`: an object made by one of the class's constructors.
+    New(String, Vec<Expr>),
+    /// `new Type[length]` or `new Type[] {items}`: an array of `Type`, which may itself be one.
+    NewArray(String, Option<Box<Expr>>, Vec<Expr>),
 }
+
+/// Why a lambda is not worked out: it is a class that the program would have to be given, and
+/// the debugger cannot add classes to a program.
+const NO_LAMBDAS: &str = "Lambdas and method references cannot be evaluated: the debugger cannot add a class to the program. Call a method of the program by name, or work out the pieces one by one.";
 
 /// Reads `text` as one expression.
 pub fn parse(text: &str) -> Result<Expr, String> {
     let tokens = lex(text)?;
     if tokens.is_empty() {
         return Err("The expression is empty.".to_owned());
+    }
+    if tokens
+        .iter()
+        .any(|token| matches!(token, Token::Op("->" | "::")))
+    {
+        return Err(NO_LAMBDAS.to_owned());
     }
     let mut parser = Parser { tokens, at: 0 };
     let expr = parser.assignment()?;
@@ -107,6 +123,110 @@ impl Parser {
         }
     }
 
+    /// Takes the next word when it is one of `names`.
+    fn eat_name(&mut self, names: &[&str]) -> bool {
+        match self.peek() {
+            Some(Token::Name(name)) if names.contains(&name.as_str()) => {
+                self.at += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A name that may be qualified: `java.util.List`.
+    fn qualified_name(&mut self) -> Result<String, String> {
+        let Some(Token::Name(first)) = self.peek().cloned() else {
+            return Err("Expected a type in the expression.".to_owned());
+        };
+        self.at += 1;
+        let mut name = first;
+        while self.operator() == Some(".") {
+            let Some(Token::Name(next)) = self.tokens.get(self.at + 1).cloned() else {
+                return Err("Expected a name after \".\" in the expression.".to_owned());
+            };
+            self.at += 2;
+            name.push('.');
+            name.push_str(&next);
+        }
+        Ok(name)
+    }
+
+    /// Takes `[]` as many times as it comes, and adds it to `name`.
+    fn dimensions(&mut self, name: &mut String) {
+        while self.operator() == Some("[") && self.tokens.get(self.at + 1) == Some(&Token::Op("]"))
+        {
+            self.at += 2;
+            name.push_str("[]");
+        }
+    }
+
+    /// A type: a name with the arguments of a generic type left out, and `[]` for each
+    /// dimension of an array.
+    fn type_name(&mut self) -> Result<String, String> {
+        let mut name = self.qualified_name()?;
+        self.skip_type_arguments()?;
+        self.dimensions(&mut name);
+        Ok(name)
+    }
+
+    /// Passes over `<...>` after a type, which the program does not keep.
+    fn skip_type_arguments(&mut self) -> Result<(), String> {
+        if self.operator() != Some("<") {
+            return Ok(());
+        }
+        let mut depth = 0_usize;
+        while let Some(token) = self.peek() {
+            depth = match token {
+                Token::Op("<") => depth + 1,
+                Token::Op(">") => depth.saturating_sub(1),
+                Token::Op(">>") => depth.saturating_sub(2),
+                Token::Op(">>>") => depth.saturating_sub(3),
+                Token::Name(_) | Token::Op("," | "." | "?" | "[" | "]") => depth,
+                _ => return Err("Expected \">\" in the expression.".to_owned()),
+            };
+            self.at += 1;
+            if depth == 0 {
+                return Ok(());
+            }
+        }
+        Err("Expected \">\" in the expression.".to_owned())
+    }
+
+    /// What follows `new`: the arguments of a constructor, or the length or the items of an
+    /// array.
+    fn creation(&mut self) -> Result<Expr, String> {
+        let mut name = self.qualified_name()?;
+        self.skip_type_arguments()?;
+        if self.operator() == Some("(") {
+            let arguments = self.arguments()?;
+            if self.operator() == Some("{") {
+                return Err(
+                    "A class made on the spot cannot be created in an expression.".to_owned(),
+                );
+            }
+            return Ok(Expr::New(name, arguments));
+        }
+        self.expect("[")?;
+        if self.eat("]") {
+            // The type of `new T[][] {items}` is `T[]`, whose items are listed.
+            self.dimensions(&mut name);
+            self.expect("{")?;
+            let mut items = Vec::new();
+            while !self.eat("}") {
+                items.push(self.assignment()?);
+                if self.operator() != Some("}") {
+                    self.expect(",")?;
+                }
+            }
+            return Ok(Expr::NewArray(name, None, items));
+        }
+        let length = self.assignment()?;
+        self.expect("]")?;
+        self.dimensions(&mut name);
+        Ok(Expr::NewArray(name, Some(Box::new(length)), Vec::new()))
+    }
+
     fn expect(&mut self, op: &str) -> Result<(), String> {
         if self.eat(op) {
             Ok(())
@@ -144,12 +264,21 @@ impl Parser {
             return self.unary();
         };
         let mut left = self.binary(level + 1)?;
-        while let Some(op) = self.operator().filter(|op| operators.contains(op)) {
-            self.at += 1;
-            let right = self.binary(level + 1)?;
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
+        loop {
+            if operators.contains(&"<") && self.eat_name(&["instanceof", "is"]) {
+                let kind = self.type_name()?;
+                if matches!(self.peek(), Some(Token::Name(_))) {
+                    return Err("A name cannot be given to the value in an expression.".to_owned());
+                }
+                left = Expr::InstanceOf(Box::new(left), kind);
+            } else if let Some(op) = self.operator().filter(|op| operators.contains(op)) {
+                self.at += 1;
+                let right = self.binary(level + 1)?;
+                left = Expr::Binary(op, Box::new(left), Box::new(right));
+            } else {
+                return Ok(left);
+            }
         }
-        Ok(left)
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
@@ -258,7 +387,7 @@ impl Parser {
                 "true" => Ok(Expr::Bool(true)),
                 "false" => Ok(Expr::Bool(false)),
                 "this" => Ok(Expr::This),
-                "new" => Err("Creating objects is not supported in expressions.".to_owned()),
+                "new" => self.creation(),
                 _ if self.operator() == Some("(") => {
                     let arguments = self.arguments()?;
                     Ok(Expr::Call(None, name, arguments))
@@ -352,8 +481,73 @@ mod tests {
     }
 
     #[test]
+    fn instanceof_binds_like_a_comparison_and_names_a_type_without_its_arguments() {
+        let expr = parse("a instanceof java.util.List<String> && b").expect("parses");
+        assert_eq!(
+            expr,
+            Expr::Binary(
+                "&&",
+                Box::new(Expr::InstanceOf(
+                    Box::new(name("a")),
+                    "java.util.List".to_owned()
+                )),
+                Box::new(name("b"))
+            )
+        );
+        assert_eq!(
+            parse("a is int[]").expect("parses"),
+            Expr::InstanceOf(Box::new(name("a")), "int[]".to_owned())
+        );
+        assert_eq!(
+            parse("x instanceof Map<String, List<Integer>>").expect("parses"),
+            Expr::InstanceOf(Box::new(name("x")), "Map".to_owned())
+        );
+        // A pattern would have to bind a variable of the program.
+        assert!(parse("a instanceof Foo f").is_err());
+    }
+
+    #[test]
+    fn new_makes_objects_and_arrays() {
+        assert_eq!(
+            parse("new java.util.ArrayList<>(3)").expect("parses"),
+            Expr::New("java.util.ArrayList".to_owned(), vec![Expr::Int(3, false)])
+        );
+        assert_eq!(
+            parse("new int[n + 1]").expect("parses"),
+            Expr::NewArray(
+                "int".to_owned(),
+                Some(Box::new(Expr::Binary(
+                    "+",
+                    Box::new(name("n")),
+                    Box::new(Expr::Int(1, false))
+                ))),
+                Vec::new()
+            )
+        );
+        assert_eq!(
+            parse("new String[] {\"a\", \"b\",}").expect("parses"),
+            Expr::NewArray(
+                "String".to_owned(),
+                None,
+                vec![Expr::Str("a".to_owned()), Expr::Str("b".to_owned())]
+            )
+        );
+        assert!(parse("new Foo() { }").is_err());
+    }
+
+    #[test]
+    fn lambdas_and_method_references_say_why_they_cannot_be_worked_out() {
+        for text in ["x -> x * 2", "list.map(String::length)", "(a, b) -> a + b"] {
+            let message = parse(text).expect_err(text);
+            assert!(message.contains("Lambdas"), "{message}");
+        }
+    }
+
+    #[test]
     fn what_is_not_an_expression_says_why() {
-        for bad in ["", "1 +", "a b", "foo(", "new Foo()", "a.", ")"] {
+        for bad in [
+            "", "1 +", "a b", "foo(", "new", "a.", ")", "new Foo(", "new int[",
+        ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
     }

@@ -189,6 +189,18 @@ fn kotlin_breakpoints_bind_in_the_kt_file_and_show_kotlin_values() {
         &json!({"expression": "item.price * 2 + sum", "frameId": frame, "context": "watch"}),
     );
     assert_eq!(result["result"], "6");
+    // Kotlin makes an object by calling its class, and a data class is a class like another.
+    for (expression, expected) in [
+        ("Item(\"pear\", 5).price * 2", "10"),
+        ("item instanceof Item", "true"),
+        ("item is Item && items.size() == 2", "true"),
+    ] {
+        let result = session.request(
+            "evaluate",
+            &json!({"expression": expression, "frameId": frame, "context": "watch"}),
+        );
+        assert_eq!(result["result"], expected, "{expression}");
+    }
     session.request("continue", &json!({"threadId": thread}));
     session.event("stopped");
     let variables = locals(&mut session, thread);

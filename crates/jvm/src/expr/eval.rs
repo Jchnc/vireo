@@ -40,6 +40,14 @@ pub trait Target {
     fn unbox(&mut self, value: &Value) -> Result<Option<Value>, String>;
     /// How the program writes a value as text, which concatenation uses.
     fn text(&mut self, value: &Value) -> Result<String, String>;
+    /// Whether an object is an instance of the type `kind`: a class by its full name, or an
+    /// array type as it is written, with its `[]`.
+    fn instance_of(&mut self, object: &Value, kind: &str) -> Result<bool, String>;
+    /// A new object of the class `class`, made by the constructor that fits `arguments`.
+    fn construct(&mut self, class: &str, arguments: &[Value]) -> Result<Value, String>;
+    /// A new array of `length` elements of the type `element`, as it is written: `int`,
+    /// `String`, `java.util.List`, `int[]`.
+    fn new_array(&mut self, element: &str, length: i32) -> Result<Value, String>;
 }
 
 /// What a name may stand for before it is known which.
@@ -118,7 +126,84 @@ fn eval(expression: &Expr, target: &mut dyn Target) -> Result<Val, String> {
             assign(place, &new, target)?;
             new
         }
+        Expr::InstanceOf(operand, kind) => instance_of(operand, kind, target)?,
+        Expr::New(kind, arguments) => {
+            let class = known_class(kind, target)?;
+            let arguments = values(arguments, target)?;
+            target.construct(&class, &arguments)?
+        }
+        Expr::NewArray(kind, length, items) => new_array(kind, length.as_deref(), items, target)?,
     }))
+}
+
+/// The full name of the class `name` stands for, or why there is none.
+fn known_class(name: &str, target: &mut dyn Target) -> Result<String, String> {
+    target
+        .class(name)
+        .ok_or_else(|| format!("There is no class \"{name}\" in the program."))
+}
+
+/// The values of `expressions`, in order.
+fn values(expressions: &[Expr], target: &mut dyn Target) -> Result<Vec<Value>, String> {
+    expressions
+        .iter()
+        .map(|expression| value(expression, target))
+        .collect()
+}
+
+/// `operand instanceof kind`: false for `null`, as in Java.
+fn instance_of(operand: &Expr, kind: &str, target: &mut dyn Target) -> Result<Value, String> {
+    let object = value(operand, target)?;
+    if !matches!(object, Value::Object(..)) {
+        return Err("Only an object can be tested for its type.".to_owned());
+    }
+    if object.is_null() {
+        return Ok(Value::Boolean(false));
+    }
+    let kind = if kind.ends_with("[]") {
+        kind.to_owned()
+    } else {
+        known_class(kind, target)?
+    };
+    Ok(Value::Boolean(target.instance_of(&object, &kind)?))
+}
+
+/// `new kind[length]`, or `new kind[] {items}` when the items are listed.
+fn new_array(
+    kind: &str,
+    length: Option<&Expr>,
+    items: &[Expr],
+    target: &mut dyn Target,
+) -> Result<Value, String> {
+    let element = if kind.ends_with("[]") || is_primitive(kind) {
+        kind.to_owned()
+    } else {
+        known_class(kind, target)?
+    };
+    let size = match length {
+        Some(length) => {
+            let size = as_int(&value(length, target)?, target)?;
+            if size < 0 {
+                return Err(format!("An array cannot have {size} elements."));
+            }
+            size
+        }
+        None => i32::try_from(items.len()).map_err(|_| "There are too many items.".to_owned())?,
+    };
+    let array = target.new_array(&element, size)?;
+    for (index, item) in (0..).zip(items) {
+        let item = value(item, target)?;
+        target.assign_element(&array, index, &item)?;
+    }
+    Ok(array)
+}
+
+/// Whether `name` is one of the types that are no objects.
+fn is_primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double"
+    )
 }
 
 /// A name alone: a variable, else a class, else the start of a package.
@@ -165,11 +250,15 @@ fn call(
     arguments: &[Expr],
     target: &mut dyn Target,
 ) -> Result<Value, String> {
-    let arguments = arguments
-        .iter()
-        .map(|argument| value(argument, target))
-        .collect::<Result<Vec<_>, _>>()?;
+    let arguments = values(arguments, target)?;
     let Some(receiver) = receiver else {
+        // Kotlin makes an object by calling its class, which no method of the program is
+        // called like.
+        if name.chars().next().is_some_and(char::is_uppercase)
+            && let Some(class) = target.class(name)
+        {
+            return target.construct(&class, &arguments);
+        }
         let this = target.this()?;
         return target.call(&this, name, &arguments);
     };
@@ -454,6 +543,8 @@ mod tests {
     struct Fake {
         variables: HashMap<String, Value>,
         strings: Vec<String>,
+        /// What was made with `new`, as it was asked for.
+        made: Vec<String>,
     }
 
     /// The place of a string in the program's list.
@@ -482,7 +573,12 @@ mod tests {
         fn class(&mut self, name: &str) -> Option<String> {
             match name {
                 "Math" => Some("java.lang.Math".to_owned()),
-                "java.lang.Math" => Some(name.to_owned()),
+                "String" => Some("java.lang.String".to_owned()),
+                "StringBuilder" => Some("java.lang.StringBuilder".to_owned()),
+                "CharSequence" => Some("java.lang.CharSequence".to_owned()),
+                "java.lang.Math" | "java.lang.String" | "java.lang.CharSequence" => {
+                    Some(name.to_owned())
+                }
                 _ => None,
             }
         }
@@ -541,6 +637,24 @@ mod tests {
                 Value::Object(TAG_STRING, id) => self.strings[to_index(*id)].clone(),
                 other => format!("{other:?}"),
             })
+        }
+        fn instance_of(&mut self, object: &Value, kind: &str) -> Result<bool, String> {
+            // Strings are `java.lang.String` and `java.lang.CharSequence`, and nothing else.
+            Ok(matches!(
+                (object, kind),
+                (
+                    Value::Object(TAG_STRING, _),
+                    "java.lang.String" | "java.lang.CharSequence" | "java.lang.Object"
+                )
+            ))
+        }
+        fn construct(&mut self, class: &str, arguments: &[Value]) -> Result<Value, String> {
+            self.made.push(format!("{class}{arguments:?}"));
+            Ok(Value::Object(b'L', 100 + self.made.len() as u64))
+        }
+        fn new_array(&mut self, element: &str, length: i32) -> Result<Value, String> {
+            self.made.push(format!("{element}[{length}]"));
+            Ok(Value::Object(b'[', 200 + self.made.len() as u64))
         }
     }
 
@@ -617,6 +731,54 @@ mod tests {
         assert_eq!(fake.text(&joined), Ok("n=4".to_owned()));
         assert_eq!(run("a[2] + a.length", &mut fake), Ok(Value::Int(23)));
         assert_eq!(run("\"abc\".length()", &mut fake), Ok(Value::Int(3)));
+    }
+
+    #[test]
+    fn instanceof_tests_the_type_and_is_false_for_null() {
+        let mut fake = with(&[("n", Value::Int(1)), ("none", Value::null())]);
+        let text = run("\"a\"", &mut fake).expect("a string");
+        fake.variables.insert("s".to_owned(), text);
+        assert_eq!(
+            run("s instanceof String", &mut fake),
+            Ok(Value::Boolean(true))
+        );
+        assert_eq!(
+            run("s is CharSequence", &mut fake),
+            Ok(Value::Boolean(true))
+        );
+        assert_eq!(
+            run("s instanceof Math", &mut fake),
+            Ok(Value::Boolean(false))
+        );
+        assert_eq!(
+            run("none instanceof String", &mut fake),
+            Ok(Value::Boolean(false))
+        );
+        assert_eq!(
+            run("s instanceof String && n > 0", &mut fake),
+            Ok(Value::Boolean(true))
+        );
+        assert!(run("n instanceof String", &mut fake).is_err());
+        assert!(run("s instanceof Nobody", &mut fake).is_err());
+    }
+
+    #[test]
+    fn new_makes_an_object_with_the_arguments_or_an_array_of_a_length_or_of_items() {
+        let mut fake = with(&[("n", Value::Int(2))]);
+        assert!(matches!(
+            run("new StringBuilder(n + 1)", &mut fake),
+            Ok(Value::Object(b'L', _))
+        ));
+        assert_eq!(fake.made, ["java.lang.StringBuilder[Int(3)]"]);
+        // Kotlin calls the class.
+        assert!(run("StringBuilder()", &mut fake).is_ok());
+        assert_eq!(fake.made[1], "java.lang.StringBuilder[]");
+        assert!(run("new int[n]", &mut fake).is_ok());
+        assert_eq!(fake.made[2], "int[2]");
+        assert!(run("new String[] {\"a\", \"b\"}", &mut fake).is_ok());
+        assert_eq!(fake.made[3], "java.lang.String[2]");
+        assert!(run("new int[-1]", &mut fake).is_err());
+        assert!(run("new Nobody()", &mut fake).is_err());
     }
 
     #[test]
