@@ -45,6 +45,9 @@ pub struct Saved {
     /// Whether the panel of settings was tucked away.
     #[serde(default, skip_serializing_if = "is_false")]
     pub folded: bool,
+    /// Whether the grid was shown.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub grid: bool,
     /// What is on it, the first drawn first.
     #[serde(default)]
     pub elements: Vec<Arc<Element>>,
@@ -141,6 +144,7 @@ pub struct Board {
     title: String,
     view: View,
     folded: bool,
+    grid: bool,
     elements: Vec<Arc<Element>>,
     next_id: u64,
     undo: Vec<Edit>,
@@ -186,6 +190,7 @@ impl Board {
             title: saved.title,
             view: saved.view,
             folded: saved.folded,
+            grid: saved.grid,
             elements: saved.elements,
             next_id,
             ..Self::default()
@@ -199,6 +204,7 @@ impl Board {
             title: self.title.clone(),
             view: self.view,
             folded: self.folded,
+            grid: self.grid,
             elements: self.elements.clone(),
         }
     }
@@ -254,6 +260,16 @@ impl Board {
     /// drawing and is not an edit.
     pub fn set_folded(&mut self, folded: bool) {
         self.folded = folded;
+    }
+
+    /// Whether the grid is shown.
+    pub fn grid(&self) -> bool {
+        self.grid
+    }
+
+    /// Shows the grid, or hides it. Like the view it is kept with the drawing and is not an edit.
+    pub fn set_grid(&mut self, grid: bool) {
+        self.grid = grid;
     }
 
     /// What is on the canvas, the first drawn first.
@@ -1026,6 +1042,19 @@ mod tests {
         let bytes = board.saved().to_bytes().expect("serializes");
         assert!(Board::parse(&bytes).expect("parses").folded());
         assert!(!board.can_undo(), "folding the panel is no edit");
+    }
+
+    #[test]
+    fn the_grid_is_kept_with_the_drawing_and_a_hidden_one_is_not_written() {
+        let mut board = Board::new("d");
+        let hidden =
+            String::from_utf8(board.saved().to_bytes().expect("serializes")).expect("text");
+        assert!(!hidden.contains("grid"), "{hidden}");
+        assert!(!board.grid());
+        board.set_grid(true);
+        let bytes = board.saved().to_bytes().expect("serializes");
+        assert!(Board::parse(&bytes).expect("parses").grid());
+        assert!(!board.can_undo(), "showing the grid is no edit");
     }
 
     #[test]

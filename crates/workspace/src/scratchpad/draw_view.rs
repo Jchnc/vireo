@@ -385,7 +385,7 @@ impl DrawView {
             }),
         ];
         let images = library.read(cx).store().images(&item);
-        let props_open = !board.folded();
+        let (props_open, grid) = (!board.folded(), board.grid());
         // A multi-line box takes Enter and the arrows for itself, so what the menu of files
         // wants of them is taken before the box has them.
         let view = cx.entity().downgrade();
@@ -410,7 +410,7 @@ impl DrawView {
             gesture: Gesture::Idle,
             selected: Vec::new(),
             entered: None,
-            grid: false,
+            grid,
             props_open,
             space: false,
             tessellations: Rc::default(),
