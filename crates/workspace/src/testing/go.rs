@@ -340,38 +340,88 @@ impl Verbose {
     }
 
     /// Why a test failed: the lines it printed that are not the framework's
-    /// own, and the first `file.go:12:` among them.
+    /// own, and the first `file.go:12:` among them. A panic prints the stack
+    /// of the goroutine after its message: the message ends where the stack
+    /// starts, and the place is the first frame of the code that is not Go's
+    /// own.
     fn failure(&self, package: &str, printed: &[String]) -> Failure {
         let lines: Vec<&str> = printed
             .iter()
-            .map(|text| text.trim())
+            .map(String::as_str)
             .filter(|line| {
+                let line = line.trim();
                 !line.is_empty() && !line.starts_with("=== ") && !line.starts_with("--- ")
             })
             .collect();
+        let (message, stack) = lines.split_at(
+            lines
+                .iter()
+                .position(|line| GOROUTINE.is_match(line))
+                .unwrap_or(lines.len()),
+        );
         let folder = package_dir(&self.dir, self.module.as_deref(), package);
-        let place = lines.iter().find_map(|line| {
-            let (path, rest) = line.split_once(".go:")?;
-            let (number, _) = rest.split_once(':')?;
-            // `go test` prints the name of the file, which is in the package.
-            Some(Place {
-                path: folder
-                    .join(format!("{path}.go"))
-                    .to_string_lossy()
-                    .into_owned(),
-                line: number.parse().ok()?,
-                column: 1,
+        let place = message
+            .iter()
+            .find_map(|line| {
+                let (path, rest) = line.trim().split_once(".go:")?;
+                let (number, _) = rest.split_once(':')?;
+                // `go test` prints the name of the file, which is in the package.
+                Some(Place {
+                    path: folder
+                        .join(format!("{path}.go"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    line: number.parse().ok()?,
+                    column: 1,
+                })
             })
-        });
+            .or_else(|| frame(stack));
+        let message: Vec<&str> = message.iter().map(|line| line.trim()).collect();
         Failure {
-            message: if lines.is_empty() {
+            message: if message.is_empty() {
                 "The test failed.".to_owned()
             } else {
-                lines.join("\n")
+                message.join(
+                    "
+",
+                )
             },
             place,
         }
     }
+}
+
+/// `goroutine 18 [running]:`, which starts the stack a panic prints.
+static GOROUTINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^goroutine \d+ \[").expect("valid pattern"));
+/// The line of a stack frame that names the file, indented, with the line
+/// after a colon: `/path/a_test.go:49 +0x28`.
+static FRAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s+(?P<path>.+\.go):(?P<line>\d+)(?: \+0x[0-9a-f]+)?$").expect("valid pattern")
+});
+
+/// The place of the first frame of `stack` that is not the runtime's or the
+/// testing package's: the function a frame's file line belongs to is the
+/// line before it, at the left margin.
+fn frame(stack: &[&str]) -> Option<Place> {
+    let mut function = "";
+    for line in stack {
+        if let Some(found) = FRAME.captures(line) {
+            let own = !["testing.", "runtime.", "panic(", "created by "]
+                .iter()
+                .any(|own| function.starts_with(own));
+            if own {
+                return Some(Place {
+                    path: found["path"].to_owned(),
+                    line: found["line"].parse().ok()?,
+                    column: 1,
+                });
+            }
+        } else if !line.starts_with(char::is_whitespace) {
+            function = line;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -567,6 +617,51 @@ FAIL\texample.com/demo\t0.01s
             failure.message.starts_with("panic: index out of range"),
             "{failure:?}"
         );
+    }
+
+    /// What Go 1.27 printed for a test that wrote to a nil map, in a folder
+    /// with spaces in its name, as a terminal shows it.
+    const PANIC: &str = "=== RUN   TestPanics
+--- FAIL: TestPanics (0.00s)
+panic: assignment to entry in nil map [recovered, repanicked]
+
+goroutine 18 [running]:
+testing.tRunner.func1.2({0x7ff717015a30, 0x7ff71704e4e0})
+        C:/Users/Ada Lovelace/Temp/go/src/testing/testing.go:2125 +0x239
+testing.tRunner.func1()
+        C:/Users/Ada Lovelace/Temp/go/src/testing/testing.go:2128 +0x329
+panic({0x7ff717015a30?, 0x7ff71704e4e0?})
+        C:/Users/Ada Lovelace/Temp/go/src/runtime/panic.go:859 +0x125
+example.com/sample.TestPanics(0xec2ebd1c000?)
+        C:/Users/Ada Lovelace/Temp/my project/math_test.go:49 +0x28
+testing.tRunner(0xec2ebd1c000, 0x7ff717033848)
+        C:/Users/Ada Lovelace/Temp/go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+        C:/Users/Ada Lovelace/Temp/go/src/testing/testing.go:2260 +0x4b4
+FAIL	example.com/sample	1.068s
+";
+
+    #[test]
+    fn a_panic_is_its_message_and_the_first_frame_of_the_code_under_test() {
+        let events = read(PANIC);
+
+        let failure = events
+            .iter()
+            .find_map(|event| match &event.what {
+                What::Failure(failure) => Some(failure),
+                _ => None,
+            })
+            .expect("a failure");
+        assert_eq!(
+            failure.message,
+            "panic: assignment to entry in nil map [recovered, repanicked]"
+        );
+        let place = failure.place.as_ref().expect("a place");
+        assert_eq!(
+            place.path,
+            "C:/Users/Ada Lovelace/Temp/my project/math_test.go"
+        );
+        assert_eq!(place.line, 49);
     }
 
     #[test]
