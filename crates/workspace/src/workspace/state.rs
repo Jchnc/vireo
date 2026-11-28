@@ -255,11 +255,7 @@ impl Workspace {
             if answer.await.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let (runs, files) = this.forget_history(cx);
-                    notify(
-                        window,
-                        cx,
-                        &format!("Forgot {runs} commands and tools, and {files} recent files."),
-                    );
+                    notify(window, cx, &forgotten_text(runs, files));
                 });
             }
         })
@@ -531,5 +527,47 @@ impl Workspace {
         if wanted {
             self.open_preview(&editor, window, cx);
         }
+    }
+}
+
+/// What the toast says after the history was cleared: how many commands and tools were run, and
+/// how many files and places were visited.
+fn forgotten_text(runs: usize, files: usize) -> String {
+    let runs = (runs > 0).then(|| {
+        let what = if runs == 1 {
+            "command or tool"
+        } else {
+            "commands and tools"
+        };
+        format!("{runs} {what}")
+    });
+    let files = (files > 0).then(|| {
+        let what = if files == 1 { "file" } else { "files" };
+        format!("{files} recent {what}")
+    });
+    match (runs, files) {
+        (Some(runs), Some(files)) => format!("Forgot {runs} and {files}."),
+        (Some(only), None) | (None, Some(only)) => format!("Forgot {only}."),
+        (None, None) => "There was nothing to forget.".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forgotten_text;
+
+    #[test]
+    fn the_toast_counts_what_was_forgotten() {
+        assert_eq!(
+            forgotten_text(12, 3),
+            "Forgot 12 commands and tools and 3 recent files."
+        );
+        assert_eq!(
+            forgotten_text(1, 1),
+            "Forgot 1 command or tool and 1 recent file."
+        );
+        assert_eq!(forgotten_text(0, 4), "Forgot 4 recent files.");
+        assert_eq!(forgotten_text(2, 0), "Forgot 2 commands and tools.");
+        assert_eq!(forgotten_text(0, 0), "There was nothing to forget.");
     }
 }
