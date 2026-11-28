@@ -130,3 +130,76 @@ fn some_unittest_tests_are_run_alone_by_their_ids() {
         Status::NotRun
     );
 }
+
+const FIXTURE_TESTS: &str = r#"import unittest
+
+
+def setUpModule():
+    pass
+
+
+class Broken(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise RuntimeError("no database")
+
+    def test_needs_it(self):
+        pass
+
+    def test_needs_it_too(self):
+        pass
+
+
+class Untidy(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        raise RuntimeError("could not clean up")
+
+    def test_works(self):
+        pass
+
+
+class Fine(unittest.TestCase):
+    def test_fine(self):
+        pass
+"#;
+
+#[test]
+#[ignore = "runs Python, which may not be installed"]
+fn a_failing_class_fixture_fails_the_tests_of_its_class() {
+    if !available(&["python"]) {
+        return;
+    }
+    let project = Project::new("unittest fixtures");
+    project
+        .write("tests/__init__.py", "")
+        .write("tests/test_fixtures.py", FIXTURE_TESTS);
+    let mut explorer = Explorer::list(project.path(), "unittest");
+
+    let ran = explorer.run_all();
+
+    assert_eq!(ran[0].code, Some(1), "{}", ran[0].said());
+    let status = |name: &str| explorer.status(&format!("tests.test_fixtures.{name}"));
+    assert_eq!(status("Broken.test_needs_it"), Status::Failed);
+    assert_eq!(status("Broken.test_needs_it_too"), Status::Failed);
+    assert_eq!(status("Untidy.test_works"), Status::Failed);
+    assert_eq!(status("Fine.test_fine"), Status::Passed);
+    let failure = explorer
+        .outcome("tests.test_fixtures.Broken.test_needs_it")
+        .failure
+        .clone()
+        .expect("a failure");
+    assert!(
+        failure.message.starts_with("setUpClass failed\n"),
+        "{failure:?}"
+    );
+    assert!(failure.message.contains("no database"), "{failure:?}");
+    let place = failure.place.expect("a place");
+    assert_eq!(place.line, line_of(FIXTURE_TESTS, "no database"));
+    let untidy = explorer
+        .outcome("tests.test_fixtures.Untidy.test_works")
+        .failure
+        .clone()
+        .expect("a failure");
+    assert!(untidy.message.contains("could not clean up"), "{untidy:?}");
+}
