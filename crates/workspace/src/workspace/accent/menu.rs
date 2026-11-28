@@ -14,6 +14,7 @@ use vireo_ui::gpui::{
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem, Section, Swatch};
 use vireo_ui::swatch;
 use vireo_ui::tip::{self, Tip};
+use vireo_ui::title_bar::title_part;
 use vireo_ui::zoom::zoomed;
 
 use super::hex_field::HexField;
@@ -74,10 +75,11 @@ impl Workspace {
         h_flex()
             .group(GROUP)
             .relative()
-            .flex_none()
+            .min_w_0()
+            .flex_shrink_1()
             .items_center()
             .children(dot)
-            .child(div().text_color(cx.theme().foreground).child(folder))
+            .child(title_part(folder).text_color(cx.theme().foreground))
             .into_any_element()
     }
 
