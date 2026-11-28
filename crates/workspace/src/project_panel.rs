@@ -50,7 +50,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{Disclosure, Guides, ListRow, Scope, TREE_GROUP};
 use vireo_ui::loading::SkeletonRows;
-use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
+use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem, reveal_item};
 use vireo_ui::scrolled;
 use vireo_ui::toast::Toast;
 use vireo_ui::tool_strip::Tool;
@@ -2049,17 +2049,6 @@ fn edit_field(edit: &Edit, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// What the item that shows a file in the file manager of the system is called.
-pub(crate) fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else if cfg!(windows) {
-        "Reveal in File Explorer"
-    } else {
-        "Reveal in File Manager"
-    }
-}
-
 /// The tools over the tree, for the sidebar's header, the most used first:
 /// new items, closing and opening folders, refreshing, and finding the open
 /// file.
@@ -2382,14 +2371,8 @@ fn places_group(
     remote: bool,
 ) -> Menu {
     let (path, is_dir) = (target.path.as_path(), target.is_dir);
-    let reveal = {
-        let path = path.to_path_buf();
-        MenuItem::new(reveal_label())
-            .icon(Lucide::FolderOpen)
-            // The path of a remote file means nothing to the local file manager.
-            .disabled(remote)
-            .on_click(move |_, cx| cx.reveal_path(&path))
-    };
+    // The path of a remote file means nothing to the local file manager.
+    let reveal = reveal_item(path.to_path_buf(), !remote);
     // A file opens the shell in the folder that holds it.
     let terminal = tool(
         panel,
