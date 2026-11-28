@@ -39,6 +39,9 @@ const ROOM: f32 = 48.0;
 const BESIDE_LETTERS: f32 = 14.0;
 /// How far the box that is typed in beside turned words is from them, in pixels.
 const BESIDE_GAP: f32 = 14.0;
+/// How much covering a piece that floats over the canvas, or the words themselves, weighs
+/// against covering the same area of another element.
+const COVER_WEIGHT: f32 = 1_000.0;
 /// How near the edge of the canvas the box beside turned words may come, in pixels.
 const BESIDE_EDGE: f32 = 8.0;
 /// The room around the field in the box beside turned words, in pixels.
@@ -629,7 +632,18 @@ impl DrawView {
             Anchor::Beside(words) => {
                 let width = (text_width + 2.0 * BLOCK_SIDE + ROOM).max(LEAST_WIDTH);
                 let card = (width + 2.0 * BESIDE_PAD, height + 2.0 * BESIDE_PAD);
-                let at = beside_box(words, card, self.canvas_size());
+                let origin = self.bounds.get().origin;
+                let chrome = self.chrome.rects(origin);
+                let others = self.boxes_but(editing);
+                let at = beside_box(
+                    words,
+                    card,
+                    self.canvas_size(),
+                    &Crowd {
+                        chrome: &chrome,
+                        others: &others,
+                    },
+                );
                 floating(&theme)
                     .absolute()
                     .left(px(at[0]))
@@ -642,20 +656,88 @@ impl DrawView {
     }
 }
 
+/// A box on the canvas, from its top left corner to its bottom right, in pixels.
+type Rect = (Pt, Pt);
+
+/// What is on the canvas around the words that are typed beside.
+struct Crowd<'a> {
+    /// The pieces that float over the canvas: the tools, undo and redo, the zoom, the settings.
+    chrome: &'a [Rect],
+    /// The other elements of the drawing.
+    others: &'a [Rect],
+}
+
+impl DrawView {
+    /// The boxes of the elements other than `editing`, in the window.
+    fn boxes_but(&self, editing: Words) -> Vec<Rect> {
+        let view = self.view();
+        let edited = match editing {
+            Words::New(_) => None,
+            Words::Text(key) | Words::Label(key) => Some(key),
+        };
+        self.board
+            .elements()
+            .iter()
+            .filter(|element| Some(element.key) != edited)
+            .map(|element| {
+                let (min, max) = element.bounds();
+                (view.to_screen(min), view.to_screen(max))
+            })
+            .collect()
+    }
+}
+
+/// How much of `a` is under `b`, in square pixels.
+fn covered(a: Rect, b: Rect) -> f32 {
+    let width = a.1[0].min(b.1[0]) - a.0[0].max(b.0[0]);
+    let height = a.1[1].min(b.1[1]) - a.0[1].max(b.0[1]);
+    width.max(0.0) * height.max(0.0)
+}
+
 /// Where a box `size` big goes beside the box `words`, which it is typed for, in a canvas of
-/// the size `canvas`: its middle under them and a gap from them, or above them when there is no
-/// room under them, and kept a little way in from the edges of the canvas. Its top left corner.
-fn beside_box(words: (Pt, Pt), size: (f32, f32), canvas: Pt) -> Pt {
+/// the size `canvas`: its middle under them and a gap from them, which is where it stays unless
+/// that hides more than another side does, above them, or right or left of them. What the box
+/// covers weighs by its area; the words and the pieces that float over the canvas weigh far
+/// more than the other elements, and the sides are tried in that order, so that a tie goes to
+/// the first. It is kept a little way in from the edges of the canvas. Its top left corner.
+fn beside_box(words: Rect, size: (f32, f32), canvas: Pt, crowd: &Crowd) -> Pt {
     let (width, height) = size;
     let middle = f32::midpoint(words.0[0], words.1[0]);
-    let left = (middle - width / 2.0).min(canvas[0] - width - BESIDE_EDGE);
-    let below = words.1[1] + BESIDE_GAP;
-    let top = if below + height + BESIDE_EDGE <= canvas[1] {
-        below
-    } else {
-        words.0[1] - BESIDE_GAP - height
-    };
-    [left.max(BESIDE_EDGE), top.max(BESIDE_EDGE)]
+    let centered = f32::midpoint(words.0[1], words.1[1]) - height / 2.0;
+    let sides = [
+        [middle - width / 2.0, words.1[1] + BESIDE_GAP],
+        [middle - width / 2.0, words.0[1] - BESIDE_GAP - height],
+        [words.1[0] + BESIDE_GAP, centered],
+        [words.0[0] - BESIDE_GAP - width, centered],
+    ];
+    let mut best: Option<(f32, Pt)> = None;
+    for side in sides {
+        let at = [
+            side[0]
+                .min(canvas[0] - width - BESIDE_EDGE)
+                .max(BESIDE_EDGE),
+            side[1]
+                .min(canvas[1] - height - BESIDE_EDGE)
+                .max(BESIDE_EDGE),
+        ];
+        let card = (at, [at[0] + width, at[1] + height]);
+        let heavy = crowd
+            .chrome
+            .iter()
+            .chain([&words])
+            .map(|rect| covered(card, *rect))
+            .sum::<f32>();
+        let light = crowd
+            .others
+            .iter()
+            .map(|rect| covered(card, *rect))
+            .sum::<f32>();
+        let cost = heavy * COVER_WEIGHT + light;
+        if best.is_none_or(|(least, _)| cost < least) {
+            best = Some((cost, at));
+        }
+    }
+    best.map_or([BESIDE_EDGE; 2], |(_, at)| at)
 }
 
 #[cfg(test)]
@@ -663,30 +745,112 @@ mod tests {
     use super::*;
 
     const CANVAS: Pt = [800.0, 600.0];
+    const EMPTY: Crowd = Crowd {
+        chrome: &[],
+        others: &[],
+    };
 
     #[test]
     fn a_box_goes_under_the_words_centered_on_them() {
-        let at = beside_box(([300.0, 100.0], [500.0, 160.0]), (200.0, 40.0), CANVAS);
+        let at = beside_box(
+            ([300.0, 100.0], [500.0, 160.0]),
+            (200.0, 40.0),
+            CANVAS,
+            &EMPTY,
+        );
         assert_eq!(at, [300.0, 160.0 + BESIDE_GAP]);
     }
 
     #[test]
     fn a_box_that_does_not_fit_under_the_words_goes_above_them() {
-        let at = beside_box(([300.0, 500.0], [500.0, 560.0]), (200.0, 40.0), CANVAS);
+        let at = beside_box(
+            ([300.0, 500.0], [500.0, 560.0]),
+            (200.0, 40.0),
+            CANVAS,
+            &EMPTY,
+        );
         assert_eq!(at, [300.0, 500.0 - BESIDE_GAP - 40.0]);
     }
 
     #[test]
     fn a_box_is_kept_inside_the_canvas() {
-        let at = beside_box(([-100.0, 100.0], [20.0, 160.0]), (200.0, 40.0), CANVAS);
+        let at = beside_box(
+            ([-100.0, 100.0], [20.0, 160.0]),
+            (200.0, 40.0),
+            CANVAS,
+            &EMPTY,
+        );
         assert!((at[0] - BESIDE_EDGE).abs() < f32::EPSILON, "{at:?}");
-        let at = beside_box(([700.0, 100.0], [900.0, 160.0]), (200.0, 40.0), CANVAS);
+        let at = beside_box(
+            ([700.0, 100.0], [900.0, 160.0]),
+            (200.0, 40.0),
+            CANVAS,
+            &EMPTY,
+        );
         assert!(
             (at[0] - (800.0 - 200.0 - BESIDE_EDGE)).abs() < f32::EPSILON,
             "{at:?}"
         );
         // Words above the canvas, with no room above them, still leave the box in view.
-        let at = beside_box(([300.0, -300.0], [500.0, -200.0]), (200.0, 40.0), CANVAS);
+        let at = beside_box(
+            ([300.0, -300.0], [500.0, -200.0]),
+            (200.0, 40.0),
+            CANVAS,
+            &EMPTY,
+        );
         assert!(at[1] >= BESIDE_EDGE, "{at:?}");
+    }
+
+    #[test]
+    fn a_box_keeps_off_the_zoom_and_the_other_pieces_that_float() {
+        // Words low in the canvas, right of the middle: under them is the zoom, at the corner.
+        let words = ([560.0, 500.0], [700.0, 545.0]);
+        let zoom = ([660.0, 548.0], [788.0, 588.0]);
+        let crowd = Crowd {
+            chrome: &[zoom],
+            others: &[],
+        };
+        let at = beside_box(words, (200.0, 40.0), CANVAS, &crowd);
+        let card = (at, [at[0] + 200.0, at[1] + 40.0]);
+        assert!(covered(card, zoom) < f32::EPSILON, "{at:?}");
+        assert!(covered(card, words) < f32::EPSILON, "{at:?}");
+    }
+
+    #[test]
+    fn a_box_goes_to_the_side_with_less_of_the_drawing_under_it() {
+        let words = ([300.0, 100.0], [500.0, 160.0]);
+        // A shape right under the words: the box goes above them.
+        let under = [([280.0, 170.0], [520.0, 260.0])];
+        let crowd = Crowd {
+            chrome: &[],
+            others: &under,
+        };
+        let at = beside_box(words, (200.0, 40.0), CANVAS, &crowd);
+        assert!(
+            (at[1] - (100.0 - BESIDE_GAP - 40.0)).abs() < f32::EPSILON,
+            "{at:?}"
+        );
+        // Shapes under and over them, and room to the right: it goes beside them.
+        let around = [
+            ([280.0, 170.0], [520.0, 260.0]),
+            ([280.0, 0.0], [520.0, 90.0]),
+        ];
+        let crowd = Crowd {
+            chrome: &[],
+            others: &around,
+        };
+        let at = beside_box(words, (200.0, 40.0), CANVAS, &crowd);
+        assert!(
+            (at[0] - (500.0 + BESIDE_GAP)).abs() < f32::EPSILON,
+            "{at:?}"
+        );
+        // Nothing to choose by: the box stays under the words.
+        let all = [([0.0, 0.0], [800.0, 600.0])];
+        let crowd = Crowd {
+            chrome: &[],
+            others: &all,
+        };
+        let at = beside_box(words, (200.0, 40.0), CANVAS, &crowd);
+        assert_eq!(at, [300.0, 160.0 + BESIDE_GAP]);
     }
 }
