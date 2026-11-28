@@ -372,14 +372,10 @@ impl ChirpView {
             let hub = self.hub.read(cx);
             (hub.options.clone(), hub.split.side_by_side)
         };
-        div()
-            .id("chirp-more")
-            .child(
-                IconButton::new("chirp-more-button", IconName::Ellipsis)
-                    .size(FieldSize::Medium)
-                    .tooltip("More"),
-            )
-            .dropdown_menu(move |_, _| {
+        IconButton::new("chirp-more-button", IconName::Ellipsis)
+            .size(FieldSize::Medium)
+            .tooltip("More")
+            .dropdown("chirp-more", move |_, _| {
                 let toggle =
                     |label: &'static str, on: bool, change: fn(&mut vireo_chirp::Options)| {
                         let hub = hub.clone();

@@ -20,7 +20,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{Disclosure, Guides, ListRow};
 use vireo_ui::loading::Loading;
-use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
+use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::sidebar::{self, EmptyNote, SectionHeader};
 
 use super::picked::Pick;
@@ -225,14 +225,10 @@ impl ScmPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let panel = cx.entity().downgrade();
-        let button = div()
-            .id("scm-stash-menu")
-            .child(
-                IconButton::new("scm-stash-button", IconName::Archive)
-                    .inside(FieldSize::Small)
-                    .tooltip("Stash Changes…"),
-            )
-            .dropdown_menu(move |_, _| {
+        let button = IconButton::new("scm-stash-button", IconName::Archive)
+            .inside(FieldSize::Small)
+            .tooltip("Stash Changes…")
+            .dropdown("scm-stash-menu", move |_, _| {
                 let item = |label: &'static str, icon, kind| {
                     MenuItem::new(label)
                         .icon(icon)

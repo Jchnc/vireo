@@ -32,7 +32,7 @@ mod trigger;
 mod view;
 
 pub use bar::{Build, Layout, MenuBar, Title};
-pub use dropdown::{DropdownMenu, DropdownMenuExt};
+pub use dropdown::{DropdownMenu, DropdownMenuExt, Opened};
 pub use item::{Closer, Menu, MenuItem, Section, Side, Swatch};
 pub use places::{reveal_item, reveal_label};
 pub use trigger::{ContextMenu, ContextMenuExt, MenuHandle};
