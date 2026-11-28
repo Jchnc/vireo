@@ -23,6 +23,28 @@ pub(crate) fn ordered(tasks: &[Task], recent: &[String]) -> Vec<Task> {
     ordered
 }
 
+/// A task of a list, with why it cannot be chosen when it cannot.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Offer {
+    pub task: Task,
+    /// Why it cannot run, which the list tells in its row.
+    pub blocked: Option<String>,
+}
+
+/// `tasks` as a list offers them: those that cannot run, `blocked` saying why, come after those
+/// that can, and each kind keeps its order.
+pub(crate) fn offered(tasks: Vec<Task>, blocked: impl Fn(&Task) -> Option<String>) -> Vec<Offer> {
+    let (mut runnable, blocked): (Vec<Offer>, Vec<Offer>) = tasks
+        .into_iter()
+        .map(|task| Offer {
+            blocked: blocked(&task),
+            task,
+        })
+        .partition(|offer| offer.blocked.is_none());
+    runnable.extend(blocked);
+    runnable
+}
+
 /// The tasks the keys of a group choose among in a window of several folders:
 /// those of `root` when it has a task of the group, else all of them.
 pub(crate) fn narrowed_to(tasks: &[Task], root: &Path, group: Group) -> Vec<Task> {
@@ -110,6 +132,32 @@ mod tests {
         assert_eq!(
             labels(&ordered(&tasks, &[])),
             ["project: docs", "cargo: build", "cargo: test", "npm: lint"]
+        );
+    }
+
+    #[test]
+    fn tasks_that_cannot_run_come_last_each_kind_in_its_order() {
+        let tasks = vec![
+            task(Source::Cargo, "build", None, false),
+            task(Source::Npm, "lint", None, false),
+            task(Source::Cargo, "test", None, false),
+            task(Source::Make, "docs", None, false),
+        ];
+        let offers = offered(tasks, |task| {
+            (task.source == Source::Cargo).then(|| "no shell".to_owned())
+        });
+        let shown: Vec<_> = offers
+            .iter()
+            .map(|offer| (offer.task.label(), offer.blocked.is_some()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("npm: lint".to_owned(), false),
+                ("make: docs".to_owned(), false),
+                ("cargo: build".to_owned(), true),
+                ("cargo: test".to_owned(), true),
+            ]
         );
     }
 

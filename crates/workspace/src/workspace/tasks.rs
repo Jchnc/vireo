@@ -165,6 +165,11 @@ fn shell_of_tasks(cx: &Context<Workspace>) -> ShellKind {
     shell_kind(&options)
 }
 
+/// Why a task cannot run on `host`, which only transfers files.
+fn files_only_reason(host: &str) -> String {
+    format!("{host} only transfers files, so tasks cannot run there.")
+}
+
 /// What a list shows of a task after its label: its command line, with the
 /// folder it belongs to before it when the window has several.
 fn shown_command(task: &Task, kind: ShellKind) -> String {
@@ -570,13 +575,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let recent = self.recent_tasks();
-        let tasks = pick::ordered(tasks, &recent);
+        let ordered = pick::ordered(tasks, &recent);
+        // A task that would run on a host that only transfers files is listed, but not offered.
+        let offers = pick::offered(ordered, |task| self.task_blocked(task, cx));
         let kind = shell_of_tasks(cx);
-        let items = tasks
+        let items = offers
             .iter()
-            .map(|task| QuickItem {
-                label: task.label().into(),
-                detail: shown_command(task, kind).into(),
+            .map(|offer| QuickItem {
+                label: offer.task.label().into(),
+                detail: shown_command(&offer.task, kind).into(),
+                disabled: offer.blocked.is_some(),
+                tooltip: offer.blocked.clone().map(Into::into),
                 ..QuickItem::default()
             })
             .collect();
@@ -589,11 +598,22 @@ impl Workspace {
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
-            if let Some(task) = item.and_then(|index| tasks.get(index)) {
+            if let Some(offer) = item.and_then(|index| offers.get(index)) {
                 this.focus_active(window, cx);
-                this.start_task(task.clone(), window, cx);
+                this.start_task(offer.task.clone(), window, cx);
             }
         });
+    }
+
+    /// Why `task` cannot run, when the folder it runs in is on a host that only transfers files.
+    fn task_blocked(&self, task: &Task, cx: &Context<Self>) -> Option<String> {
+        let cwd = task
+            .cwd
+            .clone()
+            .or_else(|| task.scope.as_ref().map(|scope| scope.root.clone()))
+            .or_else(|| self.active_project(cx).map(|project| project.root.clone()))?;
+        self.files_only_host(&cwd)
+            .map(|host| files_only_reason(&host))
     }
 
     /// Runs `then` with the task that is running, asking which when several
@@ -1108,6 +1128,12 @@ mod tests {
         assert!(
             running_tasks_message(&names(5)).starts_with("task 1, task 2, task 3 and 2 more are")
         );
+    }
+
+    #[test]
+    fn a_files_only_host_is_named_in_the_reason() {
+        let reason = files_only_reason("nas");
+        assert!(reason.starts_with("nas only transfers files"), "{reason}");
     }
 
     fn finding(severity: matcher::Severity, end_column: Option<u32>) -> Finding {

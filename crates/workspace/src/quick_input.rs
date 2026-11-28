@@ -69,8 +69,10 @@ pub(crate) struct QuickItem {
     /// Fixed-width cells at the end of the row, in place of the shortcut.
     /// The same cell of every row lines up, so they suit tabular details.
     pub columns: Vec<QuickColumn>,
-    /// Shown on hover, for a label that may be cut off.
+    /// Shown on hover, for a label that may be cut off, or to say why the choice is disabled.
     pub tooltip: Option<SharedString>,
+    /// Listed but not offered: faded, and neither Enter nor a click chooses it.
+    pub disabled: bool,
     /// Buttons over the end of the row while the pointer is on it, each
     /// reported as [`QuickInputEvent::Action`] with its place in this list.
     pub actions: Vec<QuickAction>,
@@ -427,6 +429,7 @@ impl QuickInput {
         }
         let text = self.answer(cx);
         let item = match index.and_then(|index| self.rows.get(index)) {
+            Some(Row::Item(item, _)) if self.options.items[*item].disabled => return,
             Some(Row::Item(item, _)) => Some(*item),
             Some(Row::Free(_)) => None,
             // With no list, Enter confirms the text itself.
@@ -518,6 +521,7 @@ impl QuickInput {
                     keys,
                     columns,
                     tooltip,
+                    disabled,
                     actions,
                     ..
                 } = item;
@@ -530,6 +534,7 @@ impl QuickInput {
                     .size(FieldSize::Medium)
                     .w_full()
                     .selected(index == self.selected)
+                    .disabled(disabled)
                     .when_some(icon, ListRow::icon)
                     .when_some(file_icon, ListRow::file_icon)
                     .when_some(swatch, ListRow::swatch)
