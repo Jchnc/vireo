@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use vireo_scratchpad::{
-    Element, Frame as Oriented, Handle, Map, Pt, Shape, bounds_of_keys, handle_at, in_box,
-    selection_frame, snapped_angle, turn_handle,
+    Element, Frame as Oriented, Handle, Map, Pt, Run, Shape, bounds_of_keys, follow_among,
+    handle_at, in_box, selection_frame, snapped_angle, turn_handle,
 };
 use vireo_ui::gpui::{Context, CursorStyle, Window};
 
@@ -16,6 +16,9 @@ use vireo_scratchpad::Tool;
 
 /// How far the pointer may be from a handle and still hold it, in pixels.
 pub(super) const HANDLE_REACH: f32 = HANDLE;
+/// How long a run of an elbow arrow has to be, in pixels, to be held: a shorter one would have
+/// its handle on top of its neighbors'.
+const LEAST_RUN: f32 = HANDLE * 2.0;
 /// How many picked elements are outlined one by one; past that the box around them says it.
 const MOST_OUTLINES: usize = 150;
 /// How many radians a turn goes by when it is held to steps: fifteen degrees.
@@ -30,8 +33,8 @@ pub(super) enum Hit {
     Turn,
     /// An end of a line that is picked alone: its start when true.
     End(bool),
-    /// The run across of an elbow arrow that is picked alone.
-    Bend,
+    /// A run of an elbow arrow that is picked alone, by its place in the path.
+    Bend(usize),
 }
 
 impl DrawView {
@@ -94,10 +97,11 @@ impl DrawView {
                 Some(Hit::End(false))
             } else if near(from) {
                 Some(Hit::End(true))
-            } else if arrow.bend_handle().is_some_and(|(middle, _)| near(middle)) {
-                Some(Hit::Bend)
             } else {
-                None
+                self.held_runs(arrow)
+                    .into_iter()
+                    .find(|run| near(run.middle))
+                    .map(|run| Hit::Bend(run.index))
             };
         }
         let (frame, held, turns) = self.held_frame()?;
@@ -114,15 +118,31 @@ impl DrawView {
         }
     }
 
+    /// The runs of the elbow arrow that are held to move them: the ones long enough, at the zoom
+    /// now, to have a handle each.
+    pub(super) fn held_runs(&self, arrow: &Element) -> Vec<Run> {
+        let zoom = self.view().zoom;
+        arrow
+            .runs()
+            .into_iter()
+            .filter(|run| run.length * zoom >= LEAST_RUN)
+            .collect()
+    }
+
     /// How the pointer looks over what it holds.
     pub(super) fn hit_cursor(&self, hit: Hit) -> CursorStyle {
         match hit {
             Hit::Turn => CursorStyle::PointingHand,
             Hit::End(_) => CursorStyle::Crosshair,
-            Hit::Bend => match self.lone_arrow().and_then(|arrow| arrow.bend_handle()) {
-                Some((_, true)) => CursorStyle::ResizeLeftRight,
-                _ => CursorStyle::ResizeUpDown,
-            },
+            Hit::Bend(index) => {
+                let run = self
+                    .lone_arrow()
+                    .and_then(|arrow| arrow.runs().into_iter().find(|run| run.index == index));
+                match run {
+                    Some(run) if run.vertical => CursorStyle::ResizeLeftRight,
+                    _ => CursorStyle::ResizeUpDown,
+                }
+            }
             Hit::Resize(handle) => {
                 let angle = self.held_frame().map_or(0.0, |(frame, ..)| frame.angle);
                 let [sx, sy] = handle.sides();
@@ -151,7 +171,7 @@ impl DrawView {
 
     /// What is drawn over the elements: the outline of what is picked, the handles that hold
     /// it, and what a drag in progress shows.
-    pub(super) fn chrome(&self) -> Chrome {
+    pub(super) fn chrome(&self, turned: Option<&Element>) -> Chrome {
         let mut chrome = Chrome::default();
         let map = self.live_map();
         let shift = match &self.gesture {
@@ -186,11 +206,16 @@ impl DrawView {
             {
                 let at = |p: Pt| [p[0] + shift[0], p[1] + shift[1]];
                 chrome.ends = Some([at(from), at(to)]);
-                chrome.bend = self
-                    .live_arrow(arrow)
-                    .bend_handle()
-                    .map(|(middle, _)| at(middle));
+                chrome.bends = self
+                    .held_runs(&self.live_arrow(arrow))
+                    .into_iter()
+                    .map(|run| (at(run.middle), run.vertical))
+                    .collect();
             }
+        }
+        // Words that are turned are typed where they are, and the box around them grows with them.
+        if let Some(frame) = turned.and_then(Element::frame) {
+            chrome.frame = Some((frame, Held::Nothing, false));
         }
         match &self.gesture {
             Gesture::Marquee { from, to, .. } => chrome.marquee = Some((*from, *to)),
@@ -209,7 +234,7 @@ impl DrawView {
 
     /// What stands in for elements while something is being done to them, by their names:
     /// what they are becoming, or nothing for what is hidden.
-    pub(super) fn standing_in(&self) -> HashMap<u64, Option<Element>> {
+    pub(super) fn standing_in(&self, turned: Option<&Element>) -> HashMap<u64, Option<Element>> {
         let mut standing = HashMap::new();
         let mut put = |old: u64, new: Option<Element>| {
             standing.insert(old, new);
@@ -250,15 +275,15 @@ impl DrawView {
                     put(arrow.id, Some(self.dragged_end(arrow, *start, *to, *tie)));
                 }
             }
-            Gesture::Bending { key, to } => {
+            Gesture::Bending { key, run, to } => {
                 if let Some(arrow) = self.board.element(*key) {
-                    put(arrow.id, Some(self.dragged_bend(arrow, *to)));
+                    put(arrow.id, Some(self.dragged_bend(arrow, *run, *to)));
                 }
             }
             _ => {}
         }
         if let Some(editing) = &self.editing {
-            self.hide_edited(editing, &mut put);
+            self.hide_edited(editing, turned, &mut put);
         }
         standing
     }
@@ -272,7 +297,9 @@ impl DrawView {
                 to,
                 tie,
             } if *key == arrow.key => self.dragged_end(arrow, *start, *to, *tie),
-            Gesture::Bending { key, to } if *key == arrow.key => self.dragged_bend(arrow, *to),
+            Gesture::Bending { key, run, to } if *key == arrow.key => {
+                self.dragged_bend(arrow, *run, *to)
+            }
             Gesture::Moving(moving) if self.picked().contains(&arrow.key) => {
                 arrow.moved(moving.delta, arrow.id)
             }
@@ -282,16 +309,12 @@ impl DrawView {
 
     /// The arrow with the end `start` at `to`, tied to `tie`, and put on what it is tied to.
     fn dragged_end(&self, arrow: &Element, start: bool, to: Pt, tie: Option<u64>) -> Element {
-        vireo_scratchpad::follow(&arrow.with_end(start, to, tie), |key| {
-            self.board.element(key).map(AsRef::as_ref)
-        })
+        follow_among(&arrow.with_end(start, to, tie), self.board.elements())
     }
 
-    /// The arrow with its run across put at `to`, and kept clear of nothing but what it is tied to.
-    fn dragged_bend(&self, arrow: &Element, to: Pt) -> Element {
-        vireo_scratchpad::follow(&arrow.with_bend_at(to, arrow.id), |key| {
-            self.board.element(key).map(AsRef::as_ref)
-        })
+    /// The arrow with its run `run` put at `to`.
+    fn dragged_bend(&self, arrow: &Element, run: usize, to: Pt) -> Element {
+        follow_among(&arrow.with_run_at(run, to, arrow.id), self.board.elements())
     }
 
     /// Whether there are arrows tied to what is picked that do not move with it.

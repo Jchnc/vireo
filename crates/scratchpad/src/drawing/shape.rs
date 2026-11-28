@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::chips::lay_line;
 use super::geometry::{Pt, distance_to_segment};
+use super::metrics::width_of;
 use super::route::Route;
 use super::style::{Dash, Fill, Head, Ink, Prop, STROKE_WIDTH, Style, TEXT_SIZE};
 use super::xform::{Frame, Map};
@@ -171,6 +173,10 @@ pub struct Element {
     /// one: bent, or around the shapes it is tied to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waypoints: Vec<Pt>,
+    /// How far each run of the way an elbow arrow goes around shapes that is not at an end of it
+    /// was dragged sideways from where the search put it, in the order of the runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shifts: Vec<f32>,
     /// The groups the element is in, the innermost first, by name. What is in a group is picked,
     /// moved, turned and deleted with the rest of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -248,32 +254,38 @@ pub const MIN_IMAGE_SIDE: f32 = 16.0;
 /// How tall a line of text is, in letter heights.
 pub const LINE_HEIGHT: f32 = 1.3;
 
-/// The box a text of one line or several at `size` takes, which the text is not measured for:
-/// letters are a little over half as wide as they are tall in the interface's font.
+/// The box a text of one line or several at `size` takes: as wide as its widest line is set in
+/// the font the interface uses (see `use_font`) and as tall as its lines. A reference in a line is a chip, which has room for an icon and its edges.
 pub fn text_extent(text: &str, size: f32) -> Pt {
-    let columns = text.lines().map(line_columns).max().unwrap_or(0).max(1);
+    extent_by(text, size, width_of)
+}
+
+/// [`text_extent`] with the width of words worked out by `measure`.
+fn extent_by(text: &str, size: f32, measure: impl Fn(&str, f32) -> f32) -> Pt {
+    let widest = text
+        .lines()
+        .map(|line| lay_line(line, size, |words, size| ((), measure(words, size))).1)
+        .fold(0.0, f32::max);
     let lines = text.lines().count().max(1);
     #[allow(clippy::cast_precision_loss)]
     [
-        columns as f32 * size * 0.58,
+        // Even a text that has nothing in it has room for the cursor.
+        widest.max(measure("n", size)),
         lines as f32 * size * LINE_HEIGHT,
     ]
 }
 
-/// The columns a line of text takes: a reference in it is drawn as its label in a chip, which
-/// has room for an icon and its edges.
-fn line_columns(line: &str) -> usize {
-    crate::pieces(line)
+/// The box around `points`: its top left and bottom right.
+fn around_points(points: &[Pt]) -> (Pt, Pt) {
+    points
         .iter()
-        .map(|piece| match piece {
-            crate::Piece::Words(words) => words.chars().count(),
-            crate::Piece::Place(found) => found.reference.label().chars().count() + CHIP_COLUMNS,
+        .fold(([f32::MAX; 2], [f32::MIN; 2]), |(min, max), p| {
+            (
+                [min[0].min(p[0]), min[1].min(p[1])],
+                [max[0].max(p[0]), max[1].max(p[1])],
+            )
         })
-        .sum()
 }
-
-/// The columns of room a chip takes around its label, in the box a text is taken to have.
-const CHIP_COLUMNS: usize = 3;
 
 pub(crate) fn corners(a: Pt, b: Pt) -> (Pt, Pt) {
     (
@@ -372,6 +384,7 @@ impl Element {
             vertical: false,
             bend: 0.0,
             waypoints: Vec::new(),
+            shifts: Vec::new(),
             groups: Vec::new(),
         };
         if element.route == Route::Elbow {
@@ -517,17 +530,9 @@ impl Element {
             return frame.bounds();
         }
         match &self.shape {
-            Shape::Stroke { points } => {
-                points
-                    .iter()
-                    .fold(([f32::MAX; 2], [f32::MIN; 2]), |(min, max), p| {
-                        (
-                            [min[0].min(p[0]), min[1].min(p[1])],
-                            [max[0].max(p[0]), max[1].max(p[1])],
-                        )
-                    })
-            }
-            Shape::Arrow { from, to } => corners(*from, *to),
+            Shape::Stroke { points } => around_points(points),
+            // An arrow that goes around shapes reaches beyond the line between its ends.
+            Shape::Arrow { .. } => around_points(&self.route_points()),
             _ => unreachable!("the other shapes have a frame"),
         }
     }
@@ -878,6 +883,40 @@ mod tests {
             (wide[0] - text_extent(&link, 20.0)[0]).abs() < 1e-3,
             "the widest line"
         );
+    }
+
+    #[test]
+    fn a_text_is_as_wide_as_its_words_are_measured_to_be() {
+        let measure = |words: &str, size: f32| {
+            words
+                .chars()
+                .map(|ch| if ch == 'i' { 0.25 } else { 0.7 })
+                .sum::<f32>()
+                * size
+        };
+        assert!((extent_by("iiii", 20.0, measure)[0] - 20.0).abs() < 1e-3);
+        assert!((extent_by("WWWW", 20.0, measure)[0] - 56.0).abs() < 1e-3);
+        assert!(
+            (extent_by(
+                "ii
+WWW
+ii",
+                20.0,
+                measure
+            )[0] - 42.0)
+                .abs()
+                < 1e-3,
+            "the widest line"
+        );
+        // A text with nothing in it has room for the cursor.
+        assert!((extent_by("", 20.0, measure)[0] - 14.0).abs() < 1e-3);
+        // The label of a chip is measured smaller than the words around it.
+        let link = crate::FileRef::new(None, "a.rs", None, "").markdown();
+        let chip = extent_by(&link, 20.0, measure);
+        let label = crate::FileRef::new(None, "a.rs", None, "").label();
+        let expected = measure(&label, 20.0 * crate::CHIP_LABEL)
+            + 20.0 * (crate::CHIP_PAD * 3.0 + crate::CHIP_ICON);
+        assert!((chip[0] - expected).abs() < 1e-3, "{} {expected}", chip[0]);
     }
 
     #[test]

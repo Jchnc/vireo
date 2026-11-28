@@ -191,12 +191,14 @@ impl DrawView {
                     .any(|e| matches!(e.shape, Shape::Text { .. })),
                 from_center: alt,
             },
-            (Hit::Bend, _) => self
-                .lone_arrow()
-                .map_or(Gesture::Idle, |arrow| Gesture::Bending {
-                    key: arrow.key,
-                    to: at,
-                }),
+            (Hit::Bend(run), _) => {
+                self.lone_arrow()
+                    .map_or(Gesture::Idle, |arrow| Gesture::Bending {
+                        key: arrow.key,
+                        run,
+                        to: at,
+                    })
+            }
             (Hit::Turn, Some(frame)) => Gesture::Turning {
                 frame,
                 from_angle: pointer_angle(frame.center, at),
@@ -351,7 +353,7 @@ impl DrawView {
                     from_center: event.modifiers.alt,
                 }
             }
-            Gesture::Bending { key, .. } => Gesture::Bending { key, to: at },
+            Gesture::Bending { key, run, .. } => Gesture::Bending { key, run, to: at },
             Gesture::Turning {
                 frame, from_angle, ..
             } => Gesture::Turning {
@@ -474,8 +476,8 @@ impl DrawView {
                     self.changed(cx);
                 }
             }
-            Gesture::Bending { key, to } => {
-                if self.board.bend(key, to) {
+            Gesture::Bending { key, run, to } => {
+                if self.board.bend(key, run, to) {
                     self.changed(cx);
                 }
             }

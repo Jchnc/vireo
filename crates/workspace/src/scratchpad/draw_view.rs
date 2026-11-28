@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use vireo_scratchpad::{
     Board, Element, FileRef, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef,
-    LINE_HEIGHT, Palette, Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow,
+    LINE_HEIGHT, Palette, Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow_among,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -38,7 +38,7 @@ use vireo_ui::gpui::{
 
 use self::paint::{CanvasPaint, Shown};
 use self::words::Words;
-use super::canvas::{Grid, Pictures, Tessellations};
+use super::canvas::{Grid, Pictures, Tessellations, ui_font};
 use super::chip_menu::ChipAction;
 use super::library::Library;
 use super::ref_field::{Ask, RefField};
@@ -260,9 +260,10 @@ enum Gesture {
         to: Pt,
         snap: bool,
     },
-    /// Dragging the run across of the elbow arrow `key` to `to`.
+    /// Dragging the run `run` of the elbow arrow `key` to `to`.
     Bending {
         key: u64,
+        run: usize,
         to: Pt,
     },
     /// Dragging an end of the arrow `key` to `to`, to be tied to `tie`.
@@ -334,12 +335,15 @@ impl DrawView {
     pub(crate) fn new(
         item: ItemRef,
         file: PathBuf,
-        board: Board,
+        mut board: Board,
         (library, tracker): (Entity<Library>, Entity<RefTracker>),
         home: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The file was read before the font that its text is measured by was known.
+        ui_font(cx);
+        board.refit();
         let title = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("Untitled drawing");
             state.set_value(board.title().to_owned(), window, cx);
@@ -381,6 +385,7 @@ impl DrawView {
             }),
         ];
         let images = library.read(cx).store().images(&item);
+        let props_open = !board.folded();
         // A multi-line box takes Enter and the arrows for itself, so what the menu of files
         // wants of them is taken before the box has them.
         let view = cx.entity().downgrade();
@@ -406,7 +411,7 @@ impl DrawView {
             selected: Vec::new(),
             entered: None,
             grid: false,
-            props_open: true,
+            props_open,
             space: false,
             tessellations: Rc::default(),
             pictures: Rc::default(),
@@ -611,7 +616,7 @@ impl DrawView {
             }
         ) {
             [element.start_bind, element.end_bind] = ties;
-            element = follow(&element, |key| self.board.element(key).map(AsRef::as_ref));
+            element = follow_among(&element, self.board.elements());
         }
         Some(element)
     }
@@ -627,7 +632,7 @@ impl DrawView {
             (Gesture::Resizing { handle, .. }, _) => self.hit_cursor(select::Hit::Resize(*handle)),
             (Gesture::Turning { .. }, _) => self.hit_cursor(select::Hit::Turn),
             (Gesture::Dragging { .. }, _) => CursorStyle::Crosshair,
-            (Gesture::Bending { .. }, _) => self.hit_cursor(select::Hit::Bend),
+            (Gesture::Bending { run, .. }, _) => self.hit_cursor(select::Hit::Bend(*run)),
             (_, Tool::Select) => self.hover.unwrap_or(CursorStyle::Arrow),
             _ => CursorStyle::Crosshair,
         }
@@ -642,10 +647,13 @@ impl DrawView {
             _ => None,
         };
         let theme = cx.theme();
+        let turned = self
+            .editing
+            .and_then(|_| self.turned_words(&self.words.text(cx)));
         Shown {
-            chrome: self.chrome(),
+            chrome: self.chrome(turned.as_ref()),
             moving,
-            standing_in: self.standing_in(),
+            standing_in: self.standing_in(turned.as_ref()),
             grid: self
                 .grid
                 .then(|| (Grid { gap: GRID }, theme.border.opacity(0.5))),

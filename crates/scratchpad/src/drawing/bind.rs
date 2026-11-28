@@ -106,9 +106,74 @@ fn along(at: Pt, toward: Pt, vertical: bool) -> Pt {
 }
 
 /// The arrow with each end that is tied to an element put back on it, where `find` finds the
-/// elements by their keys. An end whose element is gone is let go.
+/// elements by their keys. An end whose element is gone is let go. An elbow arrow goes around the
+/// elements it is tied to and no others, which [`follow_among`] adds to.
 #[must_use]
 pub fn follow<'a>(arrow: &Element, find: impl Fn(u64) -> Option<&'a Element>) -> Element {
+    follow_around(arrow, find, &[])
+}
+
+/// [`follow`] with the elements found in `stack`, which an elbow arrow goes around as well as
+/// the ones it is tied to when they are in its way.
+#[must_use]
+pub fn follow_among(arrow: &Element, stack: &[Arc<Element>]) -> Element {
+    follow_around(
+        arrow,
+        |key| stack.iter().find(|e| e.key == key).map(AsRef::as_ref),
+        stack,
+    )
+}
+
+/// How far from the straight way between the ends of an arrow a shape may be and still be gone
+/// around, in canvas units.
+const NEAR: f32 = 240.0;
+/// The most shapes an arrow is routed around besides the ones it is tied to, the nearest first,
+/// which keeps the search quick in a crowded drawing.
+const MOST_OBSTACLES: usize = 40;
+
+/// The boxes of the shapes of `stack`, other than `tied`, that an arrow from `from` to `to` goes
+/// around: the ones near its way, nearest first, and none that has an end of the arrow inside it,
+/// which is a frame drawn around it rather than a shape in its way.
+fn obstacles(stack: &[Arc<Element>], tied: [Option<u64>; 2], (from, to): (Pt, Pt)) -> Vec<Block> {
+    let window = (
+        [from[0].min(to[0]) - NEAR, from[1].min(to[1]) - NEAR],
+        [from[0].max(to[0]) + NEAR, from[1].max(to[1]) + NEAR],
+    );
+    let middle = [f32::midpoint(from[0], to[0]), f32::midpoint(from[1], to[1])];
+    let holds =
+        |(min, max): Block, p: Pt| p[0] > min[0] && p[0] < max[0] && p[1] > min[1] && p[1] < max[1];
+    let mut near: Vec<(f32, Block)> = stack
+        .iter()
+        .filter(|element| element.is_bindable() && !tied.contains(&Some(element.key)))
+        .filter_map(|element| block_of(element, ROOM))
+        .filter(|block| {
+            block.1[0] > window.0[0]
+                && block.0[0] < window.1[0]
+                && block.1[1] > window.0[1]
+                && block.0[1] < window.1[1]
+                && !holds(*block, from)
+                && !holds(*block, to)
+        })
+        .map(|block| {
+            let center = [
+                f32::midpoint(block.0[0], block.1[0]),
+                f32::midpoint(block.0[1], block.1[1]),
+            ];
+            (length(sub(center, middle)), block)
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.into_iter()
+        .take(MOST_OBSTACLES)
+        .map(|(_, block)| block)
+        .collect()
+}
+
+fn follow_around<'a>(
+    arrow: &Element,
+    find: impl Fn(u64) -> Option<&'a Element>,
+    stack: &[Arc<Element>],
+) -> Element {
     let mut next = arrow.clone();
     let Shape::Arrow { from, to } = &mut next.shape else {
         return next;
@@ -139,11 +204,19 @@ pub fn follow<'a>(arrow: &Element, find: impl Fn(u64) -> Option<&'a Element>) ->
             *to = point;
         }
         next.vertical = vertical;
-        let blocks: Vec<Block> = [start, end]
+        let mut blocks: Vec<Block> = [start, end]
             .into_iter()
             .flatten()
             .filter_map(|target| block_of(target, ROOM))
             .collect();
+        // An arrow that is tied to nothing goes where it was drawn to, through what is there.
+        if start.is_some() || end.is_some() {
+            blocks.extend(obstacles(
+                stack,
+                [start.map(|e| e.key), end.map(|e| e.key)],
+                (*from, *to),
+            ));
+        }
         let axis = usize::from(vertical);
         let forward = if to_at[axis] < from_at[axis] {
             -1.0
@@ -381,5 +454,58 @@ mod tests {
         };
         let kept = follow(&bent, find);
         assert_eq!(kept.route_points().len(), 4);
+    }
+
+    /// An elbow arrow tied to two shapes with a free one between them.
+    fn between() -> (Vec<Arc<Element>>, Element) {
+        let a = rect(1, [0.0, 0.0], [100.0, 100.0]);
+        let b = rect(2, [400.0, 0.0], [500.0, 100.0]);
+        let wall = rect(4, [220.0, -40.0], [280.0, 140.0]);
+        (vec![a, b, wall], elbow(3, [0.0, 0.0], [10.0, 10.0], 1, 2))
+    }
+
+    fn through(points: &[Pt], shape: &Element) -> bool {
+        let (min, max) = shape.extent();
+        points.windows(2).any(|pair| {
+            pair[0][0].max(pair[1][0]) > min[0]
+                && pair[0][0].min(pair[1][0]) < max[0]
+                && pair[0][1].max(pair[1][1]) > min[1]
+                && pair[0][1].min(pair[1][1]) < max[1]
+        })
+    }
+
+    #[test]
+    fn an_elbow_arrow_goes_around_a_shape_that_is_in_its_way_and_not_tied_to() {
+        let (stack, arrow) = between();
+        let straight = follow(&arrow, |key| {
+            stack.iter().find(|e| e.key == key).map(AsRef::as_ref)
+        });
+        assert!(through(&straight.route_points(), &stack[2]), "tied only");
+        let around = follow_among(&arrow, &stack);
+        let points = around.route_points();
+        assert!(!through(&points, &stack[2]), "{points:?}");
+        assert!(points.len() > 4, "{points:?}");
+        assert_eq!(points.first(), straight.route_points().first());
+        assert_eq!(points.last(), straight.route_points().last());
+    }
+
+    #[test]
+    fn a_shape_that_is_out_of_the_way_or_a_frame_around_the_arrow_changes_nothing() {
+        let (mut stack, arrow) = between();
+        let alone = follow_among(&arrow, &stack[..2]);
+        // Far from the way between the ends, and a frame that holds both ends.
+        stack[2] = rect(4, [220.0, 1500.0], [280.0, 1600.0]);
+        stack.push(rect(5, [-50.0, -50.0], [550.0, 150.0]));
+        assert_eq!(follow_among(&arrow, &stack), alone);
+    }
+
+    #[test]
+    fn an_arrow_tied_to_nothing_goes_through_what_is_there() {
+        let (stack, _) = between();
+        let mut free = elbow(3, [100.0, 50.0], [400.0, 50.0], 1, 2);
+        free.start_bind = None;
+        free.end_bind = None;
+        let followed = follow_among(&free, &stack);
+        assert!(through(&followed.route_points(), &stack[2]));
     }
 }

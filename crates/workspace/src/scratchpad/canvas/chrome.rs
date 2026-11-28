@@ -8,6 +8,7 @@ use vireo_ui::gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Hsla, PathBuilder, Pixels, Point, Window, point, px,
     quad, size,
 };
+use vireo_ui::zoom;
 
 use super::Frame;
 
@@ -41,9 +42,9 @@ pub(in crate::scratchpad) struct Chrome {
     pub frame: Option<(Oriented, Held, bool)>,
     /// The two ends of a line that is picked alone, which are held to move them.
     pub ends: Option<[Pt; 2]>,
-    /// The middle of the run across of an elbow arrow that is picked alone, which is held to bend
-    /// it.
-    pub bend: Option<Pt>,
+    /// The middles of the runs of an elbow arrow that is picked alone, which are held to move
+    /// them, and whether each runs up and down.
+    pub bends: Vec<(Pt, bool)>,
     /// The corners of the shape that an end of an arrow would be tied to.
     pub tie: Option<[Pt; 4]>,
     /// What the picked elements line up with.
@@ -58,6 +59,25 @@ pub(in crate::scratchpad) struct Grid {
     pub gap: f32,
 }
 
+/// The box `bounds`, its sides and its corner put on whole device pixels, so that a handle or a
+/// line of the grid is as sharp at a screen scale of 1.25 as it is at 1. The size is rounded
+/// before the corner is, so that what moves across the canvas keeps its size.
+fn sharp(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let side = |length: Pixels| {
+        if length > px(0.0) {
+            zoom::snap(length).max(zoom::hairline())
+        } else {
+            length
+        }
+    };
+    Bounds::new(
+        point(zoom::snap(bounds.origin.x), zoom::snap(bounds.origin.y)),
+        size(side(bounds.size.width), side(bounds.size.height)),
+    )
+}
+
+/// A box of the canvas that is painted as a quad: its corner and sides, and its border, are put
+/// on whole device pixels.
 fn solid(
     bounds: Bounds<Pixels>,
     radius: f32,
@@ -65,11 +85,16 @@ fn solid(
     border: Hsla,
     width: f32,
 ) -> vireo_ui::gpui::PaintQuad {
+    let width = if width > 0.0 {
+        zoom::snap(px(width)).max(zoom::hairline())
+    } else {
+        px(0.0)
+    };
     quad(
-        bounds,
+        sharp(bounds),
         Corners::all(px(radius)),
         fill,
-        Edges::all(px(width)),
+        Edges::all(width),
         border,
         BorderStyle::Solid,
     )
@@ -137,12 +162,18 @@ pub(in crate::scratchpad) fn paint_chrome(
             ));
         }
     }
-    if let Some(middle) = chrome.bend {
-        let at = frame.to_window(middle);
-        let side = px(HANDLE - 2.0);
+    for (middle, vertical) in &chrome.bends {
+        // A pill that lies along the run it moves, which slides across.
+        let at = frame.to_window(*middle);
+        let (long, short) = (px(HANDLE + 4.0), px(HANDLE - 3.0));
+        let extent = if *vertical {
+            size(short, long)
+        } else {
+            size(long, short)
+        };
         window.paint_quad(solid(
-            Bounds::centered_at(at, size(side, side)),
-            2.0,
+            Bounds::centered_at(at, extent),
+            (HANDLE - 3.0) / 2.0,
             surface,
             accent,
             1.5,
@@ -246,7 +277,7 @@ fn paint_frame(
     }
 }
 
-/// Paints the lines of the grid under the elements.
+/// Paints the lines of the grid under the elements, each on a whole device pixel.
 pub(in crate::scratchpad) fn paint_grid(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -270,7 +301,7 @@ pub(in crate::scratchpad) fn paint_grid(
         window.paint_quad(solid(
             Bounds::new(
                 point(at, bounds.origin.y),
-                size(px(1.0), bounds.size.height),
+                size(zoom::hairline(), bounds.size.height),
             ),
             0.0,
             color,
@@ -283,7 +314,10 @@ pub(in crate::scratchpad) fn paint_grid(
     while y <= last[1] {
         let at = frame.to_window([0.0, y]).y;
         window.paint_quad(solid(
-            Bounds::new(point(bounds.origin.x, at), size(bounds.size.width, px(1.0))),
+            Bounds::new(
+                point(bounds.origin.x, at),
+                size(bounds.size.width, zoom::hairline()),
+            ),
             0.0,
             color,
             Hsla::transparent_black(),

@@ -424,10 +424,13 @@ impl DrawView {
         )
     }
 
-    /// Shows or hides the panel of settings.
+    /// Shows or hides the panel of settings, which the drawing remembers.
     fn toggle_props(&mut self, cx: &mut Context<Self>) {
         self.props_open = !self.props_open;
-        cx.notify();
+        // The panel comes back as it was left: folded stays folded when the drawing is opened
+        // again.
+        self.board.set_folded(!self.props_open);
+        self.changed(cx);
     }
 
     /// The width and the style of the lines.

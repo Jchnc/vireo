@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::bind::follow;
+use super::bind::follow_among;
 use super::geometry::Pt;
 use super::pick::union;
 use super::route::Route;
@@ -21,6 +21,14 @@ const HISTORY: usize = 1000;
 /// a file of 2 reads as having no groups.
 const VERSION: u32 = 3;
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// A drawing as its file keeps it. Elements are shared, so taking one to write it off the
 /// interface's thread costs a pointer for each, however many strokes there are.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -34,6 +42,9 @@ pub struct Saved {
     /// How the canvas was seen.
     #[serde(default)]
     pub view: View,
+    /// Whether the panel of settings was tucked away.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folded: bool,
     /// What is on it, the first drawn first.
     #[serde(default)]
     pub elements: Vec<Arc<Element>>,
@@ -129,6 +140,7 @@ impl Edit {
 pub struct Board {
     title: String,
     view: View,
+    folded: bool,
     elements: Vec<Arc<Element>>,
     next_id: u64,
     undo: Vec<Edit>,
@@ -160,20 +172,7 @@ impl Board {
             // Pictures were always drawn first. Putting them first makes the drawing look as it did.
             saved.elements.sort_by_key(|element| !element.is_image());
         }
-        // The routes of the elbow arrows that are tied to shapes are worked out again, for the
-        // ways around shapes that the file may not have known of.
-        let stack = saved.elements.clone();
-        for slot in &mut saved.elements {
-            if slot.route == Route::Elbow && (slot.start_bind.is_some() || slot.end_bind.is_some())
-            {
-                let routed = follow(slot, |key| {
-                    stack.iter().find(|e| e.key == key).map(AsRef::as_ref)
-                });
-                if routed != **slot {
-                    *slot = Arc::new(routed);
-                }
-            }
-        }
+        reroute(&mut saved.elements);
         let next_id = saved
             .elements
             .iter()
@@ -186,6 +185,7 @@ impl Board {
         Ok(Self {
             title: saved.title,
             view: saved.view,
+            folded: saved.folded,
             elements: saved.elements,
             next_id,
             ..Self::default()
@@ -198,6 +198,7 @@ impl Board {
             version: VERSION,
             title: self.title.clone(),
             view: self.view,
+            folded: self.folded,
             elements: self.elements.clone(),
         }
     }
@@ -234,6 +235,25 @@ impl Board {
     /// does not make it modified or enter the history.
     pub fn set_view(&mut self, view: View) {
         self.view = view;
+    }
+
+    /// Works out the routes of the elbow arrows that are tied to shapes again, for what has
+    /// changed since they were: the file may not have known of a way around a shape, and the
+    /// text of a text is set in a font that may not have been known when it was read. It is no
+    /// edit and cannot be undone.
+    pub fn refit(&mut self) {
+        reroute(&mut self.elements);
+    }
+
+    /// Whether the panel of settings is tucked away.
+    pub fn folded(&self) -> bool {
+        self.folded
+    }
+
+    /// Tucks the panel of settings away, or brings it back. Like the view it is kept with the
+    /// drawing and is not an edit.
+    pub fn set_folded(&mut self, folded: bool) {
+        self.folded = folded;
     }
 
     /// What is on the canvas, the first drawn first.
@@ -292,7 +312,7 @@ impl Board {
     pub fn add_element(&mut self, mut element: Element, place: Place) -> Arc<Element> {
         self.finish_erase();
         if element.start_bind.is_some() || element.end_bind.is_some() {
-            element = follow(&element, |key| self.element(key).map(AsRef::as_ref));
+            element = follow_among(&element, &self.elements);
         }
         let at = match place {
             Place::Top => self.elements.len(),
@@ -416,9 +436,7 @@ impl Board {
             // A route changes where an arrow meets the shapes it is tied to.
             let stack = self.elements.clone();
             return self.replace_with(&wanted, false, |element, id| {
-                follow(&element.with_prop(prop, id), |key| {
-                    stack.iter().find(|e| e.key == key).map(AsRef::as_ref)
-                })
+                follow_among(&element.with_prop(prop, id), &stack)
             });
         }
         self.replace_with(&wanted, false, |element, id| element.with_prop(prop, id))
@@ -453,7 +471,7 @@ impl Board {
         } else {
             next.end_bind = target;
         }
-        let next = follow(&next, |key| self.element(key).map(AsRef::as_ref));
+        let next = follow_among(&next, &self.elements);
         self.replace_with(&[key], false, |_, id| Element { id, ..next.clone() }) > 0
     }
 
@@ -464,19 +482,17 @@ impl Board {
             return false;
         };
         let next = arrow.with_end(start, to, tie);
-        let next = follow(&next, |key| self.element(key).map(AsRef::as_ref));
+        let next = follow_among(&next, &self.elements);
         self.replace_with(&[key], false, |_, id| Element { id, ..next.clone() }) > 0
     }
 
-    /// Moves the run across of the elbow arrow `key` to the canvas point `to`, as one step that
-    /// can be undone.
-    pub fn bend(&mut self, key: u64, to: Pt) -> bool {
+    /// Moves the run `index` (see [`Element::runs`]) of the elbow arrow `key` to the canvas point
+    /// `to`, as one step that can be undone.
+    pub fn bend(&mut self, key: u64, index: usize, to: Pt) -> bool {
         let Some(arrow) = self.element(key) else {
             return false;
         };
-        let next = follow(&arrow.with_bend_at(to, arrow.id), |key| {
-            self.element(key).map(AsRef::as_ref)
-        });
+        let next = follow_among(&arrow.with_run_at(index, to, arrow.id), &self.elements);
         if next == **arrow {
             return false;
         }
@@ -547,7 +563,7 @@ impl Board {
             }
         }
         if geometry {
-            keep_arrows_tied(&mut stack, keys, &mut changed, next_id);
+            keep_arrows_tied(&mut stack, &self.elements, keys, &mut changed, next_id);
         }
         changed.sort_unstable();
         changed.dedup();
@@ -766,16 +782,64 @@ impl Board {
     }
 }
 
+/// Works out the routes of the elbow arrows among `elements` that are tied to shapes again.
+fn reroute(elements: &mut [Arc<Element>]) {
+    let stack = elements.to_vec();
+    for slot in elements {
+        if slot.route == Route::Elbow && (slot.start_bind.is_some() || slot.end_bind.is_some()) {
+            let routed = follow_among(slot, &stack);
+            if routed != **slot {
+                *slot = Arc::new(routed);
+            }
+        }
+    }
+}
+
+/// How far from the ways between its ends an arrow takes notice of a shape that moves, in canvas
+/// units: a shape that comes closer is one it may have to go around, and one that leaves is one it
+/// may not have to any more.
+const NOTICE: f32 = 24.0;
+
+/// The box around the path of the arrow and the straight way between its ends, which is where
+/// a shape would be in its way.
+fn route_reach(arrow: &Element) -> (Pt, Pt) {
+    let mut points = arrow.route_points();
+    if let Shape::Arrow { from, to } = arrow.shape {
+        points.extend([from, to]);
+    }
+    let fold = |(min, max): (Pt, Pt), p: &Pt| {
+        (
+            [min[0].min(p[0]), min[1].min(p[1])],
+            [max[0].max(p[0]), max[1].max(p[1])],
+        )
+    };
+    let (min, max) = points.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), fold);
+    (
+        [min[0] - NOTICE, min[1] - NOTICE],
+        [max[0] + NOTICE, max[1] + NOTICE],
+    )
+}
+
 /// Lets go of the ends of the arrows among `keys` that are tied to elements outside them, and
-/// puts the ends of the arrows that are tied to elements among them back on those. `changed`
-/// lists the places in `stack` that were changed, and gets the ones that are changed here.
+/// puts the ends of the arrows that are tied to elements among them back on those. Elbow arrows
+/// that are tied to something and have an element among `keys` come into their way, or leave it,
+/// are routed again. `before` is the stack as it was, `changed` lists the places in `stack`
+/// that were changed, and gets the ones that are changed here.
 fn keep_arrows_tied(
     stack: &mut [Arc<Element>],
+    before: &[Arc<Element>],
     keys: &[u64],
     changed: &mut Vec<usize>,
     next_id: &mut u64,
 ) {
     let inside = |bind: Option<u64>| bind.is_some_and(|key| keys.contains(&key));
+    // Where the elements that are carried are and were.
+    let moved: Vec<(Pt, Pt)> = before
+        .iter()
+        .chain(stack.iter())
+        .filter(|element| element.is_bindable() && keys.contains(&element.key))
+        .map(|element| element.bounds())
+        .collect();
     #[allow(
         clippy::needless_range_loop,
         reason = "the others are looked at while one is changed"
@@ -790,8 +854,17 @@ fn keep_arrows_tied(
         let keeps_start = !own || inside(start);
         let keeps_end = !own || inside(end);
         let follows = inside(start) || inside(end);
+        let in_the_way = !moved.is_empty()
+            && arrow.route == Route::Elbow
+            && (start.is_some() || end.is_some())
+            && {
+                let (min, max) = route_reach(arrow);
+                moved.iter().any(|(low, high)| {
+                    low[0] <= max[0] && high[0] >= min[0] && low[1] <= max[1] && high[1] >= min[1]
+                })
+            };
         let lets_go = (start.is_some() && !keeps_start) || (end.is_some() && !keeps_end);
-        if !follows && !lets_go {
+        if !follows && !lets_go && !in_the_way {
             continue;
         }
         let mut next = (**arrow).clone();
@@ -801,9 +874,7 @@ fn keep_arrows_tied(
         if !keeps_end {
             next.end_bind = None;
         }
-        let mut next = follow(&next, |key| {
-            stack.iter().find(|e| e.key == key).map(AsRef::as_ref)
-        });
+        let mut next = follow_among(&next, stack);
         if next == **arrow {
             continue;
         }
@@ -943,6 +1014,18 @@ mod tests {
         assert_eq!(keys(&back), keys(&board));
         assert_eq!(rect(&mut back, 300.0), 3);
         assert!(!Board::parse(&bytes).expect("parses").can_undo());
+    }
+
+    #[test]
+    fn a_folded_panel_is_kept_with_the_drawing_and_an_open_one_is_not_written() {
+        let mut board = Board::new("d");
+        let open = String::from_utf8(board.saved().to_bytes().expect("serializes")).expect("text");
+        assert!(!open.contains("folded"), "{open}");
+        assert!(!board.folded());
+        board.set_folded(true);
+        let bytes = board.saved().to_bytes().expect("serializes");
+        assert!(Board::parse(&bytes).expect("parses").folded());
+        assert!(!board.can_undo(), "folding the panel is no edit");
     }
 
     #[test]
@@ -1201,6 +1284,31 @@ mod tests {
         assert_eq!(board.elements().len(), count - 1);
         assert!(board.undo());
         assert_eq!(board.elements().len(), count - 4);
+    }
+
+    #[test]
+    fn an_elbow_arrow_goes_round_a_shape_moved_into_its_way_and_straight_again_when_it_leaves() {
+        let mut board = Board::new("d");
+        let a = rect(&mut board, 0.0);
+        let b = rect(&mut board, 400.0);
+        let wall = rect(&mut board, 200.0);
+        board.translate(&[wall], [0.0, 1000.0]);
+        let line = arrow(&mut board, [50.0, 25.0], [400.0, 25.0]);
+        board.tie(line, true, Some(a));
+        board.tie(line, false, Some(b));
+        board.set_prop(&[line], Prop::Route(Route::Elbow));
+        let corners = |board: &Board| board.element(line).expect("there").route_points().len();
+        assert_eq!(corners(&board), 2, "nothing is in its way");
+        board.translate(&[wall], [0.0, -1000.0]);
+        assert!(
+            corners(&board) > 2,
+            "it goes round the shape now in its way"
+        );
+        board.translate(&[wall], [0.0, 1000.0]);
+        assert_eq!(corners(&board), 2, "and straight again once it is gone");
+        // One step of the history undoes the move and what it did to the arrow.
+        assert!(board.undo());
+        assert!(corners(&board) > 2);
     }
 
     #[test]

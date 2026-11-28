@@ -74,8 +74,16 @@ pub(in crate::scratchpad) struct Live<'a> {
 type FontFile = Option<Arc<[u8]>>;
 
 /// The font file words are drawn from when they are turned: the one the interface's text is set
-/// in, so that turned words look like upright ones. It is read once for each family.
+/// in, so that turned words look like upright ones. It is read once for each family. The boxes
+/// of the drawing's text are measured by it as well, which this makes sure of.
 pub(in crate::scratchpad) fn ui_font(cx: &App) -> FontFile {
+    let font = read_ui_font(cx);
+    vireo_scratchpad::use_font(font.as_ref());
+    font
+}
+
+/// The file of the interface's font, read the first time it is asked for.
+fn read_ui_font(cx: &App) -> FontFile {
     static FONTS: Mutex<Vec<(String, FontFile)>> = Mutex::new(Vec::new());
     let family = cx.theme().font_family.as_ref();
     let mut fonts = FONTS.lock().ok()?;
