@@ -381,6 +381,7 @@ impl DrawView {
             }),
         ];
         let images = library.read(cx).store().images(&item);
+        let props_open = !board.folded();
         // A multi-line box takes Enter and the arrows for itself, so what the menu of files
         // wants of them is taken before the box has them.
         let view = cx.entity().downgrade();
@@ -406,7 +407,7 @@ impl DrawView {
             selected: Vec::new(),
             entered: None,
             grid: false,
-            props_open: true,
+            props_open,
             space: false,
             tessellations: Rc::default(),
             pictures: Rc::default(),

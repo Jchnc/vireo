@@ -21,6 +21,14 @@ const HISTORY: usize = 1000;
 /// a file of 2 reads as having no groups.
 const VERSION: u32 = 3;
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// A drawing as its file keeps it. Elements are shared, so taking one to write it off the
 /// interface's thread costs a pointer for each, however many strokes there are.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -34,6 +42,9 @@ pub struct Saved {
     /// How the canvas was seen.
     #[serde(default)]
     pub view: View,
+    /// Whether the panel of settings was tucked away.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folded: bool,
     /// What is on it, the first drawn first.
     #[serde(default)]
     pub elements: Vec<Arc<Element>>,
@@ -129,6 +140,7 @@ impl Edit {
 pub struct Board {
     title: String,
     view: View,
+    folded: bool,
     elements: Vec<Arc<Element>>,
     next_id: u64,
     undo: Vec<Edit>,
@@ -186,6 +198,7 @@ impl Board {
         Ok(Self {
             title: saved.title,
             view: saved.view,
+            folded: saved.folded,
             elements: saved.elements,
             next_id,
             ..Self::default()
@@ -198,6 +211,7 @@ impl Board {
             version: VERSION,
             title: self.title.clone(),
             view: self.view,
+            folded: self.folded,
             elements: self.elements.clone(),
         }
     }
@@ -234,6 +248,17 @@ impl Board {
     /// does not make it modified or enter the history.
     pub fn set_view(&mut self, view: View) {
         self.view = view;
+    }
+
+    /// Whether the panel of settings is tucked away.
+    pub fn folded(&self) -> bool {
+        self.folded
+    }
+
+    /// Tucks the panel of settings away, or brings it back. Like the view it is kept with the
+    /// drawing and is not an edit.
+    pub fn set_folded(&mut self, folded: bool) {
+        self.folded = folded;
     }
 
     /// What is on the canvas, the first drawn first.
@@ -943,6 +968,18 @@ mod tests {
         assert_eq!(keys(&back), keys(&board));
         assert_eq!(rect(&mut back, 300.0), 3);
         assert!(!Board::parse(&bytes).expect("parses").can_undo());
+    }
+
+    #[test]
+    fn a_folded_panel_is_kept_with_the_drawing_and_an_open_one_is_not_written() {
+        let mut board = Board::new("d");
+        let open = String::from_utf8(board.saved().to_bytes().expect("serializes")).expect("text");
+        assert!(!open.contains("folded"), "{open}");
+        assert!(!board.folded());
+        board.set_folded(true);
+        let bytes = board.saved().to_bytes().expect("serializes");
+        assert!(Board::parse(&bytes).expect("parses").folded());
+        assert!(!board.can_undo(), "folding the panel is no edit");
     }
 
     #[test]
