@@ -10,12 +10,18 @@
 //!
 //! A test whose tool is missing says so and passes, and every one is
 //! ignored by default: run them with `cargo test -- --ignored`, with the
-//! tools on the `PATH`.
+//! tools on the `PATH`. The tools a project installs itself, Vitest, Jest
+//! and Mocha, are looked for in the folder named by `VIREO_REAL_JS`, which
+//! holds a `node_modules` with them.
 
+mod jest;
+mod js_tools;
+mod mocha;
 mod node;
 mod pytest;
 mod rust;
 mod unittest;
+mod vitest;
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, PipeReader};
@@ -45,6 +51,17 @@ pub(super) fn available(programs: &[&str]) -> bool {
             false
         }
         None => true,
+    }
+}
+
+/// The folder with the JavaScript tools installed, when there is one.
+pub(super) fn javascript_tools() -> Option<PathBuf> {
+    let dir = std::env::var_os("VIREO_REAL_JS").map(PathBuf::from)?;
+    if dir.join("node_modules").is_dir() {
+        Some(dir)
+    } else {
+        eprintln!("skipped: {} has no node_modules", dir.display());
+        None
     }
 }
 

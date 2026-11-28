@@ -5,7 +5,7 @@
 //! reporter) and writes Jest's report format to a file for the failures and
 //! the times.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -22,6 +22,10 @@ use super::walk;
 use crate::tasks::{Task, ansi};
 
 const ID: &str = "vitest";
+
+/// How the titles of a test are joined in the name its pattern is matched
+/// with: ` > ` since Vitest 5, a space before.
+const VITEST_JOIN: &str = "(?: > | )";
 
 /// The tests of a project that uses Vitest.
 pub(crate) struct Vitest;
@@ -56,7 +60,16 @@ impl TestRunner for Vitest {
         )?;
         let label = Package::read(dir).map_or_else(|| js::folder_name(dir), |p| p.name);
         match cases(&listed.stdout, dir, &label) {
-            Some(cases) => Ok(cases),
+            Some(cases) => {
+                // What a table of cases or a loop makes is not in the list,
+                // nor are the tests that are skipped or to do.
+                let dynamic = js::dynamic_files(&cases);
+                if dynamic.is_empty() {
+                    return Ok(cases);
+                }
+                let found = collected(&program, dir, &dynamic, stop)?;
+                Ok(js::with_collected(cases, found, &dynamic))
+            }
             None if listed.success => Ok(Vec::new()),
             None => Err(Error::Failed(format!(
                 "Vitest could not list the tests.\n{}",
@@ -67,7 +80,7 @@ impl TestRunner for Vitest {
 
     fn command(&self, dir: &Path, selection: &Selection<'_>) -> Task {
         let report = report::fresh(dir, ID, "report.json");
-        let picked = js::pick(selection);
+        let picked = js::pick_joined(selection, VITEST_JOIN);
         let mut args = vec![
             "run".to_owned(),
             "--reporter=verbose".to_owned(),
@@ -86,9 +99,34 @@ impl TestRunner for Vitest {
             dir,
             report::path(dir, ID, "report.json"),
             |line, _| ended(line).into_iter().flatten().collect(),
-            js::report_events,
+            events,
         )
     }
+}
+
+/// What the report of a run says, which names the tests the list did not
+/// have, such as those of `it.each`.
+fn events(json: &str, dir: &Path) -> Vec<Event> {
+    js::report_events(ID, json, dir)
+}
+
+/// The tests of `files`, found by loading them and running none.
+fn collected(
+    program: &str,
+    dir: &Path,
+    files: &[PathBuf],
+    stop: &AtomicBool,
+) -> Result<Vec<TestCase>, Error> {
+    let report = report::fresh(dir, ID, "list.json");
+    let mut args = vec![
+        "run".to_owned(),
+        "--reporter=json".to_owned(),
+        format!("--outputFile.json={}", report.display()),
+        "-t".to_owned(),
+        js::NO_TEST.to_owned(),
+    ];
+    args.extend(files.iter().map(|file| file.to_string_lossy().into_owned()));
+    js::collected(ID, program, dir, &args, &report, stop)
 }
 
 #[derive(Deserialize)]
@@ -194,9 +232,9 @@ mod tests {
     fn the_verbose_lines_tell_each_test_as_it_ends() {
         let mut parser = FileReport::reading(
             Path::new("/work/vt"),
-            std::path::PathBuf::from("/missing"),
+            PathBuf::from("/missing"),
             |line, _| ended(line).into_iter().flatten().collect(),
-            js::report_events,
+            events,
         );
 
         let events: Vec<Event> = VERBOSE_RUN
@@ -237,7 +275,7 @@ mod tests {
 
     #[test]
     fn the_report_tells_why_a_test_failed() {
-        let events = js::report_events(REPORT, Path::new("/work/vt"));
+        let events = js::report_events(ID, REPORT, Path::new("/work/vt"));
 
         let failure = events.iter().find_map(|event| match &event.what {
             What::Failure(failure) => Some((event.name.as_str(), failure)),
@@ -272,7 +310,7 @@ mod tests {
         assert!(task.args[3].starts_with("--outputFile.json="));
         assert_eq!(
             task.args[4..],
-            ["src/math.test.ts", "-t", "^(?:math adds)$"]
+            ["src/math.test.ts", "-t", "^(?:math(?: > | )adds)$"]
         );
     }
 

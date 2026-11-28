@@ -10,11 +10,13 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use regex::Regex;
 use serde::Deserialize;
 
+use super::exec::{Options, capture_with};
 use super::junit;
 use super::locate::Finder;
 use super::model::{Event, Failure, Group, GroupKind, Location, Status, TestCase};
@@ -262,14 +264,15 @@ pub(crate) fn declared_cases(
     cases
 }
 
-/// What follows the file in the name of `case`: its titles joined by
-/// spaces, as the tools match them with a name pattern.
-pub(crate) fn spaced_name(case: &TestCase) -> String {
+/// The titles of the blocks around `case` and its own, which follow the
+/// file in its name.
+pub(crate) fn titles_of(case: &TestCase) -> Vec<&str> {
     case.filter
         .strip_prefix(case.unit.as_str())
         .and_then(|rest| rest.strip_prefix(" > "))
         .unwrap_or(&case.filter)
-        .replace(" > ", " ")
+        .split(" > ")
+        .collect()
 }
 
 /// A command's arguments that pick tests: the files of the selection and,
@@ -287,6 +290,14 @@ const NAMES_BUDGET: usize = 16_000;
 /// What `selection` picks. A selection of everything picks nothing, so that
 /// the tool runs what its own configuration says.
 pub(crate) fn pick(selection: &Selection<'_>) -> Picked {
+    pick_joined(selection, " ")
+}
+
+/// What `selection` picks, with a pattern that expects the titles of a test
+/// to be joined by `join`, which is a regular expression: Vitest 5 joins
+/// them with ` > `, the versions before it with a space, and Jest and the
+/// others with a space.
+pub(crate) fn pick_joined(selection: &Selection<'_>, join: &str) -> Picked {
     if selection.everything {
         return Picked {
             files: Vec::new(),
@@ -303,7 +314,13 @@ pub(crate) fn pick(selection: &Selection<'_>) -> Picked {
     let mut names: Vec<String> = selection
         .cases
         .iter()
-        .map(|case| place::escape_js(&spaced_name(case)))
+        .map(|case| {
+            titles_of(case)
+                .into_iter()
+                .map(place::escape_js)
+                .collect::<Vec<_>>()
+                .join(join)
+        })
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -344,26 +361,14 @@ struct TestReport {
 }
 
 /// What the report `json` of a Jest-style tool says about each test of the
-/// project in `dir`.
-pub(crate) fn report_events(json: &str, dir: &Path) -> Vec<Event> {
-    events_of(json, dir, None)
-}
-
-/// What the report `json` says about each test of the project in `dir`,
-/// which `runner` runs, with the tests it names declared. Jest cannot list
-/// the tests that a loop or `test.each` makes, so the report of a run is
-/// where the Test Explorer learns of them.
-pub(crate) fn report_events_declaring(runner: &'static str, json: &str, dir: &Path) -> Vec<Event> {
-    events_of(json, dir, Some(runner))
-}
-
-/// The events of the report `json`, preceded for each test by the case that
-/// declares it when `declaring` names the runner that lists the tests.
-fn events_of(json: &str, dir: &Path, declaring: Option<&'static str>) -> Vec<Event> {
+/// project in `dir`, which `runner` runs, with the tests it names declared.
+/// The tools cannot list the tests that a loop or `test.each` makes, so the
+/// report of a run is where the Test Explorer learns of them.
+pub(crate) fn report_events(runner: &'static str, json: &str, dir: &Path) -> Vec<Event> {
     let Ok(report) = serde_json::from_str::<Report>(json) else {
         return Vec::new();
     };
-    let label = declaring.map(|_| Package::read(dir).map_or_else(|| folder_name(dir), |p| p.name));
+    let label = Package::read(dir).map_or_else(|| folder_name(dir), |package| package.name);
     let mut events = Vec::new();
     for file in report.files {
         let relative = walk::relative(dir, Path::new(&file.name));
@@ -375,11 +380,9 @@ fn events_of(json: &str, dir: &Path, declaring: Option<&'static str>) -> Vec<Eve
             };
             let mut titles = test.ancestors;
             titles.push(test.title);
-            if let (Some(runner), Some(label)) = (declaring, &label) {
-                events.push(Event::declared(made_case(
-                    runner, label, dir, &relative, &titles,
-                )));
-            }
+            events.push(Event::declared(made_case(
+                runner, &label, dir, &relative, &titles,
+            )));
             let took = test
                 .duration
                 .filter(|ms| ms.is_finite() && *ms >= 0.0)
@@ -438,6 +441,76 @@ pub(crate) fn report_cases(runner: &'static str, json: &str, dir: &Path) -> Vec<
             cases.push(made_case(runner, &label, dir, &relative, &titles));
         }
     }
+    cases
+}
+
+/// A name no test has: a tool told to run the tests of that name runs none,
+/// and reports each test it collected as skipped, which lists them without
+/// running them.
+pub(crate) const NO_TEST: &str = "vireo-lists-without-running";
+
+/// The tests of `files` by loading them and running none: runs `program`
+/// with `args`, which make it write a Jest-style report to `report` of a run
+/// of the tests named [`NO_TEST`]. A tool that fails leaves the tests the
+/// source shows; being stopped is an error.
+pub(crate) fn collected(
+    runner: &'static str,
+    program: &str,
+    dir: &Path,
+    args: &[String],
+    report: &Path,
+    stop: &AtomicBool,
+) -> Result<Vec<TestCase>, Error> {
+    match capture_with(program, args, dir, &Options::listing(), stop) {
+        Err(error) if stop.load(Ordering::Relaxed) => Err(error),
+        Err(_) => Ok(Vec::new()),
+        Ok(_) => Ok(super::report::read(report)
+            .map(|json| report_cases(runner, &json, dir))
+            .unwrap_or_default()),
+    }
+}
+
+/// The files of `cases` that declare tests the editor's reading of them
+/// cannot list.
+pub(crate) fn dynamic_files(cases: &[TestCase]) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = cases
+        .iter()
+        .filter_map(|case| case.location.as_ref().map(|at| at.file.clone()))
+        .filter(|file| declares_dynamically(file))
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
+/// `listed`, where the tests of the `dynamic` files are those `found`
+/// names, which a run collected: the placeholders a table of cases or a
+/// loop leaves in a list (`adds %i`, `loops ${word}`) are replaced by the
+/// tests they make. A file `found` says nothing of keeps what was listed.
+pub(crate) fn with_collected(
+    listed: Vec<TestCase>,
+    found: Vec<TestCase>,
+    dynamic: &[PathBuf],
+) -> Vec<TestCase> {
+    let known: HashSet<&str> = found.iter().map(|case| case.unit.as_str()).collect();
+    let of_dynamic = |case: &TestCase| {
+        case.location
+            .as_ref()
+            .is_some_and(|at| dynamic.contains(&at.file))
+    };
+    let names: HashSet<String> = found.iter().map(|case| case.filter.clone()).collect();
+    let mut cases: Vec<TestCase> = listed
+        .into_iter()
+        .filter(|case| {
+            !of_dynamic(case) || !known.contains(case.unit.as_str()) || names.contains(&case.filter)
+        })
+        .collect();
+    let kept: HashSet<String> = cases.iter().map(|case| case.filter.clone()).collect();
+    cases.extend(
+        found
+            .into_iter()
+            .filter(|case| !kept.contains(&case.filter)),
+    );
     cases
 }
 
@@ -560,7 +633,7 @@ mod tests {
         assert_eq!(groups, ["app", "src/math.test.ts", "math", "division"]);
         assert_eq!(case.name, "by zero");
         assert_eq!(case.unit, "src/math.test.ts");
-        assert_eq!(spaced_name(&case), "math division by zero");
+        assert_eq!(titles_of(&case).join(" "), "math division by zero");
     }
 
     #[test]
@@ -647,7 +720,7 @@ mod tests {
 
     #[test]
     fn a_jest_style_report_gives_each_test_its_outcome() {
-        let events = report_events(REPORT, Path::new("/work/vt"));
+        let events = report_events("vitest", REPORT, Path::new("/work/vt"));
 
         let ended = |name: &str| {
             events
@@ -730,7 +803,7 @@ mod tests {
 
     #[test]
     fn a_report_that_is_not_json_says_nothing() {
-        assert_eq!(report_events("not json", Path::new("/p")), []);
-        assert_eq!(report_events("{}", Path::new("/p")), []);
+        assert_eq!(report_events("x", "not json", Path::new("/p")), []);
+        assert_eq!(report_events("x", "{}", Path::new("/p")), []);
     }
 }
