@@ -13,9 +13,10 @@
 //!
 //! The ring shows only after a key press, never after a click, as GPUI's
 //! `focus_visible` decides, and the element must track a focus handle or
-//! have a tab index for it to apply.
+//! have a tab index for it to apply. The default button of a dialog is the exception: it has
+//! the focus from the moment the dialog opens, and shows it, whatever the pointer did last.
 
-use gpui_kit::{BoxShadow, Hsla, InteractiveElement, Styled as _, point, px};
+use gpui_kit::{BoxShadow, Hsla, InteractiveElement, StyleRefinement, Styled as _, point, px};
 
 use crate::zoom;
 
@@ -65,6 +66,18 @@ fn halo_shadow(color: Hsla, gap: Hsla, zoom: f32) -> Vec<BoxShadow> {
     ]
 }
 
+/// `style` with the ring in `color`.
+fn ringed(mut style: StyleRefinement, color: Hsla) -> StyleRefinement {
+    style.box_shadow = Some(ring_shadow(color, zoom::factor()));
+    style.border_color(color)
+}
+
+/// `style` with the halo in `color` and `gap` between it and the control.
+fn haloed(mut style: StyleRefinement, color: Hsla, gap: Hsla) -> StyleRefinement {
+    style.box_shadow = Some(halo_shadow(color, gap, zoom::factor()));
+    style
+}
+
 /// Gives a control the shared keyboard focus ring.
 pub trait FocusRing: InteractiveElement + Sized {
     /// Draws the ring in `color` while the control has the focus from the
@@ -73,10 +86,14 @@ pub trait FocusRing: InteractiveElement + Sized {
     /// one filled with the accent.
     #[must_use]
     fn focus_ring(self, color: Hsla) -> Self {
-        self.focus_visible(move |mut style| {
-            style.box_shadow = Some(ring_shadow(color, zoom::factor()));
-            style.border_color(color)
-        })
+        self.focus_visible(move |style| ringed(style, color))
+    }
+
+    /// [`focus_ring`](Self::focus_ring) for a control that has the focus before any key was
+    /// pressed, which the ring is drawn on whenever it has it, from a key or not.
+    #[must_use]
+    fn focused_ring(self, color: Hsla) -> Self {
+        self.focus(move |style| ringed(style, color))
     }
 
     /// Draws the ring in `color` outside the control while it has the
@@ -84,10 +101,14 @@ pub trait FocusRing: InteractiveElement + Sized {
     /// for a control whose fill is opaque, as the ring is drawn behind it.
     #[must_use]
     fn focus_halo(self, color: Hsla, surface: Hsla) -> Self {
-        self.focus_visible(move |mut style| {
-            style.box_shadow = Some(halo_shadow(color, surface, zoom::factor()));
-            style
-        })
+        self.focus_visible(move |style| haloed(style, color, surface))
+    }
+
+    /// [`focus_halo`](Self::focus_halo) for a control that has the focus before any key was
+    /// pressed, as [`focused_ring`](Self::focused_ring) is for the ring.
+    #[must_use]
+    fn focused_halo(self, color: Hsla, surface: Hsla) -> Self {
+        self.focus(move |style| haloed(style, color, surface))
     }
 }
 
