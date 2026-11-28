@@ -19,7 +19,7 @@ use vireo_ui::gpui::{
     Styled as _, TextAlign, TextRun, Window, canvas, div, fill, font, point, px, size,
 };
 use vireo_ui::tip::{Tip, Tipped};
-use vireo_ui::zoom::{crisp, zoomed};
+use vireo_ui::zoom::{crisp, hairline, snap as snap_to_pixels, zoomed};
 use vireo_webview::device::{self, Band, Frame, Weight};
 
 use super::BrowserView;
@@ -128,16 +128,16 @@ fn narrow(value: f64) -> f32 {
 impl Ticks {
     /// Paints the ticks, their numbers and the bar under the frame's width in `bounds`.
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let scale = window.scale_factor();
-        // Lines are a device pixel wide and start on one, so they stay sharp.
-        let snap = |value: f32| (value * scale).round() / scale;
-        let hair = px(1.0 / scale);
+        // Lines are a device pixel wide and start and end on one, so they stay sharp.
+        let snap = |value: f32| snap_to_pixels(px(value)).as_f32();
+        let hair = hairline();
         let (left, width) = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
         let bottom = f32::from(bounds.origin.y + bounds.size.height);
         let axis = left + width / 2.0;
         // A frame that is cut to the space is no wider on the ruler than the space.
         let edge = device::offset_of(self.frame, self.zoom).min(f64::from(width) / 2.0);
         let line = |x: f32, from: f32, to: f32, color: Hsla, window: &mut Window| {
+            let (from, to) = (snap(from), snap(to));
             let bounds = Bounds::new(point(px(snap(x)), px(from)), size(hair, px(to - from)));
             window.paint_quad(fill(bounds, color));
         };
@@ -147,7 +147,7 @@ impl Ticks {
         let mut numbers = self.numbers.borrow_mut();
         let reach = f64::from(width) / 2.0 - 1.0;
         for mark in device::marks(reach, self.zoom) {
-            let tall = zoomed(
+            let tall = crisp(
                 TICKS[match mark.weight {
                     Weight::Label => 0,
                     Weight::Half => 1,
@@ -195,16 +195,17 @@ impl Ticks {
         }
         // The frame's width: a bar between its edges, capped at both ends.
         let edge = narrow(edge);
-        let thick = zoomed(SPAN).as_f32();
+        let thick = crisp(SPAN).as_f32();
+        let (start, end) = (snap(axis - edge), snap(axis + edge));
         let span = Bounds::new(
-            point(px(snap(axis - edge)), px(bottom - thick)),
-            size(px(snap(2.0 * edge)), px(thick)),
+            point(px(start), px(snap(bottom - thick))),
+            size(px(end - start), px(thick)),
         );
         window.paint_quad(fill(span, self.tones.accent));
         for side in [-1.0, 1.0] {
             line(
                 axis + side * edge,
-                bottom - zoomed(CAP).as_f32(),
+                bottom - crisp(CAP).as_f32(),
                 bottom,
                 self.tones.accent,
                 window,
@@ -354,10 +355,10 @@ impl BrowserView {
                 let band = div()
                     .id(id)
                     .absolute()
-                    .top(zoomed(BANDS_TOP))
-                    .left(px(slot.left))
-                    .w(px(slot.width))
-                    .h(zoomed(BAND_HEIGHT))
+                    .top(crisp(BANDS_TOP))
+                    .left(snap_to_pixels(px(slot.left)))
+                    .w(snap_to_pixels(px(slot.width)))
+                    .h(crisp(BAND_HEIGHT))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -391,10 +392,10 @@ impl BrowserView {
         let left = (space / 2.0 + edge - wide / 2.0).clamp(2.0, (space - wide - 2.0).max(2.0));
         div()
             .absolute()
-            .top(zoomed(BANDS_TOP - 1.0))
+            .top(crisp(BANDS_TOP - 1.0))
             .left(px(left))
             .w(px(wide))
-            .h(zoomed(BAND_HEIGHT + 2.0))
+            .h(crisp(BAND_HEIGHT + 2.0))
             .flex()
             .items_center()
             .justify_center()
