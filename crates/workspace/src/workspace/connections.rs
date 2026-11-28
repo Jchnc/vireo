@@ -73,6 +73,11 @@ struct OpenRemote {
     folder: String,
 }
 
+/// Whether `path` is inside one of the folders `roots`.
+fn is_under_any(path: &std::path::Path, roots: &[std::path::PathBuf]) -> bool {
+    roots.iter().any(|root| path.starts_with(root))
+}
+
 /// What the status bar shows of the host the window works on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RemoteBadge {
@@ -664,37 +669,60 @@ impl Workspace {
     }
 
     /// Closes the folders that are on the connection `id` (or, with none, on any host that is not
-    /// a saved connection), which asks about what is not saved, and hangs up.
+    /// a saved connection) and the tabs of their files, which asks about what is not saved, and
+    /// hangs up. The other folders of the window and their tabs stay as they are.
     pub(super) fn disconnect_remote(
         &mut self,
         id: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let sessions: Vec<_> = self
+        let (roots, sessions): (Vec<_>, Vec<_>) = self
             .projects
             .iter()
             .filter_map(|project| match &project.source {
                 ProjectSource::Remote {
                     connection, sftp, ..
-                } if connection.as_deref() == id => Some(sftp.session().clone()),
+                } if connection.as_deref() == id => {
+                    Some((project.root.clone(), sftp.session().clone()))
+                }
                 _ => None,
             })
-            .collect();
+            .unzip();
         if sessions.is_empty() {
             return;
         }
         for session in &sessions {
             self.stop_retrying_of(session);
         }
+        // The files of the host cannot be saved once it is gone, so their tabs go with it.
+        let editors: Vec<_> = self
+            .tabs()
+            .filter(|editor| {
+                editor
+                    .read(cx)
+                    .path()
+                    .is_some_and(|path| is_under_any(path, &roots))
+            })
+            .cloned()
+            .collect();
         let then: Then = Box::new(move |this, window, cx| {
-            this.drop_projects(window, cx);
+            for root in &roots {
+                if let Some(at) = this
+                    .projects
+                    .iter()
+                    .position(|project| project.root == *root)
+                {
+                    this.take_folder_out(at, window, cx);
+                }
+            }
             for session in &sessions {
                 session.disconnect();
             }
             this.remote_projects_changed(cx);
         });
-        self.close_all_then(then, window, cx);
+        let batch = self.area.closed.begin();
+        self.close_many_then(batch, editors, then, window, cx);
     }
 
     fn remote_reconnect(
@@ -753,5 +781,26 @@ impl Workspace {
                 ),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    #[test]
+    fn only_the_files_of_the_folders_of_the_connection_are_the_ones_that_go_with_it() {
+        let box_root = vireo_remote::root_for("box").join("home").join("me");
+        let other_root = vireo_remote::root_for("other").join("srv");
+        let roots = vec![box_root.clone()];
+        assert!(is_under_any(&box_root.join("src").join("a.rs"), &roots));
+        // Another host, a local folder, and a folder that only starts like the root stay.
+        assert!(!is_under_any(&other_root.join("a.rs"), &roots));
+        assert!(!is_under_any(Path::new("/work/local/a.rs"), &roots));
+        let near = PathBuf::from(format!("{}2", box_root.display())).join("a.rs");
+        assert!(!is_under_any(&near, &roots));
+        assert!(!is_under_any(&box_root, &[]));
     }
 }

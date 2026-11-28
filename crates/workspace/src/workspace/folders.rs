@@ -428,7 +428,12 @@ impl Workspace {
         .detach();
     }
 
-    fn take_folder_out(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_folder_out(
+        &mut self,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let removed = self.projects.remove(at);
         self.stop_tasks_in(&removed.root, cx);
         if self.focused_root.as_ref() == Some(&removed.root) {
