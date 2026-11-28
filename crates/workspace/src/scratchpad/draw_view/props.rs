@@ -3,7 +3,7 @@
 //! something for what it is about.
 
 use vireo_scratchpad::{
-    Dash, Element, Fill, Head, Ink, OPACITIES, Order, Prop, Route, STROKE_WIDTHS, Shape, Style,
+    Dash, Element, Fill, Head, Ink, OPACITIES, Order, Prop, Pt, Route, STROKE_WIDTHS, Shape, Style,
     TEXT_SIZES, Tool, same_size,
 };
 use vireo_ui::form::{FieldSize, IconButton};
@@ -23,6 +23,10 @@ use crate::scratchpad::canvas::{glyph, ink_color};
 
 /// How wide the panel is, at a zoom of one.
 const WIDTH: f32 = 212.0;
+/// How far the panel is from the edge of the canvas, and from the top of it below the tools, at a
+/// zoom of one.
+const INSET: f32 = 12.0;
+const TOP: f32 = 64.0;
 /// How wide and tall a sample in a button is, at a zoom of one.
 const SAMPLE: (f32, f32) = (24.0, 14.0);
 
@@ -128,6 +132,15 @@ fn section(theme: &Theme, name: &str, body: impl IntoElement) -> Div {
                 .child(name.to_owned()),
         )
         .child(body)
+}
+
+/// `panel` with the two sections that there are side by side, or the one there is.
+fn beside(panel: Div, first: Option<Div>, second: Option<Div>) -> Div {
+    match (first, second) {
+        (Some(first), Some(second)) => panel.child(h_flex().gap_2().child(first).child(second)),
+        (Some(only), None) | (None, Some(only)) => panel.child(only),
+        (None, None) => panel,
+    }
 }
 
 /// A button of the panel that is one of a few choices.
@@ -322,7 +335,7 @@ impl DrawView {
         }
         let theme = cx.theme().clone();
         let style = self.shown_style();
-        let mut panel = v_flex().gap_3().p_3().w(zoomed(WIDTH));
+        let mut panel = v_flex().gap_2p5().px_3().pb_3().pt_1().w(zoomed(WIDTH));
         if show.stroke {
             let colors = Self::render_inks(&theme, style.ink, "draw-ink", Prop::Ink, cx);
             panel = panel.child(section(&theme, "Stroke", colors));
@@ -344,35 +357,88 @@ impl DrawView {
         if !self.selected.is_empty() {
             panel = panel.child(Self::arrange_section(&theme, self.grouping(), cx));
         }
-        let placed = div().absolute().top(zoomed(64.0)).max_h_full();
-        // It stays on the side that what is picked is not on.
-        let placed = if self.picked_on_left() {
-            placed.right(zoomed(12.0))
+        let placed = div().absolute().top(zoomed(TOP)).max_h_full();
+        // It stays on the side that has less of the drawing under it.
+        let at_left = self.props_at_left();
+        let placed = if at_left {
+            placed.left(zoomed(INSET))
         } else {
-            placed.left(zoomed(12.0))
+            placed.right(zoomed(INSET))
         };
+        if !self.props_open {
+            return Some(
+                placed
+                    .child(
+                        floating(&theme).p_1().child(
+                            IconButton::new("draw-props-open", IconName::Palette)
+                                .size(FieldSize::Small)
+                                .tooltip("Show the Style")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_props(cx))),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let tucked = if at_left {
+            IconName::ChevronLeft
+        } else {
+            IconName::ChevronRight
+        };
+        let header = h_flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .pl_3()
+            .pr_1()
+            .pt_1()
+            .child(
+                div()
+                    .text_size(zoomed(11.0))
+                    .text_color(theme.muted_foreground)
+                    .child("Style"),
+            )
+            .child(
+                IconButton::new("draw-props-close", tucked)
+                    .size(FieldSize::Small)
+                    .tooltip("Hide the Style")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_props(cx))),
+            );
         Some(
             placed
                 .child(
                     floating(&theme)
                         .id("draw-props")
+                        .flex()
+                        .flex_col()
                         .max_h(px(self.canvas_size()[1] - 120.0).max(zoomed(120.0)))
-                        .overflow_y_scroll()
-                        .child(panel),
+                        .child(header)
+                        .child(
+                            div()
+                                .id("draw-props-rows")
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .child(panel),
+                        ),
                 )
                 .into_any_element(),
         )
     }
 
+    /// Shows or hides the panel of settings.
+    fn toggle_props(&mut self, cx: &mut Context<Self>) {
+        self.props_open = !self.props_open;
+        cx.notify();
+    }
+
     /// The width and the style of the lines.
     fn line_sections(
-        mut panel: Div,
+        panel: Div,
         theme: &Theme,
         style: Style,
         show: Show,
         cx: &mut Context<Self>,
     ) -> Div {
-        if show.width {
+        let widths = show.width.then(|| {
             let widths = h_flex().gap_0p5().children(STROKE_WIDTHS.map(|width| {
                 let tip = if width < 2.0 {
                     "Thin"
@@ -391,9 +457,9 @@ impl DrawView {
                     Self::setter(Prop::Width(width), cx),
                 )
             }));
-            panel = panel.child(section(theme, "Stroke width", widths));
-        }
-        if show.dash {
+            section(theme, "Stroke width", widths)
+        });
+        let dashes = show.dash.then(|| {
             let dashes =
                 h_flex()
                     .gap_0p5()
@@ -412,9 +478,9 @@ impl DrawView {
                             Self::setter(Prop::Dash(dash), cx),
                         )
                     }));
-            panel = panel.child(section(theme, "Stroke style", dashes));
-        }
-        panel
+            section(theme, "Stroke style", dashes)
+        });
+        panel.children(widths).children(dashes)
     }
 
     /// The opacity and the size of the text.
@@ -471,13 +537,33 @@ impl DrawView {
         }
     }
 
-    /// Whether what is picked is mostly on the left half of the canvas.
-    fn picked_on_left(&self) -> bool {
-        let Some((min, max)) = self.picked_bounds() else {
-            return false;
-        };
-        let middle = self.view().to_screen([f32::midpoint(min[0], max[0]), 0.0])[0];
-        middle < self.canvas_size()[0] / 2.0
+    /// Whether the panel is at the left of the canvas rather than the right: where fewer of the
+    /// elements of the drawing are under it.
+    fn props_at_left(&self) -> bool {
+        let view = self.view();
+        let picked = self.picked();
+        let boxes: Vec<((Pt, Pt), usize)> = self
+            .board
+            .elements()
+            .iter()
+            .map(|element| {
+                let (min, max) = element.bounds();
+                // What is picked is what is being worked on, which the panel keeps off of.
+                let weight = if picked.contains(&element.key) {
+                    PICKED_WEIGHT
+                } else {
+                    1
+                };
+                ((view.to_screen(min), view.to_screen(max)), weight)
+            })
+            .collect();
+        let width = zoomed(WIDTH).as_f32();
+        let inset = zoomed(INSET).as_f32();
+        left_is_emptier(
+            &boxes,
+            [inset, inset + width],
+            self.canvas_size()[0] - inset - width,
+        )
     }
 
     fn fill_section(theme: &Theme, style: Style, cx: &mut Context<Self>) -> Div {
@@ -510,8 +596,7 @@ impl DrawView {
     }
 
     fn edges_section(theme: &Theme, style: Style, show: Show, cx: &mut Context<Self>) -> Div {
-        let mut sections = v_flex().gap_3();
-        if show.round {
+        let corners = show.round.then(|| {
             let mut body = h_flex().gap_0p5();
             for (round, tip) in [(false, "Sharp corners"), (true, "Rounded corners")] {
                 body = body.child(choice(
@@ -523,9 +608,9 @@ impl DrawView {
                     Self::setter(Prop::Round(round), cx),
                 ));
             }
-            sections = sections.child(section(theme, "Corners", body));
-        }
-        if show.sketchy {
+            section(theme, "Corners", body)
+        });
+        let edges = show.sketchy.then(|| {
             let mut body = h_flex().gap_0p5();
             for (sketchy, tip) in [(false, "Clean lines"), (true, "Sketchy lines")] {
                 body = body.child(choice(
@@ -537,9 +622,9 @@ impl DrawView {
                     Self::setter(Prop::Sketchy(sketchy), cx),
                 ));
             }
-            sections = sections.child(section(theme, "Edges", body));
-        }
-        sections
+            section(theme, "Edges", body)
+        });
+        beside(v_flex(), corners, edges)
     }
 
     /// How an arrow gets from its start to its end.
@@ -690,9 +775,66 @@ impl DrawView {
     }
 }
 
+/// How many drawings of the other elements a picked element counts for, when the side of the
+/// canvas the panel goes to is chosen.
+const PICKED_WEIGHT: usize = 1000;
+
+/// Whether less is under a strip of the canvas from `left[0]` to `left[1]` than under one of the
+/// same width that starts at `right`, all in pixels from its left edge: the boxes that are over
+/// it, each counted as many times as its weight. A tie is the left, where the panel starts.
+fn left_is_emptier(boxes: &[((Pt, Pt), usize)], left: [f32; 2], right: f32) -> bool {
+    let width = left[1] - left[0];
+    let under = |from: f32| {
+        boxes
+            .iter()
+            .filter(|((min, max), _)| max[0] > from && min[0] < from + width)
+            .map(|(_, weight)| weight)
+            .sum::<usize>()
+    };
+    under(left[0]) <= under(right)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_goes_to_the_side_with_less_under_it() {
+        let boxes = [
+            (([20.0, 100.0], [120.0, 200.0]), 1),
+            (([40.0, 300.0], [90.0, 340.0]), 1),
+        ];
+        assert!(!left_is_emptier(&boxes, [12.0, 224.0], 764.0));
+        assert!(
+            left_is_emptier(&[], [12.0, 224.0], 764.0),
+            "a tie is the left"
+        );
+        let both = [
+            (([20.0, 0.0], [60.0, 10.0]), 1),
+            (([800.0, 0.0], [900.0, 10.0]), 1),
+        ];
+        assert!(left_is_emptier(&both, [12.0, 224.0], 764.0));
+        // What only touches the strip is not under it.
+        let beside = [(([224.0, 0.0], [300.0, 10.0]), 1)];
+        assert!(left_is_emptier(&beside, [12.0, 224.0], 764.0));
+    }
+
+    #[test]
+    fn the_panel_keeps_off_what_is_picked_even_when_the_rest_is_on_that_side_too() {
+        let boxes = [
+            (([20.0, 0.0], [60.0, 10.0]), 1),
+            (([30.0, 50.0], [70.0, 90.0]), 1),
+            (([40.0, 100.0], [80.0, 130.0]), 1),
+            (([800.0, 0.0], [900.0, 10.0]), PICKED_WEIGHT),
+        ];
+        assert!(left_is_emptier(&boxes, [12.0, 224.0], 764.0));
+        let mirrored = [
+            (([20.0, 0.0], [60.0, 10.0]), PICKED_WEIGHT),
+            (([800.0, 0.0], [900.0, 10.0]), 1),
+            (([820.0, 50.0], [900.0, 90.0]), 1),
+        ];
+        assert!(!left_is_emptier(&mirrored, [12.0, 224.0], 764.0));
+    }
 
     #[test]
     fn a_tool_offers_what_it_draws_with() {

@@ -271,6 +271,10 @@ enum Gesture {
     },
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each thing that is on or off"
+)]
 pub(crate) struct DrawView {
     item: ItemRef,
     file: PathBuf,
@@ -290,6 +294,8 @@ pub(crate) struct DrawView {
     entered: Option<u64>,
     /// Whether the grid is shown and what is drawn and moved goes to it.
     grid: bool,
+    /// Whether the panel of settings is open, rather than tucked into a button.
+    props_open: bool,
     /// Whether the space key is down, which moves the canvas with the pointer.
     space: bool,
     tessellations: Rc<RefCell<Tessellations>>,
@@ -393,6 +399,7 @@ impl DrawView {
             selected: Vec::new(),
             entered: None,
             grid: false,
+            props_open: true,
             space: false,
             tessellations: Rc::default(),
             pictures: Rc::default(),
