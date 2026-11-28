@@ -46,7 +46,7 @@ use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
     PreviousBookmark, ShowBookmarks, ToggleBookmark,
 };
-use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
+use crate::actions::{ClearCommandHistory, ExportSettings, ImportSettings, ResetSettings};
 use crate::file_icons;
 use crate::go_to::habits::{Habits, Kind};
 use crate::go_to::{CommandEntry, CommandId};
@@ -281,6 +281,10 @@ fn workbench_commands() -> Vec<Command> {
         command!("Preferences: Export Settings…", ExportSettings),
         command!("Preferences: Import Settings…", ImportSettings),
         command!("Preferences: Reset Settings to Default…", ResetSettings),
+        command!(
+            "Preferences: Clear Command and Tool History…",
+            ClearCommandHistory
+        ),
         command!("Help: About Vireo", ShowAbout),
         command!("Help: Check for Updates", CheckForUpdates),
         command!("Help: Restart to Update", RestartToUpdate),

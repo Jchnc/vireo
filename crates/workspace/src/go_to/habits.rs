@@ -90,6 +90,16 @@ impl Habits {
         self.habits.is_empty()
     }
 
+    /// How many commands and tools are remembered.
+    pub(crate) fn len(&self) -> usize {
+        self.habits.len()
+    }
+
+    /// Forgets everything that was run, so the palette starts over.
+    pub(crate) fn clear(&mut self) {
+        self.habits.clear();
+    }
+
     /// Notes that `used` was run at `now` (seconds since the Unix epoch): its
     /// score gains a point. A tool keeps the request it was last asked.
     pub(crate) fn note(&mut self, used: &Used, now: u64) {
@@ -212,6 +222,21 @@ mod tests {
         assert!((score(NOW) - 1.0).abs() < 1e-9);
         assert!((score(NOW + 14 * DAY) - 0.5).abs() < 1e-9);
         assert!((score(NOW + 28 * DAY) - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn clearing_forgets_every_run_and_what_was_asked() {
+        let mut habits = Habits::default();
+        habits.note(&command("Save"), NOW);
+        habits.note(&tool("Password", "password 20"), NOW);
+        assert_eq!(habits.len(), 2);
+        habits.clear();
+        assert!(habits.is_empty());
+        assert_eq!(habits.score(Kind::Command, "Save", NOW), 0.0);
+        assert_eq!(habits.requests(NOW).len(), 0);
+        assert_eq!(habits.ranked(NOW).len(), 0);
+        habits.note(&command("Save"), NOW);
+        assert_eq!(habits.len(), 1, "it takes new runs again");
     }
 
     #[test]

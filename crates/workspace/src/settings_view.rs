@@ -40,8 +40,9 @@ use vireo_ui::gpui::{
 use vireo_ui::tip::{Tip, Tipped};
 
 use crate::actions::{
-    ExportSettings, ImportSettings, OpenFolderSettingsJson, OpenKeybindingsFile, OpenSettingsJson,
-    ResetSettings, SelectIconTheme, SelectTheme, ShowKeybindings,
+    ClearCommandHistory, ExportSettings, ImportSettings, OpenFolderSettingsJson,
+    OpenKeybindingsFile, OpenSettingsJson, ResetSettings, SelectIconTheme, SelectTheme,
+    ShowKeybindings,
 };
 use crate::ghost;
 use crate::settings::catalogue::{
@@ -247,6 +248,14 @@ const LINKS: &[Link] = &[
         description: "Bring the parts you choose back to a fresh install. You can undo it right after.",
         button: "Reset…",
         action: || Box::new(ResetSettings),
+        current: None,
+    },
+    Link {
+        page: Page::Profile,
+        title: "Command and Tool History",
+        description: "What the command palette remembers of the commands and tools you run, which it offers first. Clearing it starts the ranking over.",
+        button: "Clear…",
+        action: || Box::new(ClearCommandHistory),
         current: None,
     },
 ];

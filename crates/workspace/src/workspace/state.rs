@@ -9,9 +9,12 @@ use std::time::Duration;
 
 use vireo_dap::Breakpoints;
 use vireo_editor_view::EditorView;
+use vireo_ui::confirm::{Prompt, confirm};
 use vireo_ui::gpui::{App, Context, Entity, Task, Window, px};
 
+use super::tasks::notify;
 use super::{Workspace, is_markdown};
+use crate::actions::ClearCommandHistory;
 use crate::bookmarks::Bookmarks;
 use crate::bottom_tabs::Tab;
 use crate::go_to::frecency::{Ranked, Spot};
@@ -205,6 +208,54 @@ impl Workspace {
     /// The commands and tools run from the palette, as they are kept.
     pub(super) fn remembered_habits(&self) -> Habits {
         self.remembered_state().habits.clone()
+    }
+
+    /// Forgets the commands and tools run from the palette, for every window,
+    /// to be written soon; says how many there were.
+    pub(super) fn forget_habits(&mut self, cx: &mut Context<Self>) -> usize {
+        let mut state = self.remembered_state();
+        let forgotten = state.habits.len();
+        state.habits.clear();
+        drop(state);
+        self.remembered.unsaved = true;
+        self.remember_soon(cx);
+        forgotten
+    }
+
+    /// Asks before forgetting the commands and tools run from the palette,
+    /// which ranks them by how often they were run.
+    pub(super) fn clear_command_history(
+        &mut self,
+        _: &ClearCommandHistory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.remembered_habits().len();
+        if count == 0 {
+            notify(window, cx, "The palette has no history to clear.");
+            return;
+        }
+        let answer = confirm(
+            window,
+            cx,
+            Prompt::new("Clear the command and tool history?")
+                .message("The palette forgets what you ran and starts ranking again. You can't undo this action.")
+                .destructive()
+                .primary("Clear"),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.accepted() {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let forgotten = this.forget_habits(cx);
+                    notify(
+                        window,
+                        cx,
+                        &format!("Forgot {forgotten} commands and tools."),
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// The files and places visited in `folder`, best first.

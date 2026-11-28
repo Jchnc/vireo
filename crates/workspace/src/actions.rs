@@ -88,6 +88,7 @@ actions!(
         ExportSettings,
         ImportSettings,
         ResetSettings,
+        ClearCommandHistory,
         ToggleProblems,
         CloseBottomPanel,
         ToggleMaximizedPanel,
