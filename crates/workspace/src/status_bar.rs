@@ -21,7 +21,7 @@ use crate::branch_summary::{self, BranchSummary};
 use crate::remote_panel::tint_color;
 use crate::tasks::status::{Outcome, duration_text};
 use crate::workspace::{LspSummary, Phase, RemoteBadge, TaskStatus};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 pub(crate) const HEIGHT: f32 = vireo_ui::list::STATUS_BAR_HEIGHT;
 
@@ -402,7 +402,7 @@ fn stopped_server(name: &str, reason: &str, cx: &App) -> impl IntoElement {
 fn bar(cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
-        .h(zoomed(HEIGHT))
+        .h(crisp(HEIGHT))
         .flex_none()
         .px_1()
         .bg(theme.status_bar)

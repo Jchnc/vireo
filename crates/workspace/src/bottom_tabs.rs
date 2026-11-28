@@ -13,7 +13,7 @@ use crate::actions::{
     CloseBottomPanel, ToggleDebugConsole, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal,
 };
 use crate::keybindings::with_shortcut;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::crisp;
 
 pub(crate) const HEIGHT: f32 = 30.0;
 
@@ -57,7 +57,7 @@ pub(crate) fn header(
         format!("Problems {problems}")
     };
     h_flex()
-        .h(zoomed(HEIGHT))
+        .h(crisp(HEIGHT))
         .flex_none()
         .px_2()
         .gap_1()

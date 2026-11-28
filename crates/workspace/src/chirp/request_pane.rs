@@ -10,7 +10,7 @@ use vireo_ui::gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::{TabItem, TabShape};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 use vireo_ui::{ScrollGutter as _, scrolled};
 
 use super::bulk::Separator;
@@ -107,7 +107,7 @@ impl ChirpView {
         };
         let tabs = h_flex()
             .flex_none()
-            .min_h(zoomed(SECTION_HEIGHT))
+            .min_h(crisp(SECTION_HEIGHT))
             .px_2()
             .py_1()
             .gap_1()

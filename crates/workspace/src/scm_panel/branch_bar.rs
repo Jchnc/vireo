@@ -11,7 +11,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::StatusItem;
 use vireo_ui::sidebar::toolbar;
 use vireo_ui::tip::{Tip, Tipped};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use super::{ScmEvent, ScmPanel};
 use crate::actions::{CheckoutBranch, GitPublish, GitPull, GitPush, GitSync};
@@ -159,7 +159,7 @@ fn sync_button(branch: &BranchSummary, color: Hsla) -> Option<AnyElement> {
             .chip()
             .focusable(true)
             .px_0()
-            .w(zoomed(FieldSize::Small.height()))
+            .w(crisp(FieldSize::Small.height()))
             .justify_center()
             .child(sync_icon(branch, zoomed(14.0), color))
             .tooltip(Tip::new(branch.tooltip()))

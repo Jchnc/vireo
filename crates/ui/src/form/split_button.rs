@@ -17,7 +17,7 @@ use super::tone::{BUSY_OPACITY, Tone};
 use crate::focus::FocusRing as _;
 use crate::menu::{DropdownMenuExt as _, Menu};
 use crate::tip::{self, Tip};
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
@@ -186,7 +186,7 @@ impl RenderOnce for SplitButton {
         let arrow = div()
             .id(arrow_id.clone())
             .h_full()
-            .w(zoomed(size.height()))
+            .w(crisp(size.height()))
             .flex()
             .flex_none()
             .items_center()
@@ -211,7 +211,7 @@ impl RenderOnce for SplitButton {
         div()
             .flex()
             .items_center()
-            .h(zoomed(size.height()))
+            .h(crisp(size.height()))
             .rounded(radius)
             .bg(fill)
             .text_color(text)

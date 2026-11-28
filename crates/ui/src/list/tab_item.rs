@@ -16,7 +16,7 @@ use super::delegate_element;
 use crate::FileIcon;
 use crate::form::{FieldSize, IconButton};
 use crate::loading::Spinner;
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// Name of the group the close button appears with.
 const GROUP: &str = "vireo-tab-item";
@@ -697,7 +697,7 @@ fn shaped(
             .when(selected, |el| el.pb(px(1.0)))
             .when(!selected, Styled::border_b_1),
         TabShape::Chip => base
-            .h(zoomed(FieldSize::Small.height()))
+            .h(crisp(FieldSize::Small.height()))
             .max_w(zoomed(CHIP_MAX_WIDTH))
             .pl_2()
             .pr(end(2.0, 8.0))
@@ -705,7 +705,7 @@ fn shaped(
             .rounded(theme.radius)
             .text_size(zoomed(12.0)),
         TabShape::Pill => base
-            .h(zoomed(PILL_HEIGHT))
+            .h(crisp(PILL_HEIGHT))
             .max_w(zoomed(PILL_MAX_WIDTH))
             .pl(zoomed(7.0))
             .pr(end(2.0, 7.0))
@@ -716,7 +716,7 @@ fn shaped(
             .text_size(zoomed(PILL_TEXT)),
         TabShape::Row => base
             .w_full()
-            .h(zoomed(ROW_HEIGHT))
+            .h(crisp(ROW_HEIGHT))
             .pl(zoomed(14.0))
             .pr(zoomed(4.0))
             .gap(zoomed(6.0))

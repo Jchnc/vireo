@@ -31,7 +31,7 @@ use crate::breadcrumbs;
 use crate::keybindings::with_shortcut;
 use crate::markdown_preview::{CopySelection, Ctx, code_spans, render_block};
 use crate::problems_panel::Level;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 /// The key context of the panel, in which Escape closes it.
 pub(crate) const KEY_CONTEXT: &str = "ExplainPanel";
@@ -326,7 +326,7 @@ impl ExplainPanel {
         let theme = &ctx.theme;
         h_flex()
             .flex_none()
-            .h(zoomed(breadcrumbs::HEIGHT))
+            .h(crisp(breadcrumbs::HEIGHT))
             .pl(zoomed(HEADER_INSET))
             .pr_1()
             .gap_1p5()

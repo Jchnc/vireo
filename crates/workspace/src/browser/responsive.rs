@@ -13,7 +13,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::toast::Toast;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 use vireo_webview::device::{
     self, DENSITIES, Frame, Kind, PRESETS, Saved, Screen, density_text, size_text,
 };
@@ -451,7 +451,7 @@ impl BrowserView {
             .id("browser-responsive-bar")
             .flex_none()
             .w_full()
-            .h(zoomed(HEIGHT))
+            .h(crisp(HEIGHT))
             .px(zoomed(10.0))
             .gap(zoomed(4.0))
             .items_center()

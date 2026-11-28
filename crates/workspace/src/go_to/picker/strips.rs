@@ -9,7 +9,7 @@ use vireo_ui::gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled, Window, div,
 };
 use vireo_ui::list::{TabItem, TabShape};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use super::{GoTo, Mode, Query};
 use crate::go_to::query::PREFIXES;
@@ -70,7 +70,7 @@ impl GoTo {
         h_flex()
             .id("go-to-modes")
             .w_full()
-            .h(zoomed(MODES_HEIGHT))
+            .h(crisp(MODES_HEIGHT))
             .flex_none()
             .px(zoomed(SIDE - 2.0))
             .gap(zoomed(2.0))
@@ -115,7 +115,7 @@ impl GoTo {
         h_flex()
             .id("go-to-try")
             .w_full()
-            .h(zoomed(TRY_HEIGHT))
+            .h(crisp(TRY_HEIGHT))
             .flex_none()
             .px(zoomed(SIDE))
             .gap(zoomed(GAP))

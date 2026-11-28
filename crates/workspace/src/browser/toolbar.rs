@@ -14,7 +14,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::tip::{Tip, Tipped};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 use vireo_webview::address::{self, Parts, Security};
 
 use super::{
@@ -82,7 +82,7 @@ impl BrowserView {
             .w_full()
             .child(
                 h_flex()
-                    .h(zoomed(HEIGHT))
+                    .h(crisp(HEIGHT))
                     .px(zoomed(12.0))
                     .gap(zoomed(2.0))
                     .items_center()

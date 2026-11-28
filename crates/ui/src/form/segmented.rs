@@ -13,7 +13,7 @@ use super::size::FieldSize;
 use super::tone::{DISABLED_OPACITY, Tone};
 use crate::focus::FocusRing as _;
 use crate::tip::{self, Tip};
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// Space between two segments.
 const GAP: f32 = 2.0;
@@ -160,7 +160,7 @@ impl RenderOnce for SegmentedControl {
             .flex()
             .items_center()
             .gap(zoomed(GAP))
-            .h(zoomed(size.height()))
+            .h(crisp(size.height()))
             .text_size(zoomed(size.text()))
             .when(self.fill, Styled::w_full)
             .when(!self.fill, Styled::flex_none);
@@ -174,7 +174,7 @@ impl RenderOnce for SegmentedControl {
                 .items_center()
                 .justify_center()
                 .gap(zoomed(size.gap()))
-                .h(zoomed(size.height() - TRIM))
+                .h(crisp(size.height() - TRIM))
                 .when(self.fill, |el| el.flex_1().min_w_0())
                 .when(!self.fill, Styled::flex_none)
                 .px(zoomed(size.inset() + 2.0))

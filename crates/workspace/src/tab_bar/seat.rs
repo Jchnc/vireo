@@ -9,7 +9,7 @@
 use vireo_ui::gpui::Styled;
 
 use super::style::{BORDER, Capsule, Metrics};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 /// How far a piece reaches over the one before it.
 const OVERLAP: f32 = 1.0;
@@ -125,7 +125,7 @@ pub(super) fn frame_element<E: Styled>(
         .pr(zoomed(frame.right))
         .ml(zoomed(-frame.overlap));
     if let Some(height) = frame.height {
-        element = element.h(zoomed(height));
+        element = element.h(crisp(height));
     }
     let Some(tint) = tint.filter(|_| frame.capsule) else {
         return element;

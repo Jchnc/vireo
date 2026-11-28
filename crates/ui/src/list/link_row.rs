@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::form::FieldSize;
 use crate::keys::Shortcut;
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -102,7 +102,7 @@ impl RenderOnce for LinkRow {
             .flex()
             .items_center()
             .justify_between()
-            .h(zoomed(FieldSize::Medium.height()))
+            .h(crisp(FieldSize::Medium.height()))
             .px(zoomed(FieldSize::Medium.inset()))
             .gap_4()
             .rounded(theme.radius)

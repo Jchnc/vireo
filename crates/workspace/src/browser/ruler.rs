@@ -19,7 +19,7 @@ use vireo_ui::gpui::{
     Styled as _, TextAlign, TextRun, Window, canvas, div, fill, font, point, px, size,
 };
 use vireo_ui::tip::{Tip, Tipped};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 use vireo_webview::device::{self, Band, Frame, Weight};
 
 use super::BrowserView;
@@ -317,7 +317,7 @@ impl BrowserView {
             .relative()
             .flex_none()
             .w_full()
-            .h(zoomed(HEIGHT))
+            .h(crisp(HEIGHT))
             .bg(desk)
             .child(
                 canvas(

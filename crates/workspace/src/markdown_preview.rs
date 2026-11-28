@@ -47,7 +47,7 @@ use layout::{BlockLayout, WINDOWED_FROM};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 const REPARSE_DELAY: Duration = Duration::from_millis(80);
 const MAX_WIDTH: f32 = 780.0;
@@ -648,7 +648,7 @@ impl MarkdownPreview {
         let name = file_name(self.source.read(cx).path());
         h_flex()
             .flex_none()
-            .h(zoomed(breadcrumbs::HEIGHT))
+            .h(crisp(breadcrumbs::HEIGHT))
             .pl(zoomed(HEADER_INSET))
             .pr_1()
             .gap_1p5()

@@ -13,7 +13,7 @@ use super::tone::{DISABLED_OPACITY, Shades, Tone};
 use crate::focus::FocusRing as _;
 use crate::menu::{DropdownMenu, DropdownMenuExt as _, Menu, Opened};
 use crate::tip::{self, Tip};
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// Side of the buttons in list rows.
 const ROW_SIDE: f32 = 20.0;
@@ -319,7 +319,7 @@ impl RenderOnce for IconButton {
             self.opened.as_ref().is_some_and(Opened::get),
             self.disabled,
         );
-        let side = zoomed(self.fit.side());
+        let side = crisp(self.fit.side());
         // Buttons inside a field or a row are rounded one step less than
         // what holds them.
         let radius = match self.fit {

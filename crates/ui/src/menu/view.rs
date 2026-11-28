@@ -32,7 +32,7 @@ use crate::placement::{Place, placed};
 use crate::scrollbar::{popup_gutter, popup_scrollbar};
 use crate::surface::{Surface, popover};
 use crate::tip::{self, Tip};
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 const MIN_WIDTH: f32 = 220.0;
 const MAX_WIDTH: f32 = 380.0;
@@ -549,7 +549,7 @@ impl MenuView {
             .flex_none()
             .items_center()
             .gap(zoomed(ROW_GAP))
-            .h(zoomed(ROW_HEIGHT))
+            .h(crisp(ROW_HEIGHT))
             .px(zoomed(ROW_PADDING))
             .rounded(theme.radius)
             .cursor_default()
@@ -699,7 +699,7 @@ impl MenuView {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .h(zoomed(QUICK_HEIGHT))
+                    .h(crisp(QUICK_HEIGHT))
                     .rounded(theme.radius)
                     .cursor_default()
                     .text_color(tone)
@@ -780,7 +780,7 @@ fn swatch_row(
         .flex_none()
         .items_center()
         .gap(zoomed(6.0))
-        .h(zoomed(ROW_HEIGHT + 4.0))
+        .h(crisp(ROW_HEIGHT + 4.0))
         .px(zoomed(ROW_PADDING))
         .children(swatches.iter().enumerate().map(|(at, swatch)| {
             let (color, mark) = (swatch.color, swatch.mark);

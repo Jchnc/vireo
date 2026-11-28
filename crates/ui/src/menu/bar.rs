@@ -32,7 +32,7 @@ use super::{BAR_CONTEXT, BarExit, BarNext, BarOpen, BarPrevious, Menu, MenuItem}
 use crate::measure::probe;
 use crate::placement::Place;
 use crate::tip;
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// Height of a title, which fits in the title bar with room around it.
 const HEIGHT: f32 = 26.0;
@@ -534,7 +534,7 @@ fn button(id: impl Into<ElementId>, cx: &mut Context<MenuBar>) -> Stateful<Div> 
         .flex()
         .flex_none()
         .items_center()
-        .h(zoomed(HEIGHT))
+        .h(crisp(HEIGHT))
         .rounded(zoomed(RADIUS))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()

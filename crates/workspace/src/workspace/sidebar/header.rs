@@ -16,7 +16,7 @@ use vireo_ui::gpui::{
 };
 
 use vireo_ui::tool_strip::{Tool, ToolStrip};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use super::Workspace;
 use crate::settings;
@@ -47,7 +47,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let room = self.sidebar.width.as_f32() - TITLE_ROOM - ROW_MARGIN;
         let row = h_flex()
-            .h(zoomed(tab_bar::height(cx)))
+            .h(crisp(tab_bar::height(cx)))
             .flex_none()
             .items_center()
             .gap_1()
@@ -94,7 +94,7 @@ impl Workspace {
                 let cell = div()
                     .relative()
                     .flex_1()
-                    .h(zoomed(SWITCHER_HEIGHT))
+                    .h(crisp(SWITCHER_HEIGHT))
                     .flex()
                     .items_center()
                     .justify_center()
