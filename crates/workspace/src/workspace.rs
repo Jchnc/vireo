@@ -5,6 +5,7 @@ mod bottom;
 mod branches;
 mod browser_tab;
 mod cloning;
+mod code_actions;
 mod commands;
 mod completion;
 mod config_files;
@@ -587,6 +588,9 @@ impl Workspace {
             | EditorEvent::Pasted { .. }) => self.formatting_event(editor, event, window, cx),
             EditorEvent::CodeActionsRequested { start, end } => {
                 self.lsp_code_actions(editor, start..end, window, cx);
+            }
+            EditorEvent::CodeActionChosen { index } => {
+                self.code_action_chosen(editor, index, window, cx);
             }
             EditorEvent::SignatureHelpRequested { offset } => {
                 self.lsp_signature_help(editor, offset, window, cx);

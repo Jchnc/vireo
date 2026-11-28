@@ -63,8 +63,8 @@ pub use chips::ChipMenu;
 pub use debug::{BreakpointChange, BreakpointKind, BreakpointMark, BreakpointState, ExecutionMark};
 pub use drop_caret::{DROP_REACH, DropPoint};
 pub use features::{
-    Completion, CompletionDocs, CompletionKind, Diagnostic, DiagnosticDetails, Fix, LineChangeKind,
-    RelatedPlace, ResolvedCompletion, Severity, code_highlights,
+    CodeActionItem, Completion, CompletionDocs, CompletionKind, Diagnostic, DiagnosticDetails, Fix,
+    LineChangeKind, RelatedPlace, ResolvedCompletion, Severity, code_highlights,
 };
 pub use inlays::{Chip, ChipLook, ChipTone, InlayHint, InlayKind};
 pub use menu::MenuContext;

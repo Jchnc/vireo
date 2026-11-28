@@ -61,8 +61,19 @@ pub enum CompletionKind {
     File,
     /// A line of a file, which a reference can point at.
     Line,
+    /// A code action, in the list of what can be done at the cursor.
+    Action,
     /// Anything else.
     Other,
+}
+
+/// One entry of the list of code actions: what it does, and what kind of action it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeActionItem {
+    /// What the action does, as the language server titles it.
+    pub title: String,
+    /// What kind of action it is, such as a quick fix; empty when it is none worth saying.
+    pub kind: String,
 }
 
 /// What is written about a completion.
@@ -131,6 +142,9 @@ pub(super) struct CompletionMenu {
     /// Whether the menu completes a whole token, such as a path, rather than a word: it stays
     /// open through the punctuation in it and closes at a space.
     pub(super) token: bool,
+    /// Whether the menu lists the code actions at the cursor, which are the window's to carry
+    /// out: choosing one tells it which, and any edit or move of the cursor closes the list.
+    pub(super) choose: bool,
     pub(super) scroll: UniformListScrollHandle,
     /// How far the panel beside the menu is scrolled.
     pub(super) panel_scroll: ScrollHandle,
@@ -231,6 +245,7 @@ impl EditorView {
                 start,
                 docs,
                 token,
+                choose: false,
                 scroll: UniformListScrollHandle::new(),
                 panel_scroll: ScrollHandle::new(),
                 requested: None,
@@ -239,6 +254,45 @@ impl EditorView {
             self.refilter();
             self.request_resolve(false, cx);
         }
+        cx.notify();
+    }
+
+    /// Lists the code actions `items` under the line of the cursor, where `Ctrl+.` and the
+    /// lightbulb ask for them; choosing one asks the window to carry it out with
+    /// [`EditorEvent::CodeActionChosen`]. An empty list closes the menu.
+    pub fn show_code_actions(&mut self, items: Vec<CodeActionItem>, cx: &mut Context<Self>) {
+        let head = self.editor().selections().newest().head;
+        self.features.menu = (!items.is_empty()).then(|| {
+            let items: Vec<Completion> = items
+                .into_iter()
+                .map(|item| Completion {
+                    label: item.title,
+                    detail: Some(item.kind).filter(|kind| !kind.is_empty()),
+                    documentation: None,
+                    kind: CompletionKind::Action,
+                    filter_text: String::new(),
+                    insert_text: String::new(),
+                    replace: head..head,
+                    stops: Vec::new(),
+                    additional_edits: Vec::new(),
+                    resolve: None,
+                    preselect: false,
+                })
+                .collect();
+            CompletionMenu {
+                visible: (0..items.len()).collect(),
+                items,
+                selected: 0,
+                start: head,
+                docs: false,
+                token: false,
+                choose: true,
+                scroll: UniformListScrollHandle::new(),
+                panel_scroll: ScrollHandle::new(),
+                requested: None,
+                pending: None,
+            }
+        });
         cx.notify();
     }
 
@@ -261,7 +315,7 @@ impl EditorView {
             .clamp(start, head);
         let typed = self.editor().buffer().slice(start..end).to_string();
         if let Some(menu) = self.features.menu.as_mut() {
-            menu.visible = if menu.token {
+            menu.visible = if menu.token || menu.choose {
                 // Already chosen and ordered for what was typed.
                 (0..menu.items.len()).collect()
             } else {
@@ -280,7 +334,10 @@ impl EditorView {
         let word = word_at(&self.editor().buffer(), head);
         let left = self.features.menu.as_ref().is_some_and(|menu| {
             head < menu.start
-                || if menu.token {
+                || if menu.choose {
+                    // The list is for the place it was asked at.
+                    head != menu.start
+                } else if menu.token {
                     self.editor()
                         .buffer()
                         .slice(menu.start..head)
@@ -309,10 +366,25 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Closes the list of code actions and tells the window which one is chosen.
+    fn choose_code_action(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.features.menu.take() else {
+            return;
+        };
+        if let Some(index) = menu.selected_index() {
+            cx.emit(EditorEvent::CodeActionChosen { index });
+        }
+        cx.notify();
+    }
+
     /// Inserts the selected completion in place of the word typed so far. An
     /// item the server has yet to resolve waits for it, for the edits that
     /// may come with it.
     pub(crate) fn accept_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.features.choosing() {
+            self.choose_code_action(cx);
+            return;
+        }
         if self.wait_for_resolve(window, cx) {
             return;
         }
@@ -454,6 +526,7 @@ impl EditorView {
         let height = self.menu_height();
         let scroll = menu.scroll.clone();
         let count = menu.visible.len();
+        let code = !menu.choose;
         let colors = kind_colors(cx);
 
         let list = uniform_list(
@@ -524,7 +597,8 @@ impl EditorView {
                         // The same inset all round, so that the selected row's highlight
                         // stands off the border on both sides.
                         .p_1()
-                        .font_family(mono)
+                        // Code actions are sentences, not code.
+                        .when(code, |menu| menu.font_family(mono))
                         .text_size(zoomed(13.0))
                         .child(list),
         )
@@ -547,6 +621,7 @@ fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hs
             | CompletionKind::Snippet
             | CompletionKind::File
             | CompletionKind::Line
+            | CompletionKind::Action
             | CompletionKind::Other => {
                 return None;
             }

@@ -138,6 +138,8 @@ pub(super) struct Lsp {
     problems: HashMap<PathBuf, Vec<crate::problems_panel::Problem>>,
     /// The diagnostics as the server sent them, for code action requests.
     pub(super) raw_diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
+    /// The code actions in the list under the cursor of an editor, until one is chosen.
+    pub(super) offered: Option<super::code_actions::Offered>,
     /// The errors and warnings the status bar counts, as of the last time
     /// the problems were listed.
     pub(super) counts: (usize, usize),
