@@ -18,6 +18,7 @@ mod bun;
 mod dart;
 mod deno;
 mod dotnet;
+mod elixir;
 mod go;
 mod jest;
 mod js_tools;
