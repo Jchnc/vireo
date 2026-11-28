@@ -12,10 +12,19 @@ use vireo_ui::zoom;
 
 use super::Frame;
 
-/// The side of the square a handle is held by, in pixels.
-pub(in crate::scratchpad) const HANDLE: f32 = 9.0;
-/// How far the handle that turns a box is from the box, in pixels.
-pub(in crate::scratchpad) const TURN_GAP: f32 = TURN_REACH - 4.0;
+/// The side of the square a handle is held by, before the zoom of the interface.
+const HANDLE_SIDE: f32 = 9.0;
+
+/// The side of the square a handle is held by, in pixels at the zoom of the interface, so that a
+/// handle is as easy to see and to hit when everything else is larger.
+pub(in crate::scratchpad) fn handle() -> f32 {
+    zoom::scale(HANDLE_SIDE)
+}
+
+/// How far the handle that turns a box is from the box, in pixels at the zoom of the interface.
+pub(in crate::scratchpad) fn turn_gap() -> f32 {
+    zoom::scale(TURN_REACH - 4.0)
+}
 /// How far from the box outline is drawn when something is picked, in pixels.
 const OUTLINE_GAP: f32 = 3.0;
 /// Fewest pixels between two lines of the grid before it is drawn with fewer.
@@ -152,10 +161,10 @@ pub(in crate::scratchpad) fn paint_chrome(
     if let Some(ends) = chrome.ends {
         for end in ends {
             let at = frame.to_window(end);
-            let radius = px(HANDLE / 2.0 + 1.0);
+            let radius = handle() / 2.0 + 1.0;
             window.paint_quad(solid(
-                Bounds::centered_at(at, size(radius * 2.0, radius * 2.0)),
-                HANDLE / 2.0 + 1.0,
+                Bounds::centered_at(at, size(px(radius * 2.0), px(radius * 2.0))),
+                radius,
                 surface,
                 accent,
                 1.5,
@@ -165,7 +174,8 @@ pub(in crate::scratchpad) fn paint_chrome(
     for (middle, vertical) in &chrome.bends {
         // A pill that lies along the run it moves, which slides across.
         let at = frame.to_window(*middle);
-        let (long, short) = (px(HANDLE + 4.0), px(HANDLE - 3.0));
+        let handle = handle();
+        let (long, short) = (px(handle + 4.0), px(handle - 3.0));
         let extent = if *vertical {
             size(short, long)
         } else {
@@ -173,7 +183,7 @@ pub(in crate::scratchpad) fn paint_chrome(
         };
         window.paint_quad(solid(
             Bounds::centered_at(at, extent),
-            (HANDLE - 3.0) / 2.0,
+            (handle - 3.0) / 2.0,
             surface,
             accent,
             1.5,
@@ -226,6 +236,7 @@ fn paint_frame(
     let corners = box_.corners();
     let at = grown(frame, corners, OUTLINE_GAP + 1.0);
     outline(window, at, accent, 1.0);
+    let side = handle();
     let square = |window: &mut Window, center: Point<Pixels>, side: f32| {
         window.paint_quad(solid(
             Bounds::centered_at(center, size(px(side), px(side))),
@@ -242,34 +253,33 @@ fn paint_frame(
         ],
         ..*box_
     };
-    for handle in Handle::ALL {
+    for grip in Handle::ALL {
         let wanted = match held {
             Held::Sides => true,
-            Held::Corners => handle.is_corner(),
+            Held::Corners => grip.is_corner(),
             Held::Nothing => false,
         };
         if wanted {
-            let center = frame.to_window(grown_box.handle_at(handle));
+            let center = frame.to_window(grown_box.handle_at(grip));
             // A middle of a short side would sit on top of its neighbors.
-            let short =
-                (grown_box.half[0].min(grown_box.half[1]) * 2.0 * frame.zoom) < HANDLE * 3.0;
-            if handle.is_corner() || !short {
-                square(window, center, HANDLE);
+            let short = (grown_box.half[0].min(grown_box.half[1]) * 2.0 * frame.zoom) < side * 3.0;
+            if grip.is_corner() || !short {
+                square(window, center, side);
             }
         }
     }
     if turns {
         let top = frame.to_window(grown_box.to_canvas([0.0, -grown_box.half[1]]));
-        let handle = frame.to_window(turn_handle(&grown_box, TURN_GAP / frame.zoom));
+        let knob = frame.to_window(turn_handle(&grown_box, turn_gap() / frame.zoom));
         let mut builder = PathBuilder::stroke(px(1.0));
         builder.move_to(top);
-        builder.line_to(handle);
+        builder.line_to(knob);
         if let Ok(path) = builder.build() {
             window.paint_path(path, accent);
         }
         window.paint_quad(solid(
-            Bounds::centered_at(handle, size(px(HANDLE + 1.0), px(HANDLE + 1.0))),
-            f32::midpoint(HANDLE, 1.0),
+            Bounds::centered_at(knob, size(px(side + 1.0), px(side + 1.0))),
+            f32::midpoint(side, 1.0),
             surface,
             accent,
             1.5,
