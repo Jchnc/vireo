@@ -283,15 +283,11 @@ impl RenderOnce for ResizeHandle {
         let showing = active || rest.read(cx).shown;
         let ring = cx.theme().ring;
         let muted = cx.theme().muted_foreground.opacity(MARK_OPACITY);
+        // A corner is caught by a square as wide as a strip is thick, so that the grips of a
+        // frame are alike at any zoom.
         let hit = zoom::scale(HIT).round().max(2.0);
-        // A corner is caught by a square, which is wider than a strip is thick.
-        let reach = if edge == Edge::Corner {
-            (hit * 1.5).round()
-        } else {
-            hit
-        };
         let (line, grip) = (crisp(zoom::scale(LINE), hit), crisp(zoom::scale(GRIP), hit));
-        let dot = crisp(zoom::scale(DOT), reach);
+        let dot = crisp(zoom::scale(DOT), hit);
         let across = px(((hit - line) / 2.0).floor());
         let line_color = if active {
             ring
@@ -316,7 +312,7 @@ impl RenderOnce for ResizeHandle {
                     _ => pill.h(px(grip)).w(zoomed(GRIP_LENGTH)),
                 })
         };
-        let reaching = px(-overhang(reach, outside));
+        let reaching = px(-overhang(hit, outside));
         // Deferred, so that the neighbouring pane, which paints after the handle, neither
         // covers its outer half nor takes the pointer from it.
         deferred(
@@ -328,11 +324,11 @@ impl RenderOnce for ResizeHandle {
                 .justify_center()
                 .cursor(edge.cursor())
                 .map(|handle| match edge {
-                    Edge::Left => handle.top_0().bottom_0().left(reaching).w(px(reach)),
-                    Edge::Right => handle.top_0().bottom_0().right(reaching).w(px(reach)),
-                    Edge::Top => handle.left_0().right_0().top(reaching).h(px(reach)),
-                    Edge::Bottom => handle.left_0().right_0().bottom(reaching).h(px(reach)),
-                    Edge::Corner => handle.right(reaching).bottom(reaching).size(px(reach)),
+                    Edge::Left => handle.top_0().bottom_0().left(reaching).w(px(hit)),
+                    Edge::Right => handle.top_0().bottom_0().right(reaching).w(px(hit)),
+                    Edge::Top => handle.left_0().right_0().top(reaching).h(px(hit)),
+                    Edge::Bottom => handle.left_0().right_0().bottom(reaching).h(px(hit)),
+                    Edge::Corner => handle.right(reaching).bottom(reaching).size(px(hit)),
                 })
                 .map(|handle| {
                     if showing {
@@ -462,7 +458,7 @@ mod tests {
     fn lines_and_grips_center_on_whole_pixels() {
         for zoom in [1.0_f32, 1.25, 1.5, 2.0] {
             let hit = (HIT * zoom).round();
-            for size in [LINE, GRIP] {
+            for size in [LINE, GRIP, DOT] {
                 let size = crisp(size * zoom, hit);
                 assert!(size >= 1.0 && size <= hit, "{size} in {hit}");
                 assert!((hit - size) % 2.0 == 0.0, "{size} in {hit}");
