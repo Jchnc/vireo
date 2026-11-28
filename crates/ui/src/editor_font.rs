@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{AnyWindowHandle, App, Global, SharedString, Window, WindowId};
+use gpui_kit::{AnyWindowHandle, App, Global, SharedString, Window, WindowId, px};
 use vireo_theme::Fonts;
 
 use crate::theme::{
@@ -33,11 +33,18 @@ pub struct EditorFont {
 }
 
 impl EditorFont {
-    /// The height of a row of text in logical pixels: a whole number, which keeps rows aligned to
-    /// device pixels and avoids shimmering text while scrolling, and never less than the size.
+    /// The height of a row of text in logical pixels: a whole number of device pixels, which
+    /// keeps rows aligned to them and avoids shimmering text while scrolling at a fractional zoom
+    /// or screen scale, and never less than the size.
     #[must_use]
     pub fn row_height(&self) -> f32 {
-        (self.size * self.line_height).round().max(self.size)
+        self.row_height_at(zoom::screen_scale())
+    }
+
+    /// [`EditorFont::row_height`] on a screen of scale `screen`.
+    fn row_height_at(&self, screen: f32) -> f32 {
+        let height = px(self.size * self.line_height).max(px(self.size));
+        zoom::snap_at(height, screen).as_f32()
     }
 
     /// The font that `base`, the fonts of the theme, make with `overrides` at `zoom`; `fallback`
@@ -219,11 +226,37 @@ mod tests {
             size: 13.0,
             line_height: 1.55,
         };
-        assert!((font.row_height() - 20.0).abs() < f32::EPSILON);
+        assert!((font.row_height_at(1.0) - 20.0).abs() < f32::EPSILON);
         let tight = EditorFont {
             line_height: 1.0,
             ..font
         };
-        assert!((tight.row_height() - 13.0).abs() < f32::EPSILON);
+        assert!((tight.row_height_at(1.0) - 13.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn rows_fall_on_device_pixels_at_a_fractional_screen_scale() {
+        let font = EditorFont {
+            family: "Mono".into(),
+            size: 14.3,
+            line_height: 1.55,
+        };
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let height = font.row_height_at(scale);
+            let device = height * scale;
+            assert!((device - device.round()).abs() < 0.001, "{scale}: {device}");
+            assert!(height >= font.size - 1.0 / scale);
+        }
+        // A scale of one rounds to whole pixels as it always did.
+        assert!((font.row_height_at(1.0) - 22.0).abs() < f32::EPSILON);
+        let sharp = EditorFont { size: 13.0, ..font };
+        assert!((sharp.row_height_at(1.25) - 20.0).abs() < f32::EPSILON);
+        // A fraction of a logical pixel is kept where the screen has pixels for it.
+        assert!((sharp.row_height_at(1.5) - 20.0).abs() < f32::EPSILON);
+        let tall = EditorFont {
+            line_height: 1.6,
+            ..sharp
+        };
+        assert!((tall.row_height_at(2.0) - 21.0).abs() < f32::EPSILON);
     }
 }

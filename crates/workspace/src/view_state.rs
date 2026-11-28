@@ -360,7 +360,7 @@ pub(crate) const COMMIT_DETAILS_HEIGHT: RangeInclusive<f32> = 140.0..=4096.0;
 pub(crate) const COMMIT_DETAILS_HEIGHT_DEFAULT: f32 = 300.0;
 
 /// The view the sidebar shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SidebarPane {
     #[default]
@@ -546,15 +546,98 @@ pub(crate) struct Layout {
     pub welcome_more_recent: bool,
     /// The parts of the panels of the sidebar that are folded away.
     pub folded: Folded,
+    /// What each folder of the window keeps in the sidebar, by the folder.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<FolderLayout>,
+}
+
+/// How many folders a layout keeps something of: the latest of those it has seen.
+pub(crate) const FOLDER_RECORDS: usize = 24;
+
+/// How many open folders of the explorer a folder keeps, the shallowest first: what a monorepo
+/// has open after Expand All is not remembered to the last one.
+pub(crate) const OPEN_FOLDERS: usize = 200;
+
+/// What the sidebar keeps of one folder of the window, which is put back when that folder is
+/// open again, however many folders the window has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct FolderLayout {
+    pub root: PathBuf,
+    /// The folders of the explorer that are open, as paths from the root, the shallowest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<PathBuf>,
+    /// The sections of the folder's changes that are folded away: the conflicts, the staged
+    /// files, the others.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
+    /// The views of the sidebar in which the folder's section is folded away, when the window
+    /// has several folders and so a section for each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collapsed: Vec<SidebarPane>,
+}
+
+impl FolderLayout {
+    /// Whether there is nothing to remember of the folder, which is how a folder starts.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.open.is_empty() && self.changes.is_empty() && self.collapsed.is_empty()
+    }
+
+    /// The record brought into bounds, as for a file edited by hand: the open folders
+    /// shallowest first, once each and no more than [`OPEN_FOLDERS`], the views once each.
+    pub(crate) fn sanitized(mut self) -> Self {
+        self.open = bounded_open(self.open);
+        self.changes.sort_unstable();
+        self.changes.dedup();
+        self.collapsed.sort_unstable();
+        self.collapsed.dedup();
+        self
+    }
+}
+
+/// `open`, the open folders as paths from their root, without the root itself and anything
+/// that does not stay below it, shallowest first and in order among the ones as deep, once each,
+/// and no more than [`OPEN_FOLDERS`] of them. The shallowest are kept, since a folder only shows
+/// open while the ones above it do.
+pub(crate) fn bounded_open(open: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut open: Vec<PathBuf> = open
+        .into_iter()
+        .filter(|path| {
+            path.components().next().is_some()
+                && path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+        })
+        .collect();
+    open.sort_by(|a, b| {
+        a.components()
+            .count()
+            .cmp(&b.components().count())
+            .then_with(|| a.cmp(b))
+    });
+    open.dedup();
+    open.truncate(OPEN_FOLDERS);
+    open
+}
+
+/// `records` with each folder once, the first record of it, and without those that say nothing,
+/// no more than [`FOLDER_RECORDS`] of them.
+fn bounded_folders(records: Vec<FolderLayout>) -> Vec<FolderLayout> {
+    let mut kept: Vec<FolderLayout> = Vec::new();
+    for record in records {
+        let record = record.sanitized();
+        if !record.is_empty() && !kept.iter().any(|seen| seen.root == record.root) {
+            kept.push(record);
+        }
+    }
+    kept.truncate(FOLDER_RECORDS);
+    kept
 }
 
 /// What the panels of the sidebar have folded away, each by the names of its parts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Folded {
-    /// The sections of the changes: the conflicts, the staged files, the others.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub changes: Vec<String>,
     /// The sections of the debug view.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub debug: Vec<String>,
@@ -605,6 +688,7 @@ impl Default for Layout {
             requests: RequestsLayout::default(),
             welcome_more_recent: false,
             folded: Folded::default(),
+            folders: Vec::new(),
         }
     }
 }
@@ -647,8 +731,21 @@ impl Layout {
                 ),
                 ..self.requests
             },
+            folders: bounded_folders(self.folders),
             ..self
         }
+    }
+
+    /// The layout with the records of the folders `earlier` knew, other than those in `window`,
+    /// after its own: what the window has open does not make the layout forget the folders
+    /// that other windows had, the latest being the first.
+    pub(crate) fn keeping_folders(mut self, earlier: &[FolderLayout], window: &[PathBuf]) -> Self {
+        let others = earlier
+            .iter()
+            .filter(|record| !window.contains(&record.root))
+            .cloned();
+        self.folders = bounded_folders(self.folders.into_iter().chain(others).collect());
+        self
     }
 
     /// The layout without the tabs that are shown once: what another window had open is not
@@ -1331,11 +1428,16 @@ mod tests {
             },
             welcome_more_recent: true,
             folded: Folded {
-                changes: vec!["staged".to_owned()],
                 debug: vec!["call-stack".to_owned(), "watch".to_owned()],
                 scratchpad: vec!["Pinned".to_owned()],
                 remote: vec!["group:Work".to_owned(), "ssh-config".to_owned()],
             },
+            folders: vec![FolderLayout {
+                root: PathBuf::from("/work/api"),
+                open: vec![PathBuf::from("src"), PathBuf::from("src/ui")],
+                changes: vec!["staged".to_owned()],
+                collapsed: vec![SidebarPane::SourceControl],
+            }],
         };
         let remembered = State {
             layout: Some(layout),
@@ -1356,6 +1458,7 @@ mod tests {
             json.contains(r#""remote":["group:Work","ssh-config"]"#),
             "{json}"
         );
+        assert!(json.contains(r#""collapsed":["source_control"]"#), "{json}");
         // Nothing folded says nothing of the parts, and a layout from before them folds none.
         let open = State {
             layout: Some(Layout::default()),
@@ -1385,6 +1488,91 @@ mod tests {
             })
         );
         assert_eq!(State::parse(r#"{"version":1}"#).map(|s| s.layout), Ok(None));
+    }
+
+    fn record(root: &str, open: &[&str], changes: &[&str]) -> FolderLayout {
+        FolderLayout {
+            root: PathBuf::from(root),
+            open: open.iter().map(PathBuf::from).collect(),
+            changes: changes.iter().map(|name| (*name).to_owned()).collect(),
+            collapsed: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn open_folders_are_kept_shallow_first_once_each_and_below_the_root() {
+        let open = bounded_open(
+            [
+                "src/ui/deep",
+                "src",
+                "",
+                "src/ui",
+                "src",
+                "..",
+                "../out",
+                "docs",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+        );
+        let names: Vec<_> = open.iter().map(|path| path.to_string_lossy()).collect();
+        assert_eq!(names, ["docs", "src", "src/ui", "src/ui/deep"]);
+        // A folder is only shown open while the ones above it are, so the shallowest stay.
+        let many: Vec<PathBuf> = (0..OPEN_FOLDERS + 50)
+            .map(|index| PathBuf::from(format!("d{index:04}/inner")))
+            .chain([PathBuf::from("top")])
+            .collect();
+        let kept = bounded_open(many);
+        assert_eq!(kept.len(), OPEN_FOLDERS);
+        assert_eq!(kept[0], PathBuf::from("top"));
+    }
+
+    #[test]
+    fn a_layout_remembers_each_folder_apart_and_no_more_than_a_few() {
+        let layout = Layout {
+            folders: vec![
+                record("/a", &["x"], &[]),
+                record("/b", &[], &[]),
+                record("/a", &["y"], &[]),
+                record("/c", &[], &["staged", "staged"]),
+            ],
+            ..Layout::default()
+        }
+        .sanitized();
+        // The first record of a folder, and none of a folder with nothing to say.
+        let roots: Vec<_> = layout.folders.iter().map(|r| r.root.clone()).collect();
+        assert_eq!(roots, [PathBuf::from("/a"), PathBuf::from("/c")]);
+        assert_eq!(layout.folders[0].open, [PathBuf::from("x")]);
+        assert_eq!(layout.folders[1].changes, ["staged"]);
+        let crowd = Layout {
+            folders: (0..FOLDER_RECORDS + 5)
+                .map(|index| record(&format!("/p{index}"), &["src"], &[]))
+                .collect(),
+            ..Layout::default()
+        }
+        .sanitized();
+        assert_eq!(crowd.folders.len(), FOLDER_RECORDS);
+    }
+
+    #[test]
+    fn what_other_windows_knew_of_their_folders_is_kept_behind_the_windows_own() {
+        let earlier = [record("/a", &["old"], &[]), record("/b", &["kept"], &[])];
+        let layout = Layout {
+            folders: vec![record("/a", &["new"], &[])],
+            ..Layout::default()
+        };
+        // The window has /a, which it knows better than the record of it.
+        let merged = layout
+            .clone()
+            .keeping_folders(&earlier, &[PathBuf::from("/a")]);
+        assert_eq!(
+            merged.folders,
+            [record("/a", &["new"], &[]), record("/b", &["kept"], &[])]
+        );
+        // A folder of the window that has nothing to say any more forgets what it said.
+        let cleared = Layout::default().keeping_folders(&earlier, &[PathBuf::from("/a")]);
+        assert_eq!(cleared.folders, [record("/b", &["kept"], &[])]);
     }
 
     #[test]

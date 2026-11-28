@@ -60,6 +60,7 @@ use crate::drag::{DragChip, DraggedFile};
 use crate::file_icons;
 use crate::keybindings::shortcut;
 use crate::tree_guides::{self, indent};
+use crate::view_state::bounded_open;
 
 use self::expand::Opened;
 pub(crate) use self::names::rebase;
@@ -471,6 +472,58 @@ impl ProjectPanel {
     /// at.
     pub(crate) fn expanded_dirs(&self) -> Vec<PathBuf> {
         self.expanded.iter().cloned().collect()
+    }
+
+    /// The folders shown open below the root, as paths from it and within the bounds of what
+    /// a layout remembers, for the next start to open again.
+    pub(crate) fn open_below_root(&self) -> Vec<PathBuf> {
+        bounded_open(
+            self.expanded
+                .iter()
+                .filter_map(|dir| dir.strip_prefix(&self.root).ok())
+                .map(Path::to_path_buf)
+                .collect(),
+        )
+    }
+
+    /// Opens the folders `dirs` that are still there, the shallowest first as they come.
+    /// Whether they are is asked of the disk off the interface thread; the ones that are gone
+    /// stay closed, and so are not remembered again.
+    pub(crate) fn restore_open(&mut self, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let candidates: Vec<PathBuf> = dirs
+            .into_iter()
+            .filter(|dir| dir.starts_with(&root) && *dir != root)
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let present = cx.background_spawn(async move {
+            candidates
+                .into_iter()
+                .filter(|dir| dir.is_dir())
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let present = present.await;
+            let _ = this.update(cx, |this, cx| this.open_dirs(present, cx));
+        })
+        .detach();
+    }
+
+    /// Shows `dirs`, folders below the root, open, listing those not listed yet.
+    fn open_dirs(&mut self, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut opened = false;
+        for dir in dirs {
+            opened |= self.expanded.insert(dir.clone());
+            if !self.children.contains_key(&dir) {
+                self.load(dir, cx);
+            }
+        }
+        if opened {
+            self.rebuild_rows();
+            cx.notify();
+        }
     }
 
     /// Re-lists the loaded directories that the changes touched.

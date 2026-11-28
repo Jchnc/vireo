@@ -18,7 +18,7 @@ use vireo_ui::tip::Tipped;
 use vireo_ui::zoom::zoomed;
 
 use super::DrawView;
-use super::bars::floating;
+use super::bars::{Piece, floating};
 use crate::scratchpad::canvas::{glyph, ink_color};
 
 /// How wide the panel is, at a zoom of one.
@@ -331,6 +331,7 @@ impl DrawView {
             Show::of_elements(self.picked_elements().map(AsRef::as_ref))
         };
         if !show.any() {
+            self.chrome.remove(Piece::Props);
             return None;
         }
         let theme = cx.theme().clone();
@@ -366,18 +367,7 @@ impl DrawView {
             placed.right(zoomed(INSET))
         };
         if !self.props_open {
-            return Some(
-                placed
-                    .child(
-                        floating(&theme).p_1().child(
-                            IconButton::new("draw-props-open", IconName::Palette)
-                                .size(FieldSize::Small)
-                                .tooltip("Show the Style")
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_props(cx))),
-                        ),
-                    )
-                    .into_any_element(),
-            );
+            return Some(self.props_button(placed, &theme, cx));
         }
         let tucked = if at_left {
             IconName::ChevronLeft
@@ -411,6 +401,7 @@ impl DrawView {
                         .flex()
                         .flex_col()
                         .max_h(px(self.canvas_size()[1] - 120.0).max(zoomed(120.0)))
+                        .child(self.chrome.probe(Piece::Props))
                         .child(header)
                         .child(
                             div()
@@ -422,6 +413,23 @@ impl DrawView {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The button that brings the panel of settings back, in `placed`, while it is tucked away.
+    fn props_button(&self, placed: Div, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        placed
+            .child(
+                floating(theme)
+                    .p_1()
+                    .child(self.chrome.probe(Piece::Props))
+                    .child(
+                        IconButton::new("draw-props-open", IconName::Palette)
+                            .size(FieldSize::Small)
+                            .tooltip("Show the Style")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_props(cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// Shows or hides the panel of settings, which the drawing remembers.

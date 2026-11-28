@@ -12,6 +12,8 @@ use vireo_editor_view::EditorView;
 use vireo_ui::confirm::{Prompt, confirm};
 use vireo_ui::gpui::{App, Context, Entity, Task, Window, px};
 
+use super::project::ProjectSource;
+use super::sidebar::SidebarView;
 use super::tasks::notify;
 use super::{Workspace, is_markdown};
 use crate::actions::ClearCommandHistory;
@@ -22,7 +24,7 @@ use crate::go_to::habits::{Habits, Used};
 use crate::group::SavedGroup;
 use crate::nav_history::NavHistory;
 use crate::sidebar_views::ViewPrefs;
-use crate::view_state::{BottomPane, FileState, Folded, Layout, OpenTab, State};
+use crate::view_state::{BottomPane, FileState, Folded, FolderLayout, Layout, OpenTab, State};
 
 /// Pause after the first change before the state is written.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -333,9 +335,13 @@ impl Workspace {
             self.remember_file(editor, cx);
         }
         self.store_nav();
+        let roots: Vec<PathBuf> = self.projects.iter().map(|p| p.root.clone()).collect();
         let layout = self.layout(cx);
         let changed = {
             let mut state = self.remembered_state();
+            // What other windows left of their folders stays, behind the folders of this one.
+            let earlier = state.layout.as_ref().map_or(&[][..], |l| &l.folders);
+            let layout = layout.keeping_folders(earlier, &roots);
             let changed = state.layout.as_ref() != Some(&layout);
             if changed {
                 state.layout = Some(layout);
@@ -388,31 +394,75 @@ impl Workspace {
             requests: self.requests_layout(cx),
             welcome_more_recent: self.more_recent_open(),
             folded: self.folded(cx),
+            folders: self.folder_layouts(cx),
         }
     }
 
-    /// What the panels of the sidebar have folded away: the changes of the first folder, as
-    /// the others keep to what it says.
+    /// What the panels of the sidebar have folded away.
     fn folded(&self, cx: &App) -> Folded {
         Folded {
-            changes: self
-                .projects
-                .first()
-                .map(|project| project.scm.panel.read(cx).folded_names())
-                .unwrap_or_default(),
             debug: self.debug.panel.read(cx).folded_names(),
             scratchpad: self.scratch.panel.read(cx).folded_names(),
             remote: self.remote.panel.read(cx).folded_names(),
         }
     }
 
-    /// Folds away what `folded` says in the panels of the sidebar.
-    fn restore_folded(&mut self, folded: &Folded, cx: &mut Context<Self>) {
-        for project in &self.projects {
+    /// What each folder of the window keeps in the sidebar, for the folders that keep anything:
+    /// the folders its explorer has open, the sections of its changes that are folded away, and
+    /// the views in which its own section is folded away. A folder on another machine keeps no
+    /// open folders, as opening them again is a round trip each.
+    fn folder_layouts(&self, cx: &App) -> Vec<FolderLayout> {
+        self.projects
+            .iter()
+            .map(|project| FolderLayout {
+                root: project.root.clone(),
+                open: match project.source {
+                    ProjectSource::Local => project.panel.read(cx).open_below_root(),
+                    ProjectSource::Remote { .. } => Vec::new(),
+                },
+                changes: project.scm.panel.read(cx).folded_names(),
+                collapsed: project
+                    .collapsed
+                    .iter()
+                    .map(|view| (*view).into())
+                    .collect(),
+            })
+            .map(FolderLayout::sanitized)
+            .filter(|record| !record.is_empty())
+            .collect()
+    }
+
+    /// Folds away what `folded` says in the panels of the sidebar, and puts back what
+    /// `folders` kept of each folder of the window.
+    fn restore_folded(
+        &mut self,
+        folded: &Folded,
+        folders: &[FolderLayout],
+        cx: &mut Context<Self>,
+    ) {
+        for project in &mut self.projects {
+            let record = folders.iter().find(|record| record.root == project.root);
+            let changes = record.map_or(&[][..], |record| &record.changes);
             project
                 .scm
                 .panel
-                .update(cx, |panel, cx| panel.fold_names(&folded.changes, cx));
+                .update(cx, |panel, cx| panel.fold_names(changes, cx));
+            project.collapsed = record
+                .into_iter()
+                .flat_map(|record| &record.collapsed)
+                .map(|pane| SidebarView::from(*pane))
+                .collect();
+            let open: Vec<PathBuf> = record
+                .filter(|_| matches!(project.source, ProjectSource::Local))
+                .into_iter()
+                .flat_map(|record| &record.open)
+                .map(|dir| project.root.join(dir))
+                .collect();
+            if !open.is_empty() {
+                project
+                    .panel
+                    .update(cx, |panel, cx| panel.restore_open(open, cx));
+            }
         }
         self.debug
             .panel
@@ -463,7 +513,7 @@ impl Workspace {
         self.diff_share = layout.diff_share;
         self.restore_requests_layout(layout.requests, cx);
         self.restore_more_recent(layout.welcome_more_recent);
-        self.restore_folded(&layout.folded, cx);
+        self.restore_folded(&layout.folded, &layout.folders, cx);
         self.area.list.width = layout.tab_list_width;
         self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.

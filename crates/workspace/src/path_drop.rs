@@ -42,8 +42,11 @@ pub(crate) struct Spot<'a> {
 pub(crate) struct Written {
     /// The text that goes where the files are dropped.
     pub text: String,
-    /// How many bytes before that place a comma goes too, when the entry of a list that ends
-    /// there lacks the one that the entries to come need.
+    /// How many bytes after the drop the text goes: a drop inside the comment that ends a line
+    /// of a list writes after it.
+    pub past: usize,
+    /// How many bytes before the place the text goes a comma goes too, when the entry of a
+    /// list that ends there lacks the one that the entries to come need.
     pub comma_back: Option<usize>,
 }
 
@@ -71,9 +74,9 @@ fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfi
     let context = Context::at(family, around, trailing);
     let name =
         |file: &PathBuf, import: bool, dot: bool| module_path(file, spot, config, import, dot);
-    let comma_back = match &context {
-        Context::Rows(rows) => rows.comma_back,
-        _ => None,
+    let (past, comma_back) = match &context {
+        Context::Rows(rows) => (rows.past, rows.comma_back),
+        _ => (0, None),
     };
     let text = match context {
         Context::Quoted { quote, import } => {
@@ -110,7 +113,11 @@ fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfi
             }
         }),
     };
-    Written { text, comma_back }
+    Written {
+        text,
+        past,
+        comma_back,
+    }
 }
 
 fn join_with(files: &[PathBuf], separator: &str, each: impl Fn(&PathBuf) -> String) -> String {
@@ -523,6 +530,46 @@ mod tests {
             &["w/src/a.ts"],
         );
         assert_eq!(first.comma_back, None);
+    }
+
+    /// The text that dropping `dropped` at the `|` of `text` leaves, as the editor writes it.
+    fn dropped_into(text: &str, dropped: &[&str]) -> String {
+        let written = written_at(Some("w/src/app.ts"), text, dropped);
+        let drop = text.find('|').expect("a | marks the drop");
+        let mut result = text.replacen('|', "", 1);
+        let at = drop + written.past;
+        result.insert_str(at, &written.text);
+        if let Some(back) = written.comma_back {
+            result.insert(at - back, ',');
+        }
+        result
+    }
+
+    #[test]
+    fn an_entry_with_a_comment_gets_its_comma_before_the_comment() {
+        let list = |entry: &str| format!("const f = [\n  {entry}\n];");
+        // At the end of the line, and inside the comment, the new entries come after the comment.
+        // The list keeps no comma after its last entry, as it had none.
+        let expected = "const f = [\n  'x.ts', // the main one\n  './a.ts'\n];";
+        for drop in ["'x.ts' // the main one|", "'x.ts' // the |main one"] {
+            let result = dropped_into(&list(drop), &["w/src/a.ts"]);
+            assert_eq!(result, expected, "{drop}");
+        }
+        // An entry that has its comma keeps it, and the comment stays where it was.
+        assert_eq!(
+            dropped_into(&list("'x.ts', // note|"), &["w/src/a.ts"]),
+            "const f = [\n  'x.ts', // note\n  './a.ts',\n];"
+        );
+        // A comment on a line of its own after an entry that lacks the comma.
+        assert_eq!(
+            dropped_into("const f = [\n  'x.ts'\n  // more|\n];", &["w/src/a.ts"]),
+            "const f = [\n  'x.ts',\n  // more\n  './a.ts'\n];"
+        );
+        // The opening line of the list may have one too.
+        assert_eq!(
+            dropped_into("const f = [ // files|\n];", &["w/src/a.ts"]),
+            "const f = [ // files\n  './a.ts',\n];"
+        );
     }
 
     #[test]

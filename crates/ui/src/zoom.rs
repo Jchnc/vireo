@@ -90,7 +90,12 @@ pub fn crisp(size: f32) -> Pixels {
 /// painted at its own place, such as the lines and handles of a canvas, is put there so that its
 /// edges fall on pixels at a screen scale of 1.25 or 1.5 as they do at 1.
 pub fn snap(value: Pixels) -> Pixels {
-    let screen = screen_scale();
+    snap_at(value, screen_scale())
+}
+
+/// [`snap`] on a screen of scale `screen`, for what is worked out for a screen other than the
+/// one the windows are on.
+pub fn snap_at(value: Pixels, screen: f32) -> Pixels {
     px((value.as_f32() * screen).round() / screen)
 }
 

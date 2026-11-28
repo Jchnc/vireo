@@ -1,13 +1,16 @@
 //! The bars of a drawing: the line with its title and the commands that write it out, and the
 //! pieces that float over the canvas, which are the tools, undo and redo, and the zoom.
 
-use vireo_scratchpad::{MAX_ZOOM, MIN_ZOOM, Tool};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use vireo_scratchpad::{MAX_ZOOM, MIN_ZOOM, Pt, Tool};
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex};
 use vireo_ui::gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, Bounds, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Point, StatefulInteractiveElement as _, Styled as _, canvas, div, px,
 };
 use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::surface::{Surface, popover};
@@ -112,6 +115,60 @@ const GROUPS: [&[ToolSpec]; 3] = [
     ],
 ];
 
+/// The pieces that float over the canvas.
+#[derive(Clone, Copy)]
+pub(super) enum Piece {
+    Tools,
+    History,
+    Zoom,
+    Props,
+}
+
+/// Where the pieces that float over the canvas were painted last, which what else is put over
+/// the canvas keeps clear of: the box that is typed in beside turned words must not hide the
+/// zoom or the settings, which it would otherwise be put right over.
+#[derive(Default)]
+pub(super) struct Chrome {
+    pieces: [Cell<Bounds<Pixels>>; 4],
+}
+
+impl Chrome {
+    /// An element for `piece`, to be put inside it, which notes where the piece is as it is
+    /// painted.
+    pub(super) fn probe(self: &Rc<Self>, piece: Piece) -> impl IntoElement + use<> {
+        let chrome = Rc::clone(self);
+        canvas(
+            move |bounds, _, _| chrome.pieces[piece as usize].set(bounds),
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// Notes that `piece` is not there, as when the panel of settings has nothing to set.
+    pub(super) fn remove(&self, piece: Piece) {
+        self.pieces[piece as usize].set(Bounds::default());
+    }
+
+    /// The pieces that are there, each as its top left corner and its bottom right in pixels
+    /// from `origin`, the corner of the canvas.
+    pub(super) fn rects(&self, origin: Point<Pixels>) -> Vec<(Pt, Pt)> {
+        self.pieces
+            .iter()
+            .map(Cell::get)
+            .filter(|bounds| !bounds.is_empty())
+            .map(|bounds| {
+                let min = bounds.origin - origin;
+                let max = bounds.bottom_right() - origin;
+                (
+                    [min.x.as_f32(), min.y.as_f32()],
+                    [max.x.as_f32(), max.y.as_f32()],
+                )
+            })
+            .collect()
+    }
+}
+
 /// A surface that floats over the canvas: the popover of the menus, over everything under it.
 pub(super) fn floating(theme: &Theme) -> Div {
     popover(div().occlude(), theme, Surface::Large)
@@ -212,27 +269,29 @@ impl DrawView {
             }
         }
         let sticky = self.sticky;
-        bar.child(rule(&theme)).child(
-            IconButton::new(
-                "draw-sticky",
-                if sticky {
-                    IconName::Lock
+        bar.child(self.chrome.probe(Piece::Tools))
+            .child(rule(&theme))
+            .child(
+                IconButton::new(
+                    "draw-sticky",
+                    if sticky {
+                        IconName::Lock
+                    } else {
+                        IconName::LockOpen
+                    },
+                )
+                .size(FieldSize::Small)
+                .toggled(sticky)
+                .tooltip(if sticky {
+                    "The Tool Stays Active"
                 } else {
-                    IconName::LockOpen
-                },
+                    "Keep the Tool Active"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sticky = !this.sticky;
+                    cx.notify();
+                })),
             )
-            .size(FieldSize::Small)
-            .toggled(sticky)
-            .tooltip(if sticky {
-                "The Tool Stays Active"
-            } else {
-                "Keep the Tool Active"
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.sticky = !this.sticky;
-                cx.notify();
-            })),
-        )
     }
 
     /// Undo and redo, at the bottom left of the canvas.
@@ -243,6 +302,7 @@ impl DrawView {
             .items_center()
             .gap_0p5()
             .p_1()
+            .child(self.chrome.probe(Piece::History))
             .child(
                 IconButton::new("draw-undo", IconName::Undo2)
                     .size(FieldSize::Small)
@@ -270,6 +330,7 @@ impl DrawView {
             .items_center()
             .gap_0p5()
             .p_1()
+            .child(self.chrome.probe(Piece::Zoom))
             .child(
                 IconButton::new("draw-zoom-out", IconName::ZoomOut)
                     .size(FieldSize::Small)

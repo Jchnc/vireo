@@ -660,7 +660,7 @@ impl Style {
         // The font of the editors comes zoomed already, so what is laid out by it is in pixels
         // of the screen and is not zoomed again.
         let size = editor_font.size;
-        let row_height = snap(px(editor_font.row_height())).as_f32();
+        let row_height = editor_font.row_height();
         let digits = f32::from(u8::try_from(lines.max(1).ilog10() + 1).unwrap_or(9));
         let tint = |base: Hsla| (base.opacity(0.13), base.opacity(0.32), base);
         Self {

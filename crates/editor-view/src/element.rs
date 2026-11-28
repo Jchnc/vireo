@@ -750,12 +750,13 @@ impl EditorView {
         grid: &Grid,
         cx: &Context<Self>,
     ) -> (RunButtons, DebugMarks, BookmarkMarks, BulbMark) {
-        let bookmarks = self.bookmark_marks(rows, grid, cx);
+        let bulb = self.bulb_mark(rows, grid, cx);
+        let bookmarks = self.bookmark_marks(rows, grid, bulb.line, cx);
         (
             self.run_buttons(rows, grid, cx),
             self.debug_marks(rows, grid, cx),
             bookmarks,
-            self.bulb_mark(rows, grid, cx),
+            bulb,
         )
     }
 

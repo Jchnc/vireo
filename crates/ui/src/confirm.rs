@@ -477,6 +477,8 @@ impl Body {
                     .kind(kind)
                     .size(FieldSize::Large)
                     .focus_handle(handle)
+                    // The main button has the focus as the card opens, and shows it.
+                    .focus_shown(choice == Choice::Primary)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose(choice, window, cx);
                     }))

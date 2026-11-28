@@ -131,6 +131,7 @@ pub struct Button {
     disabled: bool,
     busy: bool,
     focus: Option<FocusHandle>,
+    focus_shown: bool,
     tooltip: Option<Tip>,
     on_click: Option<Handler>,
     style: StyleRefinement,
@@ -148,6 +149,7 @@ impl Button {
             disabled: false,
             busy: false,
             focus: None,
+            focus_shown: false,
             tooltip: None,
             on_click: None,
             style: StyleRefinement::default(),
@@ -202,6 +204,15 @@ impl Button {
     #[must_use]
     pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
         self.focus = Some(handle.clone());
+        self
+    }
+
+    /// Draws the focus ring whenever the button has the focus, not only after a key was pressed:
+    /// for the default button of a dialog, which has the focus when the dialog opens, from a
+    /// click or not, and should show it. Needs a [`focus_handle`](Self::focus_handle).
+    #[must_use]
+    pub fn focus_shown(mut self, shown: bool) -> Self {
+        self.focus_shown = shown;
         self
     }
 
@@ -274,6 +285,12 @@ impl RenderOnce for Button {
                     .active(move |style| style.bg(paint.pressed_background))
                     .when(filled, |el| el.focus_halo(paint.focus_ring, surface))
                     .when(!filled, |el| el.focus_ring(paint.focus_ring))
+                    .when(self.focus_shown && filled, |el| {
+                        el.focused_halo(paint.focus_ring, surface)
+                    })
+                    .when(self.focus_shown && !filled, |el| {
+                        el.focused_ring(paint.focus_ring)
+                    })
             })
             // A spinner takes the place of the icon, or the front of the label when there is none.
             .when(self.busy, |el| el.child(Spinner::new().size(self.size.icon() - 1.0).color(paint.text)))

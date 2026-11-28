@@ -1,6 +1,7 @@
 //! The bookmarks of a frame: a small bookmark in the strip of the gutter between
 //! the numbers and the text, where the marks of changed lines are too. It
-//! shares no room with breakpoints or run buttons, which have the left edge.
+//! shares no room with breakpoints or run buttons, which have the left edge,
+//! nor with the lightbulb, which takes the strip on the line of the cursor.
 
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{
@@ -73,11 +74,13 @@ impl BookmarkMarks {
 }
 
 impl EditorView {
-    /// The bookmarks of the lines in view, in the strip right of the numbers.
+    /// The bookmarks of the lines in view, in the strip right of the numbers, but for the line of
+    /// the lightbulb `bulb`.
     pub(super) fn bookmark_marks(
         &mut self,
         rows: &Visible,
         grid: &Grid,
+        bulb: Option<usize>,
         cx: &Context<Self>,
     ) -> BookmarkMarks {
         let mut out = BookmarkMarks::default();
@@ -88,7 +91,7 @@ impl EditorView {
         out.color = Hsla::from(color(cx.vireo_theme().colors.accent));
         let strip = grid.bounds.left() + px(grid.gutter - gutter_padding_right());
         for mark in self.current_bookmarks() {
-            if !rows.contains(mark.line) {
+            if !rows.contains(mark.line) || bulb == Some(mark.line) {
                 continue;
             }
             let top = grid.row_top(mark.line);

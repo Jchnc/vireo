@@ -37,6 +37,7 @@ use vireo_ui::gpui::{
     Subscription, Task, Window, actions, canvas, div,
 };
 
+use self::bars::Chrome;
 use self::paint::{CanvasPaint, Shown};
 use self::words::Words;
 use super::canvas::{Grid, Pictures, Tessellations, ui_font};
@@ -314,6 +315,8 @@ pub(crate) struct DrawView {
     images: Option<ImageStore>,
     /// Where the canvas is in the window, found as it is painted.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the pieces that float over the canvas are, found as they are painted.
+    chrome: Rc<Chrome>,
     /// Where the pointer is over the canvas, in pixels from its corner.
     pointer: Option<Pt>,
     /// How the pointer looks over a handle of what is picked.
@@ -417,6 +420,7 @@ impl DrawView {
             pictures: Rc::default(),
             images,
             bounds: Rc::default(),
+            chrome: Rc::default(),
             pointer: None,
             hover: None,
             words: RefField::new(words).lined(LINE_HEIGHT).fitted(),
