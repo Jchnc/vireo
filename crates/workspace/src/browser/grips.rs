@@ -10,7 +10,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{Edge, Press, ResizeHandle};
 use vireo_webview::device::{self, Drag, Grip, Size};
 
-use super::page::{MARGIN, placement};
+use super::page::{margin, placement};
 use super::{BrowserView, Resizing};
 
 /// The border of the frame a grip is on, which gives it its shape and its pointer.
@@ -58,7 +58,7 @@ impl BrowserView {
                 width: f64::from(space_width),
                 height: f64::from(space_height),
             },
-            f64::from(MARGIN),
+            f64::from(margin()),
             self.paint.shrunk.get(),
         );
         let (now_width, now_height) = frame.size();

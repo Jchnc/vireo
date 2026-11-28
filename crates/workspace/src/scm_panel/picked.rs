@@ -7,14 +7,11 @@
 use std::path::PathBuf;
 
 use vireo_ui::gpui::{App, Context};
-use vireo_ui::list::{Guides, Scope};
+use vireo_ui::list::Scope;
 
 use super::stashes::{StashFiles, StashRow};
 use super::{Row, ScmPanel, Section};
-use crate::settings;
-
-/// How far each level of the tree is set in.
-pub(super) const INDENT: f32 = 12.0;
+use crate::tree_guides;
 
 /// What a picked row stands for, which holds as the rows are made again around it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,25 +89,14 @@ impl ScmPanel {
     /// The section around the picked row, whose guide shows stronger, as far as the rows
     /// before `limit`.
     pub(super) fn guide_scope(&self, limit: usize, cx: &App) -> Option<Scope> {
-        if !settings::tree_lines(cx) {
-            return None;
-        }
-        Scope::around(self.rows.len(), self.picked_row?, limit, |row| {
-            self.rows[row].depth()
-        })
+        tree_guides::scope(
+            self.rows.len(),
+            self.picked_row,
+            limit,
+            |row| self.rows[row].depth(),
+            cx,
+        )
     }
-}
-
-/// The guides of the row at `index`, which is `depth` levels deep, if the trees are drawn
-/// with them.
-pub(super) fn guides(
-    index: usize,
-    depth: usize,
-    scope: Option<&Scope>,
-    cx: &App,
-) -> Option<Guides> {
-    settings::tree_lines(cx)
-        .then(|| Guides::new(depth, INDENT).strong(Scope::level_in(scope, index)))
 }
 
 #[cfg(test)]

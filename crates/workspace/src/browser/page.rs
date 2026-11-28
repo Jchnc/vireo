@@ -25,8 +25,9 @@ use vireo_webview::{Failure, Hole, Layout, Rect, WebView};
 use super::ruler::{Bands, Numbers};
 use super::{BrowserView, Status};
 
-/// The space kept clear around a responsive frame, in pixels, where its grips are.
-pub(super) const MARGIN: f32 = 16.0;
+/// The space kept clear around a responsive frame, in pixels at a zoom of one, where its grips
+/// are.
+const MARGIN: f32 = 16.0;
 /// The `WebView2` runtime's download page.
 const RUNTIME_PAGE: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
 
@@ -119,6 +120,12 @@ fn narrow(value: f64) -> f32 {
     value as f32
 }
 
+/// The space kept clear around a responsive frame at the zoom now, as the grips in it grow with
+/// the zoom, and so stay as much of it at any zoom.
+pub(super) fn margin() -> f32 {
+    vireo_ui::zoom::scale(MARGIN)
+}
+
 /// The frame in `space`, as it is placed, in pixels.
 pub(super) fn placement(frame: &Frame, space: (f32, f32)) -> Placement {
     device::place(
@@ -127,7 +134,7 @@ pub(super) fn placement(frame: &Frame, space: (f32, f32)) -> Placement {
             height: f64::from(space.1),
         },
         frame.size(),
-        f64::from(MARGIN),
+        f64::from(margin()),
         frame.fit,
     )
 }

@@ -59,7 +59,7 @@ use crate::actions::{AddFolderToWorkspace, CollapseAllFolders, RefreshExplorer, 
 use crate::drag::{DragChip, DraggedFile};
 use crate::file_icons;
 use crate::keybindings::shortcut;
-use crate::settings;
+use crate::tree_guides::{self, indent};
 
 use self::expand::Opened;
 pub(crate) use self::names::rebase;
@@ -80,7 +80,6 @@ const IGNORED_ICON: f32 = 0.6;
 /// How much of its look a row keeps while its file waits on the clipboard to
 /// be moved.
 const CUT_OPACITY: f32 = 0.5;
-const INDENT: f32 = 12.0;
 
 actions!(
     project_panel,
@@ -1703,7 +1702,7 @@ impl ProjectPanel {
                 Slot::New => Some(self.render_new_row(cx)),
                 Slot::Row(index) => {
                     let row = self.rows.get(index).cloned()?;
-                    let guides = row_guides(&row, index, scope.as_ref(), cx);
+                    let guides = tree_guides::guides(index, row.depth, scope.as_ref(), cx);
                     Some(self.render_row(index, row, guides, focused, &panel, cx))
                 }
             })
@@ -1713,12 +1712,13 @@ impl ProjectPanel {
     /// The folder around the selected row, whose guide shows stronger, as far
     /// as the rows before `limit`.
     fn guide_scope(&self, limit: usize, cx: &App) -> Option<Scope> {
-        if !settings::tree_lines(cx) {
-            return None;
-        }
-        Scope::around(self.rows.len(), self.selected_index()?, limit, |row| {
-            self.rows[row].depth
-        })
+        tree_guides::scope(
+            self.rows.len(),
+            self.selected_index(),
+            limit,
+            |row| self.rows[row].depth,
+            cx,
+        )
     }
 
     fn render_new_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1736,10 +1736,8 @@ impl ProjectPanel {
         ListRow::new("new-row")
             .w_full()
             .passive()
-            .indent(row_indent(depth))
-            .when(settings::tree_lines(cx), |row| {
-                row.guides(Guides::new(depth, INDENT))
-            })
+            .indent(indent(depth))
+            .when_some(tree_guides::guides(0, depth, None, cx), ListRow::guides)
             .disclosure(Disclosure::Leaf)
             .icon(icon)
             .field(edit_field(edit, cx))
@@ -1782,7 +1780,7 @@ impl ProjectPanel {
 
         let base = ListRow::new(("row", index))
             .w_full()
-            .indent(row_indent(row.depth))
+            .indent(indent(row.depth))
             .when_some(guides, ListRow::guides)
             .disclosure(disclosure)
             .file_icon(icon)
@@ -1991,19 +1989,6 @@ impl Render for ProjectPanel {
                 build_menu(&panel, &root, remote, &MenuState::read(&panel, cx))
             })
     }
-}
-
-/// The indent guides of `row`, the one at `index`.
-fn row_guides(row: &Row, index: usize, scope: Option<&Scope>, cx: &App) -> Option<Guides> {
-    settings::tree_lines(cx)
-        .then(|| Guides::new(row.depth, INDENT).strong(Scope::level_in(scope, index)))
-}
-
-/// How far a row of `depth` is set in.
-fn row_indent(depth: usize) -> f32 {
-    #[expect(clippy::cast_precision_loss, reason = "tree depth is small")]
-    let depth = depth as f32;
-    depth * INDENT
 }
 
 /// The input for a name, with the problem with it hanging below.

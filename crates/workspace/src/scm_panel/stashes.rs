@@ -23,9 +23,10 @@ use vireo_ui::loading::Loading;
 use vireo_ui::menu::{ContextMenuExt as _, DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::sidebar::{self, EmptyNote, SectionHeader};
 
-use super::picked::{INDENT, Pick};
+use super::picked::Pick;
 use super::{Row, ScmEvent, ScmPanel, letter_and_color, row_button, status_glyph};
 use crate::file_icons;
+use crate::tree_guides::INDENT;
 
 /// What the panel asks the workspace to do with the stashes.
 #[derive(Clone)]
