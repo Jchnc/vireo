@@ -116,29 +116,39 @@ struct Listed {
     method: String,
 }
 
-/// The methods of the XML that `--list-tests-xml` writes: a
-/// `testCaseClass` for each class, with a `testCaseMethod` for each test.
+/// The methods of the XML that `--list-tests-xml` writes: a class element
+/// for each class, with a method element for each test, named
+/// `testCaseClass` and `testCaseMethod` up to PHPUnit 10, `testClass` and
+/// `testMethod` from 11. A method with a data provider has an element for
+/// each of its data sets, which are one test here.
 fn listed_tests(xml: &str) -> Vec<Listed> {
     let Ok(document) = Document::parse(xml) else {
         return Vec::new();
     };
-    let mut tests = Vec::new();
+    let named = |node: &roxmltree::Node, names: [&str; 2]| {
+        names.iter().any(|name| node.has_tag_name(*name))
+    };
+    let mut tests: Vec<Listed> = Vec::new();
     for class in document
         .descendants()
-        .filter(|node| node.has_tag_name("testCaseClass"))
+        .filter(|node| named(node, ["testCaseClass", "testClass"]))
     {
         let Some(name) = class.attribute("name") else {
             continue;
         };
         for method in class
             .children()
-            .filter(|node| node.has_tag_name("testCaseMethod"))
+            .filter(|node| named(node, ["testCaseMethod", "testMethod"]))
         {
-            if let Some(method) = method.attribute("name") {
-                tests.push(Listed {
-                    class: name.to_owned(),
-                    method: method.to_owned(),
-                });
+            let Some(method) = method.attribute("name") else {
+                continue;
+            };
+            let listed = Listed {
+                class: name.to_owned(),
+                method: method.to_owned(),
+            };
+            if !tests.contains(&listed) {
+                tests.push(listed);
             }
         }
     }
@@ -210,6 +220,21 @@ fn filter(selection: &Selection<'_>) -> Option<String> {
     (pattern.len() <= NAMES_BUDGET).then_some(pattern)
 }
 
+/// The message of a failure without its first line when that names the test,
+/// as PHPUnit's report starts it: `Class::method with data set #0`.
+fn without_title(message: &str, class: &str, name: &str) -> String {
+    let title = format!(
+        "{class}::{}",
+        name.split(" with data set").next().unwrap_or(name)
+    );
+    match message.split_once('\n') {
+        Some((first, rest)) if first.starts_with(&title) && !rest.trim().is_empty() => {
+            rest.trim_start().to_owned()
+        }
+        _ => message.to_owned(),
+    }
+}
+
 /// What the JUnit report of a run says about each test.
 fn events(xml: &str, dir: &Path) -> Vec<Event> {
     junit::parse(xml)
@@ -225,8 +250,8 @@ fn events(xml: &str, dir: &Path) -> Vec<Event> {
             let failure = (case.status == super::model::Status::Failed).then(|| {
                 let failure = case.failure();
                 Failure {
+                    message: without_title(&failure.message, &class, &case.name),
                     place: failure.place.map(|found| place::within(found, dir)),
-                    ..failure
                 }
             });
             Event::ended(
@@ -336,6 +361,35 @@ Failed asserting that 3 matches expected 2.
         });
         let failure = failure.expect("a failure");
         assert_eq!(failure.place.as_ref().map(|place| place.line), Some(18));
+        // The report starts the message with the name of the test.
+        assert_eq!(
+            failure.message,
+            "Failed asserting that 3 matches expected 2."
+        );
+    }
+
+    /// What PHPUnit 11 writes: the elements are named `testClass` and
+    /// `testMethod`, and a method has one for each of its data sets.
+    const LIST_11: &str = r#"<?xml version="1.0"?>
+<testSuite xmlns="https://xml.phpunit.de/testSuite">
+ <tests>
+  <testClass name="MathTest" file="/p/tests/MathTest.php">
+   <testMethod id="MathTest::testAdds" name="testAdds"/>
+   <testMethod id="MathTest::testTable#one" name="testTable"/>
+   <testMethod id="MathTest::testTable#two words" name="testTable"/>
+  </testClass>
+ </tests>
+</testSuite>
+"#;
+
+    #[test]
+    fn the_list_of_phpunit_11_is_read_with_each_method_once() {
+        let names: Vec<String> = listed_tests(LIST_11)
+            .into_iter()
+            .map(|test| format!("{}::{}", test.class, test.method))
+            .collect();
+
+        assert_eq!(names, ["MathTest::testAdds", "MathTest::testTable"]);
     }
 
     #[test]

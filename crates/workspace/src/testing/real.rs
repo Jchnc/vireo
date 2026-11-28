@@ -23,6 +23,7 @@ mod jest;
 mod js_tools;
 mod mocha;
 mod node;
+mod php;
 mod playwright;
 mod pytest;
 mod rust;
