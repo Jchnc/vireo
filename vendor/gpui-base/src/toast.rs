@@ -6,8 +6,8 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Duration};
 use web_time::Instant;
 
 use gpui::{
-    Anchor, AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
-    IntoElement, MouseMoveEvent, ParentElement, Pixels, RenderOnce, Role, Stateful,
+    Anchor, AnyElement, App, BoxShadow, Div, ElementId, FocusHandle, Global, InteractiveElement,
+    Interactivity, IntoElement, MouseMoveEvent, ParentElement, Pixels, RenderOnce, Role, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
@@ -648,6 +648,18 @@ pub enum ToastTransitionStatus {
     Ending,
 }
 
+/// The shadow an application casts under every toast that asks for one, in place of the one it
+/// asked for.
+///
+/// A toast of a component library sets its own shadow, hard-coded and re-applied on every frame
+/// of its transition, so it cannot be restyled from outside. Setting this global makes the
+/// [`Toast`] root swap it for the application's, which is called with `strength`: how much of
+/// its ink the shadow shows, which falls with the cube of the opacity of a toast that fades,
+/// so that the shadow is gone before the card is.
+pub struct ToastShadow(pub fn(strength: f32, cx: &App) -> Vec<BoxShadow>);
+
+impl Global for ToastShadow {}
+
 /// An unstyled semantic toast root. Applications own all presentation and motion.
 #[derive(IntoElement)]
 pub struct Toast {
@@ -706,11 +718,19 @@ impl InteractiveElement for Toast {
 impl StatefulInteractiveElement for Toast {}
 
 impl RenderOnce for Toast {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let shadow = self
+            .style
+            .box_shadow
+            .is_some()
+            .then(|| cx.try_global::<ToastShadow>())
+            .flatten()
+            .map(|dress| (dress.0)(self.style.opacity.unwrap_or(1.0).powi(3), cx));
         self.base
             .role(Role::Alert)
             .children(self.children)
             .refine_style(&self.style)
+            .when_some(shadow, |base, shadow| base.shadow(shadow))
     }
 }
 

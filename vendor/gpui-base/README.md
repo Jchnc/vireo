@@ -15,3 +15,8 @@
 > - `src/scrollbar.rs`: the thumb is slimmer (4 px, 6 px once the pointer is
 >   on the bar, 2 px from the edge) and the track narrower (10 px), so a
 >   scrollbar laid over content takes 8 px at most of its edge.
+> - `src/toast.rs`: `ToastShadow` is a global that an application sets to
+>   replace the shadow of every toast. The notification of the component
+>   library hard-codes its shadow and applies it again on each frame of its
+>   transition, after any style the application gives it, so the root of a
+>   toast swaps it for the application's.

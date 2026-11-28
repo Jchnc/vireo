@@ -55,7 +55,9 @@ pub use scrollbar::{
     SCROLLBAR_GUTTER, ScrollGutter, popup_gutter, popup_scrollbar, scrolled, show_scrollbars_always,
 };
 pub use selectable_text::{LinkHover, OnLink, OnLinkHover, SelectableText};
-pub use theme::{ActiveVireoTheme, FontOverrides, apply_theme, color, window_background};
+pub use theme::{
+    ActiveVireoTheme, FontOverrides, MIN_WINDOW_WIDTH, apply_theme, color, window_background,
+};
 pub use theme_state::{
     active_theme_name, install_themes, save_theme, saved_theme, select_default_theme, select_theme,
     set_font_overrides, set_zoom, theme_named, theme_names, update_themes,
@@ -72,6 +74,13 @@ pub fn application() -> Application {
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     menu::init(cx);
+    // The card of a toast casts the shadow of every other popup, which its library hard-codes.
+    cx.set_global(gpui_kit::base::ToastShadow(|strength, cx| {
+        surface::shadow_at(
+            gpui_kit::component::ActiveTheme::theme(cx).is_dark(),
+            strength,
+        )
+    }));
 }
 
 /// The handle of the operating system's window behind `window`, as the
