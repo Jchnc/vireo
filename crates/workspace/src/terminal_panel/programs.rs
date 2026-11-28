@@ -86,6 +86,7 @@ mod tests {
             exit_code,
             failure: failure.map(str::to_owned),
             size: (0, 0),
+            started: None,
             task: None,
             label: Some("app.js".into()),
             servers: vireo_terminal::OutputReader::default(),

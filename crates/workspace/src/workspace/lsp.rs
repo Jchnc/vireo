@@ -513,6 +513,46 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The connection to the host of the folders `roots` is back: the servers that ended with
+    /// it start again, and the ones that were not known to be installed there are looked for again.
+    /// Servers on other hosts and on this machine keep running.
+    pub(super) fn lsp_host_back(
+        &mut self,
+        roots: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lsp.connection_lost_told = false;
+        self.lsp.remote.retain(|key, lookup| {
+            !roots.contains(&key.root) || matches!(lookup, RemoteLookup::Found(_))
+        });
+        self.lsp
+            .restarts
+            .retain(|key, _| !roots.contains(&key.root));
+        let mut keys: Vec<ServerKey> = self
+            .lsp
+            .servers
+            .iter()
+            .filter(|(key, server)| {
+                roots.contains(&key.root) && server.status == ServerStatus::Exited
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.extend(
+            self.lsp
+                .documents
+                .values()
+                .map(|document| &document.server)
+                .filter(|key| roots.contains(&key.root) && !self.lsp.servers.contains_key(*key))
+                .cloned(),
+        );
+        keys.sort_by(|a, b| (&a.root, &a.language).cmp(&(&b.root, &b.language)));
+        keys.dedup();
+        for key in &keys {
+            self.restart_server(key, window, cx);
+        }
+    }
+
     pub(super) fn restart_language_servers(
         &mut self,
         _: &RestartLanguageServers,

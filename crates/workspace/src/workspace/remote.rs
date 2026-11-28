@@ -50,14 +50,15 @@ pub(super) struct QuickInputHooks {
 }
 
 /// What happens once a connection is made.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) enum Next {
     /// Open the folder the connection is set to open, or ask for one when it has none.
     Default,
     /// Ask which folder to open.
     Choose,
-    /// Open this folder of the host.
-    Folder(String),
+    /// Make the connection the one this session uses, which was lost or is to be replaced: the
+    /// folders of the window on it carry on, with their open files, as they were.
+    Rejoin(Session),
 }
 
 /// What to connect to, and what to do then.
@@ -411,7 +412,10 @@ impl Workspace {
         let label = host.alias.clone();
         let id = connection.as_ref().map(|connection| connection.id.clone());
         // The person is connecting by hand: what was trying by itself steps aside.
-        self.stop_retrying();
+        match &next {
+            Next::Rejoin(lost) => self.stop_retrying_of(lost),
+            _ => self.stop_retrying(),
+        }
         self.remote_status = Some(format!("Connecting to {label}…"));
         self.remote_attempt(id.as_deref(), Attempted::Started, cx);
         let connecting = Session::connect(host, prompts, options);
@@ -453,7 +457,6 @@ impl Workspace {
                             connections::change(|saved| saved.touch(id, connections::now()));
                             connections::announce(cx);
                         }
-                        Self::watch_session(&session, window, cx);
                         this.after_connect(session, home, connection.as_ref(), &next, window, cx);
                     }
                     Err(RemoteError::Cancelled | RemoteError::HostKeyRejected) => {
@@ -485,10 +488,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Next::Rejoin(lost) = next {
+            self.rejoin(lost, &session, window, cx);
+            return;
+        }
+        // Told when this connection ends, which is not the case for one that took the place of
+        // another: the one it replaced is watched.
+        Self::watch_session(&session, window, cx);
         let id = connection.map(|connection| connection.id.clone());
         let home_text = home.clone().unwrap_or_else(|| "/".to_owned());
         let wanted = match (next, connection) {
-            (Next::Folder(path), _) => Some(path.clone()),
             (Next::Default, Some(connection)) => Some(connection.folder_on(&home_text)),
             _ => None,
         };

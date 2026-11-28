@@ -99,6 +99,13 @@ pub(crate) enum TerminalPanelEvent {
     TaskRerun { key: String },
 }
 
+/// Where a shell on a host was started.
+struct Started {
+    host: RemoteFs,
+    /// The folder it started in.
+    folder: PathBuf,
+}
+
 /// One shell of the panel.
 struct Session {
     id: u64,
@@ -111,6 +118,8 @@ struct Session {
     failure: Option<String>,
     /// Grid size the shell was last told.
     size: (u16, u16),
+    /// Where the shell runs, when that is on a host.
+    started: Option<Started>,
     /// The task the session runs, if it is not a shell.
     task: Option<tasks::TaskSession>,
     /// What the session is called when it runs a program of a debugger, whatever the program
@@ -345,7 +354,7 @@ impl TerminalPanel {
 
     /// Starts a shell as `options` say.
     fn spawn_with(&mut self, options: &TerminalOptions, cx: &mut Context<Self>) -> Session {
-        self.spawn_session(options, None, cx)
+        self.spawn_session(options, None, None, cx)
     }
 
     /// The host the program `options` describe runs on, when its folder is on one.
@@ -363,12 +372,47 @@ impl TerminalPanel {
         self.hosts = hosts;
     }
 
+    /// The connection `session` to a host was replaced by a new one, after it was lost. The
+    /// shells on it that ended with it are started again in their folders, each with a note
+    /// that it is new, since what they ran is gone. Tasks are left for the person to run again.
+    pub(crate) fn host_reconnected(
+        &mut self,
+        session: &vireo_remote::Session,
+        cx: &mut Context<Self>,
+    ) {
+        let lost: Vec<usize> = self
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, shell)| lost_shell(shell, session))
+            .map(|(at, _)| at)
+            .collect();
+        for at in lost {
+            let Some(started) = self.sessions[at].started.as_ref() else {
+                continue;
+            };
+            let host = started.host.session().host().alias.clone();
+            let options = TerminalOptions {
+                working_dir: Some(started.folder.clone()),
+                ..self.session_options()
+            };
+            let note = format!(
+                "Connected to {host} again. This is a new shell: the one before ended with the connection."
+            );
+            let fresh = self.spawn_session(&options, None, Some(&note), cx);
+            self.sessions[at] = fresh;
+        }
+        cx.notify();
+    }
+
     /// Starts a shell as `options` say. A cargo task on a host passes the file its JSON messages
     /// are kept in as `json`.
+    /// `intro` is a note shown above what a shell on a host prints.
     fn spawn_session(
         &mut self,
         options: &TerminalOptions,
         json: Option<PathBuf>,
+        intro: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Session {
         let id = self.next_id;
@@ -377,8 +421,10 @@ impl TerminalPanel {
         let on_event = move |event| {
             let _ = sender.unbounded_send(event);
         };
-        let spawned = match self.host_for(options) {
-            Some(host) => remote::start(&host, options, json, on_event),
+        let host = self.host_for(options);
+        let started = host.clone().zip(options.working_dir.clone());
+        let spawned = match host {
+            Some(host) => remote::start(&host, options, json, intro, on_event),
             None => Terminal::spawn(options, on_event),
         };
         let mut session = Session {
@@ -389,6 +435,7 @@ impl TerminalPanel {
             exit_code: None,
             failure: None,
             size: (0, 0),
+            started: started.map(|(host, folder)| Started { host, folder }),
             task: None,
             label: None,
             servers: OutputReader::default(),
@@ -839,6 +886,19 @@ impl Drop for TerminalPanel {
 }
 
 /// The shells' titles, numbered where several share one.
+/// Whether `shell` ran on `session` and ended without saying how, as a program does when the
+/// connection under it breaks. A shell the person ended has an exit code.
+fn lost_shell(shell: &Session, session: &vireo_remote::Session) -> bool {
+    shell.exited
+        && shell.exit_code.is_none()
+        && shell.task.is_none()
+        && shell.label.is_none()
+        && shell
+            .started
+            .as_ref()
+            .is_some_and(|started| started.host.session().is_same(session))
+}
+
 fn session_labels(sessions: &[Session]) -> Vec<SharedString> {
     let titles: Vec<SharedString> = sessions.iter().map(Session::title).collect();
     number_duplicates(&titles)

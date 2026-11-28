@@ -562,6 +562,72 @@ fn losing_the_connection_is_announced_without_polling() {
 }
 
 #[test]
+fn a_new_connection_takes_the_place_of_a_lost_one_for_everything_using_the_session() {
+    use vireo_fs::Fs;
+
+    let login = KeyLogin::new();
+    let session = login.connect();
+    let files = crate::RemoteFs::new(session.clone());
+    let file = files.to_local(&format!("{HOME}/notes.txt"));
+    block_on(files.write(&file, b"before".to_vec())).unwrap();
+
+    // The link breaks: nothing works over it, and the handle says so.
+    session.disconnect();
+    assert!(!files.session().is_connected());
+    assert!(block_on(files.read(&file)).is_err());
+
+    let fresh = login.connect();
+    session.reattach(&fresh);
+    drop(fresh);
+
+    // The file system made before the loss reaches the host again, with no new one made.
+    assert!(files.session().is_connected());
+    assert!(!session.is_hung_up());
+    assert_eq!(block_on(files.read(&file)).unwrap(), b"before");
+    block_on(files.write(&file, b"after".to_vec())).unwrap();
+    assert_eq!(block_on(files.read(&file)).unwrap(), b"after");
+    assert_eq!(session.host().alias, "testbox");
+    let output = block_on(session.exec("echo back")).unwrap();
+    assert_eq!(
+        output.stdout,
+        b"back
+"
+    );
+}
+
+#[test]
+fn replacing_a_connection_ends_the_old_one_but_not_the_session() {
+    let login = KeyLogin::new();
+    let session = login.connect();
+    let old = session.lost();
+    let watching = session.clone();
+
+    session.reattach(&login.connect());
+
+    let runtime = crate::runtime::runtime().expect("the runtime starts");
+    runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), old).await })
+        .expect("what waited for the old connection is told it ended");
+    // Told apart from a loss: the session is up, and was not hung up.
+    assert!(watching.is_connected());
+    assert!(!watching.is_hung_up());
+    assert!(watching.is_same(&session));
+    // Waiting again is for the connection now in use, which is up.
+    let waiting = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_millis(200), watching.lost()).await
+    });
+    assert!(waiting.is_err());
+}
+
+#[test]
+fn a_session_the_person_hung_up_says_so() {
+    let session = KeyLogin::new().connect();
+    assert!(!session.is_hung_up());
+    session.disconnect();
+    assert!(session.is_hung_up());
+}
+
+#[test]
 fn home_dir_asks_the_server() {
     let login = KeyLogin::new();
     assert_eq!(block_on(login.connect().home_dir()).unwrap(), HOME);

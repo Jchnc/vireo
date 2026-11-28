@@ -24,16 +24,21 @@ use crate::tasks::cargo_task;
 /// How often the output of the program notices that the terminal was closed.
 const POLL: Duration = Duration::from_millis(100);
 
+/// What makes the text after it dim, and plain again.
+const DIM: &str = "\u{1b}[2m";
+const PLAIN: &str = "\u{1b}[0m";
+
 /// Cargo asked for colors it would not print without a terminal.
 const COLORS: (&str, &str) = ("CARGO_TERM_COLOR", "always");
 
 /// Starts what `options` describe on the host of `host`: the command line, or the user's shell,
 /// in the folder. With `json` the program is a cargo task that prints JSON, whose messages are
-/// kept in that file.
+/// kept in that file. `intro` is a note shown above what the program prints.
 pub(super) fn start(
     host: &RemoteFs,
     options: &TerminalOptions,
     json: Option<PathBuf>,
+    intro: Option<&str>,
     on_event: impl Fn(TerminalEvent) + Send + 'static,
 ) -> Result<Terminal, TerminalError> {
     if !host.session().allows_exec() {
@@ -64,6 +69,10 @@ pub(super) fn start(
         closed: Arc::clone(&closed),
     });
     let (terminal, feeder) = Terminal::linked(options, program, on_event);
+    if let Some(intro) = intro {
+        // Dimmed, so that it reads as the window speaking and not the shell.
+        feeder.feed(format!("{DIM}{intro}{PLAIN}\r\n").as_bytes());
+    }
     let events = process.events;
     std::thread::Builder::new()
         .name("vireo-host-terminal".to_owned())
