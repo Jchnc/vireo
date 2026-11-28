@@ -15,6 +15,7 @@
 //! holds a `node_modules` with them.
 
 mod bun;
+mod dart;
 mod deno;
 mod dotnet;
 mod go;
