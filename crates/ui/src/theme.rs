@@ -78,6 +78,32 @@ pub fn apply_theme(theme: Arc<Theme>, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// How much of its color the scrim behind a dialog keeps on a dark theme, out of 255: a veil
+/// that sets the card off from the window without making a night of it.
+const SCRIM_DARK: u8 = 120;
+/// And on a light theme, where the same veil would read as a gray film: lighter, and tinted by
+/// the text color of the theme, which is not black.
+const SCRIM_LIGHT: u8 = 66;
+/// How far the scrim's color of a light theme is moved from its text toward its background.
+const SCRIM_SOFTENING: f32 = 0.2;
+
+/// The color of what is drawn over the window behind a dialog: the background of a dark theme
+/// pushed toward black, the text of a light one softened toward its background, each
+/// translucent so the window stays in view under it.
+pub(crate) fn scrim(theme: &Theme) -> Color {
+    let c = &theme.colors;
+    match theme.appearance {
+        Appearance::Dark => Color {
+            a: SCRIM_DARK,
+            ..c.background.mix(Color::rgb(0, 0, 0), 0.6)
+        },
+        Appearance::Light => Color {
+            a: SCRIM_LIGHT,
+            ..c.text.mix(c.background, SCRIM_SOFTENING)
+        },
+    }
+}
+
 /// The fonts of the theme showing, as the theme gives them: before the settings and the zoom.
 /// Each window resolves its own editor font from them.
 pub(crate) struct BaseFonts(pub(crate) Fonts);
@@ -215,6 +241,7 @@ fn component_config(theme: &Theme) -> ThemeConfig {
     colors.scrollbar_thumb = solid(c.scrollbar_thumb);
     colors.caret = solid(c.cursor);
     colors.window_border = solid(c.border);
+    colors.overlay = solid(scrim(theme));
 
     let mut config = ThemeConfig::default();
     config.name = theme.name.clone().into();
@@ -297,6 +324,29 @@ mod tests {
         theme.window.backdrop = Backdrop::Mica;
         theme.window.opacity = 0.5;
         assert_eq!(see_through(Color::rgb(10, 20, 30), &theme).a, 128);
+    }
+
+    #[test]
+    fn the_scrim_is_a_calm_veil_in_the_tones_of_the_theme() {
+        let registry = ThemeRegistry::with_builtins();
+        let dark = registry.default_for(Appearance::Dark);
+        let light = registry.default_for(Appearance::Light);
+        let (night, day) = (scrim(dark), scrim(light));
+        // Translucent, and no more than half of what is under it is covered.
+        assert!(night.a > 0 && night.a < 128, "{night}");
+        assert!(day.a > 0 && day.a < 128, "{day}");
+        // Lighter themes get the lighter veil, and each is darker than the window it covers.
+        assert!(day.a < night.a);
+        assert!(night.luminance() < dark.colors.background.luminance());
+        assert!(day.luminance() < light.colors.background.luminance());
+        // Not a flat black on either.
+        assert_ne!((day.r, day.g, day.b), (0, 0, 0));
+        // The component library gets it as the overlay of its dialogs.
+        let config = component_config(dark);
+        assert_eq!(
+            config.colors.overlay.as_deref(),
+            Some(night.to_string().as_str())
+        );
     }
 
     #[test]
