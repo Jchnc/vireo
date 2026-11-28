@@ -778,6 +778,13 @@ impl Workspace {
                     view.update(cx, |view, cx| view.relink(*key, text, &linked, cx));
                 }
             }
+            DrawEvent::Typed { mention, words } => {
+                if let Some(reference) = self.mention_reference(mention, home.as_deref(), cx) {
+                    view.update(cx, |view, cx| {
+                        view.link_typed((mention, words), &reference, window, cx);
+                    });
+                }
+            }
             DrawEvent::AltUsed => self.menu_bar_alt_used(cx),
         }
     }
@@ -821,6 +828,18 @@ impl Workspace {
                 let home = view.read(cx).home().map(Path::to_path_buf);
                 if let Some(linked) = self.linked_mentions(text, home.as_deref(), cx) {
                     view.update(cx, |view, cx| view.relink(*id, text, &linked, cx));
+                }
+            }
+            TodoEvent::Typed {
+                field,
+                mention,
+                words,
+            } => {
+                let home = view.read(cx).home().map(Path::to_path_buf);
+                if let Some(reference) = self.mention_reference(mention, home.as_deref(), cx) {
+                    view.update(cx, |view, cx| {
+                        view.link_typed(*field, (mention, words), &reference, window, cx);
+                    });
                 }
             }
         }

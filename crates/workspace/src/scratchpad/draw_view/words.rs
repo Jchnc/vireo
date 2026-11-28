@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use vireo_scratchpad::{
-    Element, FileRef, LINE_HEIGHT, Pt, SCHEME, Shape, find_mentions, text_extent,
+    Element, FileRef, LINE_HEIGHT, Mention, Pt, SCHEME, Shape, find_mentions, text_extent,
 };
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
@@ -66,6 +66,32 @@ impl DrawView {
     /// The folder of the project the drawing belongs to, which its references are kept inside of.
     pub(crate) fn home(&self) -> Option<&std::path::Path> {
         self.home.as_deref()
+    }
+
+    /// The words being typed changed: a mention that a space finished is for the window to make
+    /// a chip of, and the menu for an `@` before the cursor is asked for.
+    pub(super) fn words_typed(&mut self, cx: &mut Context<Self>) {
+        if let Some(mention) = self.words.finished(cx) {
+            let words = self.words.text(cx)[mention.range.clone()].to_owned();
+            cx.emit(DrawEvent::Typed { mention, words });
+        }
+        if let Some(ask) = self.words.changed(cx) {
+            cx.emit(DrawEvent::Ask(ask));
+        }
+        cx.notify();
+    }
+
+    /// Makes the mention that was typed in the words the chip for the place it names.
+    pub(crate) fn link_typed(
+        &mut self,
+        (mention, words): (&Mention, &str),
+        reference: &FileRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.words
+            .link_typed((mention, words), reference, window, cx);
+        cx.notify();
     }
 
     /// Shows the menu the window made for what the words being typed asked.

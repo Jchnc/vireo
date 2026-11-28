@@ -38,7 +38,7 @@ pub use export::{Exported, Palette, export_png};
 pub use images::{Added, DISPLAY_SIDE, Decoded, ImageStore, MAX_BYTES, decode, is_image};
 pub use index::{Index, Meta};
 pub use item::{ItemRef, Kind, Scope, is_note_path, slug};
-pub use mention::{Mention, find_mentions, mention_at, spell};
+pub use mention::{Mention, find_mentions, finished_mention, mention_at, spell};
 pub use reference::{
     FileRef, Found, Piece, SCHEME, find_links, join, link_mentions, mentions_of, pieces,
     plain_text, relative_path,

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use vireo_scratchpad::{FileRef, find_links};
+use vireo_scratchpad::{FileRef, Mention, find_links, finished_mention};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{
     InlineToken, InlineTokenClickEvent, InlineTokenContext, Input, InputContent, InputState,
@@ -117,6 +117,8 @@ pub(crate) trait FieldState: Focusable + Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
+    /// Puts the cursor at byte `at` of the text.
+    fn move_cursor(&mut self, at: usize, cx: &mut Context<Self>);
     /// Replaces `range` of the text with a chip.
     fn put_chip(
         &mut self,
@@ -173,6 +175,10 @@ macro_rules! field_state {
                 self.set_selected_range(range, cx);
                 self.replace(text.to_owned(), window, cx);
                 self.focus(window, cx);
+            }
+
+            fn move_cursor(&mut self, at: usize, cx: &mut Context<Self>) {
+                self.set_selected_range(at..at, cx);
             }
 
             fn put_chip(
@@ -236,6 +242,8 @@ pub(crate) struct RefField<S: FieldState = InputState> {
     align: TextAlign,
     /// Whether the menu of one of its chips is open, which has the focus while it is.
     menu_open: Rc<Cell<bool>>,
+    /// The text as it was when the edit before the last one was done, to tell what was typed.
+    seen: String,
 }
 
 impl<S: FieldState> RefField<S> {
@@ -249,6 +257,7 @@ impl<S: FieldState> RefField<S> {
             fitted: false,
             align: TextAlign::Left,
             menu_open: Rc::default(),
+            seen: String::new(),
         }
     }
 
@@ -322,8 +331,46 @@ impl<S: FieldState> RefField<S> {
     /// Puts `text` in the field, its references as chips.
     pub(crate) fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut App) {
         self.offer = None;
+        text.clone_into(&mut self.seen);
         self.input.update(cx, |input, cx| {
             input.set_content(content_of(text), window, cx);
+        });
+    }
+
+    /// The mention that the last edit finished, when it was a space, or a line break, typed
+    /// right after one: it is the window's to answer with [`Self::link_typed`] when it names a
+    /// file.
+    pub(crate) fn finished(&mut self, cx: &App) -> Option<Mention> {
+        let (text, cursor) = {
+            let input = self.input.read(cx);
+            (input.text(), input.cursor_at())
+        };
+        let seen = std::mem::replace(&mut self.seen, text.clone());
+        finished_mention(&seen, &text, cursor)
+    }
+
+    /// Makes the `mention`, which was typed in the field as `words`, the chip for `reference`,
+    /// if the field still holds it there. The cursor stays after the space that finished it, and
+    /// undo gives the words back.
+    pub(crate) fn link_typed(
+        &self,
+        (mention, words): (&Mention, &str),
+        reference: &FileRef,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let link = reference.markdown();
+        let token = InlineToken::new(reference.uri(), link.clone()).with_label(reference.label());
+        let range = mention.range.clone();
+        self.input.update(cx, |input, cx| {
+            if input.text().get(range.clone()) != Some(words) {
+                return;
+            }
+            let cursor = input.cursor_at();
+            input.put_chip(range.clone(), token, window, cx);
+            if cursor >= range.end {
+                input.move_cursor(cursor - range.len() + link.len(), cx);
+            }
         });
     }
 
