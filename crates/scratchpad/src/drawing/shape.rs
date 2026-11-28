@@ -275,6 +275,18 @@ fn extent_by(text: &str, size: f32, measure: impl Fn(&str, f32) -> f32) -> Pt {
     ]
 }
 
+/// The box around `points`: its top left and bottom right.
+fn around_points(points: &[Pt]) -> (Pt, Pt) {
+    points
+        .iter()
+        .fold(([f32::MAX; 2], [f32::MIN; 2]), |(min, max), p| {
+            (
+                [min[0].min(p[0]), min[1].min(p[1])],
+                [max[0].max(p[0]), max[1].max(p[1])],
+            )
+        })
+}
+
 pub(crate) fn corners(a: Pt, b: Pt) -> (Pt, Pt) {
     (
         [a[0].min(b[0]), a[1].min(b[1])],
@@ -518,17 +530,9 @@ impl Element {
             return frame.bounds();
         }
         match &self.shape {
-            Shape::Stroke { points } => {
-                points
-                    .iter()
-                    .fold(([f32::MAX; 2], [f32::MIN; 2]), |(min, max), p| {
-                        (
-                            [min[0].min(p[0]), min[1].min(p[1])],
-                            [max[0].max(p[0]), max[1].max(p[1])],
-                        )
-                    })
-            }
-            Shape::Arrow { from, to } => corners(*from, *to),
+            Shape::Stroke { points } => around_points(points),
+            // An arrow that goes around shapes reaches beyond the line between its ends.
+            Shape::Arrow { .. } => around_points(&self.route_points()),
             _ => unreachable!("the other shapes have a frame"),
         }
     }

@@ -521,6 +521,17 @@ mod tests {
     }
 
     #[test]
+    fn an_arrow_that_goes_around_shapes_is_as_big_as_its_way() {
+        let (arrow, _) = round_a_wall();
+        assert_eq!(arrow.extent(), ([60.0, 0.0], [200.0, 59.0]));
+        let straight = Element {
+            route: Route::Straight,
+            ..arrow
+        };
+        assert_eq!(straight.extent(), ([60.0, 0.0], [200.0, 0.0]));
+    }
+
+    #[test]
     fn a_run_of_a_way_around_is_dragged_across_and_the_arrow_keeps_how_far() {
         let (arrow, wall) = round_a_wall();
         let dragged = arrow.with_run_at(2, [130.0, 90.0], 7);
