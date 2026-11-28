@@ -19,8 +19,9 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::TerminalPanel;
+use super::overlays::laid_at;
 use vireo_ui::surface::{Surface, popover};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{hairline, zoomed};
 
 actions!(
     terminal_find,
@@ -303,16 +304,14 @@ impl TerminalPanel {
             .map(|(index, found)| {
                 let cells = f32::from(found.cells.end - found.cells.start);
                 let line = u16::try_from(found.row - top).unwrap_or(u16::MAX);
-                div()
-                    .absolute()
-                    .left(px(f32::from(found.cells.start) * self.metrics.cell_width))
-                    .top(px(f32::from(line) * self.metrics.line_height))
-                    .w(zoomed(cells * self.metrics.cell_width))
-                    .h(zoomed(self.metrics.line_height))
+                let span = self
+                    .metrics
+                    .cells(f32::from(line), f32::from(found.cells.start), cells);
+                laid_at(span)
                     .rounded(zoomed(2.0))
                     .bg(fill)
                     .when(bar.current == Some(index), |el| {
-                        el.border_1().border_color(outline)
+                        el.border(hairline()).border_color(outline)
                     })
                     .into_any_element()
             })

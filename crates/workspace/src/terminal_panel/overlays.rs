@@ -3,51 +3,45 @@
 
 use vireo_terminal::{CursorShape, Snapshot, SnapshotCursor};
 use vireo_ui::gpui::component::ActiveTheme as _;
-use vireo_ui::gpui::{AnyElement, App, Hsla, IntoElement, Styled as _, div, px};
+use vireo_ui::gpui::{AnyElement, App, Div, Hsla, IntoElement, Styled as _, div, px};
+use vireo_ui::zoom::{hairline, snap, zoomed};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::TerminalPanel;
-use super::metrics::Metrics;
-use vireo_ui::zoom::zoomed;
+use super::metrics::{Metrics, Span};
 
-/// Thickness of a bar or underline cursor.
+/// Thickness of a bar or underline cursor, in pixels before the zoom.
 const CURSOR_THICKNESS: f32 = 2.0;
+
+/// An empty box placed at `span` over the grid.
+pub(super) fn laid_at(span: Span) -> Div {
+    div()
+        .absolute()
+        .left(px(span.left))
+        .top(px(span.top))
+        .w(px(span.width))
+        .h(px(span.height))
+}
 
 impl TerminalPanel {
     pub(super) fn overlays(&self, snapshot: &Snapshot, focused: bool, cx: &App) -> Vec<AnyElement> {
-        let Metrics {
-            cell_width: cell,
-            line_height,
-            ..
-        } = self.metrics;
         let selection = cx.theme().selection;
         let mut overlays = self.find_highlights(snapshot, cx);
         for span in &snapshot.selection {
-            overlays.push(
-                div()
-                    .absolute()
-                    .left(px(f32::from(span.start_column) * cell))
-                    .top(px(f32::from(span.line) * line_height))
-                    .w(zoomed(
-                        f32::from(span.end_column + 1 - span.start_column) * cell,
-                    ))
-                    .h(zoomed(line_height))
-                    .bg(selection)
-                    .into_any_element(),
+            let cells = self.metrics.cells(
+                f32::from(span.line),
+                f32::from(span.start_column),
+                f32::from(span.end_column + 1 - span.start_column),
             );
+            overlays.push(laid_at(cells).bg(selection).into_any_element());
         }
         if let Some(cursor) = &snapshot.cursor {
             let caret = color(cx.vireo_theme().colors.cursor).into();
             overlays.push(cursor_overlay(*cursor, focused, caret, &self.metrics));
         }
-        if let Some((left, top, width)) = self.hover_underline() {
+        if let Some(underline) = self.hover_underline() {
             overlays.push(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(zoomed(width))
-                    .h(zoomed(1.0))
+                laid_at(underline)
                     .bg(color(cx.vireo_theme().colors.editor_foreground))
                     .into_any_element(),
             );
@@ -64,31 +58,28 @@ fn cursor_overlay(
     caret: Hsla,
     metrics: &Metrics,
 ) -> AnyElement {
-    let width = if cursor.wide {
-        metrics.cell_width * 2.0
-    } else {
-        metrics.cell_width
-    };
-    let (x, y) = (
-        f32::from(cursor.column) * metrics.cell_width,
-        f32::from(cursor.line) * metrics.line_height,
+    let cell = metrics.cells(
+        f32::from(cursor.line),
+        f32::from(cursor.column),
+        if cursor.wide { 2.0 } else { 1.0 },
     );
-    let cell = div()
-        .absolute()
-        .left(px(x))
-        .top(px(y))
-        .w(zoomed(width))
-        .h(zoomed(metrics.line_height));
+    let thickness = snap(zoomed(CURSOR_THICKNESS)).max(hairline()).as_f32();
     let drawn = if !focused || cursor.shape == CursorShape::HollowBlock {
-        cell.border_1().border_color(caret)
+        laid_at(cell).border(hairline()).border_color(caret)
     } else {
         match cursor.shape {
-            CursorShape::Beam => cell.w(zoomed(CURSOR_THICKNESS)).bg(caret),
-            CursorShape::Underline => cell
-                .top(px(y + metrics.line_height - CURSOR_THICKNESS))
-                .h(zoomed(CURSOR_THICKNESS))
-                .bg(caret),
-            CursorShape::Block | CursorShape::HollowBlock => cell.bg(caret.opacity(0.7)),
+            CursorShape::Beam => laid_at(Span {
+                width: thickness,
+                ..cell
+            })
+            .bg(caret),
+            CursorShape::Underline => laid_at(Span {
+                top: cell.top + cell.height - thickness,
+                height: thickness,
+                ..cell
+            })
+            .bg(caret),
+            CursorShape::Block | CursorShape::HollowBlock => laid_at(cell).bg(caret.opacity(0.7)),
         }
     };
     drawn.into_any_element()

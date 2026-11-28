@@ -44,7 +44,7 @@ mod tasks;
 use find::FindBar;
 use links::HoverLink;
 use metrics::{Metrics, cell_pixels};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 const KEY_CONTEXT: &str = "Terminal";
 const PADDING: f32 = 8.0;
@@ -1034,7 +1034,7 @@ fn text_lines(
         .map(|line| {
             let (text, runs) = line_text(line, palette, mono);
             div()
-                .h(zoomed(line_height))
+                .h(px(line_height))
                 .whitespace_nowrap()
                 .child(StyledText::new(text).with_runs(runs))
                 .into_any_element()
@@ -1080,10 +1080,10 @@ impl TerminalPanel {
             .relative()
             .flex_1()
             .min_h_0()
-            .m(px(PADDING))
+            .m(crisp(PADDING))
             .overflow_hidden()
             .font(mono.clone())
-            .text_size(zoomed(self.metrics.font_size))
+            .text_size(px(self.metrics.font_size))
             .line_height(px(self.metrics.line_height))
             .text_color(palette.foreground)
             .when(self.hover.is_some(), Styled::cursor_pointer)
