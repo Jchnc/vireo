@@ -380,10 +380,19 @@ fn is_test_file(path: &Path) -> bool {
     })
 }
 
+/// `MathTest#test_adds = 0.00 s = .`: a test's name, and after the `=` what
+/// it printed, if anything, before its time and verdict.
 static VERBOSE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?P<name>[\w:]+#\S+) = (?P<seconds>[\d.]+) s = (?P<mark>[.FES])$")
-        .expect("a valid pattern")
+    Regex::new(r"^(?P<name>[\w:]+#\S+) = (?P<rest>.*)$").expect("a valid pattern")
 });
+/// The time and the verdict, which follow what a test printed on the same
+/// line or on a line of their own.
+static VERDICT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?P<seconds>\d+\.\d+) s = (?P<mark>[.FES])$").expect("a valid pattern")
+});
+/// A frame of the backtrace of an error: `test/math_test.rb:26:in 'x'`.
+static BACKTRACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?P<path>.+?\.rb):(?P<line>\d+):in ").expect("a valid pattern"));
 static HEADING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*\d+\) (?:Failure|Error):$").expect("a valid pattern"));
 static WHERE: LazyLock<Regex> = LazyLock::new(|| {
@@ -405,6 +414,9 @@ struct MinitestReport {
     /// Set after a heading: the next line says where the failure was.
     heading: bool,
     section: Option<Section>,
+    /// The test whose line printed something, so that its verdict is on a
+    /// later line.
+    printing: Option<String>,
 }
 
 impl OutputParser for MinitestReport {
@@ -440,16 +452,17 @@ impl OutputParser for MinitestReport {
                 section.lines.push(line.trim().to_owned());
             }
         } else if let Some(found) = VERBOSE.captures(line) {
-            let status = match &found["mark"] {
-                "." => Status::Passed,
-                "S" => Status::Skipped,
-                _ => Status::Failed,
-            };
-            let took = found["seconds"]
-                .parse::<f64>()
-                .ok()
-                .map(Duration::from_secs_f64);
-            events.extend(Event::ended(&found["name"], status, took, None));
+            match VERDICT.captures(&found["rest"]) {
+                Some(verdict) => {
+                    self.printing = None;
+                    events.extend(ended(&found["name"], &verdict));
+                }
+                None => self.printing = Some(found["name"].to_owned()),
+            }
+        } else if let Some(verdict) = VERDICT.captures(line)
+            && let Some(name) = self.printing.take()
+        {
+            events.extend(ended(&name, &verdict));
         }
         events
     }
@@ -461,22 +474,61 @@ impl OutputParser for MinitestReport {
     }
 }
 
+/// The events of the test `name`, which ended as `verdict` says.
+fn ended(name: &str, verdict: &regex::Captures<'_>) -> Vec<Event> {
+    let status = match &verdict["mark"] {
+        "." => Status::Passed,
+        "S" => Status::Skipped,
+        _ => Status::Failed,
+    };
+    let took = verdict["seconds"]
+        .parse::<f64>()
+        .ok()
+        .map(Duration::from_secs_f64);
+    Event::ended(name, status, took, None)
+}
+
 impl MinitestReport {
+    /// Ends the failure being read. An error has no place in its heading but
+    /// a backtrace below its message, whose first frame is where it was.
     fn close(&mut self, events: &mut Vec<Event>) {
-        if let Some(section) = self.section.take() {
-            events.push(Event {
-                scope: None,
-                name: section.name,
-                what: What::Failure(Failure {
-                    message: if section.lines.is_empty() {
-                        "The test failed.".to_owned()
-                    } else {
-                        section.lines.join("\n")
-                    },
-                    place: section.place,
-                }),
-            });
-        }
+        let Some(section) = self.section.take() else {
+            return;
+        };
+        let frame = section
+            .lines
+            .iter()
+            .position(|line| BACKTRACE.is_match(line));
+        let (message, place) = match (section.place, frame) {
+            (Some(place), _) => (&section.lines[..], Some(place)),
+            (None, Some(at)) => {
+                let found = BACKTRACE.captures(&section.lines[at]);
+                let place = found.and_then(|found| {
+                    Some(place::within(
+                        Place {
+                            path: found["path"].to_owned(),
+                            line: found["line"].parse().ok()?,
+                            column: 1,
+                        },
+                        &self.dir,
+                    ))
+                });
+                (&section.lines[..at], place)
+            }
+            (None, None) => (&section.lines[..], None),
+        };
+        events.push(Event {
+            scope: None,
+            name: section.name,
+            what: What::Failure(Failure {
+                message: if message.is_empty() {
+                    "The test failed.".to_owned()
+                } else {
+                    message.join("\n")
+                },
+                place,
+            }),
+        });
     }
 }
 
@@ -495,6 +547,74 @@ mod tests {
 
     /// What a verbose Minitest run prints, after Minitest's documentation.
     const MINITEST_RUN: &str = "Run options: --verbose --seed 1234\n\n# Running:\n\nMathTest#test_adds = 0.00 s = .\nMathTest#test_fails = 0.00 s = F\nMathTest#test_skipped = 0.00 s = S\n\nFinished in 0.001 seconds.\n\n  1) Failure:\nMathTest#test_fails [test/math_test.rb:8]:\nExpected: 3\n  Actual: 2\n\n3 runs, 2 assertions, 1 failures, 0 errors, 1 skips\n";
+
+    /// What Minitest 6 printed for a test that prints, one that raises and
+    /// one that is skipped.
+    const MINITEST_PRINTS: &str = "MathTest#test_slow = 0.41 s = .
+MathTest#test_raises = 0.00 s = E
+MathTest#test_prints = hello from a passing test
+0.00 s = .
+MathTest#test_skipped = 0.00 s = S
+
+  1) Error:
+MathTest#test_raises:
+ArgumentError: boom
+    test/math_test.rb:26:in 'MathTest#test_raises'
+    other.rb:3:in 'x'
+
+  2) Skipped:
+MathTest#test_skipped [test/math_test.rb:14]:
+not on this machine
+
+5 runs, 3 assertions, 0 failures, 1 errors, 1 skips
+";
+
+    #[test]
+    fn a_test_that_prints_has_its_verdict_on_the_next_line_and_an_error_a_backtrace() {
+        let mut report = MinitestReport {
+            dir: "/p".into(),
+            ..MinitestReport::default()
+        };
+
+        let mut events: Vec<Event> = MINITEST_PRINTS
+            .lines()
+            .flat_map(|line| report.feed(line))
+            .collect();
+        events.extend(report.finish());
+
+        let finished: Vec<(&str, Status)> = events
+            .iter()
+            .filter_map(|event| match &event.what {
+                What::Finished(status) => Some((event.name.as_str(), *status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            finished,
+            [
+                ("MathTest#test_slow", Status::Passed),
+                ("MathTest#test_raises", Status::Failed),
+                ("MathTest#test_prints", Status::Passed),
+                ("MathTest#test_skipped", Status::Skipped),
+            ]
+        );
+        let failure = events
+            .iter()
+            .find_map(|event| match &event.what {
+                What::Failure(failure) => Some(failure),
+                _ => None,
+            })
+            .expect("a failure");
+        assert_eq!(failure.message, "ArgumentError: boom");
+        let place = failure.place.as_ref().expect("a place");
+        assert_eq!(place.line, 26);
+        assert!(
+            place
+                .path
+                .replace('\\', "/")
+                .ends_with("p/test/math_test.rb")
+        );
+    }
 
     #[test]
     fn rspec_examples_are_listed_with_their_ids_and_places() {
