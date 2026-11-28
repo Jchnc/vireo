@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::rows::{Rows, rows_at};
+use super::rows::{Rows, in_list_literal, rows_at};
 
 /// The kind of file being edited, which decides how a path is written in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,15 +165,10 @@ fn line_quote(before: &str, after: &str) -> Option<char> {
         .find(|c| matches!(c, '\'' | '"'))
 }
 
-/// Whether the drop is between the brackets of a list that the line opens and closes: a `[`
-/// before it that nothing has closed, and a `]`, or a comma, right after it.
+/// Whether the drop is between the brackets of a list that the line opens and closes: a `[` that
+/// opens a list before it that nothing has closed, and a `]`, or a comma, right after it.
 fn in_list(before: &str, after: &str) -> bool {
-    let open = before.chars().fold(0_i32, |depth, c| match c {
-        '[' => depth + 1,
-        ']' => depth - 1,
-        _ => depth,
-    });
-    open > 0 && after.trim_start().starts_with([']', ','])
+    in_list_literal(before) && after.trim_start().starts_with([']', ','])
 }
 
 /// The quote of the string a line is in at its end, if any. A `//` outside
@@ -216,7 +211,7 @@ fn ends_with_word(text: &str, word: &str) -> bool {
         .is_some_and(|rest| !rest.ends_with(is_word))
 }
 
-fn is_word(c: char) -> bool {
+pub(super) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
@@ -364,6 +359,16 @@ mod tests {
                 quote: '\'',
                 import: false
             }
+        );
+    }
+
+    #[test]
+    fn an_index_is_no_list() {
+        assert_eq!(at(Family::Script, "const a = items[|];"), Context::Plain);
+        assert_eq!(at(Family::Code, "let a = grid[0][|];"), Context::Plain);
+        assert_eq!(
+            at(Family::Script, "return [|];"),
+            Context::List { quote: '\'' }
         );
     }
 
