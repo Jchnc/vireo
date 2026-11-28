@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use vireo_chirp::{Dynamic, Variables, curl, parse};
 use vireo_editor_view::{EditorView, RunAction, RunState, Runnable};
-use vireo_ui::confirm::{Choice, Prompt, confirm};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
@@ -339,63 +338,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(view) = self.request_for(TabKey::Request(id)).cloned() else {
-            return;
-        };
-        if !view.read(cx).is_dirty(cx) {
-            self.close_request(id, window, cx);
-            return;
-        }
-        let name = view.read(cx).name(cx);
-        let answer = confirm(
+        let key = TabKey::Request(id);
+        let items = self.dirty_of(&[], &[key], cx);
+        self.resolve_unsaved(
+            items,
             window,
             cx,
-            Prompt::new(format!("Save the changes to \"{name}\"?"))
-                .message("Your changes are lost if you do not save them.")
-                .primary("Save")
-                .secondary("Don't Save"),
+            Box::new(move |this, window, cx| this.close_request(id, window, cx)),
         );
-        cx.spawn_in(window, async move |this, cx| {
-            let choice = answer.await.choice;
-            let _ = this.update_in(cx, |this, window, cx| match choice {
-                Choice::Primary => {
-                    // The tab closes once the request is written, and stays if it is not.
-                    view.update(cx, ChirpView::save);
-                    this.close_request_when_clean(id, window, cx);
-                }
-                Choice::Secondary => this.close_request(id, window, cx),
-                Choice::Cancel => {}
-            });
-        })
-        .detach();
-    }
-
-    /// Closes the tab once its request was saved, which takes a moment, and not at all when it
-    /// asks for a name and is dismissed.
-    fn close_request_when_clean(
-        &mut self,
-        id: EntityId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(view) = self.request_for(TabKey::Request(id)).cloned() else {
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            // The write is on another thread; wait for the tab to say it is saved.
-            for _ in 0..200 {
-                let clean = view.update(cx, |view, cx| !view.is_dirty(cx));
-                if clean {
-                    let _ =
-                        this.update_in(cx, |this, window, cx| this.close_request(id, window, cx));
-                    return;
-                }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(50))
-                    .await;
-            }
-        })
-        .detach();
     }
 
     /// Closes each of `keys` that is a request tab, as part of closing a group or all the tabs.

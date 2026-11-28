@@ -845,46 +845,55 @@ impl Workspace {
         self.close_all_then(Box::new(|_, _, _| {}), window, cx);
     }
 
-    /// Closes every tab that is not locked, asking about the unsaved ones, and then runs `then`.
-    /// Nothing runs after an answer of Cancel.
+    /// Closes every tab that is not locked, asking once about all that hold unsaved changes,
+    /// and then runs `then`. Nothing is closed, and nothing runs, after an answer of Cancel.
     pub(super) fn close_all_then(
         &mut self,
         then: Then,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let batch = self.area.closed.begin();
-        if !self.area.groups.is_locked(&TabKey::Settings) {
-            self.close_settings_in(batch, window, cx);
-        }
-        if !self.area.groups.is_locked(&TabKey::Commits) {
-            self.close_commit_graph_in(batch, window, cx);
-        }
-        if !self.area.groups.is_locked(&TabKey::Shortcuts) {
-            self.close_shortcuts_in(batch, window, cx);
-        }
-        let scratch: Vec<TabKey> = self
-            .scratch_tab_keys()
-            .into_iter()
-            .filter(|key| !self.area.groups.is_locked(key))
-            .collect();
-        self.close_scratch_tabs(batch, &scratch, window, cx);
+        let unlocked = |key: &TabKey| !self.area.groups.is_locked(key);
         let requests: Vec<TabKey> = self
             .request_tab_keys()
             .into_iter()
-            .filter(|key| !self.area.groups.is_locked(key))
+            .filter(unlocked)
             .collect();
-        self.close_request_tabs(batch, &requests, window, cx);
-        let browsers: Vec<_> = self
-            .browsers
-            .iter()
-            .map(|tab| TabKey::Browser(tab.view.entity_id()))
-            .filter(|key| !self.area.groups.is_locked(key))
-            .collect();
-        self.close_browsers_in(batch, &browsers, window, cx);
-        let all = self.tabs().cloned().collect();
-        let all = self.without_locked(all);
-        self.close_many_then(batch, all, then, window, cx);
+        let editors = self.without_locked(self.tabs().cloned().collect());
+        let items = self.dirty_of(&editors, &requests, cx);
+        self.resolve_unsaved(
+            items,
+            window,
+            cx,
+            Box::new(move |this, window, cx| {
+                let batch = this.area.closed.begin();
+                if !this.area.groups.is_locked(&TabKey::Settings) {
+                    this.close_settings_in(batch, window, cx);
+                }
+                if !this.area.groups.is_locked(&TabKey::Commits) {
+                    this.close_commit_graph_in(batch, window, cx);
+                }
+                if !this.area.groups.is_locked(&TabKey::Shortcuts) {
+                    this.close_shortcuts_in(batch, window, cx);
+                }
+                let scratch: Vec<TabKey> = this
+                    .scratch_tab_keys()
+                    .into_iter()
+                    .filter(|key| !this.area.groups.is_locked(key))
+                    .collect();
+                this.close_scratch_tabs(batch, &scratch, window, cx);
+                this.close_request_tabs(batch, &requests, window, cx);
+                let browsers: Vec<_> = this
+                    .browsers
+                    .iter()
+                    .map(|tab| TabKey::Browser(tab.view.entity_id()))
+                    .filter(|key| !this.area.groups.is_locked(key))
+                    .collect();
+                this.close_browsers_in(batch, &browsers, window, cx);
+                this.close_editors_in(batch, &editors, window, cx);
+                then(this, window, cx);
+            }),
+        );
     }
 
     pub(crate) fn close_others(
@@ -930,9 +939,8 @@ impl Workspace {
         self.close_many(saved, window, cx);
     }
 
-    /// Closes the tabs one after another, asking about each unsaved one;
-    /// cancelling a question stops there. Closing them can be undone in one
-    /// step.
+    /// Closes the tabs, asking once about the ones with unsaved changes; cancelling the
+    /// question closes none. Closing them can be undone in one step.
     pub(crate) fn close_many(
         &mut self,
         editors: Vec<Entity<EditorView>>,
@@ -940,44 +948,43 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let batch = self.area.closed.begin();
-        self.close_many_in(batch, editors, window, cx);
-    }
-
-    /// As [`Self::close_many`], as part of the closing step `batch`.
-    pub(super) fn close_many_in(
-        &mut self,
-        batch: Batch,
-        editors: Vec<Entity<EditorView>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         self.close_many_then(batch, editors, Box::new(|_, _, _| {}), window, cx);
     }
 
-    /// As [`Self::close_many_in`], and `then` runs once the last one is closed.
+    /// As [`Self::close_many`], as part of the closing step `batch`, and `then` runs once they
+    /// are closed.
     pub(super) fn close_many_then(
         &mut self,
         batch: Batch,
-        mut editors: Vec<Entity<EditorView>>,
+        editors: Vec<Entity<EditorView>>,
         then: Then,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if editors.is_empty() {
-            then(self, window, cx);
-            return;
-        }
-        let editor = editors.remove(0);
-        let target = editor.clone();
-        self.confirm_discard(
-            &editor,
+        let items = self.dirty_of(&editors, &[], cx);
+        self.resolve_unsaved(
+            items,
             window,
             cx,
             Box::new(move |this, window, cx| {
-                this.close_remembering(batch, &target, window, cx);
-                this.close_many_then(batch, editors, then, window, cx);
+                this.close_editors_in(batch, &editors, window, cx);
+                then(this, window, cx);
             }),
         );
+    }
+
+    /// Closes the tabs as part of the closing step `batch`, without asking: what they hold was
+    /// saved or given up.
+    pub(super) fn close_editors_in(
+        &mut self,
+        batch: Batch,
+        editors: &[Entity<EditorView>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for editor in editors {
+            self.close_remembering(batch, editor, window, cx);
+        }
     }
 }
 

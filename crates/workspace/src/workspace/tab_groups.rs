@@ -573,28 +573,36 @@ impl Workspace {
         self.area
             .history
             .record(Change::Closed { group, files, kept });
-        let batch = self.area.closed.begin();
-        if keys.contains(&TabKey::Settings) {
-            self.close_settings_in(batch, window, cx);
-        }
-        if keys.contains(&TabKey::Commits) {
-            self.close_commit_graph_in(batch, window, cx);
-        }
-        if keys.contains(&TabKey::Shortcuts) {
-            self.close_shortcuts_in(batch, window, cx);
-        }
-        self.close_scratch_tabs(batch, &keys, window, cx);
-        self.close_request_tabs(batch, &keys, window, cx);
-        self.close_browsers_in(batch, &keys, window, cx);
         let editors: Vec<_> = keys
             .iter()
             .filter_map(|key| self.editor_for(*key).cloned())
             .collect();
-        if editors.is_empty() {
-            self.tab_groups_changed(window, cx);
-        } else {
-            self.close_many_in(batch, editors, window, cx);
-        }
+        let items = self.dirty_of(&editors, &keys, cx);
+        self.resolve_unsaved(
+            items,
+            window,
+            cx,
+            Box::new(move |this, window, cx| {
+                let batch = this.area.closed.begin();
+                if keys.contains(&TabKey::Settings) {
+                    this.close_settings_in(batch, window, cx);
+                }
+                if keys.contains(&TabKey::Commits) {
+                    this.close_commit_graph_in(batch, window, cx);
+                }
+                if keys.contains(&TabKey::Shortcuts) {
+                    this.close_shortcuts_in(batch, window, cx);
+                }
+                this.close_scratch_tabs(batch, &keys, window, cx);
+                this.close_request_tabs(batch, &keys, window, cx);
+                this.close_browsers_in(batch, &keys, window, cx);
+                if editors.is_empty() {
+                    this.tab_groups_changed(window, cx);
+                } else {
+                    this.close_editors_in(batch, &editors, window, cx);
+                }
+            }),
+        );
     }
 
     // --- Naming ------------------------------------------------------------

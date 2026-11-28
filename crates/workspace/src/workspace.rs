@@ -80,6 +80,7 @@ mod tab_groups;
 mod tab_list;
 mod tasks;
 mod testing;
+mod unsaved;
 mod views;
 mod visits;
 mod welcome;
@@ -103,7 +104,7 @@ use vireo_ui::gpui::{
     PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
-use vireo_ui::confirm::{Choice, Prompt, alert, confirm};
+use vireo_ui::confirm::alert;
 use vireo_ui::{Press, ResizeHandle};
 
 use self::browser_tab::BrowserTab;
@@ -1416,48 +1417,8 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
-        if self.docs.has_other_views(editor.entity_id()) {
-            then(self, window, cx);
-        } else {
-            self.ask_to_save(editor, window, cx, then);
-        }
-    }
-
-    // Asks to save unsaved changes in `editor` before `then` goes on.
-    fn ask_to_save(
-        &mut self,
-        editor: &Entity<EditorView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        then: Then,
-    ) {
-        if !is_dirty(editor, cx) {
-            then(self, window, cx);
-            return;
-        }
-        self.activate_editor(editor, window, cx);
-        let message = format!(
-            "Do you want to save the changes you made to {}?",
-            file_name(editor.read(cx).path())
-        );
-        let answer = confirm(
-            window,
-            cx,
-            Prompt::new(message)
-                .message("Your changes will be lost if you don't save them.")
-                .primary("Save")
-                .secondary("Don't Save"),
-        );
-        let editor = editor.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update_in(cx, |this, window, cx| match answer.choice {
-                Choice::Primary => this.save_then(&editor, window, cx, then),
-                Choice::Secondary => then(this, window, cx),
-                Choice::Cancel => {}
-            });
-        })
-        .detach();
+        let items = self.dirty_of(std::slice::from_ref(editor), &[], cx);
+        self.resolve_unsaved(items, window, cx, then);
     }
 
     // Saves each editor in turn, then runs `then`; stops if any save is
@@ -1541,41 +1502,12 @@ impl Workspace {
             .hosts()
             .filter(|editor| is_dirty(editor, cx))
             .cloned()
+            .map(unsaved::Dirty::Editor)
             .collect();
-        match dirty.as_slice() {
-            [] => return Some(then),
-            [editor] => {
-                let editor = editor.clone();
-                self.ask_to_save(&editor, window, cx, then);
-            }
-            _ => {
-                let names = dirty
-                    .iter()
-                    .map(|editor| file_name(editor.read(cx).path()))
-                    .collect::<Vec<_>>();
-                let answer = confirm(
-                    window,
-                    cx,
-                    Prompt::new(format!(
-                        "Do you want to save the changes to the following {} files?",
-                        dirty.len()
-                    ))
-                    .message("Your changes will be lost if you don't save them.")
-                    .items(names)
-                    .primary("Save All")
-                    .secondary("Don't Save"),
-                );
-                cx.spawn_in(window, async move |this, cx| {
-                    let answer = answer.await;
-                    let _ = this.update_in(cx, |this, window, cx| match answer.choice {
-                        Choice::Primary => this.save_all_then(dirty, window, cx, then),
-                        Choice::Secondary => then(this, window, cx),
-                        Choice::Cancel => {}
-                    });
-                })
-                .detach();
-            }
+        if dirty.is_empty() {
+            return Some(then);
         }
+        self.resolve_unsaved(dirty, window, cx, then);
         None
     }
 
