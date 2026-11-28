@@ -3,16 +3,17 @@
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    div,
+    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div,
 };
 
 use super::size::FieldSize;
 use super::tone::{DISABLED_OPACITY, Shades, Tone};
 use crate::focus::FocusRing as _;
+use crate::menu::{DropdownMenu, DropdownMenuExt as _, Menu, Opened};
 use crate::tip::{self, Tip};
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// Side of the buttons in list rows.
 const ROW_SIDE: f32 = 20.0;
@@ -86,10 +87,20 @@ pub(crate) struct Look {
 
 impl Look {
     /// A toggled button is tinted with the accent so it reads as on, and
-    /// stays tinted under the pointer.
-    pub(crate) fn resolve(tones: Tones, toggled: bool, disabled: bool) -> Self {
+    /// stays tinted under the pointer. One whose menu is `open` stays as it is
+    /// when pressed, which is how a title of a menu bar looks while its menu
+    /// is open.
+    pub(crate) fn resolve(tones: Tones, toggled: bool, open: bool, disabled: bool) -> Self {
         let clear = Hsla::transparent_black();
-        let mut look = if toggled {
+        let mut look = if open && !toggled {
+            Self {
+                text: tones.foreground,
+                background: tones.active,
+                hover_text: tones.foreground,
+                hover_background: tones.active,
+                pressed_background: tones.active,
+            }
+        } else if toggled {
             Self {
                 text: tones.foreground,
                 background: tones.chosen.rest,
@@ -135,6 +146,7 @@ pub struct IconButton {
     icon: Icon,
     fit: Fit,
     toggled: bool,
+    opened: Option<Opened>,
     disabled: bool,
     focusable: bool,
     tooltip: Option<Tip>,
@@ -151,6 +163,7 @@ impl IconButton {
             icon: icon.into(),
             fit: Fit::Alone(FieldSize::Medium),
             toggled: false,
+            opened: None,
             disabled: false,
             focusable: false,
             tooltip: None,
@@ -200,6 +213,31 @@ impl IconButton {
     pub fn toggled(mut self, toggled: bool) -> Self {
         self.toggled = toggled;
         self
+    }
+
+    /// Draws the button pressed while the dropdown that `opened` is shared with has its menu
+    /// open, as it is the trigger of that menu.
+    #[must_use]
+    pub fn opened(mut self, opened: &Opened) -> Self {
+        self.opened = Some(opened.clone());
+        self
+    }
+
+    /// Makes the button the trigger of a dropdown menu: it opens `build`'s menu below it on a
+    /// click and stays pressed while the menu is open. `id` names the wrapper that holds the
+    /// menu's state, and the result is placed where the button would have been.
+    #[must_use]
+    pub fn dropdown(
+        self,
+        id: impl Into<ElementId>,
+        build: impl Fn(&mut Window, &mut App) -> Menu + 'static,
+    ) -> DropdownMenu<Stateful<Div>> {
+        let opened = Opened::default();
+        div()
+            .id(id)
+            .child(self.opened(&opened))
+            .dropdown_menu(build)
+            .opened(&opened)
     }
 
     /// Fades the button and ignores the pointer.
@@ -278,9 +316,10 @@ impl RenderOnce for IconButton {
                 chosen: tone.chosen(),
             },
             self.toggled,
+            self.opened.as_ref().is_some_and(Opened::get),
             self.disabled,
         );
-        let side = zoomed(self.fit.side());
+        let side = crisp(self.fit.side());
         // Buttons inside a field or a row are rounded one step less than
         // what holds them.
         let radius = match self.fit {
@@ -367,7 +406,7 @@ mod tests {
     #[test]
     fn a_resting_button_is_muted_and_lights_on_hover() {
         let tones = tones();
-        let look = Look::resolve(tones, false, false);
+        let look = Look::resolve(tones, false, false, false);
         assert_eq!(look.text, tones.muted);
         assert_eq!(look.background, Hsla::transparent_black());
         assert_eq!(look.hover_text, tones.foreground);
@@ -377,10 +416,24 @@ mod tests {
     #[test]
     fn a_toggled_button_is_tinted_with_the_accent() {
         let tones = tones();
-        let look = Look::resolve(tones, true, false);
+        let look = Look::resolve(tones, true, false, false);
         assert_eq!(look.text, tones.foreground);
         assert_eq!(look.background, tones.chosen.rest);
         assert_ne!(look.hover_background, look.background);
+    }
+
+    #[test]
+    fn a_button_with_an_open_menu_stays_pressed() {
+        let tones = tones();
+        let look = Look::resolve(tones, false, true, false);
+        assert_eq!(look.text, tones.foreground);
+        assert_eq!(look.background, tones.active);
+        assert_eq!(look.hover_background, look.background);
+        // A switch that is on keeps its tint.
+        assert_eq!(
+            Look::resolve(tones, true, true, false).background,
+            tones.chosen.rest
+        );
     }
 
     #[test]
@@ -395,7 +448,7 @@ mod tests {
     #[test]
     fn a_disabled_button_does_not_react() {
         for toggled in [false, true] {
-            let look = Look::resolve(tones(), toggled, true);
+            let look = Look::resolve(tones(), toggled, false, true);
             assert_eq!(look.hover_text, look.text);
             assert_eq!(look.hover_background, look.background);
             assert_eq!(look.pressed_background, look.background);

@@ -9,7 +9,7 @@ use vireo_ui::gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
+use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::surface::{Surface, popover};
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
@@ -133,15 +133,11 @@ impl DrawView {
         let view = cx.entity().downgrade();
         let picked = !self.selected.is_empty();
         let empty = self.board.is_empty();
-        let export = div()
-            .id("draw-export")
-            .child(
-                IconButton::new("draw-export-button", IconName::ImageDown)
-                    .size(FieldSize::Small)
-                    .disabled(empty)
-                    .tooltip("Export as a Picture"),
-            )
-            .dropdown_menu(move |_, _| {
+        let export = IconButton::new("draw-export-button", IconName::ImageDown)
+            .size(FieldSize::Small)
+            .disabled(empty)
+            .tooltip("Export as a Picture")
+            .dropdown("draw-export", move |_, _| {
                 Menu::new()
                     .item(
                         MenuItem::new("Save as PNG\u{2026}")

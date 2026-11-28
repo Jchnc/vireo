@@ -88,12 +88,17 @@ impl Global for BaseFonts {}
 const NOTIFICATION_WIDTH: f32 = 382.0;
 const NOTIFICATION_MARGIN: f32 = 16.0;
 
+/// The narrowest a window is, in pixels on screen: the width a notification is held to fit in,
+/// so that at a high zoom one does not run out of a small window on its left.
+pub const MIN_WINDOW_WIDTH: f32 = 480.0;
+
 /// Lays the notifications out at the zoom now: the component library gives them a width and
 /// margins in pixels. The title bar they stay clear of zooms with them.
 fn zoom_notifications(component: &mut ComponentTheme) {
     let settings = &mut component.notification;
-    settings.width = zoom::zoomed(NOTIFICATION_WIDTH);
     let margin = zoom::zoomed(NOTIFICATION_MARGIN);
+    settings.width =
+        zoom::zoomed(NOTIFICATION_WIDTH).min(gpui_kit::px(MIN_WINDOW_WIDTH) - margin * 2.0);
     settings.margins.top = crate::title_bar::height() + margin;
     settings.margins.right = margin;
     settings.margins.bottom = margin;

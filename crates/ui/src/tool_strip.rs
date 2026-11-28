@@ -10,12 +10,12 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, div,
+    App, Context, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    Window, div,
 };
 
 use crate::form::{FieldSize, IconButton};
-use crate::menu::{DropdownMenuExt as _, Menu, MenuItem};
+use crate::menu::{Menu, MenuItem};
 use crate::tip::Tip;
 use crate::zoom::zoomed;
 
@@ -188,20 +188,19 @@ impl RenderOnce for ToolStrip {
             .gap(zoomed(GAP))
             .children(tools.iter().map(Tool::button));
         if !rest.is_empty() {
-            let more = div()
-                .id(SharedString::from(format!("{}-more", self.id)))
-                .child(
-                    IconButton::new(
-                        SharedString::from(format!("{}-more-button", self.id)),
-                        IconName::Ellipsis,
-                    )
-                    .size(FieldSize::Small)
-                    .tooltip("More Actions"),
-                )
-                .dropdown_menu(move |_, _| {
+            let more = IconButton::new(
+                SharedString::from(format!("{}-more-button", self.id)),
+                IconName::Ellipsis,
+            )
+            .size(FieldSize::Small)
+            .tooltip("More Actions")
+            .dropdown(
+                SharedString::from(format!("{}-more", self.id)),
+                move |_, _| {
                     rest.iter()
                         .fold(Menu::new(), |menu, tool| menu.item(tool.item()))
-                });
+                },
+            );
             strip = strip.child(more);
         }
         strip

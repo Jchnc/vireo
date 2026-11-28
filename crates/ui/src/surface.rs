@@ -30,17 +30,24 @@ impl Surface {
 /// Soft drop shadow, stronger on dark themes where it has less to show on. What floats and is
 /// not a popover, such as the label of a drop, takes the same one.
 pub fn shadow(dark: bool) -> Vec<BoxShadow> {
+    shadow_at(dark, 1.0)
+}
+
+/// [`shadow`] showing `strength` of its ink, from none to all of it: what fades in or out, as a
+/// toast does, lets its shadow go first so that it is not seen through the translucent card.
+pub fn shadow_at(dark: bool, strength: f32) -> Vec<BoxShadow> {
     let (edge, spread) = if dark { (0.30, 0.50) } else { (0.10, 0.16) };
+    let strength = strength.clamp(0.0, 1.0);
     vec![
         BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, edge),
+            color: hsla(0.0, 0.0, 0.0, edge * strength),
             offset: point(px(0.0), px(1.0)),
             blur_radius: zoomed(3.0),
             spread_radius: px(0.0),
             inset: false,
         },
         BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, spread),
+            color: hsla(0.0, 0.0, 0.0, spread * strength),
             offset: point(px(0.0), zoomed(10.0)),
             blur_radius: zoomed(28.0),
             spread_radius: zoomed(-6.0),
@@ -73,6 +80,18 @@ mod tests {
         assert_eq!(dark.len(), light.len());
         assert!(dark[0].color.a > light[0].color.a);
         assert!(dark[1].color.a > light[1].color.a);
+    }
+
+    #[test]
+    fn a_fading_shadow_shows_part_of_its_ink() {
+        let (full, half, none) = (
+            shadow_at(true, 1.0),
+            shadow_at(true, 0.5),
+            shadow_at(true, 0.0),
+        );
+        assert!((half[0].color.a - full[0].color.a / 2.0).abs() < 1e-6);
+        assert!(none.iter().all(|layer| layer.color.a == 0.0));
+        assert!((shadow(true)[1].color.a - full[1].color.a).abs() < 1e-6);
     }
 
     #[test]

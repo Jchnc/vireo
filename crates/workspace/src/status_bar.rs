@@ -4,7 +4,8 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action, AnyElement, App, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    Action, AnyElement, App, Div, Hsla, IntoElement, ParentElement as _, Pixels, SharedString,
+    Styled as _, TextRun, Window, div, font,
 };
 use vireo_ui::list::StatusItem;
 use vireo_ui::loading::Spinner;
@@ -20,7 +21,7 @@ use crate::branch_summary::{self, BranchSummary};
 use crate::remote_panel::tint_color;
 use crate::tasks::status::{Outcome, duration_text};
 use crate::workspace::{LspSummary, Phase, RemoteBadge, TaskStatus};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 pub(crate) const HEIGHT: f32 = vireo_ui::list::STATUS_BAR_HEIGHT;
 
@@ -29,6 +30,16 @@ const BRANCH_MIN_WIDTH: f32 = 88.0;
 
 /// The least the remote machine's name keeps of its width: its icon and the start of its name.
 const REMOTE_MIN_WIDTH: f32 = 72.0;
+
+/// The least of a bar the entries on its left keep, before the zoom: the counts of problems and
+/// the start of the branch. The entries on the right give way to them.
+const LEFT_MIN_WIDTH: f32 = 160.0;
+
+/// The size of the text of the bar, before the zoom.
+const TEXT: f32 = 12.0;
+
+/// The room an entry takes around its text on each side, before the zoom.
+const ENTRY_PAD: f32 = 8.0;
 
 /// What the status bar shows of the editor it is for, which is when it has to be drawn again
 /// for the editor: the cursor blinks and scrolls and selects without changing any of it.
@@ -54,7 +65,54 @@ impl Shown {
     }
 }
 
-pub(crate) fn render(shown: &Shown, summary: &LspSummary, cx: &App) -> impl IntoElement + use<> {
+/// An entry on the right of the bar.
+struct Entry {
+    label: SharedString,
+    action: Option<Box<dyn Action>>,
+    /// How long the entry stays as the bar narrows, from 0, which goes last.
+    rank: usize,
+}
+
+/// How many entries fit in `room`, taking them in the order of their ranks: the widths are
+/// given from the entry that goes last to the one that goes first.
+fn entries_that_fit(widths: &[f32], room: f32) -> usize {
+    let mut used = 0.0;
+    widths
+        .iter()
+        .take_while(|width| {
+            used += **width;
+            used <= room
+        })
+        .count()
+}
+
+/// The width of `label` as an entry of the bar draws it, with the room around it.
+fn entry_width(label: &str, window: &Window, cx: &App) -> f32 {
+    let text: SharedString = label.to_owned().into();
+    let run = TextRun {
+        len: text.len(),
+        font: font(cx.theme().font_family.clone()),
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text, zoomed(TEXT), &[run], None);
+    line.width.as_f32() + 2.0 * zoomed(ENTRY_PAD).as_f32()
+}
+
+/// The status bar of a window `width` wide. What does not fit in a narrow one goes from the
+/// right, the one that matters least first: the encoding, the line ending, the indentation, the
+/// language, and the position of the cursor last.
+pub(crate) fn render(
+    shown: &Shown,
+    summary: &LspSummary,
+    width: Pixels,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let indentation = if shown.insert_spaces {
         format!("Spaces: {}", shown.tab_width)
     } else {
@@ -64,9 +122,14 @@ pub(crate) fn render(shown: &Shown, summary: &LspSummary, cx: &App) -> impl Into
         LineEnding::Lf => "LF",
         LineEnding::CrLf => "CRLF",
     };
+    let entry = |label: SharedString, action: Option<Box<dyn Action>>, rank| Entry {
+        label,
+        action,
+        rank,
+    };
     // The cursor's column counts characters, as Go to Line takes them.
-    let items: [(SharedString, Option<Box<dyn Action>>); 5] = [
-        (
+    let entries = [
+        entry(
             format!(
                 "Ln {}, Col {}",
                 shown.cursor.row + 1,
@@ -74,31 +137,43 @@ pub(crate) fn render(shown: &Shown, summary: &LspSummary, cx: &App) -> impl Into
             )
             .into(),
             Some(Box::new(GoToLine)),
+            0,
         ),
-        (indentation.into(), Some(Box::new(SelectIndentation))),
-        ("UTF-8".into(), None),
-        (line_ending.into(), Some(Box::new(SelectLineEnding))),
-        (
+        entry(indentation.into(), Some(Box::new(SelectIndentation)), 2),
+        entry("UTF-8".into(), None, 4),
+        entry(line_ending.into(), Some(Box::new(SelectLineEnding)), 3),
+        entry(
             SharedString::from(shown.language.as_deref().unwrap_or("Plain Text").to_owned()),
             Some(Box::new(SelectLanguage)),
+            1,
         ),
     ];
-    bar(cx)
-        .child(left(summary, cx))
-        .children(
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(index, (label, action))| {
-                    StatusItem::new(("status-item", index))
-                        .child(label)
-                        .when_some(action, |item, action| {
-                            item.on_click(move |_, window, cx| {
-                                window.dispatch_action(action.boxed_clone(), cx);
-                            })
+    let mut by_rank: Vec<(usize, f32)> = entries
+        .iter()
+        .map(|entry| (entry.rank, entry_width(&entry.label, window, cx)))
+        .collect();
+    by_rank.sort_by_key(|&(rank, _)| rank);
+    let room = width.as_f32() - zoomed(LEFT_MIN_WIDTH).as_f32() - 2.0 * zoomed(4.0).as_f32();
+    let widths: Vec<f32> = by_rank.iter().map(|&(_, width)| width).collect();
+    let kept = entries_that_fit(&widths, room);
+    bar(cx).child(left(summary, cx)).children(
+        entries
+            .into_iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.rank < kept)
+            .map(|(index, Entry { label, action, .. })| {
+                StatusItem::new(("status-item", index))
+                    .child(label)
+                    // What is a little wider than was measured is cut, not drawn over the
+                    // entries beside it.
+                    .truncate()
+                    .when_some(action, |item, action| {
+                        item.on_click(move |_, window, cx| {
+                            window.dispatch_action(action.boxed_clone(), cx);
                         })
-                }),
-        )
+                    })
+            }),
+    )
 }
 
 pub(crate) fn render_empty(summary: &LspSummary, cx: &App) -> impl IntoElement + use<> {
@@ -327,7 +402,7 @@ fn stopped_server(name: &str, reason: &str, cx: &App) -> impl IntoElement {
 fn bar(cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
-        .h(zoomed(HEIGHT))
+        .h(crisp(HEIGHT))
         .flex_none()
         .px_1()
         .bg(theme.status_bar)
@@ -342,6 +417,18 @@ mod tests {
     use vireo_editor_core::{Buffer, Editor, Motion};
 
     use super::*;
+
+    #[test]
+    fn entries_go_from_the_one_that_matters_least() {
+        let widths = [90.0, 60.0, 70.0, 40.0, 50.0];
+        assert_eq!(entries_that_fit(&widths, 400.0), 5);
+        assert_eq!(entries_that_fit(&widths, 310.0), 5);
+        assert_eq!(entries_that_fit(&widths, 309.0), 4);
+        assert_eq!(entries_that_fit(&widths, 219.0), 2);
+        assert_eq!(entries_that_fit(&widths, 150.0), 2);
+        assert_eq!(entries_that_fit(&widths, 89.0), 0);
+        assert_eq!(entries_that_fit(&widths, -10.0), 0);
+    }
 
     #[test]
     fn what_is_shown_changes_with_the_cursor_and_not_with_what_blinks() {

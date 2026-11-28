@@ -21,7 +21,7 @@ use vireo_ui::gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, div,
 };
 use vireo_ui::reveal::Reveal;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use self::plan::{Plan, Stop, more_label};
 use super::text::{display_path, relative_time};
@@ -208,7 +208,7 @@ impl<'a> RecentProjects<'a> {
             .flex_none()
             .items_center()
             .gap_3()
-            .h(zoomed(size.height()))
+            .h(crisp(size.height()))
             .px_3()
             .rounded(radius)
             .cursor_pointer()
@@ -254,7 +254,7 @@ impl<'a> RecentProjects<'a> {
             .flex_none()
             .items_center()
             .gap_2()
-            .h(zoomed(MORE_HEIGHT))
+            .h(crisp(MORE_HEIGHT))
             .px_3()
             .rounded(radius)
             .cursor_pointer()

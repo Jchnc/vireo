@@ -13,7 +13,7 @@ use crate::focus::FocusRing as _;
 use crate::form::tone::Tone;
 use crate::form::{FieldSize, Segment};
 use crate::tip;
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// Height of a filter, and the least width of one that is only an icon.
 const HEIGHT: f32 = 22.0;
@@ -116,7 +116,7 @@ impl RenderOnce for FilterBar {
                 .when(!stretch, gpui_kit::Styled::flex_none)
                 .justify_center()
                 .gap(zoomed(FieldSize::Small.gap()))
-                .h(zoomed(HEIGHT))
+                .h(crisp(HEIGHT))
                 .min_w(zoomed(HEIGHT))
                 .px(zoomed(if icon_only { 4.0 } else { 8.0 }))
                 .rounded(radius)

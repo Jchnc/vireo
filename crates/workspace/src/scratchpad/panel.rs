@@ -630,14 +630,10 @@ impl Render for ScratchpadPanel {
         let library = self.library.read(cx);
         let (ready, has_project) = (library.is_ready(), library.has_project());
         let panel = cx.entity().downgrade();
-        let new_button = div()
-            .id("scratch-new")
-            .child(
-                IconButton::new("scratch-new-button", IconName::Plus)
-                    .size(FieldSize::Small)
-                    .tooltip("New"),
-            )
-            .dropdown_menu(move |_, _| new_menu(&panel, has_project));
+        let new_button = IconButton::new("scratch-new-button", IconName::Plus)
+            .size(FieldSize::Small)
+            .tooltip("New")
+            .dropdown("scratch-new", move |_, _| new_menu(&panel, has_project));
         let body: AnyElement = if !ready {
             // The library is being read: the items are coming.
             SkeletonRows::new(5)

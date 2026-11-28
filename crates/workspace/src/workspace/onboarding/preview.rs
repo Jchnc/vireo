@@ -13,7 +13,7 @@ use vireo_ui::gpui::{
     App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _,
     Stateful, Styled as _, div, point, px,
 };
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 /// Height of the picture.
 const HEIGHT: f32 = 136.0;
@@ -149,7 +149,7 @@ fn picture(theme: &Theme) -> Div {
         .child(div().h_full().w(zoomed(32.0)).bg(color(ui.accent)));
     v_flex()
         .relative()
-        .h(zoomed(HEIGHT))
+        .h(crisp(HEIGHT))
         .w_full()
         .overflow_hidden()
         .rounded(zoomed(10.0))

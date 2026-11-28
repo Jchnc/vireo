@@ -216,8 +216,8 @@ pub use time_field::{
     TimePrecision, TimeSegment,
 };
 pub use toast::{
-    Toast, ToastAdvance, ToastManager, ToastMotion, ToastOptions, ToastStack, ToastStackState,
-    ToastTransitionStatus,
+    Toast, ToastAdvance, ToastManager, ToastMotion, ToastOptions, ToastShadow, ToastStack,
+    ToastStackState, ToastTransitionStatus,
 };
 pub use toggle::{Toggle, ToggleStyles};
 pub use toggle_group::ToggleGroup;

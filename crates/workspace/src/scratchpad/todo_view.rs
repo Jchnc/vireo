@@ -19,7 +19,7 @@ use vireo_ui::gpui::{
     Window, div, px, relative,
 };
 use vireo_ui::scrolled;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use super::chip::chip;
 use super::chip_menu::{self, ChipAction, OnAction, removal};
@@ -401,7 +401,7 @@ impl TodoView {
             return div()
                 .flex_1()
                 .min_w_0()
-                .h(zoomed(FIELD_HEIGHT))
+                .h(crisp(FIELD_HEIGHT))
                 .child(self.field_element(Field::Edit, ("todo-edit", id), cx))
                 .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if this.edit.key(event, window, cx) {
@@ -744,7 +744,7 @@ impl TodoView {
             .id(("todo-row", id))
             .group("todo-row")
             .w_full()
-            .min_h(zoomed(ROW_HEIGHT))
+            .min_h(crisp(ROW_HEIGHT))
             .px_1()
             .gap_1()
             .items_center()
@@ -906,7 +906,7 @@ impl Render for TodoView {
                                     .child(
                                         div()
                                             .flex_1()
-                                            .h(zoomed(FIELD_HEIGHT))
+                                            .h(crisp(FIELD_HEIGHT))
                                             .child(self.field_element(Field::Add, "todo-add", cx))
                                             .capture_key_down(cx.listener(
                                                 |this, event: &KeyDownEvent, window, cx| {

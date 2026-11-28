@@ -13,7 +13,7 @@ use vireo_ui::gpui::{
     ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled, div, relative,
 };
 use vireo_ui::loading::Spinner;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use crate::actions::{
     CloneRepository, CommandPalette, ConnectToHost, GoToFile, NewFile, NewRequestTab, Open,
@@ -171,7 +171,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_3()
-            .h(zoomed(ENTRY_HEIGHT + 14.0))
+            .h(crisp(ENTRY_HEIGHT + 14.0))
             .px_3()
             .rounded(theme.radius)
             .bg(primary.opacity(0.07))
@@ -228,7 +228,7 @@ fn entry(
         .flex()
         .items_center()
         .gap_3()
-        .h(zoomed(ENTRY_HEIGHT))
+        .h(crisp(ENTRY_HEIGHT))
         .px_3()
         .rounded(theme.radius)
         .cursor_pointer()

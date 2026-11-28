@@ -26,7 +26,7 @@ pub(crate) use self::trail::{Entry, Outline};
 use crate::actions::{BREADCRUMBS_CONTEXT, BreadcrumbNext, BreadcrumbOpen, BreadcrumbPrevious};
 use crate::file_icons;
 use crate::workspace::{Workspace, file_name};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 /// Height of the bar. The header of the Markdown preview shares it, so that
 /// the two line up.
@@ -193,7 +193,7 @@ pub(crate) fn trailing_button(
     let button = Button::new(id, label)
         .icon(icon)
         .size(FieldSize::Small)
-        .h(zoomed(BUTTON_HEIGHT))
+        .h(crisp(BUTTON_HEIGHT))
         .px_2()
         .rounded(zoomed(4.0))
         .text_size(zoomed(11.5));
@@ -210,7 +210,7 @@ fn bar(theme: &Theme, background: Hsla) -> Div {
     h_flex()
         .flex_none()
         .w_full()
-        .h(zoomed(HEIGHT))
+        .h(crisp(HEIGHT))
         .px(zoomed(MARGIN))
         .overflow_hidden()
         .bg(background)
@@ -318,7 +318,7 @@ fn frame(id: impl Into<ElementId>) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_none()
-        .h(zoomed(SEGMENT_HEIGHT))
+        .h(crisp(SEGMENT_HEIGHT))
         .px_1()
         .gap_1()
         .rounded(zoomed(SEGMENT_RADIUS))

@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::toolbar::{INSET, ROW_INSET};
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// Height of the line: one row of text, a little lower than a row of a list.
 const HEIGHT: f32 = 22.0;
@@ -76,7 +76,7 @@ impl RenderOnce for SummaryLine {
             .flex_none()
             .items_center()
             .gap(zoomed(6.0))
-            .min_h(zoomed(HEIGHT))
+            .min_h(crisp(HEIGHT))
             .pl(zoomed(ROW_INSET))
             .pr(zoomed(INSET))
             .text_size(zoomed(12.0))

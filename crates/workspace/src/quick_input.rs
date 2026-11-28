@@ -21,7 +21,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::ListRow;
 use vireo_ui::surface::{Surface, popover};
 use vireo_ui::tip::{Tip, Tipped};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use crate::ghost;
 
@@ -621,7 +621,7 @@ impl QuickInput {
         if self.rows.is_empty() {
             (has_list && !self.text(cx).trim().is_empty()).then(|| {
                 div()
-                    .h(zoomed(ROW_HEIGHT))
+                    .h(crisp(ROW_HEIGHT))
                     .px(zoomed(10.0 + LIST_INSET))
                     .flex()
                     .items_center()
@@ -749,7 +749,7 @@ impl Render for QuickInput {
             })
             .child(
                 div()
-                    .h(zoomed(INPUT_HEIGHT))
+                    .h(crisp(INPUT_HEIGHT))
                     .w_full()
                     .flex_none()
                     .px_1()

@@ -1666,6 +1666,7 @@ impl Workspace {
     /// of it, or the one without a file when there is none.
     fn render_status(
         &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<(Entity<EditorView>, status_bar::Shown)>) {
         let Some(editor) = self
@@ -1686,7 +1687,8 @@ impl Workspace {
             summary.activity = Some(activity.to_string());
         }
         summary.remote = self.remote_badge();
-        let bar = status_bar::render(&shown, &summary, cx).into_any_element();
+        let width = window.viewport_size().width;
+        let bar = status_bar::render(&shown, &summary, width, window, cx).into_any_element();
         (bar, Some((editor, shown)))
     }
 
@@ -1832,6 +1834,7 @@ impl Render for Workspace {
         }
         // Sizes in rems, such as the padding and gaps of the rows, follow the zoom.
         window.set_rem_size(vireo_ui::zoom::rem_size());
+        vireo_ui::zoom::set_screen_scale(window.scale_factor());
         self.sync_panel(cx);
         self.sync_bookmarks_visibility(cx);
         self.sync_ref_roots(cx);

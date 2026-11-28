@@ -15,7 +15,7 @@ use vireo_ui::gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use vireo_ui::list::{TabItem, TabShape};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use super::bulk::{self, Separator};
 
@@ -348,7 +348,7 @@ impl PairTable {
             h_flex()
                 .id((id("row"), index))
                 .group(group.clone())
-                .h(zoomed(ROW_HEIGHT))
+                .h(crisp(ROW_HEIGHT))
                 .px_1()
                 .gap_1()
                 .items_center()

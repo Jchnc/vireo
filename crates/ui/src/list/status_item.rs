@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::focus::FocusRing as _;
 use crate::form::FieldSize;
 use crate::tip::{self, Tip};
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// How tall the status bar is, before the zoom: the height of its entries,
 /// and what the popups that hang low in the window keep clear of.
@@ -162,7 +162,7 @@ impl RenderOnce for StatusItem {
                     el.flex_none()
                 }
             })
-            .h(zoomed(if self.chip {
+            .h(crisp(if self.chip {
                 FieldSize::Small.height()
             } else {
                 STATUS_BAR_HEIGHT - BAR_INSET

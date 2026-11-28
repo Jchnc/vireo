@@ -8,7 +8,7 @@
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::{InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div};
-use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
+use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::title_bar::TitleBarControl as _;
 use vireo_ui::zoom::zoomed;
 
@@ -29,9 +29,9 @@ pub(super) fn manage_button() -> impl IntoElement {
         .child(
             IconButton::new("manage-button", Lucide::Settings)
                 .size(FieldSize::Small)
-                .tooltip("Manage"),
+                .tooltip("Manage")
+                .dropdown("manage-menu", |_, _| manage_menu()),
         )
-        .dropdown_menu(|_, _| manage_menu())
 }
 
 /// What the gear offers.

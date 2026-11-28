@@ -49,7 +49,7 @@ use crate::settings::{self, TabStyle};
 use crate::workspace::{TabKey, Workspace, file_name, is_dirty, open_on_double_click};
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 /// Registers the keys of the tab group panel.
 pub(crate) fn init(cx: &mut App) {
@@ -390,7 +390,7 @@ pub(crate) fn render(
     h_flex()
         .id(("tab-bar", id))
         .relative()
-        .h(zoomed(metrics.bar))
+        .h(crisp(metrics.bar))
         .flex_none()
         .w_full()
         .bg(theme.tab_bar)

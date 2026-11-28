@@ -22,7 +22,7 @@ use super::style::{Capsule, Mark, Metrics};
 use crate::drag::{DraggedTabGroup, GroupChip};
 use crate::group::{GroupId, TabGroupId};
 use crate::workspace::{RENAME_CONTEXT, Workspace};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 /// Side of the dot that stands for a name.
 const DOT: f32 = 12.0;
@@ -213,7 +213,7 @@ impl Label {
             .key_context(RENAME_CONTEXT)
             .flex_none()
             .w(zoomed(FIELD_WIDTH))
-            .h(zoomed(FieldSize::Small.height()))
+            .h(crisp(FieldSize::Small.height()))
             .child(
                 TextField::new(("tab-group-name", id.get() as usize), input)
                     .size(FieldSize::Small)
@@ -257,7 +257,7 @@ impl Label {
                 side::heading(base, self.capsule, self.color, self.collapsed).child(content)
             }
             Mark::Underline => base
-                .h(zoomed(self.metrics.bar))
+                .h(crisp(self.metrics.bar))
                 .px(zoomed(if self.is_dot() && !editing { 9.0 } else { 5.0 }))
                 .border_b_1()
                 .border_color(border)

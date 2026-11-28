@@ -13,7 +13,7 @@ use vireo_ui::loading::Spinner;
 use vireo_ui::sidebar::{EmptyState, INSET, ROW_INSET};
 
 use super::{Load, TestEvent, TestPanel};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 impl TestPanel {
     /// What stands for the list while there is none to show. With no tests at all it is a
@@ -224,7 +224,7 @@ fn quiet_icon(icon: IconName, color: Hsla) -> Div {
 fn quiet_line(mark: Div, text: &str, color: Hsla, action: Option<IconButton>) -> Div {
     h_flex()
         .w_full()
-        .h(zoomed(FieldSize::Small.height()))
+        .h(crisp(FieldSize::Small.height()))
         .px(zoomed(ROW_INSET))
         .gap_1p5()
         .items_center()

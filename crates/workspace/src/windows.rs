@@ -13,7 +13,6 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use vireo_ui::gpui::base::Root;
-use vireo_ui::gpui::component::TitleBar;
 use vireo_ui::gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Global, Pixels, Point, WeakEntity,
     Window, WindowBounds, WindowHandle, WindowId, WindowOptions, px, size,
@@ -360,10 +359,10 @@ fn next_bounds(cx: &App) -> Bounds<Pixels> {
 pub(crate) fn open_window(start: Start, cx: &mut App) -> Result<WindowHandle<Root>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(next_bounds(cx))),
-        window_min_size: Some(size(px(480.0), px(320.0))),
+        window_min_size: Some(size(px(vireo_ui::MIN_WINDOW_WIDTH), px(320.0))),
         window_background: window_background(cx.vireo_theme()),
         app_id: Some("vireo".to_owned()),
-        ..TitleBar::window_options()
+        ..vireo_ui::title_bar::window_options()
     };
     let window = cx.open_window(options, move |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(start, window, cx));

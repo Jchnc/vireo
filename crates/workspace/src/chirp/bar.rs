@@ -13,7 +13,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem};
 use vireo_ui::tip::{Tip, Tipped};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::view::{ChirpEvent, ChirpView};
@@ -123,7 +123,7 @@ impl ChirpView {
         let tint = method_color(&current, cx);
         div()
             .id("chirp-method")
-            .h(zoomed(FieldSize::Medium.height()))
+            .h(crisp(FieldSize::Medium.height()))
             .px_2()
             .gap_1()
             .flex()
@@ -273,7 +273,7 @@ impl ChirpView {
             .unwrap_or_else(|| "No environment".to_owned());
         div()
             .id("chirp-environment")
-            .h(zoomed(FieldSize::Medium.height()))
+            .h(crisp(FieldSize::Medium.height()))
             .px_2()
             .gap_1p5()
             .flex()
@@ -372,14 +372,10 @@ impl ChirpView {
             let hub = self.hub.read(cx);
             (hub.options.clone(), hub.split.side_by_side)
         };
-        div()
-            .id("chirp-more")
-            .child(
-                IconButton::new("chirp-more-button", IconName::Ellipsis)
-                    .size(FieldSize::Medium)
-                    .tooltip("More"),
-            )
-            .dropdown_menu(move |_, _| {
+        IconButton::new("chirp-more-button", IconName::Ellipsis)
+            .size(FieldSize::Medium)
+            .tooltip("More")
+            .dropdown("chirp-more", move |_, _| {
                 let toggle =
                     |label: &'static str, on: bool, change: fn(&mut vireo_chirp::Options)| {
                         let hub = hub.clone();

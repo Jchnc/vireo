@@ -19,7 +19,7 @@ use crate::focus::FocusRing as _;
 use crate::form::{FieldSize, IconButton};
 use crate::loading::Spinner;
 use crate::swatch;
-use crate::zoom::{self, zoomed};
+use crate::zoom::{self, crisp, zoomed};
 
 /// Name of the group the actions of a row appear with.
 const GROUP: &str = "vireo-list-row";
@@ -433,7 +433,7 @@ impl RenderOnce for ListRow {
             .relative()
             .flex()
             .items_center()
-            .h(zoomed(size.height()))
+            .h(crisp(size.height()))
             .pl(zoomed(size.inset() + self.indent))
             .pr(zoomed(size.inset()))
             .gap(zoomed(gap(size)))

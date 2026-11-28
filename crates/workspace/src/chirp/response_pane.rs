@@ -14,7 +14,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::loading::{Lead, Loading, SkeletonRows};
 use vireo_ui::tip::{Tip, Tipped};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 use vireo_ui::{ActiveVireoTheme as _, ScrollGutter as _, color, scrolled};
 
 use super::view::{Answer, ChirpView, Mode, Phase, Reply};
@@ -248,7 +248,7 @@ impl ChirpView {
             ))
             .child(
                 h_flex()
-                    .h(zoomed(SECTION_HEIGHT))
+                    .h(crisp(SECTION_HEIGHT))
                     .px_3()
                     .gap_2()
                     .items_center()
@@ -369,7 +369,7 @@ impl ChirpView {
         }
         h_flex()
             .flex_none()
-            .min_h(zoomed(STATUS_HEIGHT))
+            .min_h(crisp(STATUS_HEIGHT))
             .px_3()
             .py_1()
             .gap_2()
@@ -479,7 +479,7 @@ impl ChirpView {
             .child(
                 h_flex()
                     .flex_none()
-                    .min_h(zoomed(SECTION_HEIGHT))
+                    .min_h(crisp(SECTION_HEIGHT))
                     .px_2()
                     .py_1()
                     .gap_1()

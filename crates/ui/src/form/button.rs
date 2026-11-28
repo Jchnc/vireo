@@ -13,7 +13,7 @@ use super::tone::{BUSY_OPACITY, DISABLED_OPACITY, Tone};
 use crate::focus::FocusRing as _;
 use crate::loading::Spinner;
 use crate::tip::{self, Tip};
-use crate::zoom::zoomed;
+use crate::zoom::{crisp, zoomed};
 
 /// What a button means, which decides how it is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -246,8 +246,8 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(zoomed(self.size.gap()))
-            .h(zoomed(self.size.height()))
-            .when(icon_only, |el| el.w(zoomed(self.size.height())))
+            .h(crisp(self.size.height()))
+            .when(icon_only, |el| el.w(crisp(self.size.height())))
             .when(!icon_only, |el| el.px(zoomed(self.size.inset() + 4.0)))
             .rounded(theme.radius)
             .border_1()

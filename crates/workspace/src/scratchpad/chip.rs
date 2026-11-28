@@ -19,7 +19,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::menu::{ContextMenuExt as _, Menu};
 use vireo_ui::tip::{self, Tip};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use super::tracker::State;
 use crate::file_icons;
@@ -171,7 +171,7 @@ impl RenderOnce for Chip {
             .flex_none()
             .items_center()
             .gap_1()
-            .h(zoomed(HEIGHT))
+            .h(crisp(HEIGHT))
             .px_1p5()
             .rounded(theme.radius)
             .bg(theme.list_hover)

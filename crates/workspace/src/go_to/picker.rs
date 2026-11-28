@@ -35,7 +35,7 @@ use super::query::{Jump, Mode, Query, split_jump};
 use super::tools::{answer_hits, answers, suggestion_hits, suggestions};
 use crate::quick_input::palette_field;
 use vireo_ui::surface::{Surface, popover};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 mod strips;
 
@@ -815,7 +815,7 @@ impl GoTo {
         h_flex()
             .id(("go-to-header", at))
             .w_full()
-            .h(zoomed(ROW_HEIGHT))
+            .h(crisp(ROW_HEIGHT))
             .flex_none()
             .items_end()
             .justify_between()
@@ -1008,7 +1008,7 @@ impl GoTo {
         Some(
             h_flex()
                 .w_full()
-                .h(zoomed(FOOTER_HEIGHT))
+                .h(crisp(FOOTER_HEIGHT))
                 .flex_none()
                 .px(zoomed(12.0))
                 .gap(zoomed(14.0))
@@ -1154,7 +1154,7 @@ impl Render for GoTo {
 
         let body = if self.rows.is_empty() && self.is_waiting(&query) {
             div()
-                .h(zoomed(ROW_HEIGHT))
+                .h(crisp(ROW_HEIGHT))
                 .px_2()
                 .flex()
                 .items_center()
@@ -1162,7 +1162,7 @@ impl Render for GoTo {
                 .into_any_element()
         } else if self.rows.is_empty() {
             div()
-                .h(zoomed(ROW_HEIGHT))
+                .h(crisp(ROW_HEIGHT))
                 .px_2()
                 .flex()
                 .items_center()
@@ -1205,7 +1205,7 @@ impl Render for GoTo {
             .overflow_hidden()
             .child(
                 h_flex()
-                    .h(zoomed(INPUT_HEIGHT))
+                    .h(crisp(INPUT_HEIGHT))
                     .w_full()
                     .flex_none()
                     .border_b_1()
