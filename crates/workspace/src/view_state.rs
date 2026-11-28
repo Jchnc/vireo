@@ -561,6 +561,9 @@ pub(crate) struct Folded {
     /// The groups of the scratchpad.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scratchpad: Vec<String>,
+    /// The parts of the list of remote machines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remote: Vec<String>,
 }
 
 /// How the request tabs are laid out.
@@ -1331,6 +1334,7 @@ mod tests {
                 changes: vec!["staged".to_owned()],
                 debug: vec!["call-stack".to_owned(), "watch".to_owned()],
                 scratchpad: vec!["Pinned".to_owned()],
+                remote: vec!["group:Work".to_owned(), "ssh-config".to_owned()],
             },
         };
         let remembered = State {
@@ -1348,6 +1352,10 @@ mod tests {
         assert!(json.contains(r#""commits":"open""#), "{json}");
         assert!(json.contains(r#""hidden":["id"]"#), "{json}");
         assert!(json.contains(r#""changes":["staged"]"#), "{json}");
+        assert!(
+            json.contains(r#""remote":["group:Work","ssh-config"]"#),
+            "{json}"
+        );
         // Nothing folded says nothing of the parts, and a layout from before them folds none.
         let open = State {
             layout: Some(Layout::default()),

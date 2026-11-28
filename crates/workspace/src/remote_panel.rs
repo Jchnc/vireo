@@ -108,6 +108,36 @@ enum Fold {
     SshConfig,
 }
 
+/// What a group of the user's is named by among the parts that are folded, so that it is never
+/// taken for one of the others.
+const GROUP_PREFIX: &str = "group:";
+
+impl Fold {
+    /// The name the part is kept by when it is folded away.
+    fn name(&self) -> String {
+        match self {
+            Self::Section(SectionKind::Favorites) => "favorites".to_owned(),
+            Self::Section(SectionKind::Recent) => "recent".to_owned(),
+            Self::Section(SectionKind::Ungrouped) => "ungrouped".to_owned(),
+            Self::Section(SectionKind::Group(name)) => format!("{GROUP_PREFIX}{name}"),
+            Self::SshConfig => "ssh-config".to_owned(),
+        }
+    }
+
+    /// The part a name stands for, when it stands for one.
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "favorites" => Self::Section(SectionKind::Favorites),
+            "recent" => Self::Section(SectionKind::Recent),
+            "ungrouped" => Self::Section(SectionKind::Ungrouped),
+            "ssh-config" => Self::SshConfig,
+            _ => Self::Section(SectionKind::Group(
+                name.strip_prefix(GROUP_PREFIX)?.to_owned(),
+            )),
+        })
+    }
+}
+
 /// What the keys select, which survives the rows being worked out again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Pick {
@@ -360,6 +390,19 @@ impl RemotePanel {
     fn select(&mut self, pick: Pick) {
         self.selected_at = first_row_of(&self.rows, &pick);
         self.selected = Some(pick);
+    }
+
+    /// The names of the parts folded away, in order.
+    pub(crate) fn folded_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.folded.iter().map(Fold::name).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Folds away the parts `names` name, and lists the others.
+    pub(crate) fn fold_names(&mut self, names: &[String], cx: &mut Context<Self>) {
+        self.folded = names.iter().filter_map(|name| Fold::named(name)).collect();
+        self.rebuild(cx);
     }
 
     fn toggle(&mut self, fold: &Fold, cx: &mut Context<Self>) {
@@ -886,6 +929,28 @@ impl Render for RemotePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_part_that_can_be_folded_is_named_and_found_again_by_its_name() {
+        let parts = [
+            Fold::Section(SectionKind::Favorites),
+            Fold::Section(SectionKind::Recent),
+            Fold::Section(SectionKind::Ungrouped),
+            Fold::SshConfig,
+            Fold::Section(SectionKind::Group("Work".to_owned())),
+            // A group may be called as a part is: it is still its own.
+            Fold::Section(SectionKind::Group("recent".to_owned())),
+            Fold::Section(SectionKind::Group(String::new())),
+        ];
+        let names: HashSet<String> = parts.iter().map(Fold::name).collect();
+        assert_eq!(names.len(), parts.len(), "{names:?}");
+        for part in &parts {
+            assert_eq!(Fold::named(&part.name()).as_ref(), Some(part));
+        }
+        // What a layout of another version may hold is not taken for a part.
+        assert_eq!(Fold::named("staged"), None);
+        assert_eq!(Fold::named(""), None);
+    }
 
     fn host(alias: &str, host_name: &str, user: &str) -> HostConfig {
         HostConfig {
