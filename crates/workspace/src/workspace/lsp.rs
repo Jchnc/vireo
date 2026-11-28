@@ -140,6 +140,8 @@ pub(super) struct Lsp {
     pub(super) raw_diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
     /// The code actions in the list under the cursor of an editor, until one is chosen.
     pub(super) offered: Option<super::code_actions::Offered>,
+    /// Pending questions about what the lightbulb says, by editor; a newer one replaces them.
+    pub(super) bulb_tasks: HashMap<EntityId, Task<()>>,
     /// The errors and warnings the status bar counts, as of the last time
     /// the problems were listed.
     pub(super) counts: (usize, usize),
@@ -658,6 +660,7 @@ impl Workspace {
 
     pub(super) fn lsp_close(&mut self, editor: &Entity<EditorView>) {
         self.inlay_tasks.remove(&self.doc_id(editor));
+        self.lsp.bulb_tasks.remove(&self.doc_id(editor));
         self.fold_tasks.remove(&self.doc_id(editor));
         let Some(document) = self.lsp.documents.remove(&self.doc_id(editor)) else {
             return;
@@ -1168,6 +1171,8 @@ impl Workspace {
             .collect();
         for editor in &editors {
             self.apply_task_diagnostics(editor, cx);
+            // New problems bring new fixes.
+            self.schedule_lightbulb(editor, cx);
         }
     }
 

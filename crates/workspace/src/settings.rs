@@ -126,6 +126,9 @@ pub struct EditorSettings {
     /// Show a play button in the gutter beside programs and tests, which
     /// runs them as a task.
     pub run_buttons: bool,
+    /// Show a lightbulb in the gutter beside the line of the cursor when the
+    /// language server has code actions there, which a click lists.
+    pub lightbulb: bool,
     /// Show the signature and documentation of the selected completion in a
     /// panel beside the list; Ctrl+Space toggles it while the list is open.
     pub completion_docs: bool,
@@ -919,6 +922,7 @@ impl Default for EditorSettings {
             inline_diagnostics: InlineDiagnosticStyle::Warnings,
             diagnostic_line_highlight: true,
             run_buttons: true,
+            lightbulb: true,
             completion_docs: true,
             snippet_suggestions: SnippetSuggestions::Inline,
             comment_accents: true,
@@ -965,6 +969,7 @@ impl EditorSettings {
             },
             diagnostic_line_highlight: self.diagnostic_line_highlight,
             run_buttons: self.run_buttons,
+            lightbulb: self.lightbulb,
             completion_docs: self.completion_docs,
         }
     }
@@ -1239,6 +1244,7 @@ mod tests {
                 "inline_diagnostics": "all",
                 "diagnostic_line_highlight": false,
                 "run_buttons": false,
+                "lightbulb": false,
                 "completion_docs": false,
                 "mouse_wheel_zoom": false
             } }"#,
@@ -1267,6 +1273,7 @@ mod tests {
                 inline_diagnostics: InlineDiagnostics::All,
                 diagnostic_line_highlight: false,
                 run_buttons: false,
+                lightbulb: false,
                 completion_docs: false,
                 mouse_wheel_zoom: false,
             }

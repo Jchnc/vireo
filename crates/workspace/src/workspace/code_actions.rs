@@ -1,15 +1,22 @@
-//! Code actions: the list of fixes and refactorings under the cursor, which Ctrl+. offers.
+//! Code actions: the list of fixes and refactorings under the cursor, which Ctrl+. and the
+//! lightbulb in the gutter open, and the lightbulb itself, which the language server's answer to
+//! a question asked once the cursor has rested lights.
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
-use vireo_editor_view::{CodeActionItem, EditorView, Fix};
+use vireo_editor_view::{CodeActionItem, EditorView, Fix, LightbulbKind};
 use vireo_lsp::{LanguageServer, LspError, lsp_types};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{Context, Entity, EntityId, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+
+/// How long the cursor rests before the lightbulb asks what can be done where it is, so that
+/// moving or typing does not ask at every step.
+const BULB_DELAY: Duration = Duration::from_millis(350);
 
 /// The actions in the list under the cursor of an editor, until one is chosen.
 pub(super) struct Offered {
@@ -191,6 +198,74 @@ impl Workspace {
         })
         .detach();
     }
+
+    /// Asks what can be done at the cursor of `editor` once it has rested, in place of any
+    /// question still waiting, and lights the lightbulb of its line when something can. The bulb
+    /// stays as it is until the answer is in, so that it does not blink as the line is typed.
+    pub(super) fn schedule_lightbulb(
+        &mut self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.doc_id(editor);
+        if !self.window_settings.editor.lightbulb {
+            self.lsp.bulb_tasks.remove(&id);
+            return;
+        }
+        let editor = editor.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BULB_DELAY).await;
+            let asked = this.update(cx, |this, cx| {
+                let view = editor.read(cx);
+                let (range, version) = (
+                    view.editor().selections().newest().range(),
+                    view.editor().buffer().version(),
+                );
+                let head = view.editor().selections().newest().head;
+                let line = view.editor().buffer().offset_to_point(head).row;
+                let fixes = view.fixes_in(&range).len();
+                let request = this
+                    .code_actions_request(&editor, &range, cx)
+                    .map(|(_, request)| request);
+                (line, (range, version), fixes, request)
+            });
+            let Ok((line, place, fixes, request)) = asked else {
+                return;
+            };
+            let actions = match request {
+                Some(request) => request.await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.lsp.bulb_tasks.remove(&this.doc_id(&editor));
+                editor.update(cx, |view, cx| {
+                    // What was asked is not what is under the cursor now: another question is
+                    // on its way.
+                    let now = (
+                        view.editor().selections().newest().range(),
+                        view.editor().buffer().version(),
+                    );
+                    if now == place {
+                        view.set_lightbulb(bulb_kind(&actions, fixes).map(|kind| (line, kind)), cx);
+                    }
+                });
+            });
+        });
+        self.lsp.bulb_tasks.insert(id, task);
+    }
+}
+
+/// What the lightbulb says of the `actions` the server offered and the `fixes` tasks suggested:
+/// a fix when there is a quick fix or a preferred action, a refactoring when there is only
+/// other actions, and nothing when there is none.
+fn bulb_kind(actions: &[lsp_types::CodeAction], fixes: usize) -> Option<LightbulbKind> {
+    let mut offered = actions.iter().filter(|action| action.disabled.is_none());
+    let first = offered.next();
+    if fixes > 0 || first.is_some_and(is_fix) || offered.any(is_fix) {
+        Some(LightbulbKind::Fix)
+    } else {
+        first.map(|_| LightbulbKind::Refactor)
+    }
 }
 
 /// Whether the server prefers `action` over the others that fix the same.
@@ -203,6 +278,11 @@ fn is_quick_fix(action: &lsp_types::CodeAction) -> bool {
         .kind
         .as_ref()
         .is_some_and(|kind| kind.as_str().starts_with("quickfix"))
+}
+
+/// Whether `action` is what the lightbulb calls a fix.
+fn is_fix(action: &lsp_types::CodeAction) -> bool {
+    is_preferred(action) || is_quick_fix(action)
 }
 
 /// A short name for a code action kind, shown beside its title.
@@ -218,6 +298,54 @@ fn kind_label(kind: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn action(
+        kind: Option<&'static str>,
+        preferred: bool,
+        disabled: bool,
+    ) -> lsp_types::CodeAction {
+        lsp_types::CodeAction {
+            title: "an action".into(),
+            kind: kind.map(lsp_types::CodeActionKind::new),
+            is_preferred: preferred.then_some(true),
+            disabled: disabled.then(|| lsp_types::CodeActionDisabled {
+                reason: "no".into(),
+            }),
+            ..lsp_types::CodeAction::default()
+        }
+    }
+
+    #[test]
+    fn the_bulb_is_lit_by_what_can_be_done() {
+        assert_eq!(bulb_kind(&[], 0), None);
+        let refactor = action(Some("refactor.extract"), false, false);
+        assert_eq!(
+            bulb_kind(std::slice::from_ref(&refactor), 0),
+            Some(LightbulbKind::Refactor)
+        );
+        let fix = action(Some("quickfix"), false, false);
+        assert_eq!(
+            bulb_kind(&[refactor.clone(), fix], 0),
+            Some(LightbulbKind::Fix)
+        );
+        // The action the server prefers is a fix whatever its kind.
+        let preferred = action(None, true, false);
+        assert_eq!(
+            bulb_kind(&[refactor, preferred], 0),
+            Some(LightbulbKind::Fix)
+        );
+    }
+
+    #[test]
+    fn the_fixes_of_tasks_light_the_bulb_without_a_server() {
+        assert_eq!(bulb_kind(&[], 1), Some(LightbulbKind::Fix));
+    }
+
+    #[test]
+    fn an_action_that_cannot_be_done_lights_nothing() {
+        let off = action(Some("quickfix"), true, true);
+        assert_eq!(bulb_kind(&[off], 0), None);
+    }
 
     #[test]
     fn kinds_are_named_by_their_first_part() {

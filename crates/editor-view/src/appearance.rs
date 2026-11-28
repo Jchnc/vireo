@@ -117,6 +117,8 @@ pub struct Appearance {
     pub diagnostic_line_highlight: bool,
     /// Whether play buttons in the gutter run the programs and tests of the file.
     pub run_buttons: bool,
+    /// Whether a lightbulb in the gutter says that the line of the cursor has code actions.
+    pub lightbulb: bool,
     /// Whether the completion list has a panel beside it with the signature
     /// and documentation of the selected item.
     pub completion_docs: bool,
@@ -141,6 +143,7 @@ impl Default for Appearance {
             inline_diagnostics: InlineDiagnostics::Warnings,
             diagnostic_line_highlight: true,
             run_buttons: true,
+            lightbulb: true,
             completion_docs: true,
             mouse_wheel_zoom: true,
         }

@@ -35,6 +35,7 @@ mod hover;
 mod inlays;
 mod inline;
 mod input;
+mod lightbulb;
 mod lines;
 mod menu;
 mod minimap;
@@ -67,6 +68,7 @@ pub use features::{
     LineChangeKind, RelatedPlace, ResolvedCompletion, Severity, code_highlights,
 };
 pub use inlays::{Chip, ChipLook, ChipTone, InlayHint, InlayKind};
+pub use lightbulb::LightbulbKind;
 pub use menu::MenuContext;
 pub use runs::{RunAction, RunState};
 pub use syntax::languages;

@@ -51,6 +51,7 @@ use crate::geometry::{
 use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
+use crate::lightbulb::Lightbulb;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle, Want};
 use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
 use crate::minimap::MinimapState;
@@ -385,6 +386,8 @@ pub struct EditorView {
     pub(crate) debug: DebugGutter,
     /// The bookmarks in the gutter.
     pub(crate) bookmarks: BookmarkGutter,
+    /// The lightbulb of the line of the cursor.
+    pub(crate) lightbulb: Lightbulb,
     /// The headers pinned over the top of the text.
     pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
@@ -497,6 +500,7 @@ impl EditorView {
             runs: Runs::default(),
             debug: DebugGutter::default(),
             bookmarks: BookmarkGutter::default(),
+            lightbulb: Lightbulb::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
             changes: Changes::default(),
@@ -1410,6 +1414,7 @@ impl EditorView {
                 self.track_gutter_hover(event.position, cx);
                 self.track_change_hover(Some(event.position), cx);
                 self.track_run_hover(event.position, cx);
+                self.track_lightbulb_hover(event.position, cx);
                 self.track_breakpoint_hover(event.position, cx);
                 self.track_conflict_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
@@ -1433,7 +1438,9 @@ impl EditorView {
     /// Does what a click on a mark of the gutter does, a run button, a bookmark or the slot of a
     /// breakpoint; whether `position` was on one.
     fn click_gutter_mark(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        if let Some(index) = self.run_hit(position) {
+        if self.lightbulb_hit(position) {
+            self.request_code_actions(cx);
+        } else if let Some(index) = self.run_hit(position) {
             self.run_item(index, RunAction::Run, cx);
         } else if let Some(line) = self.bookmark_hit(position) {
             self.request_bookmark_removal(line, cx);

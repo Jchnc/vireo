@@ -539,6 +539,7 @@ impl Workspace {
             }
             EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
                 self.note_cursor_moved(editor, cx);
+                self.schedule_lightbulb(editor, cx);
                 self.remember_soon(cx);
                 self.request_nav_sync(cx);
                 cx.notify();
@@ -639,6 +640,7 @@ impl Workspace {
         self.sync_config_diagnostics(editor, cx);
         self.schedule_auto_save(editor, window, cx);
         self.lsp_changed(editor, cx);
+        self.schedule_lightbulb(editor, cx);
         self.schedule_outline(editor, window, cx);
         self.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
         self.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);
