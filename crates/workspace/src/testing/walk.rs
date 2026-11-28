@@ -80,11 +80,16 @@ pub(crate) fn relative(base: &Path, path: &Path) -> String {
             .map(Path::to_path_buf)
             .map_err(std::io::Error::other)
     });
-    inside
+    let text = inside
         .as_deref()
         .unwrap_or(path)
         .to_string_lossy()
-        .replace('\\', "/")
+        .replace('\\', "/");
+    // Tools write a file of the project as `./a.ts`.
+    match text.strip_prefix("./") {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    }
 }
 
 /// The extension of `path` in lowercase.
@@ -102,6 +107,14 @@ mod tests {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().expect("a parent")).expect("a folder");
         std::fs::write(file, "").expect("written");
+    }
+
+    #[test]
+    fn a_file_written_with_a_dot_is_the_same_as_without() {
+        let base = Path::new("/p");
+
+        assert_eq!(relative(base, Path::new("./src/a.ts")), "src/a.ts");
+        assert_eq!(relative(base, Path::new("/p/src/a.ts")), "src/a.ts");
     }
 
     #[test]

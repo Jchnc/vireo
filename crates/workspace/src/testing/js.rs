@@ -529,18 +529,6 @@ pub(crate) fn declares_dynamically(file: &Path) -> bool {
     std::fs::read_to_string(file).is_ok_and(|text| DYNAMIC.is_match(&text))
 }
 
-/// The path a `file:` URL names, or the text itself when it is not one.
-fn from_url(text: &str) -> String {
-    let Some(rest) = text.strip_prefix("file://") else {
-        return text.to_owned();
-    };
-    // `/C:/work` on Windows is `C:/work`.
-    match rest.as_bytes() {
-        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => rest[1..].to_owned(),
-        _ => rest.to_owned(),
-    }
-}
-
 /// What a JUnit report of Node's test runner, Bun or Deno says about each
 /// test of the project in `dir`, which `runner` runs: the file is the one
 /// the case names, or the suite that stands for it, and the titles are the
@@ -559,7 +547,7 @@ pub(crate) fn junit_events(runner: &'static str, xml: &str, dir: &Path) -> Vec<E
         else {
             continue;
         };
-        let file = from_url(&file);
+        let file = place::from_url(&file);
         let relative = walk::relative(dir, Path::new(&file));
         let slashed = file.replace('\\', "/");
         let mut titles: Vec<String> = case
@@ -567,7 +555,7 @@ pub(crate) fn junit_events(runner: &'static str, xml: &str, dir: &Path) -> Vec<E
             .iter()
             .filter(|suite| {
                 // The suite that stands for the file is not a block.
-                let suite = from_url(suite).replace('\\', "/");
+                let suite = place::from_url(suite).replace('\\', "/");
                 !(slashed.ends_with(&suite) && suite.contains('.'))
             })
             .cloned()

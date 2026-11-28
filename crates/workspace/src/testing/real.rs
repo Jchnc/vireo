@@ -14,6 +14,7 @@
 //! and Mocha, are looked for in the folder named by `VIREO_REAL_JS`, which
 //! holds a `node_modules` with them.
 
+mod deno;
 mod go;
 mod jest;
 mod js_tools;
