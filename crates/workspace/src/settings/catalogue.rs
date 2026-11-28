@@ -466,6 +466,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "editor.lightbulb",
+        section: Section::Editor,
+        scope: Scope::Folder,
+        group: "Language Features",
+        title: "Code Action Lightbulb",
+        description: "Show a lightbulb in the gutter beside the line of the cursor when the language server has fixes or refactorings there. Clicking it lists them, as Ctrl+. does.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "editor.completion_docs",
         section: Section::Editor,
         scope: Scope::Folder,

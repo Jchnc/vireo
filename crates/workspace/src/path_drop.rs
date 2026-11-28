@@ -37,8 +37,18 @@ pub(crate) struct Spot<'a> {
     pub below: &'a str,
 }
 
-/// The text that dropping `files` at `spot` inserts.
-pub(crate) fn text_for(files: &[PathBuf], spot: &Spot) -> String {
+/// What dropping files writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Written {
+    /// The text that goes where the files are dropped.
+    pub text: String,
+    /// How many bytes before that place a comma goes too, when the entry of a list that ends
+    /// there lacks the one that the entries to come need.
+    pub comma_back: Option<usize>,
+}
+
+/// What dropping `files` at `spot` writes.
+pub(crate) fn text_for(files: &[PathBuf], spot: &Spot) -> Written {
     let family = Family::of(spot.file, spot.language);
     let config = (family == Family::Script)
         .then(|| spot.file.and_then(|file| TsConfig::near(file, spot.roots)))
@@ -46,7 +56,7 @@ pub(crate) fn text_for(files: &[PathBuf], spot: &Spot) -> String {
     write(files, spot, family, config.as_ref())
 }
 
-fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfig>) -> String {
+fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfig>) -> Written {
     let around = Around {
         before: spot.before,
         after: spot.after,
@@ -61,7 +71,11 @@ fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfi
     let context = Context::at(family, around, trailing);
     let name =
         |file: &PathBuf, import: bool, dot: bool| module_path(file, spot, config, import, dot);
-    match context {
+    let comma_back = match &context {
+        Context::Rows(rows) => rows.comma_back,
+        _ => None,
+    };
+    let text = match context {
         Context::Quoted { quote, import } => {
             let separator = format!("{quote}, {quote}");
             join_with(files, &separator, |file| {
@@ -95,7 +109,8 @@ fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfi
                 path
             }
         }),
-    }
+    };
+    Written { text, comma_back }
 }
 
 fn join_with(files: &[PathBuf], separator: &str, each: impl Fn(&PathBuf) -> String) -> String {
@@ -265,9 +280,19 @@ mod tests {
         }
     }
 
+    /// The text that dropping `files` at `spot` writes.
+    fn text_of(files: &[PathBuf], spot: &Spot) -> String {
+        text_for(files, spot).text
+    }
+
     /// What dropping `dropped` at the `|` of `text`, of one line or more, in
     /// `file` inserts, in the workspace `w`.
     fn drop_at(file: Option<&str>, text: &str, dropped: &[&str]) -> String {
+        written_at(file, text, dropped).text
+    }
+
+    /// What dropping `dropped` at the `|` of `text` writes, with where else.
+    fn written_at(file: Option<&str>, text: &str, dropped: &[&str]) -> Written {
         let (head, tail) = text.split_once('|').expect("a | marks the drop");
         let start = head.rfind('\n').map_or(0, |newline| newline + 1);
         let (above, before) = head.split_at(start);
@@ -313,7 +338,7 @@ mod tests {
                 above: "",
                 below: "",
             };
-            assert_eq!(text_for(&[other.to_path_buf()], &spot), "D:/x/a.ts");
+            assert_eq!(text_of(&[other.to_path_buf()], &spot), "D:/x/a.ts");
         }
     }
 
@@ -330,7 +355,7 @@ mod tests {
                 below: "",
             };
             assert_eq!(
-                text_for(&[PathBuf::from(r"c:\w\src\b\c.txt")], &spot),
+                text_of(&[PathBuf::from(r"c:\w\src\b\c.txt")], &spot),
                 "./b/c.txt"
             );
         }
@@ -467,6 +492,40 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_without_its_comma_is_mended_when_files_are_dropped_after_it() {
+        let ts = Some("w/src/app.ts");
+        let written = written_at(
+            ts,
+            "const f = [
+  'x.ts'
+|
+  'y.ts',
+];",
+            &["w/src/a.ts"],
+        );
+        assert_eq!(written.text, "  './a.ts',");
+        assert_eq!(written.comma_back, Some(1));
+        // Nothing to mend where the entry has its comma, or the list has no entry yet.
+        let kept = written_at(
+            ts,
+            "const f = [
+  'x.ts',
+|
+];",
+            &["w/src/a.ts"],
+        );
+        assert_eq!(kept.comma_back, None);
+        let first = written_at(
+            ts,
+            "const f = [
+|
+];",
+            &["w/src/a.ts"],
+        );
+        assert_eq!(first.comma_back, None);
+    }
+
+    #[test]
     fn an_import_without_quotes_brings_its_own() {
         let ts = Some("w/src/a.ts");
         assert_eq!(drop_at(ts, "import { b } from |", &["w/src/b.ts"]), "'./b'");
@@ -553,18 +612,18 @@ mod tests {
         };
         let files = [root.join("src/lib/b.ts")];
         // Far up, the alias is shorter; close by, relative is as it was.
-        assert_eq!(text_for(&files, &spot("import b from '")), "@/lib/b");
+        assert_eq!(text_of(&files, &spot("import b from '")), "@/lib/b");
         assert_eq!(
-            text_for(&[root.join("src/deep/er/c.ts")], &spot("import b from '")),
+            text_of(&[root.join("src/deep/er/c.ts")], &spot("import b from '")),
             "./c"
         );
         // A path read at run time is relative to the file, which no alias is.
-        assert_eq!(text_for(&files, &spot("read('")), "../../lib/b.ts");
+        assert_eq!(text_of(&files, &spot("read('")), "../../lib/b.ts");
 
         write(
             "tsconfig.json",
             r#"{ "compilerOptions": { "moduleResolution": "nodenext" } }"#,
         );
-        assert_eq!(text_for(&files, &spot("import b from '")), "../../lib/b.js");
+        assert_eq!(text_of(&files, &spot("import b from '")), "../../lib/b.js");
     }
 }

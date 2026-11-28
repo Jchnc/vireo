@@ -14,6 +14,7 @@ use vireo_ui::gpui::{
     Styled as _, TextAlign, UnderlineStyle, Window, div, fill, point, px, relative, size,
 };
 use vireo_ui::tip::{self, Tip};
+use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::accents;
@@ -24,7 +25,7 @@ use crate::appearance::{
 use crate::features::{LineChangeKind, severity_color};
 use crate::find::FindBar;
 use crate::geometry::{
-    GUTTER_PADDING_RIGHT, MAX_SHAPED_BYTES, WINDOWED_LINE_BYTES, count_f32, fold_width,
+    MAX_SHAPED_BYTES, WINDOWED_LINE_BYTES, count_f32, fold_width, gutter_padding_right,
     gutter_width, indent_columns, reveal, visible_rows, wrap_columns,
 };
 use crate::lines::{Changes, ShapedRow, Stamps, TextStyle};
@@ -40,6 +41,7 @@ mod conflicts;
 mod debug;
 mod ghost;
 mod inline;
+mod lightbulb;
 mod marks;
 mod minimap;
 mod run;
@@ -51,6 +53,7 @@ use conflicts::ConflictMarks;
 use debug::DebugMarks;
 use ghost::Ghost;
 use inline::Inline;
+use lightbulb::BulbMark;
 use marks::FoldMarks;
 pub(crate) use minimap::{Grip, Mark, Minimap, Row};
 use run::RunButtons;
@@ -147,6 +150,8 @@ pub(crate) struct Frame {
     debug: DebugMarks,
     /// The bookmarks beside the text.
     bookmarks: BookmarkMarks,
+    /// The lightbulb of the line of the cursor.
+    bulb: BulbMark,
     /// Merge conflicts: tints, links and scrollbar marks.
     conflicts: ConflictMarks,
     /// The overview along the right edge.
@@ -177,6 +182,8 @@ struct Hitboxes {
     breakpoints: Vec<Hitbox>,
     /// Where a click takes a bookmark away.
     bookmarks: Vec<Hitbox>,
+    /// Where a click opens the code actions.
+    bulb: Vec<Hitbox>,
     /// Over the links of merge conflicts.
     conflicts: Vec<Hitbox>,
     /// Over the chips in the text, which a click opens.
@@ -186,12 +193,12 @@ struct Hitboxes {
 impl Hitboxes {
     fn new(
         (folds, changes): (&Hits, &Hits),
-        (inline, runs, conflicts, breakpoints, bookmarks): (
+        (inline, runs, conflicts, breakpoints, (bookmarks, bulb)): (
             &Inline,
             &RunButtons,
             &ConflictMarks,
             &DebugMarks,
-            &BookmarkMarks,
+            (&BookmarkMarks, &BulbMark),
         ),
         chips: &ChipMarks,
         window: &mut Window,
@@ -204,6 +211,7 @@ impl Hitboxes {
             runs: hitboxes(&runs.hits, window),
             breakpoints: hitboxes(&breakpoints.hits, window),
             bookmarks: hitboxes(&bookmarks.hits, window),
+            bulb: hitboxes(&bulb.hits, window),
             conflicts: hitboxes(&conflicts.hits, window),
         }
     }
@@ -263,6 +271,7 @@ impl Element for EditorElement {
         });
         frame.debug.prepaint_tips(window, cx);
         frame.bookmarks.prepaint_tips(window, cx);
+        frame.bulb.prepaint_tips(window, cx);
         frame.run_tips = frame
             .run
             .tips
@@ -305,6 +314,7 @@ impl Element for EditorElement {
             .chain(&boxes.runs)
             .chain(&boxes.breakpoints)
             .chain(&boxes.bookmarks)
+            .chain(&boxes.bulb)
             .chain(&boxes.conflicts)
             .chain(&boxes.chips)
         {
@@ -362,6 +372,7 @@ impl Element for EditorElement {
                 frame.run.paint(window, cx);
                 frame.debug.paint(window, cx);
                 frame.bookmarks.paint(window, cx);
+                frame.bulb.paint(window, cx);
             },
         );
         for tip in &mut frame.run_tips {
@@ -369,6 +380,7 @@ impl Element for EditorElement {
         }
         frame.debug.paint_tips(window, cx);
         frame.bookmarks.paint_tips(window, cx);
+        frame.bulb.paint_tips(window, cx);
         if let Some(sticky) = &frame.sticky {
             sticky.paint(window, cx);
         }
@@ -645,7 +657,7 @@ impl EditorView {
         self.fold_ui.hits.clone_from(&marks.hits);
         let inline = self.inline_messages(&rows, &shaped, &grid, &style, (window, cx));
         let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, &inline, (window, cx));
-        let (run, debug, bookmarks) = self.gutter_marks(&rows, &grid, cx);
+        let (run, debug, bookmarks, bulb) = self.gutter_marks(&rows, &grid, cx);
         let conflicts = self.conflict_marks(&rows, &shaped, &grid, &style, (window, cx));
         self.changes.hits.clone_from(&annotations.markers.hits);
 
@@ -701,7 +713,7 @@ impl EditorView {
             bars,
             hitboxes: Hitboxes::new(
                 (&marks.hits, &annotations.markers.hits),
-                (&inline, &run, &conflicts, &debug, &bookmarks),
+                (&inline, &run, &conflicts, &debug, (&bookmarks, &bulb)),
                 &annotations.chips,
                 window,
             ),
@@ -713,6 +725,7 @@ impl EditorView {
             run,
             debug,
             bookmarks,
+            bulb,
             conflicts,
             minimap,
             hint_tips: Vec::new(),
@@ -729,17 +742,20 @@ impl EditorView {
         }
     }
 
-    /// The marks of the gutter: the run buttons, the dots of breakpoints and the bookmarks.
+    /// The marks of the gutter: the run buttons, the dots of breakpoints, the bookmarks and the
+    /// lightbulb.
     fn gutter_marks(
         &mut self,
         rows: &Visible,
         grid: &Grid,
         cx: &Context<Self>,
-    ) -> (RunButtons, DebugMarks, BookmarkMarks) {
+    ) -> (RunButtons, DebugMarks, BookmarkMarks, BulbMark) {
+        let bookmarks = self.bookmark_marks(rows, grid, cx);
         (
             self.run_buttons(rows, grid, cx),
             self.debug_marks(rows, grid, cx),
-            self.bookmark_marks(rows, grid, cx),
+            bookmarks,
+            self.bulb_mark(rows, grid, cx),
         )
     }
 
@@ -1178,7 +1194,7 @@ impl EditorView {
             return marks;
         };
         let colors = &cx.vireo_theme().colors;
-        let x = grid.bounds.left() + px(gutter - GUTTER_PADDING_RIGHT + MARKER_GAP);
+        let x = grid.bounds.left() + px(gutter - gutter_padding_right()) + zoomed(MARKER_GAP);
         let hunks = &self.changes.hunks;
         // Hunks are in order, so those above the viewport are skipped unseen.
         let above = hunks.partition_point(|hunk| (hunk.rows.end as usize) < shown_first);
@@ -1194,17 +1210,21 @@ impl EditorView {
                 LineChangeKind::Deleted => colors.error,
             }));
             let tone = if hovered { brightened(base) } else { base };
-            let grow = if hovered { px(HOVER_GROWTH) } else { px(0.0) };
+            let grow = if hovered {
+                zoomed(HOVER_GROWTH)
+            } else {
+                px(0.0)
+            };
             let bar = if hunk.kind == LineChangeKind::Deleted {
                 if !rows.contains(start) {
                     continue;
                 }
-                let top = grid.row_top(start) - px(MARKER_WIDTH);
+                let top = grid.row_top(start) - zoomed(MARKER_WIDTH);
                 Bounds::new(
                     point(x - grow, top - grow),
                     size(
-                        px(MARKER_WIDTH * 2.0) + grow * 2.0,
-                        px(MARKER_WIDTH * 2.0) + grow * 2.0,
+                        zoomed(MARKER_WIDTH * 2.0) + grow * 2.0,
+                        zoomed(MARKER_WIDTH * 2.0) + grow * 2.0,
                     ),
                 )
             } else {
@@ -1220,11 +1240,11 @@ impl EditorView {
                 }
                 Bounds::new(
                     point(x - grow, top),
-                    size(px(MARKER_WIDTH) + grow * 2.0, height),
+                    size(zoomed(MARKER_WIDTH) + grow * 2.0, height),
                 )
             };
             marks.bars.push((bar, tone));
-            let reach = px(HIT_REACH);
+            let reach = zoomed(HIT_REACH);
             marks.hits.push((
                 Bounds::new(
                     point(bar.left() - reach, bar.top()),
@@ -1613,7 +1633,7 @@ fn line_numbers(
     if !numbers.mode.shown() {
         return Vec::new();
     }
-    let right = grid.bounds.left() + px(numbers.gutter - GUTTER_PADDING_RIGHT);
+    let right = grid.bounds.left() + px(numbers.gutter - gutter_padding_right());
     rows.iter()
         .map(|row| {
             let active = cursor_rows.binary_search(&row).is_ok();

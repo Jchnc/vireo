@@ -396,7 +396,7 @@ impl Workspace {
 
     /// The reference a mention that was typed names: its file among those of the folders that
     /// are open, or by its whole path, and the text of its line to find it by again.
-    fn mention_reference(
+    pub(super) fn mention_reference(
         &self,
         mention: &Mention,
         home: Option<&Path>,

@@ -499,13 +499,34 @@ impl Editor {
     /// puts the cursor after it: for what is dropped on a place of the text. Returns false,
     /// changing nothing, when `offset` is not a place in the text.
     pub fn insert_at(&mut self, offset: usize, text: &str) -> bool {
+        self.insert_at_mending(offset, text, None)
+    }
+
+    /// Like [`Editor::insert_at`], and in the same undo step writes `mend`, a piece of text at
+    /// an offset before `offset`, which the text dropped needs there, as the comma that an
+    /// entry of a list lacks.
+    pub fn insert_at_mending(
+        &mut self,
+        offset: usize,
+        text: &str,
+        mend: Option<(usize, &str)>,
+    ) -> bool {
         let text = LineEnding::normalize(text).into_owned();
-        let end = offset + text.len();
-        let edit = Edit {
+        let mended = mend.map_or(0, |(_, mend)| mend.len());
+        let end = offset + mended + text.len();
+        let mut edits: Vec<Edit> = mend
+            .filter(|(at, _)| *at < offset)
+            .map(|(at, mend)| Edit {
+                range: at..at,
+                text: mend.to_owned(),
+            })
+            .into_iter()
+            .collect();
+        edits.push(Edit {
             range: offset..offset,
             text,
-        };
-        if !self.apply_edits(vec![edit]) {
+        });
+        if !self.apply_edits(edits) {
             return false;
         }
         self.set_cursor(end, false);
@@ -2121,6 +2142,41 @@ mod tests {
         e.undo();
         assert_eq!(e.buffer().rope().to_string(), "ab\ncd");
         assert!(!e.insert_at(100, "z"));
+    }
+
+    #[test]
+    fn insert_at_mending_writes_both_in_one_undo_step() {
+        let mut e = editor(
+            "[
+ 'a'
+
+]",
+        );
+        assert!(e.insert_at_mending(7, " 'x',", Some((6, ","))));
+        assert_eq!(
+            render(&e),
+            "[
+ 'a',
+ 'x',|
+]"
+        );
+        e.undo();
+        assert_eq!(
+            e.buffer().rope().to_string(),
+            "[
+ 'a'
+
+]"
+        );
+        // A mend that is not before the text is left out.
+        assert!(e.insert_at_mending(7, "z", Some((7, ","))));
+        assert_eq!(
+            e.buffer().rope().to_string(),
+            "[
+ 'a'
+z
+]"
+        );
     }
 
     #[test]

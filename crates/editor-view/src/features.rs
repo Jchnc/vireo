@@ -23,7 +23,9 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 mod completion;
 
-pub use self::completion::{Completion, CompletionDocs, CompletionKind, ResolvedCompletion};
+pub use self::completion::{
+    CodeActionItem, Completion, CompletionDocs, CompletionKind, ResolvedCompletion,
+};
 use self::completion::{CompletionMenu, Snippet};
 use crate::hover::HoverState;
 use crate::rows::Visible;
@@ -159,6 +161,16 @@ impl Features {
 
     pub(crate) fn menu_open(&self) -> bool {
         self.menu.is_some()
+    }
+
+    /// Closes the menu.
+    pub(crate) fn close_menu(&mut self) {
+        self.menu = None;
+    }
+
+    /// Whether the menu open is the list of code actions.
+    pub(crate) fn choosing(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.choose)
     }
 
     /// Whether the signature of a call is on show.
@@ -490,6 +502,10 @@ impl EditorView {
     /// asks for completions at the start of a word or after punctuation.
     pub(crate) fn typed(&mut self, text: &str, cx: &mut Context<Self>) {
         self.clear_hover();
+        // What is typed is not what the list of code actions was asked for.
+        if self.features.choosing() {
+            self.features.menu = None;
+        }
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else {
             self.features.menu = None;

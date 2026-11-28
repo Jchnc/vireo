@@ -282,7 +282,7 @@ fn workbench_commands() -> Vec<Command> {
         command!("Preferences: Import Settings…", ImportSettings),
         command!("Preferences: Reset Settings to Default…", ResetSettings),
         command!(
-            "Preferences: Clear Command and Tool History…",
+            "Preferences: Clear Command, Tool and File History…",
             ClearCommandHistory
         ),
         command!("Help: About Vireo", ShowAbout),

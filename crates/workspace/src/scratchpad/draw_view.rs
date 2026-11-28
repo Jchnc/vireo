@@ -23,7 +23,8 @@ use std::time::Duration;
 
 use vireo_scratchpad::{
     Board, Element, FileRef, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef,
-    LINE_HEIGHT, Palette, Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow_among,
+    LINE_HEIGHT, Mention, Palette, Pt, Saved, Shape, Style, Tool, View, finish_stroke,
+    follow_among,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -189,6 +190,10 @@ pub(crate) enum DrawEvent {
     /// The words of the element `key` were kept with `@file:line` mentions typed in them: answer
     /// with [`DrawView::relink`] when they name files, which makes them chips.
     Mentions { key: u64, text: String },
+    /// A space was typed after the `mention`, which is written `words`, in the text being
+    /// written: answer with [`DrawView::link_typed`] when it names a file, which makes it a
+    /// chip.
+    Typed { mention: Mention, words: String },
     /// Alt is held for a drag that copies, which is no tap of it that would bring up the menu
     /// bar.
     AltUsed,
@@ -374,12 +379,7 @@ impl DrawView {
                         this.commit_words(window, cx);
                     }
                     InputEvent::Focus => this.words.focused_again(),
-                    InputEvent::Change => {
-                        if let Some(ask) = this.words.changed(cx) {
-                            cx.emit(DrawEvent::Ask(ask));
-                        }
-                        cx.notify();
-                    }
+                    InputEvent::Change => this.words_typed(cx),
                     InputEvent::PressEnter { .. } | InputEvent::Blur => {}
                 }
             }),

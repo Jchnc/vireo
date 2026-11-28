@@ -9,16 +9,15 @@ use vireo_ui::gpui::{
     fill, point, px, size,
 };
 use vireo_ui::tip::Tip;
+use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::{Grid, tip_over};
 use crate::debug::{BreakpointKind, BreakpointMark, BreakpointState, ExecutionMark};
-use crate::geometry::GUTTER_PADDING_LEFT;
+use crate::geometry::gutter_padding_left;
 use crate::rows::Visible;
 use crate::view::EditorView;
 
-/// Width of a line's slot in the gutter: the whole left padding, which holds no numbers.
-const SLOT: f32 = GUTTER_PADDING_LEFT;
 /// Diameter of a dot.
 const DOT: f32 = 10.0;
 /// Diameter of the hole in the dot of a conditional breakpoint.
@@ -89,12 +88,13 @@ impl DebugMarks {
         for dot in &self.dots {
             let quad = fill(dot.bounds, dot.fill).corner_radii(dot.bounds.size.width / 2.0);
             window.paint_quad(match dot.ring {
-                Some(ring) => quad.border_widths(px(1.5)).border_color(ring),
+                Some(ring) => quad.border_widths(zoomed(1.5)).border_color(ring),
                 None => quad,
             });
             if let Some(ground) = dot.hole {
-                let hole = Bounds::centered_at(dot.bounds.center(), size(px(HOLE), px(HOLE)));
-                window.paint_quad(fill(hole, ground).corner_radii(px(HOLE / 2.0)));
+                let hole =
+                    Bounds::centered_at(dot.bounds.center(), size(zoomed(HOLE), zoomed(HOLE)));
+                window.paint_quad(fill(hole, ground).corner_radii(zoomed(HOLE / 2.0)));
             }
         }
         for glyph in &self.glyphs {
@@ -167,7 +167,7 @@ impl EditorView {
         for line in rows.iter() {
             let slot = Bounds::new(
                 point(grid.bounds.left(), grid.row_top(line)),
-                size(px(SLOT), px(grid.line_height)),
+                size(px(gutter_padding_left()), px(grid.line_height)),
             );
             out.hits.push((slot, line));
             self.debug.hits.push((slot, line));
@@ -183,7 +183,7 @@ impl EditorView {
                     && execution.is_none_or(|at| at.line != line)
                     && !has_run_button(self, slot) =>
                 {
-                    let bounds = Bounds::centered_at(slot.center(), size(px(DOT), px(DOT)));
+                    let bounds = Bounds::centered_at(slot.center(), size(zoomed(DOT), zoomed(DOT)));
                     out.dots.push(Dot {
                         bounds,
                         fill: palette.error.opacity(PREVIEW_OPACITY),
@@ -211,7 +211,7 @@ struct Palette {
 }
 
 fn add_breakpoint(out: &mut DebugMarks, slot: Bounds<Pixels>, mark: &BreakpointMark, p: &Palette) {
-    let bounds = Bounds::centered_at(slot.center(), size(px(DOT), px(DOT)));
+    let bounds = Bounds::centered_at(slot.center(), size(zoomed(DOT), zoomed(DOT)));
     if mark.kind == BreakpointKind::Log {
         let tint = match mark.state {
             BreakpointState::Active => p.info,
@@ -219,7 +219,7 @@ fn add_breakpoint(out: &mut DebugMarks, slot: Bounds<Pixels>, mark: &BreakpointM
             BreakpointState::Unverified => p.muted.opacity(DIM_OPACITY),
         };
         out.glyphs.push(Glyph {
-            bounds: Bounds::centered_at(slot.center(), size(px(ICON), px(ICON))),
+            bounds: Bounds::centered_at(slot.center(), size(zoomed(ICON), zoomed(ICON))),
             path: IconName::Diamond.path(),
             color: tint,
         });
@@ -252,7 +252,7 @@ fn add_execution(
     };
     out.bands.push((band, p.warning.opacity(opacity)));
     out.glyphs.push(Glyph {
-        bounds: Bounds::centered_at(slot.center(), size(px(ICON), px(ICON))),
+        bounds: Bounds::centered_at(slot.center(), size(zoomed(ICON), zoomed(ICON))),
         path: icon.path(),
         color: if mark.current {
             p.warning

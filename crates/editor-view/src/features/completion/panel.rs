@@ -126,6 +126,7 @@ impl CompletionKind {
             Self::Snippet => "Snippet",
             Self::File => "File",
             Self::Line => "Line",
+            Self::Action => "Code action",
             Self::Other => "Suggestion",
         }
     }
@@ -143,6 +144,7 @@ impl CompletionKind {
             Self::Snippet => IconName::TextCursorInput,
             Self::File => IconName::FileText,
             Self::Line => IconName::TextAlignStart,
+            Self::Action => IconName::Lightbulb,
             Self::Other => IconName::Braces,
         }
     }

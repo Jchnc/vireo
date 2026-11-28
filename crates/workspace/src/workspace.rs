@@ -5,6 +5,7 @@ mod bottom;
 mod branches;
 mod browser_tab;
 mod cloning;
+mod code_actions;
 mod commands;
 mod completion;
 mod config_files;
@@ -540,6 +541,7 @@ impl Workspace {
             }
             EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
                 self.note_cursor_moved(editor, cx);
+                self.schedule_lightbulb(editor, cx);
                 self.remember_soon(cx);
                 self.request_nav_sync(cx);
                 cx.notify();
@@ -590,6 +592,9 @@ impl Workspace {
             EditorEvent::CodeActionsRequested { start, end } => {
                 self.lsp_code_actions(editor, start..end, window, cx);
             }
+            EditorEvent::CodeActionChosen { index } => {
+                self.code_action_chosen(editor, index, window, cx);
+            }
             EditorEvent::SignatureHelpRequested { offset } => {
                 self.lsp_signature_help(editor, offset, window, cx);
             }
@@ -637,6 +642,7 @@ impl Workspace {
         self.sync_config_diagnostics(editor, cx);
         self.schedule_auto_save(editor, window, cx);
         self.lsp_changed(editor, cx);
+        self.schedule_lightbulb(editor, cx);
         self.schedule_outline(editor, window, cx);
         self.schedule_inlay_hints(editor, inlays::SETTLE_DELAY, window, cx);
         self.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);

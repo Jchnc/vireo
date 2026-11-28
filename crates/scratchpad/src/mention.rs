@@ -63,6 +63,31 @@ pub fn find_mentions(text: &str) -> Vec<Mention> {
     found
 }
 
+/// The mention that a space, or other whitespace, just typed has finished: `new` is `old` with
+/// one whitespace character written right before byte `cursor`, and a mention ends the line where
+/// it was typed. Nothing for any other edit, such as a paste or a deletion.
+pub fn finished_mention(old: &str, new: &str, cursor: usize) -> Option<Mention> {
+    let typed = new.get(..cursor)?.chars().next_back()?;
+    let at = cursor - typed.len_utf8();
+    let single = typed.is_whitespace()
+        && old.len() + typed.len_utf8() == new.len()
+        && old.get(..at) == new.get(..at)
+        && old.get(at..) == new.get(cursor..);
+    if !single {
+        return None;
+    }
+    let row_start = new[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line = &new[row_start..at];
+    let mention = find_mentions(line)
+        .into_iter()
+        .next_back()
+        .filter(|mention| mention.range.end == line.len())?;
+    Some(Mention {
+        range: row_start + mention.range.start..row_start + mention.range.end,
+        ..mention
+    })
+}
+
 /// The mention that starts at byte `at` of `text`, where there is an `@`.
 pub fn mention_at(text: &str, at: usize) -> Option<Mention> {
     let rest = text.get(at..)?.strip_prefix('@')?;
@@ -173,6 +198,49 @@ mod tests {
     fn place(text: &str) -> (String, Option<u32>, Option<u32>) {
         let found = one(text);
         (found.path, found.line, found.end_line)
+    }
+
+    /// What typing `typed` at the `|` of `text`, which is the text before it, finishes.
+    fn finished(text: &str, typed: &str) -> Option<Mention> {
+        let (head, tail) = text.split_once('|').expect("a | marks the cursor");
+        let new = format!("{head}{typed}{tail}");
+        finished_mention(&format!("{head}{tail}"), &new, head.len() + typed.len())
+    }
+
+    #[test]
+    fn a_space_after_a_mention_finishes_it() {
+        let found = finished("fix @src/lib.rs:12|", " ").expect("finished");
+        assert_eq!(found.range, 4..18);
+        assert_eq!((found.path.as_str(), found.line), ("src/lib.rs", Some(12)));
+        // On a later line, with the text that follows kept apart, and in the middle of a line.
+        let found = finished(
+            "one
+two @a.rs|",
+            "
+",
+        )
+        .expect("finished");
+        assert_eq!(found.range, 8..13);
+        let found = finished("see @a.rs| and more", " ").expect("finished");
+        assert_eq!(found.range, 4..9);
+        let found = finished("@\"my file.rs\":3|", " ").expect("finished");
+        assert_eq!((found.path.as_str(), found.line), ("my file.rs", Some(3)));
+    }
+
+    #[test]
+    fn other_typing_finishes_nothing() {
+        // Not whitespace, not after a mention, or a mention that is not at the end.
+        assert_eq!(finished("fix @a.rs|", "x"), None);
+        assert_eq!(finished("fix a.rs|", " "), None);
+        assert_eq!(finished("fix @a.rs now|", " "), None);
+        assert_eq!(finished("me@host.com|", " "), None);
+        // Several characters, a paste, or a deletion, are no typing of one.
+        let old = "fix @a.rs";
+        assert_eq!(finished_mention(old, "fix @a.rs  ", 11), None);
+        assert_eq!(finished_mention(old, "fix @a.rs ", 4), None);
+        assert_eq!(finished_mention("fix @a.rs ", "fix @a.rs", 9), None);
+        assert_eq!(finished_mention(old, old, 9), None);
+        assert_eq!(finished_mention(old, "fix @a.rs ", 100), None);
     }
 
     #[test]

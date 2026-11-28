@@ -51,6 +51,7 @@ use crate::geometry::{
 use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
+use crate::lightbulb::Lightbulb;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle, Want};
 use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
 use crate::minimap::MinimapState;
@@ -221,12 +222,18 @@ pub enum EditorEvent {
         /// The line.
         line: usize,
     },
-    /// Fixes and refactorings for the selection are wanted.
+    /// Fixes and refactorings for the selection are wanted; answer with
+    /// [`EditorView::show_code_actions`].
     CodeActionsRequested {
         /// Byte offset where the selection starts.
         start: usize,
         /// Byte offset where it ends.
         end: usize,
+    },
+    /// The entry `index` of the list of [`EditorView::show_code_actions`] was chosen.
+    CodeActionChosen {
+        /// Place of the entry in the list shown.
+        index: usize,
     },
     /// The parameters of the call around `offset` are wanted; answer with
     /// [`EditorView::show_signature`].
@@ -379,6 +386,8 @@ pub struct EditorView {
     pub(crate) debug: DebugGutter,
     /// The bookmarks in the gutter.
     pub(crate) bookmarks: BookmarkGutter,
+    /// The lightbulb of the line of the cursor.
+    pub(crate) lightbulb: Lightbulb,
     /// The headers pinned over the top of the text.
     pub(crate) sticky: StickyUi,
     pub(crate) features: Features,
@@ -491,6 +500,7 @@ impl EditorView {
             runs: Runs::default(),
             debug: DebugGutter::default(),
             bookmarks: BookmarkGutter::default(),
+            lightbulb: Lightbulb::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
             changes: Changes::default(),
@@ -815,7 +825,9 @@ impl EditorView {
         self.clear_hover();
         self.follow_signature();
         if self.features.menu_open() {
-            if changed && self.features.token_menu_open() {
+            if changed && self.features.choosing() {
+                self.features.close_menu();
+            } else if changed && self.features.token_menu_open() {
                 // The items of a path menu are for what was typed: the window asks again.
                 let offset = self.editor.selections().newest().head;
                 cx.emit(EditorEvent::CompletionRequested {
@@ -1402,6 +1414,7 @@ impl EditorView {
                 self.track_gutter_hover(event.position, cx);
                 self.track_change_hover(Some(event.position), cx);
                 self.track_run_hover(event.position, cx);
+                self.track_lightbulb_hover(event.position, cx);
                 self.track_breakpoint_hover(event.position, cx);
                 self.track_conflict_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
@@ -1412,10 +1425,22 @@ impl EditorView {
         }
     }
 
+    /// Asks for the fixes and refactorings at the selection, to be listed under its line.
+    pub(crate) fn request_code_actions(&mut self, cx: &mut Context<Self>) {
+        let range = self.editor().selections().newest().range();
+        self.dismiss_popups(cx);
+        cx.emit(EditorEvent::CodeActionsRequested {
+            start: range.start,
+            end: range.end,
+        });
+    }
+
     /// Does what a click on a mark of the gutter does, a run button, a bookmark or the slot of a
     /// breakpoint; whether `position` was on one.
     fn click_gutter_mark(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        if let Some(index) = self.run_hit(position) {
+        if self.lightbulb_hit(position) {
+            self.request_code_actions(cx);
+        } else if let Some(index) = self.run_hit(position) {
             self.run_item(index, RunAction::Run, cx);
         } else if let Some(line) = self.bookmark_hit(position) {
             self.request_bookmark_removal(line, cx);
@@ -1985,14 +2010,7 @@ fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div>
             end: range.end,
         });
     }))
-    .on_action(cx.listener(|this, _: &CodeActions, _, cx| {
-        let range = this.editor().selections().newest().range();
-        this.dismiss_popups(cx);
-        cx.emit(EditorEvent::CodeActionsRequested {
-            start: range.start,
-            end: range.end,
-        });
-    }))
+    .on_action(cx.listener(|this, _: &CodeActions, _, cx| this.request_code_actions(cx)))
     .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
     .on_action(cx.listener(|this, _: &FindReplace, window, cx| this.open_find(true, window, cx)))
     .on_action(cx.listener(EditorView::find_next))

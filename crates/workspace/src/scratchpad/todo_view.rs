@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use vireo_scratchpad::{FileRef, Found, ItemRef, Piece, TodoList, find_mentions, pieces};
+use vireo_scratchpad::{FileRef, Found, ItemRef, Mention, Piece, TodoList, find_mentions, pieces};
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
@@ -69,6 +69,13 @@ pub(crate) enum TodoEvent {
     /// The words of the todo `id` were kept with `@file:line` mentions typed in them: answer
     /// with [`TodoView::relink`] when they name files, which makes them chips.
     Mentions { id: u64, text: String },
+    /// A space was typed after the `mention`, which is written `words`, in a field: answer with
+    /// [`TodoView::link_typed`] when it names a file, which makes it a chip.
+    Typed {
+        field: Field,
+        mention: Mention,
+        words: String,
+    },
 }
 
 impl EventEmitter<TodoEvent> for TodoView {}
@@ -222,9 +229,31 @@ impl TodoView {
 
     /// The text of a field changed: asks the window for the menu of an `@` typed in it.
     fn field_changed(&mut self, field: Field, cx: &mut Context<Self>) {
+        if let Some(mention) = self.field(field).finished(cx) {
+            let words = self.field(field).text(cx)[mention.range.clone()].to_owned();
+            cx.emit(TodoEvent::Typed {
+                field,
+                mention,
+                words,
+            });
+        }
         if let Some(ask) = self.field(field).changed(cx) {
             cx.emit(TodoEvent::Ask { field, ask });
         }
+        cx.notify();
+    }
+
+    /// Makes the mention that was typed in a field the chip for the place it names.
+    pub(crate) fn link_typed(
+        &mut self,
+        field: Field,
+        (mention, words): (&Mention, &str),
+        reference: &FileRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.field(field)
+            .link_typed((mention, words), reference, window, cx);
         cx.notify();
     }
 

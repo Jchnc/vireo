@@ -1,0 +1,134 @@
+//! The lightbulb of a frame: a small bulb in the strip of the gutter between the numbers and the
+//! text, on the line of the cursor, where bookmarks and the bars of changed lines are too. A
+//! bookmark on the line keeps the strip to itself.
+
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::{
+    AnyElement, App, Bounds, Context, Hsla, Pixels, TransformationMatrix, Window, fill, point, px,
+    size,
+};
+use vireo_ui::tip::Tip;
+use vireo_ui::zoom::zoomed;
+use vireo_ui::{ActiveVireoTheme as _, color};
+
+use super::{Grid, tip_over};
+use crate::geometry::gutter_padding_right;
+use crate::lightbulb::LightbulbKind;
+use crate::rows::Visible;
+use crate::view::EditorView;
+
+/// Side of the icon, which is the one of the other marks of the gutter.
+const ICON: f32 = 12.0;
+/// Where the box of the icon starts in the strip, past the bar of a changed line.
+const LEFT: f32 = 5.0;
+/// Where a click lands: the box of the icon, less what the bar takes.
+const HIT_LEFT: f32 = 6.0;
+/// How much of its color a bulb that only offers refactorings keeps.
+const IDLE_OPACITY: f32 = 0.5;
+/// How much of the accent color the bulb under the pointer gets behind it.
+const HOVER_OPACITY: f32 = 0.16;
+const HOVER_RADIUS: f32 = 4.0;
+
+/// The bulb of a frame, when there is one.
+#[derive(Default)]
+pub(super) struct BulbMark {
+    icon: Option<(Bounds<Pixels>, Hsla)>,
+    /// What lights the bulb while the pointer is on it.
+    lit: Option<(Bounds<Pixels>, Hsla)>,
+    /// Where a click opens the list of code actions.
+    pub hits: Vec<(Bounds<Pixels>, ())>,
+    tip: Option<(Bounds<Pixels>, Tip)>,
+    tip_element: Option<AnyElement>,
+}
+
+impl BulbMark {
+    /// Lays out the tip of the bulb.
+    pub(super) fn prepaint_tips(&mut self, window: &mut Window, cx: &mut App) {
+        self.tip_element = self
+            .tip
+            .as_ref()
+            .map(|(area, tip)| tip_over("lightbulb", 0, (*area, tip.clone()), window, cx));
+    }
+
+    pub(super) fn paint_tips(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(tip) = &mut self.tip_element {
+            tip.paint(window, cx);
+        }
+    }
+
+    pub(super) fn paint(&self, window: &mut Window, cx: &App) {
+        if let Some((bounds, tint)) = self.lit {
+            window.paint_quad(fill(bounds, tint).corner_radii(zoomed(HOVER_RADIUS)));
+        }
+        if let Some((bounds, tint)) = self.icon
+            && let Err(error) = window.paint_svg(
+                bounds,
+                IconName::Lightbulb.path(),
+                None,
+                TransformationMatrix::unit(),
+                tint,
+                cx,
+            )
+        {
+            tracing::warn!(%error, "failed to paint the lightbulb");
+        }
+    }
+}
+
+impl EditorView {
+    /// The lightbulb, when the cursor is on a line in view that it was given for.
+    pub(super) fn bulb_mark(
+        &mut self,
+        rows: &Visible,
+        grid: &Grid,
+        cx: &Context<Self>,
+    ) -> BulbMark {
+        let mut out = BulbMark::default();
+        let previous = self.lightbulb.hit.take();
+        let Some((line, kind)) = self.current_lightbulb() else {
+            return out;
+        };
+        let bookmarked = self
+            .bookmarks
+            .hits
+            .iter()
+            .any(|(_, marked)| *marked == line);
+        if !rows.contains(line) || bookmarked || self.path().is_none() {
+            return out;
+        }
+        let colors = &cx.vireo_theme().colors;
+        let hsla = |value| Hsla::from(color(value));
+        let strip = grid.bounds.left() + px(grid.gutter - gutter_padding_right());
+        let top = grid.row_top(line);
+        let line_height = px(grid.line_height);
+        let hit = Bounds::new(
+            point(strip + zoomed(HIT_LEFT), top),
+            size(px(gutter_padding_right()) - zoomed(HIT_LEFT), line_height),
+        );
+        let slot = Bounds::new(
+            point(strip + zoomed(LEFT), top),
+            size(zoomed(ICON), line_height),
+        );
+        // The pointer is not known to be over a bulb that moved, as when the editor shifted.
+        if previous != Some(hit) {
+            self.lightbulb.hovered = false;
+        }
+        let lit = self.lightbulb.hovered;
+        let tint = match kind {
+            _ if lit => hsla(colors.accent),
+            LightbulbKind::Fix => hsla(colors.warning),
+            LightbulbKind::Refactor => hsla(colors.text_muted).opacity(IDLE_OPACITY),
+        };
+        if lit {
+            out.lit = Some((hit, hsla(colors.accent).opacity(HOVER_OPACITY)));
+        }
+        out.icon = Some((
+            Bounds::centered_at(slot.center(), size(zoomed(ICON), zoomed(ICON))),
+            tint,
+        ));
+        out.hits.push((hit, ()));
+        out.tip = Some((hit, Tip::new("Show Quick Fixes").keys("Ctrl+.")));
+        self.lightbulb.hit = Some(hit);
+        out
+    }
+}

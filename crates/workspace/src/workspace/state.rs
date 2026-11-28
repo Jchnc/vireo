@@ -210,48 +210,52 @@ impl Workspace {
         self.remembered_state().habits.clone()
     }
 
-    /// Forgets the commands and tools run from the palette, for every window,
-    /// to be written soon; says how many there were.
-    pub(super) fn forget_habits(&mut self, cx: &mut Context<Self>) -> usize {
+    /// How many commands and tools run from the palette, and files and places
+    /// visited, are remembered.
+    pub(super) fn remembered_history(&self) -> (usize, usize) {
+        let state = self.remembered_state();
+        (state.habits.len(), state.frecency.len())
+    }
+
+    /// Forgets the commands and tools run from the palette and the recent
+    /// files, for every window, to be written soon; says how many commands
+    /// and tools, and files and places, there were.
+    pub(super) fn forget_history(&mut self, cx: &mut Context<Self>) -> (usize, usize) {
         let mut state = self.remembered_state();
-        let forgotten = state.habits.len();
+        let forgotten = (state.habits.len(), state.frecency.len());
         state.habits.clear();
+        state.frecency.clear();
         drop(state);
         self.remembered.unsaved = true;
         self.remember_soon(cx);
         forgotten
     }
 
-    /// Asks before forgetting the commands and tools run from the palette,
-    /// which ranks them by how often they were run.
+    /// Asks before forgetting what the palette ranks by: the commands and
+    /// tools run from it, and the files and places visited.
     pub(super) fn clear_command_history(
         &mut self,
         _: &ClearCommandHistory,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let count = self.remembered_habits().len();
-        if count == 0 {
+        if self.remembered_history() == (0, 0) {
             notify(window, cx, "The palette has no history to clear.");
             return;
         }
         let answer = confirm(
             window,
             cx,
-            Prompt::new("Clear the command and tool history?")
-                .message("The palette forgets what you ran and starts ranking again. You can't undo this action.")
+            Prompt::new("Clear the command, tool and recent file history?")
+                .message("The palette forgets the commands and tools you ran and the files you opened, and starts ranking again. You can't undo this action.")
                 .destructive()
                 .primary("Clear"),
         );
         cx.spawn_in(window, async move |this, cx| {
             if answer.await.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let forgotten = this.forget_habits(cx);
-                    notify(
-                        window,
-                        cx,
-                        &format!("Forgot {forgotten} commands and tools."),
-                    );
+                    let (runs, files) = this.forget_history(cx);
+                    notify(window, cx, &forgotten_text(runs, files));
                 });
             }
         })
@@ -523,5 +527,47 @@ impl Workspace {
         if wanted {
             self.open_preview(&editor, window, cx);
         }
+    }
+}
+
+/// What the toast says after the history was cleared: how many commands and tools were run, and
+/// how many files and places were visited.
+fn forgotten_text(runs: usize, files: usize) -> String {
+    let runs = (runs > 0).then(|| {
+        let what = if runs == 1 {
+            "command or tool"
+        } else {
+            "commands and tools"
+        };
+        format!("{runs} {what}")
+    });
+    let files = (files > 0).then(|| {
+        let what = if files == 1 { "file" } else { "files" };
+        format!("{files} recent {what}")
+    });
+    match (runs, files) {
+        (Some(runs), Some(files)) => format!("Forgot {runs} and {files}."),
+        (Some(only), None) | (None, Some(only)) => format!("Forgot {only}."),
+        (None, None) => "There was nothing to forget.".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forgotten_text;
+
+    #[test]
+    fn the_toast_counts_what_was_forgotten() {
+        assert_eq!(
+            forgotten_text(12, 3),
+            "Forgot 12 commands and tools and 3 recent files."
+        );
+        assert_eq!(
+            forgotten_text(1, 1),
+            "Forgot 1 command or tool and 1 recent file."
+        );
+        assert_eq!(forgotten_text(0, 4), "Forgot 4 recent files.");
+        assert_eq!(forgotten_text(2, 0), "Forgot 2 commands and tools.");
+        assert_eq!(forgotten_text(0, 0), "There was nothing to forget.");
     }
 }
