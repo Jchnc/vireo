@@ -292,12 +292,25 @@ pub(crate) fn report(
     }
 }
 
+/// Whether closing a window of the application, of which `open` are open, leaves its session to
+/// be brought back at the next start: only the last window does, since closing it ends the
+/// application, which reopens it. Any other is forgotten, and with it what it held that was
+/// not written to a file.
+fn is_reopened(open: usize) -> bool {
+    open < 2
+}
+
+/// Whether what a window holds is brought back at the next start if it is closed now.
+pub(crate) fn reopened_on_close(cx: &App) -> bool {
+    is_reopened(count(cx))
+}
+
 /// Takes a window that is being closed off the list, so the next start
 /// does not bring it back. The last window stays: closing it ends the
 /// application, which reopens it.
 pub(crate) fn closing(window: AnyWindowHandle, cx: &App) {
     let sessions = roster(cx, |roster| {
-        if roster.len() < 2 {
+        if is_reopened(roster.len()) {
             return None;
         }
         let found = roster.of_window(window.window_id())?;
@@ -564,6 +577,14 @@ mod tests {
 
     fn report(roster: &mut Roster<u32>, window: u32, folder: &str) {
         roster.report(&window, session(folder), folder.to_owned(), false);
+    }
+
+    #[test]
+    fn only_the_last_window_is_brought_back_when_it_closes() {
+        assert!(is_reopened(0));
+        assert!(is_reopened(1));
+        assert!(!is_reopened(2));
+        assert!(!is_reopened(5));
     }
 
     #[test]

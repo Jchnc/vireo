@@ -1467,7 +1467,9 @@ impl Workspace {
             crate::windows::closing(window.window_handle(), cx);
             window.remove_window();
         });
-        if self.ask_to_close(window, cx, close).is_some() {
+        // The requests of the tabs are kept for the next start only with the last window.
+        let lost = !crate::windows::reopened_on_close(cx);
+        if self.ask_to_close(window, cx, lost, close).is_some() {
             crate::windows::closing(window.window_handle(), cx);
             return true;
         }
@@ -1492,25 +1494,40 @@ impl Workspace {
             window.activate_window();
         }
         let proceed: Then = Box::new(move |_, _, cx| then(cx));
-        if let Some(proceed) = self.ask_to_close(window, cx, proceed) {
+        // Quitting keeps the window as it is for the next start, with the requests of its tabs
+        // as they stand, so only files that are not saved are asked about.
+        if let Some(proceed) = self.ask_to_close(window, cx, false, proceed) {
             proceed(self, window, cx);
         }
     }
 
     /// Asks what to do with the unsaved files and runs `then` once each is
-    /// saved or given up. With none it gives `then` back, unrun.
+    /// saved or given up. With `requests` the requests of the tabs that were
+    /// changed are asked about too, for a window whose session is not kept.
+    /// With nothing to ask it gives `then` back, unrun.
     fn ask_to_close(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
+        requests: bool,
         then: Then,
     ) -> Option<Then> {
-        let dirty: Vec<_> = self
+        let mut dirty: Vec<_> = self
             .hosts()
             .filter(|editor| is_dirty(editor, cx))
             .cloned()
             .map(unsaved::Dirty::Editor)
             .collect();
+        if requests {
+            dirty.extend(
+                self.request_tab_keys()
+                    .into_iter()
+                    .filter_map(|key| self.request_for(key))
+                    .filter(|view| view.read(cx).is_dirty(cx))
+                    .cloned()
+                    .map(unsaved::Dirty::Request),
+            );
+        }
         if dirty.is_empty() {
             return Some(then);
         }
