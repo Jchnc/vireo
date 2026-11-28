@@ -69,7 +69,7 @@ pub(super) fn set(text: &str, key: &str, value: &Value) -> String {
 
 /// [`set`] for a setting named by its parts, which may hold a dot: a language
 /// block, `"[c.sharp]"`, is one part.
-pub(super) fn set_at(text: &str, parts: &[&str], value: &Value) -> String {
+pub(crate) fn set_at(text: &str, parts: &[&str], value: &Value) -> String {
     let key = parts.join(".");
     let mut text = if text.trim().is_empty() {
         BLANK.to_owned()

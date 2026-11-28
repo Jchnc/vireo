@@ -12,8 +12,9 @@ use vireo_chirp::history::{History, Item};
 use vireo_chirp::{Answer, Environments, Options, Request, Session};
 use vireo_ui::gpui::{AppContext as _, Context, Task};
 
+use super::environments;
 use super::save::SavedAs;
-use super::vault::HistoryVault;
+use super::vault::{Owner, Vault};
 
 /// How wide the request may be, as the share of the tab it and the answer divide.
 pub(crate) const SHARE: std::ops::RangeInclusive<f32> = 0.15..=0.85;
@@ -71,7 +72,7 @@ pub(crate) struct Hub {
     pub history: History,
     history_path: PathBuf,
     /// Where the secrets of the history are kept: the file has none.
-    vault: Arc<HistoryVault>,
+    vault: Arc<Vault>,
     /// How the engine goes about a request.
     pub options: Options,
     /// The environment chosen, by name.
@@ -115,7 +116,7 @@ impl Hub {
             session: Arc::new(Session::default()),
             history: History::load(&history_path),
             history_path,
-            vault: HistoryVault::system(),
+            vault: Vault::system(),
             options: Options::default(),
             environment: None,
             environments: Environments::default(),
@@ -150,11 +151,11 @@ impl Hub {
             return;
         };
         let reading = {
-            let root = root.clone();
+            let (root, vault) = (root.clone(), Arc::clone(&self.vault));
             cx.background_spawn(async move {
                 let collections = collection::list_project(&root);
                 let folder = root.join(collection::FOLDER);
-                let environments = Environments::find(&folder, Some(&root));
+                let environments = environments::load(&vault, &folder, Some(&root));
                 (collections, environments)
             })
         };
@@ -187,7 +188,7 @@ impl Hub {
         let Some(directory) = file.parent() else {
             return;
         };
-        let found = Environments::find(directory, self.root.as_deref());
+        let found = environments::load(&self.vault, directory, self.root.as_deref());
         if found.is_empty() || found == self.environments {
             return;
         }
@@ -201,6 +202,36 @@ impl Hub {
         }
         cx.emit(HubEvent::Changed);
         cx.notify();
+    }
+
+    /// Keeps the value of the variable `name` of the environment `environment` in the keychain,
+    /// as `secret` says, or in the file as it is. The environments are read again once the file
+    /// is written.
+    pub(crate) fn set_secret(
+        &mut self,
+        environment: Option<&str>,
+        name: String,
+        secret: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(defined) = self.environments.definition(environment, &name) else {
+            return;
+        };
+        let Some(folder) = self.environments.folder().map(Path::to_path_buf) else {
+            return;
+        };
+        let vault = Arc::clone(&self.vault);
+        cx.spawn(async move |this, cx| {
+            let changed = cx
+                .background_spawn(async move {
+                    environments::set_secret(&vault, &folder, &defined, &name, secret)
+                })
+                .await;
+            if changed {
+                let _ = this.update(cx, Self::reload);
+            }
+        })
+        .detach();
     }
 
     /// Chooses the environment, or none.
@@ -220,7 +251,9 @@ impl Hub {
         }
         let vault = Arc::clone(&self.vault);
         cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move { vault.read(&ids) }).await;
+            let found = cx
+                .background_spawn(async move { vault.read(&Owner::History, &ids) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 // What was sent meanwhile is in the history as well: the secrets go where their
                 // placeholders are now.

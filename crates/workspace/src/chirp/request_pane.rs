@@ -1,13 +1,15 @@
 //! The upper half of the tab: the sections of the request, one at a time.
 
 use vireo_chirp::draft::BodyKind;
+use vireo_chirp::env::looks_secret;
+use vireo_chirp::secrets::is_plain_secret;
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::zoom::{crisp, zoomed};
@@ -328,14 +330,29 @@ impl ChirpView {
         let theme = cx.theme().clone();
         let hub = self.hub.read(cx);
         let environment = hub.environment.clone();
-        let inherited: Vec<(String, String)> = hub
+        let inherited: Vec<Inherited> = hub
             .environments
             .variables(environment.as_deref())
             .into_iter()
+            .map(|(name, value)| Inherited {
+                secret: hub.environments.is_secret(environment.as_deref(), &name),
+                pinned: looks_secret(&name),
+                lockable: is_plain_secret(&value),
+                name,
+                value,
+            })
             .collect();
-        let rows = inherited.iter().enumerate().map(|(at, (name, value))| {
+        let rows = inherited.iter().enumerate().map(|(at, variable)| {
+            let Inherited {
+                name,
+                value,
+                secret,
+                ..
+            } = variable;
+            let group = SharedString::from(format!("chirp-inherited-{at}"));
             h_flex()
                 .id(("chirp-inherited", at))
+                .group(group.clone())
                 .px_2()
                 .h(zoomed(24.0))
                 .gap_2()
@@ -358,8 +375,14 @@ impl ChirpView {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(value.clone()),
+                        // What is kept in the keychain is not shown on the screen.
+                        .child(if *secret {
+                            SECRET_MASK.to_owned()
+                        } else {
+                            value.clone()
+                        }),
                 )
+                .child(Self::render_lock(at, name, variable, &group, cx))
         });
         v_flex()
             .w_full()
@@ -385,6 +408,64 @@ impl ChirpView {
             .into_any_element()
     }
 
+    /// The lock at the end of a variable of the environment: closed when its value is kept in the
+    /// keychain, open and shown while the row is pointed at when it could be.
+    fn render_lock(
+        at: usize,
+        name: &str,
+        variable: &Inherited,
+        group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Inherited {
+            secret,
+            pinned,
+            lockable,
+            ..
+        } = *variable;
+        if !secret && !lockable {
+            // A reference to another variable, or an empty value: nothing to keep.
+            return div().size(zoomed(20.0)).flex_none().into_any_element();
+        }
+        let tip = match (secret, pinned) {
+            (true, true) => "Named like a secret, so its value is always kept in your keychain",
+            (true, false) => "Kept in your keychain. Click to keep it in the file again",
+            (false, _) => "Keep this value in your keychain, and out of the file",
+        };
+        let name = name.to_owned();
+        let button = IconButton::new(
+            ("chirp-inherited-lock", at),
+            if secret {
+                IconName::Lock
+            } else {
+                IconName::LockOpen
+            },
+        )
+        .size(FieldSize::Small)
+        .tooltip(tip)
+        .disabled(secret && pinned)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.set_environment_secret(name.clone(), !secret, cx);
+        }));
+        div()
+            .flex_none()
+            .when(!secret, |lock| {
+                lock.invisible()
+                    .group_hover(group.clone(), vireo_ui::gpui::Styled::visible)
+            })
+            .child(button)
+            .into_any_element()
+    }
+
+    /// Keeps the value of the variable `name` of the chosen environment in the keychain, or in
+    /// its file again.
+    fn set_environment_secret(&mut self, name: String, secret: bool, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            let environment = hub.environment.clone();
+            hub.set_secret(environment.as_deref(), name, secret, cx);
+        });
+    }
+
     /// Chooses the kind of the body, and the language its text is colored in.
     fn set_body_kind(&mut self, kind: BodyKind, cx: &mut Context<Self>) {
         self.draft.body_kind = kind;
@@ -398,6 +479,21 @@ impl ChirpView {
             .update(cx, |view, cx| view.set_language(language, cx));
         self.edited(cx);
     }
+}
+
+/// What shows where the value of a secret would be.
+const SECRET_MASK: &str = "••••••••";
+
+/// A variable the chosen environment gives the request.
+struct Inherited {
+    name: String,
+    value: String,
+    /// Its value is kept in the keychain.
+    secret: bool,
+    /// Its name says it is a secret, so it is kept there whatever is chosen.
+    pinned: bool,
+    /// Its value is something that can be kept there.
+    lockable: bool,
 }
 
 /// A field with its label over it.

@@ -21,6 +21,8 @@ pub(crate) mod leaves;
 mod scan;
 pub(crate) mod secrets;
 
+pub(crate) use edit::set_at as set_member;
+
 use comment_tags::CommentTag;
 
 const SETTINGS_FILE: &str = layers::FILE_NAME;

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vireo_scratchpad::ItemRef;
 
-use crate::chirp::Snapshot;
+use crate::chirp::{Owner, Snapshot, Vault};
 use crate::group::Shape;
 use crate::persist;
 use crate::view_state::Layout;
@@ -217,9 +217,58 @@ impl Sessions {
     /// this machine.
     pub(crate) fn load() -> Self {
         let text = session_path().and_then(|path| std::fs::read_to_string(path).ok());
-        text.and_then(|text| Self::parse(&text))
-            .map(|sessions| sessions.existing(Path::is_dir, Path::is_file))
-            .unwrap_or_default()
+        let Some(mut sessions) = text.and_then(|text| Self::parse(&text)) else {
+            return Self::default();
+        };
+        // The secrets of the request tabs are in the keychain, with placeholders in the file;
+        // those an older version left in it are moved there.
+        let vault = Vault::system();
+        let moved = sessions.reveal(&vault);
+        let sessions = sessions.existing(Path::is_dir, Path::is_file);
+        if moved {
+            sessions.save();
+        }
+        sessions
+    }
+
+    /// The request tabs of the windows.
+    fn snapshots_mut(&mut self) -> impl Iterator<Item = &mut Snapshot> {
+        self.windows
+            .iter_mut()
+            .flat_map(|session| session.pages.iter_mut())
+            .filter_map(|page| match page {
+                Page::Request(snapshot) => Some(&mut **snapshot),
+                _ => None,
+            })
+    }
+
+    /// Puts back the secrets of the request tabs from the keychain, which the file holds
+    /// placeholders for. Whether it held any in plain text, which are to be moved there.
+    fn reveal(&mut self, vault: &Vault) -> bool {
+        let ids: Vec<String> = self
+            .snapshots_mut()
+            .flat_map(|snapshot| snapshot.secret_ids())
+            .collect();
+        let mut lookup = vault.lookup(&Owner::Session, &ids);
+        let mut plain = false;
+        for snapshot in self.snapshots_mut() {
+            plain |= snapshot.holds_secret();
+            snapshot.reveal(&mut lookup);
+        }
+        plain
+    }
+
+    /// The sessions with the secrets of the request tabs kept in the keychain, and what stands
+    /// for them in their place. A secret nobody needs any more is forgotten. A secret the
+    /// keychain refuses is left out rather than written in plain text.
+    fn sealed(mut self, vault: &Vault) -> Self {
+        let mut ids = std::collections::HashSet::new();
+        for snapshot in self.snapshots_mut() {
+            snapshot.conceal(&mut |secret| vault.keep(&Owner::Session, secret));
+            ids.extend(snapshot.secret_ids());
+        }
+        vault.needs(&Owner::Session, ids);
+        self
     }
 
     fn parse(text: &str) -> Option<Self> {
@@ -251,7 +300,9 @@ impl Sessions {
         };
         let sessions = self.local();
         persist::write(path, move || {
-            serde_json::to_vec_pretty(&sessions).map_err(std::io::Error::other)
+            // The secrets go to the keychain on the thread that writes, which may wait for it.
+            let sealed = sessions.sealed(&Vault::system());
+            serde_json::to_vec_pretty(&sealed).map_err(std::io::Error::other)
         });
     }
 
@@ -292,6 +343,54 @@ mod tests {
 
     fn folders_of(session: &Session) -> Vec<&Path> {
         session.folders().collect()
+    }
+
+    /// Windows of which the first has a request tab that signs in.
+    fn signed_in_sessions() -> Sessions {
+        let mut request = vireo_chirp::Request::get("https://api.test/x");
+        request
+            .headers
+            .push(vireo_chirp::Header::new("Authorization", "Bearer tok-1"));
+        let snapshot = Snapshot {
+            baseline: request.clone(),
+            request,
+            saved_as: None,
+            title: None,
+        };
+        let session = Session::new(Some(PathBuf::from("/w/api")), None)
+            .with_pages(vec![Page::Request(Box::new(snapshot))]);
+        Sessions {
+            windows: vec![session],
+        }
+    }
+
+    #[test]
+    fn the_request_tabs_are_written_without_their_secrets_and_read_with_them() {
+        use vireo_remote::{CredentialStore, MemoryStore};
+
+        let store = std::sync::Arc::new(MemoryStore::new());
+        let vault = Vault::in_store(store.clone());
+        let plain = signed_in_sessions();
+
+        let written = serde_json::to_string(&plain.clone().sealed(&vault)).unwrap();
+        assert!(!written.contains("tok-1"), "{written}");
+        assert!(written.contains("vireo-secret:"), "{written}");
+
+        // The next run reads the file, and the keychain gives the secrets back.
+        let mut read = Sessions::parse(&written).unwrap();
+        let next = Vault::in_store(store.clone());
+        assert!(!read.reveal(&next), "nothing was left in plain text");
+        assert_eq!(read, plain);
+
+        // A file an older version wrote has the secret in it: it is to be moved.
+        let mut old = plain.clone();
+        assert!(old.reveal(&next));
+
+        // With no tab needing it any more the secret is forgotten.
+        let id = vireo_chirp::secrets::ids_in(&written).remove(0);
+        assert!(store.get("vireo-chirp", &id).is_some());
+        Sessions::default().sealed(&next);
+        assert_eq!(store.get("vireo-chirp", &id), None);
     }
 
     #[test]
