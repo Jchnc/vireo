@@ -12,17 +12,21 @@
 //! are 34 px wide whatever the zoom and turn into tall slivers in a bar that grows with it; here
 //! a control is as wide as the bar is tall.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{InteractiveElementExt as _, StyledExt as _, TextSelection};
 use gpui_kit::component::{ActiveTheme as _, GlobalState, Icon, Sizable as _, window_corner_radii};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Decorations, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement, Pixels, Render, RenderOnce, Stateful,
+    MouseMoveEvent, ParentElement, Pixels, Render, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, WindowControlArea,
     WindowOptions, div,
 };
 
+use crate::measure::probe;
 use crate::zoom::{crisp, zoomed};
 
 /// How tall the title bar is before the zoom.
@@ -31,6 +35,76 @@ pub const HEIGHT: f32 = 34.0;
 /// The height of the title bar at the zoom now.
 pub fn height() -> Pixels {
     crisp(HEIGHT)
+}
+
+/// How big the text of the title is, before the zoom.
+const TITLE_SIZE: f32 = 12.0;
+
+/// How far the title keeps from what is beside it in the bar, before the zoom.
+const TITLE_MARGIN: f32 = 10.0;
+
+/// The least width, before the zoom, the title has for its text: in less it would be a few letters
+/// and an ellipsis, which is noise, and it is left out whole.
+const TITLE_LEAST: f32 = 96.0;
+
+/// How much room the title has between the controls beside it, as the last frame found it.
+/// The room is what is left of the bar, which the title does not decide: it is measured as the
+/// bar is drawn, and a bar that turns the verdict of [`Self::is_enough`] is drawn again.
+#[derive(Clone, Default)]
+pub struct TitleRoom(Rc<Cell<Option<Pixels>>>);
+
+impl TitleRoom {
+    /// Whether the room is enough to show the title in. It is until a frame says it is not.
+    pub fn is_enough(&self) -> bool {
+        self.0
+            .get()
+            .is_none_or(|room| room >= zoomed(TITLE_LEAST + 2.0 * TITLE_MARGIN))
+    }
+
+    /// Takes note of the `room` a frame found, and says whether that changes [`Self::is_enough`].
+    fn measured(&self, room: Pixels) -> bool {
+        let before = self.is_enough();
+        self.0.set(Some(room));
+        self.is_enough() != before
+    }
+}
+
+/// The row of the bar that names what the window shows: its parts, from [`title_part`] or
+/// shrinkable elements of the caller's own, are centered in the room between the controls on
+/// both sides, and give way to them. Where the parts do not all fit they shorten with an ellipsis,
+/// so that the title never runs under a button. The caller leaves them out while
+/// [`TitleRoom::is_enough`] says there is no room for them, and `redraw` is called when a frame
+/// found that to have changed.
+pub fn title_row(room: &TitleRoom, redraw: impl Fn(&mut App) + 'static) -> Div {
+    let room = room.clone();
+    div()
+        .relative()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .gap(zoomed(6.0))
+        .px(zoomed(TITLE_MARGIN))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(zoomed(TITLE_SIZE))
+        .child(probe(move |bounds, _, cx| {
+            if room.measured(bounds.size.width) {
+                redraw(cx);
+            }
+        }))
+}
+
+/// One piece of the [`title_row`], shortened with an ellipsis before it would take more room than
+/// there is.
+pub fn title_part(text: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .flex_shrink_1()
+        .truncate()
+        .child(text.into())
 }
 
 /// What every element placed in the title bar that reacts to the pointer needs.
@@ -324,5 +398,27 @@ impl RenderOnce for WindowControls {
             }))
         })
         .child(Control(Button::Close))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::px;
+
+    // The sizes are far from the least room whatever the zoom, which other tests move.
+    #[test]
+    fn the_title_is_shown_until_a_frame_finds_no_room_for_it() {
+        let room = TitleRoom::default();
+        assert!(room.is_enough(), "nothing was measured yet");
+        assert!(!room.measured(px(400.0)), "still enough");
+        assert!(room.measured(px(8.0)), "a frame found it too narrow");
+        assert!(!room.is_enough());
+        assert!(
+            !room.measured(px(2.0)),
+            "narrower, but the verdict is the same"
+        );
+        assert!(room.measured(px(400.0)), "and room again");
+        assert!(room.is_enough());
     }
 }

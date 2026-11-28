@@ -5,8 +5,10 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use vireo_terminal::{LinkTarget, PathLink};
-use vireo_ui::gpui::{Context, Pixels, Point};
+use vireo_ui::gpui::{Context, Pixels, Point, px};
+use vireo_ui::zoom::{hairline, snap, zoomed};
 
+use super::metrics::Span;
 use super::{TerminalPanel, TerminalPanelEvent};
 
 /// The link the pointer is over.
@@ -90,12 +92,18 @@ impl TerminalPanel {
     }
 
     /// The underline drawn below the hovered link, over the grid.
-    pub(super) fn hover_underline(&self) -> Option<(f32, f32, f32)> {
+    pub(super) fn hover_underline(&self) -> Option<Span> {
         let hover = self.hover.as_ref()?;
-        let metrics = &self.metrics;
-        let left = f32::from(hover.columns.start) * metrics.cell_width;
-        let width = f32::from(hover.columns.end - hover.columns.start) * metrics.cell_width;
-        let top = (f32::from(hover.line) + 1.0) * metrics.line_height - 3.0;
-        Some((left, top, width))
+        let cells = self.metrics.cells(
+            f32::from(hover.line),
+            f32::from(hover.columns.start),
+            f32::from(hover.columns.end - hover.columns.start),
+        );
+        let height = hairline().as_f32();
+        Some(Span {
+            top: snap(px(cells.top + cells.height - zoomed(3.0).as_f32())).as_f32(),
+            height,
+            ..cells
+        })
     }
 }

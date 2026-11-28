@@ -7,7 +7,6 @@ use std::sync::Arc;
 use vireo_markdown::Document;
 use vireo_ui::form::{Button, ButtonKind, FieldSize};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::dialog::DialogEntrance;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -15,6 +14,7 @@ use vireo_ui::gpui::{
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div,
 };
+use vireo_ui::surface;
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color, popup_scrollbar};
 use vireo_update::Release;
@@ -35,18 +35,9 @@ const BODY_SIZE: f32 = 13.0;
 pub(crate) fn show(release: &Release, window: &mut Window, cx: &mut App) {
     let body = cx.new(|_| Body::new(release));
     window.open_dialog(cx, move |dialog, _, cx| {
-        let theme = cx.theme();
-        let (surface, radius) = (theme.popover, theme.radius_lg);
         let body = body.clone();
-        dialog
-            .w(zoomed(WIDTH))
-            .p_0()
-            .bg(surface)
-            .rounded(radius)
-            .centered()
-            .close_button(false)
+        surface::card(dialog, WIDTH, cx)
             .overlay_closable(true)
-            .entrance(DialogEntrance::FadeSlide)
             .content(move |content, _, _| content.child(body.clone()))
     });
 }

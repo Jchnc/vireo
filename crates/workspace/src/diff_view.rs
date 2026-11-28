@@ -39,7 +39,7 @@ use crate::view_state::{DIFF_SHARE, DIFF_SHARE_DEFAULT};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, hairline, snap, zoomed};
 
 const KEY_CONTEXT: &str = "DiffView";
 /// Unchanged lines kept around each change.
@@ -629,7 +629,7 @@ fn segments(
         .collect()
 }
 
-/// Colors and metrics for one frame.
+/// Colors and metrics for one frame. The sizes are in pixels of the screen, at the zoom now.
 struct Style {
     /// Sideways scroll of the text columns.
     scroll_x: f32,
@@ -657,8 +657,10 @@ impl Style {
         let editor_font = vireo_ui::editor_font(window, cx);
         let colors = &theme.colors;
         let hsla = |value| Hsla::from(color(value));
+        // The font of the editors comes zoomed already, so what is laid out by it is in pixels
+        // of the screen and is not zoomed again.
         let size = editor_font.size;
-        let row_height = editor_font.row_height();
+        let row_height = snap(px(editor_font.row_height())).as_f32();
         let digits = f32::from(u8::try_from(lines.max(1).ilog10() + 1).unwrap_or(9));
         let tint = |base: Hsla| (base.opacity(0.13), base.opacity(0.32), base);
         Self {
@@ -667,7 +669,10 @@ impl Style {
             font: font(editor_font.family),
             size,
             row_height,
-            gutter: digits.max(3.0) * size * 0.62 + 16.0,
+            gutter: snap(px(
+                digits.max(3.0) * size * 0.62 + vireo_ui::zoom::scale(16.0)
+            ))
+            .as_f32(),
             text: hsla(colors.editor_foreground),
             muted: hsla(colors.text_muted),
             line_number: hsla(colors.editor_line_number),
@@ -751,9 +756,12 @@ impl DiffView {
         let current = diff.current;
         h_flex()
             .id(("diff-row", index))
-            .h(zoomed(style.row_height))
+            .h(px(style.row_height))
             .w_full()
-            .child(half(snapshot, diff, emphasis.map(|e| &e.0), Side::Base, style).border_r_1())
+            .child(
+                half(snapshot, diff, emphasis.map(|e| &e.0), Side::Base, style)
+                    .border_r(hairline()),
+            )
             .child(half(
                 snapshot,
                 diff,
@@ -779,10 +787,10 @@ impl DiffView {
         let hover = style.fold.opacity(0.16);
         h_flex()
             .id(("diff-fold", index))
-            .h(zoomed(style.row_height))
+            .h(px(style.row_height))
             .w_full()
             .gap_2()
-            .pl(px(style.gutter - 14.0))
+            .pl(px(style.gutter - vireo_ui::zoom::scale(14.0)))
             .bg(style.fold)
             .text_size(zoomed(12.0))
             .text_color(style.muted)
@@ -845,11 +853,11 @@ impl DiffView {
             Hsla::from(color(colors.error)),
         );
         h_flex()
-            .h(zoomed(30.0))
+            .h(crisp(30.0))
             .flex_none()
             .px_3()
             .gap_2()
-            .border_b_1()
+            .border_b(hairline())
             .border_color(theme.border)
             .bg(theme.tab_bar)
             .text_size(zoomed(12.5))
@@ -925,21 +933,21 @@ impl DiffView {
         let label = |text: SharedString| {
             div()
                 .min_w_0()
-                .pl(px(style.gutter + 18.0))
+                .pl(px(style.gutter + vireo_ui::zoom::scale(18.0)))
                 .text_size(zoomed(11.0))
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
         h_flex()
-            .h(zoomed(22.0))
+            .h(crisp(22.0))
             .flex_none()
-            .border_b_1()
+            .border_b(hairline())
             .border_color(style.border)
             .child(
                 label(left)
                     .flex_none()
                     .w(relative(style.share))
-                    .border_r_1()
+                    .border_r(hairline())
                     .border_color(style.border),
             )
             .child(label(right).flex_1())
@@ -978,18 +986,18 @@ fn half(
         .child(
             div()
                 .flex_none()
-                .w(zoomed(style.gutter))
+                .w(px(style.gutter))
                 .pr_2()
                 .text_right()
-                .text_size(zoomed(style.size * 0.92))
+                .text_size(px(style.size * 0.92))
                 .text_color(if changed { tint.2 } else { style.line_number })
                 .child(SharedString::from((number + 1).to_string())),
         )
         .child(
             div()
                 .flex_none()
-                .w(zoomed(14.0))
-                .text_size(zoomed(style.size))
+                .w(crisp(14.0))
+                .text_size(px(style.size))
                 .text_color(tint.2)
                 .when(changed, |el| el.child(sign)),
         )
@@ -1000,7 +1008,7 @@ fn half(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .font(style.font.clone())
-                .text_size(zoomed(style.size))
+                .text_size(px(style.size))
                 .child(
                     div()
                         .ml(px(-style.scroll_x))
@@ -1026,7 +1034,7 @@ impl DiffView {
         ruler::overlay(
             self.marks.clone(),
             self.display.len(),
-            zoomed(style.row_height).as_f32(),
+            style.row_height,
             colors,
             move |row, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -1086,7 +1094,8 @@ impl DiffView {
     ) {
         let style = Style::resolve(self.snapshot.base.len(), window, cx);
         // Both sides scroll together, so the narrower one sets the reach.
-        let visible = view_width * self.share.min(1.0 - self.share) - style.gutter - 14.0;
+        let visible =
+            view_width * self.share.min(1.0 - self.share) - style.gutter - crisp(14.0).as_f32();
         #[expect(clippy::cast_precision_loss, reason = "line lengths are small")]
         let content = self.snapshot.widest as f32 * style.size * 0.62 + style.size;
         let max = (content - visible).max(0.0);

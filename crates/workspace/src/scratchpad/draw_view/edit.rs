@@ -296,10 +296,11 @@ impl DrawView {
         }
     }
 
-    /// Turns the grid on or off.
+    /// Turns the grid on or off, which the drawing is opened with again.
     pub(super) fn toggle_grid(&mut self, cx: &mut Context<Self>) {
         self.grid = !self.grid;
-        cx.notify();
+        self.board.set_grid(self.grid);
+        self.changed(cx);
     }
 
     /// Writes the drawing, or what is picked of it, as a picture to a file or to the clipboard.

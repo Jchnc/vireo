@@ -11,14 +11,20 @@ use vireo_scratchpad::{
 use vireo_ui::gpui::{Context, CursorStyle, Window};
 
 use super::{DrawView, Gesture, SelectAll};
-use crate::scratchpad::canvas::{Chrome, HANDLE, Held, TURN_GAP};
+use crate::scratchpad::canvas::{Chrome, Held, handle, turn_gap};
 use vireo_scratchpad::Tool;
 
 /// How far the pointer may be from a handle and still hold it, in pixels.
-pub(super) const HANDLE_REACH: f32 = HANDLE;
+pub(super) fn handle_reach() -> f32 {
+    handle()
+}
+
 /// How long a run of an elbow arrow has to be, in pixels, to be held: a shorter one would have
 /// its handle on top of its neighbors'.
-const LEAST_RUN: f32 = HANDLE * 2.0;
+fn least_run() -> f32 {
+    handle() * 2.0
+}
+
 /// How many picked elements are outlined one by one; past that the box around them says it.
 const MOST_OUTLINES: usize = 150;
 /// How many radians a turn goes by when it is held to steps: fifteen degrees.
@@ -78,7 +84,7 @@ impl DrawView {
 
     /// The box with room for the handles, as the handles are drawn on it.
     fn grown(&self, frame: Oriented) -> Oriented {
-        let room = (HANDLE / 2.0 + 1.0) / self.view().zoom;
+        let room = (handle() / 2.0 + 1.0) / self.view().zoom;
         Oriented {
             half: [frame.half[0] + room, frame.half[1] + room],
             ..frame
@@ -88,7 +94,7 @@ impl DrawView {
     /// What the pointer at the canvas point `at` holds of what is picked.
     pub(super) fn hit_at(&self, at: Pt) -> Option<Hit> {
         let zoom = self.view().zoom;
-        let reach = HANDLE_REACH / zoom;
+        let reach = handle_reach() / zoom;
         if let Some(arrow) = self.lone_arrow()
             && let Shape::Arrow { from, to } = arrow.shape
         {
@@ -107,7 +113,7 @@ impl DrawView {
         let (frame, held, turns) = self.held_frame()?;
         let frame = self.grown(frame);
         if turns {
-            let handle = turn_handle(&frame, TURN_GAP / zoom);
+            let handle = turn_handle(&frame, turn_gap() / zoom);
             if (at[0] - handle[0]).hypot(at[1] - handle[1]) <= reach {
                 return Some(Hit::Turn);
             }
@@ -125,7 +131,7 @@ impl DrawView {
         arrow
             .runs()
             .into_iter()
-            .filter(|run| run.length * zoom >= LEAST_RUN)
+            .filter(|run| run.length * zoom >= least_run())
             .collect()
     }
 
@@ -444,6 +450,16 @@ mod tests {
 
     fn frame() -> Oriented {
         Oriented::upright([0.0, 0.0], [100.0, 100.0])
+    }
+
+    #[test]
+    fn the_handles_and_their_reach_grow_with_the_interface() {
+        let zoom = vireo_ui::zoom::factor();
+        assert!((handle() / zoom - 9.0).abs() < 1e-3, "{}", handle());
+        assert!((handle_reach() - handle()).abs() < f32::EPSILON);
+        // A short run keeps room for its handle, and the room grows with it.
+        assert!((least_run() / zoom - 18.0).abs() < 1e-3);
+        assert!((turn_gap() / zoom - 22.0).abs() < 1e-3);
     }
 
     #[test]

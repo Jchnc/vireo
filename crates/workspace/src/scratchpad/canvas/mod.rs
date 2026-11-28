@@ -21,7 +21,7 @@ use vireo_ui::gpui::component::Theme;
 use vireo_ui::gpui::{Hsla, Pixels, Point, point, px};
 
 pub(super) use self::chrome::{
-    Chrome, Grid, HANDLE, Held, TURN_GAP, paint_chrome, paint_grid, paint_ring,
+    Chrome, Grid, Held, handle, paint_chrome, paint_grid, paint_ring, turn_gap,
 };
 pub(super) use self::glyph::glyph;
 pub(super) use self::pictures::{Pictures, Slot, texture_of};

@@ -18,7 +18,7 @@ use vireo_ui::gpui::{
     AnyElement, AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels,
     Render, StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div,
 };
-use vireo_ui::title_bar::TitleBar;
+use vireo_ui::title_bar::{TitleBar, TitleRoom};
 use vireo_ui::zoom::{crisp, zoomed};
 
 use super::Workspace;
@@ -124,6 +124,8 @@ impl Render for Part {
 /// The four parts of a window.
 pub(super) struct Parts {
     title: Entity<Part>,
+    /// How much room the title has in the bar.
+    title_room: TitleRoom,
     rail: Entity<Part>,
     sidebar: Entity<Part>,
     status: Entity<Part>,
@@ -136,6 +138,7 @@ impl Parts {
         let mut part = |kind| cx.new(|cx| Part::new(kind, &workspace, cx));
         Self {
             title: part(Kind::Title),
+            title_room: TitleRoom::default(),
             rail: part(Kind::Rail),
             sidebar: part(Kind::Sidebar),
             status: part(Kind::Status),
@@ -155,6 +158,11 @@ impl Parts {
             sidebar.map(|width| self.sidebar(width)),
             self.status(),
         )
+    }
+
+    /// How much room the title found in the bar.
+    pub(super) fn title_room(&self) -> &TitleRoom {
+        &self.title_room
     }
 
     /// The content of the title bar, which takes what is left of the bar's width.

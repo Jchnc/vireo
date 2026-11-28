@@ -22,7 +22,7 @@ use crate::go_to::habits::{Habits, Used};
 use crate::group::SavedGroup;
 use crate::nav_history::NavHistory;
 use crate::sidebar_views::ViewPrefs;
-use crate::view_state::{BottomPane, FileState, Layout, OpenTab, State};
+use crate::view_state::{BottomPane, FileState, Folded, Layout, OpenTab, State};
 
 /// Pause after the first change before the state is written.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -387,7 +387,38 @@ impl Workspace {
                 .unwrap_or_default(),
             requests: self.requests_layout(cx),
             welcome_more_recent: self.more_recent_open(),
+            folded: self.folded(cx),
         }
+    }
+
+    /// What the panels of the sidebar have folded away: the changes of the first folder, as
+    /// the others keep to what it says.
+    fn folded(&self, cx: &App) -> Folded {
+        Folded {
+            changes: self
+                .projects
+                .first()
+                .map(|project| project.scm.panel.read(cx).folded_names())
+                .unwrap_or_default(),
+            debug: self.debug.panel.read(cx).folded_names(),
+            scratchpad: self.scratch.panel.read(cx).folded_names(),
+        }
+    }
+
+    /// Folds away what `folded` says in the panels of the sidebar.
+    fn restore_folded(&mut self, folded: &Folded, cx: &mut Context<Self>) {
+        for project in &self.projects {
+            project
+                .scm
+                .panel
+                .update(cx, |panel, cx| panel.fold_names(&folded.changes, cx));
+        }
+        self.debug
+            .panel
+            .update(cx, |panel, cx| panel.fold_names(&folded.debug, cx));
+        self.scratch
+            .panel
+            .update(cx, |panel, cx| panel.fold_names(&folded.scratchpad, cx));
     }
 
     /// Schedules a write when the layout is not the one seen last. Called as
@@ -428,6 +459,7 @@ impl Workspace {
         self.diff_share = layout.diff_share;
         self.restore_requests_layout(layout.requests, cx);
         self.restore_more_recent(layout.welcome_more_recent);
+        self.restore_folded(&layout.folded, cx);
         self.area.list.width = layout.tab_list_width;
         self.panel.height = layout.bottom_height;
         // Only the panel comes back: the shell in it starts afresh.

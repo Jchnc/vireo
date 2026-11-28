@@ -148,6 +148,7 @@ use crate::view_state::{
     PREVIEW_SHARE_DEFAULT,
 };
 use vireo_ui::title_bar::HEIGHT as TITLE_BAR_HEIGHT;
+use vireo_ui::title_bar::{title_part, title_row};
 use vireo_ui::zoom::zoomed;
 
 const UNTITLED: &str = "Untitled";
@@ -1560,18 +1561,17 @@ impl Workspace {
             .update(cx, |bar, cx| bar.set_layout(layout, cx));
         let folder = folder.map(|folder| self.title_folder(folder.into(), window, cx));
         let theme = cx.theme();
-        let title = h_flex()
-            .flex_1()
-            .min_w_0()
-            .justify_center()
-            .gap_1p5()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_size(zoomed(12.0))
-            .children(folder)
-            .when_some(file, |el, file| {
-                el.child(div().text_color(theme.muted_foreground).child(file))
-            });
+        let view = cx.entity().downgrade();
+        let room = self.parts.title_room();
+        let shown = room.is_enough();
+        let title = title_row(room, move |cx| {
+            let _ = view.update(cx, |_, cx| cx.notify());
+        })
+        .when(shown, |row| {
+            row.children(folder).when_some(file, |row, file| {
+                row.child(title_part(file).text_color(theme.muted_foreground))
+            })
+        });
         h_flex()
             .flex_1()
             .h_full()

@@ -83,6 +83,14 @@ struct Found {
     snippet: Option<String>,
 }
 
+/// The titles of the groups the list is made of.
+const PINNED: &str = "Pinned";
+const THIS_PROJECT: &str = "This project";
+const EVERYWHERE: &str = "Everywhere";
+const RECENT: &str = "Recent";
+const ALL: &str = "All";
+const GROUPS: [&str; 5] = [PINNED, THIS_PROJECT, EVERYWHERE, RECENT, ALL];
+
 pub(crate) struct ScratchpadPanel {
     library: Entity<Library>,
     search: Entity<InputState>,
@@ -272,15 +280,15 @@ impl ScratchpadPanel {
             let (pinned, rest): (Vec<_>, Vec<_>) =
                 entries.into_iter().partition(|entry| entry.meta.pinned);
             let had_pins = !pinned.is_empty();
-            section("Pinned", pinned);
+            section(PINNED, pinned);
             if has_project {
                 let (project, user): (Vec<_>, Vec<_>) = rest
                     .into_iter()
                     .partition(|entry| entry.item.scope == Scope::Project);
-                section("This project", project);
-                section("Everywhere", user);
+                section(THIS_PROJECT, project);
+                section(EVERYWHERE, user);
             } else {
-                section(if had_pins { "Recent" } else { "All" }, rest);
+                section(if had_pins { RECENT } else { ALL }, rest);
             }
         } else {
             for hit in search(&loaded.docs, &query) {
@@ -369,6 +377,22 @@ impl ScratchpadPanel {
         }
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    /// The titles of the groups folded away, in order.
+    pub(crate) fn folded_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.folded.iter().map(|&title| title.to_owned()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Folds away the groups `names` name, and lists the others.
+    pub(crate) fn fold_names(&mut self, names: &[String], cx: &mut Context<Self>) {
+        self.folded = GROUPS
+            .into_iter()
+            .filter(|title| names.iter().any(|name| name == title))
+            .collect();
+        self.rebuild(cx);
     }
 
     /// Folds a group away, or lists it again.
@@ -691,6 +715,12 @@ impl Render for ScratchpadPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_groups_have_titles_of_their_own_to_be_folded_by() {
+        let titles: HashSet<&str> = GROUPS.into_iter().collect();
+        assert_eq!(titles.len(), GROUPS.len());
+    }
 
     #[test]
     fn the_filter_bar_starts_with_everything_and_follows_the_kinds() {

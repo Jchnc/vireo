@@ -7,12 +7,12 @@ use std::rc::Rc;
 
 use futures::channel::oneshot;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::dialog::DialogEntrance;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, App, Entity, FontWeight, Hsla, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Window, div, px,
 };
+use vireo_ui::surface;
 use vireo_ui::zoom::zoomed;
 
 /// Room around the content of a card.
@@ -53,19 +53,10 @@ pub(crate) fn open<B: Render + 'static>(
 ) {
     let body = body.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
-        let theme = cx.theme();
-        let (surface, radius) = (theme.popover, theme.radius_lg);
         let body = body.clone();
         let (accept, cancel) = (accept.clone(), cancel.clone());
-        dialog
-            .w(zoomed(width))
-            .p_0()
-            .bg(surface)
-            .rounded(radius)
-            .centered()
-            .close_button(false)
+        surface::card(dialog, width, cx)
             .overlay_closable(false)
-            .entrance(DialogEntrance::FadeSlide)
             .on_ok(move |_: &_, window: &mut Window, cx: &mut App| {
                 accept(window, cx);
                 // The card closes itself once there is an answer.

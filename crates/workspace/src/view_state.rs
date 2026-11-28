@@ -544,6 +544,23 @@ pub(crate) struct Layout {
     /// Whether the welcome page shows the older recent projects, which are folded away
     /// until they are asked for.
     pub welcome_more_recent: bool,
+    /// The parts of the panels of the sidebar that are folded away.
+    pub folded: Folded,
+}
+
+/// What the panels of the sidebar have folded away, each by the names of its parts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Folded {
+    /// The sections of the changes: the conflicts, the staged files, the others.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
+    /// The sections of the debug view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub debug: Vec<String>,
+    /// The groups of the scratchpad.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scratchpad: Vec<String>,
 }
 
 /// How the request tabs are laid out.
@@ -584,6 +601,7 @@ impl Default for Layout {
             commit_place: CommitPlace::default(),
             requests: RequestsLayout::default(),
             welcome_more_recent: false,
+            folded: Folded::default(),
         }
     }
 }
@@ -1309,6 +1327,11 @@ mod tests {
                 side_by_side: true,
             },
             welcome_more_recent: true,
+            folded: Folded {
+                changes: vec!["staged".to_owned()],
+                debug: vec!["call-stack".to_owned(), "watch".to_owned()],
+                scratchpad: vec!["Pinned".to_owned()],
+            },
         };
         let remembered = State {
             layout: Some(layout),
@@ -1324,6 +1347,18 @@ mod tests {
         assert!(json.contains(r#""tab_list_width":236.0"#), "{json}");
         assert!(json.contains(r#""commits":"open""#), "{json}");
         assert!(json.contains(r#""hidden":["id"]"#), "{json}");
+        assert!(json.contains(r#""changes":["staged"]"#), "{json}");
+        // Nothing folded says nothing of the parts, and a layout from before them folds none.
+        let open = State {
+            layout: Some(Layout::default()),
+            ..State::default()
+        };
+        let unfolded = open.to_json().expect("serializes");
+        assert!(unfolded.contains(r#""folded":{}"#), "{unfolded}");
+        assert_eq!(
+            State::parse(r#"{"version":1,"layout":{}}"#).map(|s| s.layout),
+            Ok(Some(Layout::default()))
+        );
         assert_eq!(State::parse(&json), Ok(remembered));
         // Without one, nothing is said about it.
         let none = State::default().to_json().expect("serializes");

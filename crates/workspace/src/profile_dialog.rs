@@ -12,7 +12,6 @@ use futures::channel::oneshot;
 use vireo_ui::confirm::Kind;
 use vireo_ui::form::{Button, ButtonKind, CheckField, FieldSize, Segment, SegmentedControl};
 use vireo_ui::gpui::assets::IconName as Lucide;
-use vireo_ui::gpui::component::dialog::DialogEntrance;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Theme, WindowExt as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -21,6 +20,7 @@ use vireo_ui::gpui::{
     Styled as _, Task, Window, div, px,
 };
 use vireo_ui::popup_scrollbar;
+use vireo_ui::surface;
 use vireo_ui::zoom::zoomed;
 
 use crate::profile::{
@@ -94,18 +94,9 @@ pub(crate) fn ask(window: &mut Window, cx: &mut App, dialog: Dialog) -> Task<Opt
         move |_: &_, _: &mut Window, _: &mut App| pending.send(None)
     };
     window.open_dialog(cx, move |dialog, _, cx| {
-        let theme = cx.theme();
-        let (surface, radius) = (theme.popover, theme.radius_lg);
         let body = body.clone();
-        dialog
-            .w(zoomed(WIDTH))
-            .p_0()
-            .bg(surface)
-            .rounded(radius)
-            .centered()
-            .close_button(false)
+        surface::card(dialog, WIDTH, cx)
             .overlay_closable(!destructive)
-            .entrance(DialogEntrance::FadeSlide)
             .on_ok(on_ok.clone())
             .on_cancel(on_cancel.clone())
             .content(move |content, _, _| content.child(body.clone()))

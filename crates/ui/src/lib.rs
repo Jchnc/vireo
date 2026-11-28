@@ -75,13 +75,18 @@ pub fn application() -> Application {
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     menu::init(cx);
-    // The card of a toast casts the shadow of every other popup, which its library hard-codes.
-    cx.set_global(gpui_kit::base::ToastShadow(|strength, cx| {
-        surface::shadow_at(
-            gpui_kit::component::ActiveTheme::theme(cx).is_dark(),
-            strength,
-        )
-    }));
+    // The cards of a toast and of a dialog cast the shadow of every other popup, which their
+    // library hard-codes.
+    cx.set_global(gpui_kit::base::ToastShadow(popover_shadow));
+    cx.set_global(gpui_kit::component::dialog::DialogShadow(popover_shadow));
+}
+
+/// The shadow of a floating surface at `strength` of its ink, on the theme of the window.
+fn popover_shadow(strength: f32, cx: &App) -> Vec<gpui_kit::BoxShadow> {
+    surface::shadow_at(
+        gpui_kit::component::ActiveTheme::theme(cx).is_dark(),
+        strength,
+    )
 }
 
 /// The handle of the operating system's window behind `window`, as the
