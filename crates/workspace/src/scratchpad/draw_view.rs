@@ -186,6 +186,9 @@ pub(crate) enum DrawEvent {
     /// The menu of an `@` typed in the text being written is wanted; answer with
     /// [`DrawView::offer`].
     Ask(Ask),
+    /// The words of the element `key` were kept with `@file:line` mentions typed in them: answer
+    /// with [`DrawView::relink`] when they name files, which makes them chips.
+    Mentions { key: u64, text: String },
     /// Alt is held for a drag that copies, which is no tap of it that would bring up the menu
     /// bar.
     AltUsed,
@@ -361,15 +364,19 @@ impl DrawView {
                     // Enter makes a new line; Ctrl+Enter, and leaving the box, end the text.
                     InputEvent::PressEnter {
                         secondary: true, ..
+                    } => this.commit_words(window, cx),
+                    // The menu of a chip in the box has the focus while it is open.
+                    InputEvent::Blur if this.words.blur_ends_typing() => {
+                        this.commit_words(window, cx);
                     }
-                    | InputEvent::Blur => this.commit_words(window, cx),
+                    InputEvent::Focus => this.words.focused_again(),
                     InputEvent::Change => {
                         if let Some(ask) = this.words.changed(cx) {
                             cx.emit(DrawEvent::Ask(ask));
                         }
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {}
                 }
             }),
         ];

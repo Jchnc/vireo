@@ -1,11 +1,12 @@
 //! A todo list in a tab of its own: check, add, edit, drag to reorder, and point a todo at a
 //! place in a file.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use vireo_scratchpad::{FileRef, Found, ItemRef, Piece, TodoList, pieces};
+use vireo_scratchpad::{FileRef, Found, ItemRef, Piece, TodoList, find_mentions, pieces};
 use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
@@ -23,7 +24,7 @@ use vireo_ui::zoom::zoomed;
 use super::chip::chip;
 use super::chip_menu::{self, ChipAction, OnAction, removal};
 use super::library::Library;
-use super::ref_field::{Ask, Candidate, RefField};
+use super::ref_field::{Ask, Candidate, OnChip, RefField};
 use super::tracker::{RefTracker, TrackerEvent};
 use crate::drag::DragChip;
 
@@ -65,6 +66,9 @@ pub(crate) enum TodoEvent {
     PickFile(Pick),
     /// The menu of an `@` typed in a field is wanted; answer with [`TodoView::offer`].
     Ask { field: Field, ask: Ask },
+    /// The words of the todo `id` were kept with `@file:line` mentions typed in them: answer
+    /// with [`TodoView::relink`] when they name files, which makes them chips.
+    Mentions { id: u64, text: String },
 }
 
 impl EventEmitter<TodoEvent> for TodoView {}
@@ -161,13 +165,15 @@ impl TodoView {
             InputEvent::PressEnter { .. } if self.add.just_taken() => {}
             InputEvent::PressEnter { .. } => {
                 let text = self.add.text(cx);
-                if self.list.add_linked(&text, self.pending.take()).is_some() {
+                if let Some(id) = self.list.add_linked(&text, self.pending.take()) {
                     self.add.set_text("", window, cx);
                     self.changed(cx);
+                    Self::mentioned(id, &text, cx);
                 }
             }
             InputEvent::Change => self.field_changed(Field::Add, cx),
-            _ => {}
+            InputEvent::Focus => self.add.focused_again(),
+            InputEvent::Blur => {}
         }
     }
 
@@ -181,9 +187,12 @@ impl TodoView {
     ) {
         match event {
             InputEvent::PressEnter { .. } if self.edit.just_taken() => {}
-            InputEvent::PressEnter { .. } | InputEvent::Blur => self.commit_edit(window, cx),
+            InputEvent::PressEnter { .. } => self.commit_edit(window, cx),
+            // The menu of a chip in the box has the focus while it is open.
+            InputEvent::Blur if self.edit.blur_ends_typing() => self.commit_edit(window, cx),
+            InputEvent::Blur => {}
             InputEvent::Change => self.field_changed(Field::Edit, cx),
-            InputEvent::Focus => {}
+            InputEvent::Focus => self.edit.focused_again(),
         }
     }
 
@@ -191,6 +200,23 @@ impl TodoView {
         match field {
             Field::Add => &mut self.add,
             Field::Edit => &mut self.edit,
+        }
+    }
+
+    /// The menu of the chip `chip` typed in a field was used: the words change, or it is for
+    /// the window to do.
+    fn field_acted(
+        &mut self,
+        field: Field,
+        (link, range): (FileRef, Range<usize>),
+        action: ChipAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = self.field(field).act((&link, range), action, window, cx) {
+            cx.emit(TodoEvent::Chip { link, action });
+        } else {
+            self.field_changed(field, cx);
         }
     }
 
@@ -318,12 +344,38 @@ impl TodoView {
         self.edit.dismiss();
         if self.list.set_text(id, &text) {
             self.changed(cx);
+            Self::mentioned(id, &text, cx);
         }
         if !blurred {
             let handle = self.add.input().focus_handle(cx);
             window.focus(&handle, cx);
         }
         cx.notify();
+    }
+
+    /// Asks for the `@file:line` mentions in the words of the todo `id`, as they were kept, to
+    /// be made chips if they name files.
+    fn mentioned(id: u64, words: &str, cx: &mut Context<Self>) {
+        let words = words.trim();
+        if !find_mentions(words).is_empty() {
+            cx.emit(TodoEvent::Mentions {
+                id,
+                text: words.to_owned(),
+            });
+        }
+    }
+
+    /// Writes `linked` over the words `typed` of the todo `id`, which have chips in place of the
+    /// mentions in them, unless the words changed since.
+    pub(crate) fn relink(&mut self, id: u64, typed: &str, linked: &str, cx: &mut Context<Self>) {
+        let unchanged = self
+            .list
+            .items
+            .iter()
+            .any(|todo| todo.id == id && todo.text == typed);
+        if unchanged && self.list.set_text(id, linked) {
+            self.changed(cx);
+        }
     }
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -447,23 +499,29 @@ impl TodoView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
-        let (acting, picker) = (view.clone(), view);
+        let (acting, telling, picker) = (view.clone(), view.clone(), view);
         let which = match field {
             Field::Add => &self.add,
             Field::Edit => &self.edit,
         };
+        let open = move |link, _: &mut Window, cx: &mut App| {
+            let _ = acting.update(cx, |_, cx| {
+                cx.emit(TodoEvent::Chip {
+                    link,
+                    action: ChipAction::Open,
+                });
+            });
+        };
+        let act: OnChip = Rc::new(move |link, range, action, window, cx| {
+            let _ = telling.update(cx, |this, cx| {
+                this.field_acted(field, (link, range), action, window, cx);
+            });
+        });
         which.render(
             id,
             (&self.tracker, self.home.clone()),
             zoomed(14.0),
-            move |link, _, cx| {
-                let _ = acting.update(cx, |_, cx| {
-                    cx.emit(TodoEvent::Chip {
-                        link,
-                        action: ChipAction::Open,
-                    });
-                });
-            },
+            (open, act),
             move |index, window, cx| {
                 let _ = picker.update(cx, |this, cx| {
                     this.field(field).pick(index, window, cx);
