@@ -19,18 +19,27 @@ pub enum AdapterKind {
     /// `js-debug` (`vscode-js-debug`), for Node and TypeScript, run by Node as a server that
     /// takes one connection for each session it opens.
     JsDebug,
-    /// The Java debugger, a plugin of the Java language server, which starts a debug server
-    /// of its own for each session and says which port it listens on; see [`crate::java`].
+    /// Vireo's own debugger of the Java virtual machine, for Java and Kotlin: this program
+    /// run again as an adapter, which talks to the machine of the program with the Java Debug
+    /// Wire Protocol. It needs nothing but a JDK.
+    Jvm,
+    /// The Java debugger of Microsoft, a plugin of the Java language server, which starts a
+    /// debug server of its own for each session and says which port it listens on; see
+    /// [`crate::java`].
     JavaDebug,
 }
 
+/// The argument that makes Vireo's own program an adapter of the Java virtual machine.
+pub const JVM_ADAPTER_FLAG: &str = "--jvm-debug-adapter";
+
 impl AdapterKind {
     /// Every adapter, in the order they are preferred for the languages they share.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::CodeLldb,
         Self::LldbDap,
         Self::DebugPy,
         Self::JsDebug,
+        Self::Jvm,
         Self::JavaDebug,
     ];
 
@@ -41,7 +50,8 @@ impl AdapterKind {
             Self::LldbDap => "lldb-dap",
             Self::DebugPy => "debugpy",
             Self::JsDebug => "js-debug",
-            Self::JavaDebug => "java",
+            Self::Jvm => "jvm",
+            Self::JavaDebug => "java-debug",
         }
     }
 
@@ -52,7 +62,8 @@ impl AdapterKind {
             Self::LldbDap => "LLDB DAP",
             Self::DebugPy => "debugpy",
             Self::JsDebug => "js-debug",
-            Self::JavaDebug => "Java Debug",
+            Self::Jvm => "Java and Kotlin",
+            Self::JavaDebug => "Java Debug plugin",
         }
     }
 
@@ -62,6 +73,7 @@ impl AdapterKind {
             Self::CodeLldb | Self::LldbDap => "Rust, C and C++",
             Self::DebugPy => "Python",
             Self::JsDebug => "JavaScript and TypeScript",
+            Self::Jvm => "Java and Kotlin",
             Self::JavaDebug => "Java",
         }
     }
@@ -76,6 +88,9 @@ impl AdapterKind {
                 "It needs Node.js on the PATH and js-debug: unpack js-debug-dap from the \
                  releases of microsoft/vscode-js-debug, and name its src/dapDebugServer.js as \
                  the \"adapterPath\". The copy that VS Code carries is found by itself."
+            }
+            Self::Jvm => {
+                "It needs a JDK: install one, such as Eclipse Temurin from adoptium.net, or name \n                 its folder as JAVA_HOME."
             }
             Self::JavaDebug => {
                 "It runs inside the Java language server: put `jdtls` on the PATH, and the jar \
@@ -94,7 +109,8 @@ impl AdapterKind {
             "lldb-dap" | "lldb-vscode" => Some(Self::LldbDap),
             "debugpy" | "python" => Some(Self::DebugPy),
             "js-debug" | "pwa-node" | "node" | "node2" => Some(Self::JsDebug),
-            "java" | "java-debug" | "jdtls" => Some(Self::JavaDebug),
+            "jvm" | "java" | "kotlin" | "jdk" => Some(Self::Jvm),
+            "java-debug" | "jdtls" => Some(Self::JavaDebug),
             _ => None,
         }
     }
@@ -106,7 +122,7 @@ impl AdapterKind {
             Self::LldbDap => &["lldb-dap", "lldb-vscode"],
             Self::DebugPy => &["python", "python3", "py"],
             Self::JsDebug => &["node"],
-            Self::JavaDebug => &[],
+            Self::Jvm | Self::JavaDebug => &[],
         }
     }
 
@@ -120,6 +136,7 @@ impl AdapterKind {
             // The adapter of a Java session is the language server's, which is no process of
             // its own: [`find`] never answers with this.
             Self::LldbDap | Self::JavaDebug => (Vec::new(), Connection::Stdio),
+            Self::Jvm => (vec![JVM_ADAPTER_FLAG.to_owned()], Connection::Stdio),
             Self::DebugPy => (
                 vec!["-m".to_owned(), "debugpy.adapter".to_owned()],
                 Connection::Stdio,
@@ -184,6 +201,12 @@ impl Adapter {
 pub fn find(kind: AdapterKind, configured: Option<&Path>) -> Result<Adapter, DapError> {
     if kind == AdapterKind::JsDebug {
         return find_js_debug(configured);
+    }
+    if kind == AdapterKind::Jvm {
+        // Vireo is the adapter: it runs again with a flag. The JDK is the session's to find.
+        let program =
+            std::env::current_exe().map_err(|_| DapError::NotFound(kind.label().to_owned()))?;
+        return Ok(Adapter::at(kind, program));
     }
     if kind == AdapterKind::JavaDebug {
         // It runs inside the language server, which the editor asks for it.
@@ -311,6 +334,14 @@ mod tests {
         for kind in AdapterKind::ALL {
             assert_eq!(AdapterKind::from_name(kind.id()), Some(kind));
         }
+        // Java and Kotlin are Vireo's own debugger's; the plugin is named by what it is.
+        for name in ["java", "kotlin", "jvm"] {
+            assert_eq!(AdapterKind::from_name(name), Some(AdapterKind::Jvm));
+        }
+        assert_eq!(
+            AdapterKind::from_name("jdtls"),
+            Some(AdapterKind::JavaDebug)
+        );
     }
 
     #[test]
@@ -321,6 +352,14 @@ mod tests {
         let python = Adapter::at(AdapterKind::DebugPy, PathBuf::from("python"));
         assert_eq!(python.command.connection, Connection::Stdio);
         assert_eq!(python.command.args, ["-m", "debugpy.adapter"]);
+    }
+
+    #[test]
+    fn the_java_debugger_is_this_program_run_again() {
+        let adapter = find(AdapterKind::Jvm, None).expect("always there");
+        assert_eq!(adapter.command.args, [JVM_ADAPTER_FLAG]);
+        assert_eq!(adapter.command.connection, Connection::Stdio);
+        assert!(adapter.command.program.is_absolute());
     }
 
     #[test]

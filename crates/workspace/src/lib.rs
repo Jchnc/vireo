@@ -80,6 +80,12 @@ use vireo_ui::gpui::App;
 pub use extensions::{extensions_dir, load_extensions};
 pub use settings::{Settings, settings_path};
 pub use tasks::cargo_task::run as run_cargo_task;
+
+/// Runs this program as the debug adapter of the Java virtual machine, when `args` ask for it,
+/// which is how the debugger starts it; the code it exits with, or `None` for any other start.
+pub fn run_jvm_adapter(args: &[std::ffi::OsString]) -> Option<i32> {
+    (args.first()? == vireo_dap::adapter::JVM_ADAPTER_FLAG).then(vireo_jvm::adapter::serve_stdio)
+}
 pub use windows::{open_requested, open_startup_windows};
 pub use workspace::Workspace;
 

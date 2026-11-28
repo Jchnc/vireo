@@ -34,8 +34,8 @@ pub enum RequestKind {
 pub struct LaunchConfig {
     /// What the list of configurations shows.
     pub name: String,
-    /// The adapter to use: `codelldb`, `lldb-dap`, `debugpy` or `js-debug`; the one that suits
-    /// the program when absent.
+    /// The adapter to use: `codelldb`, `lldb-dap`, `debugpy`, `js-debug` or `java`; the one that
+    /// suits the program when absent.
     #[serde(default, alias = "type")]
     pub adapter: Option<String>,
     /// Whether to start the program or to attach to one.
@@ -87,7 +87,7 @@ impl LaunchConfig {
         match extension.as_str() {
             "py" => AdapterKind::DebugPy,
             "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => AdapterKind::JsDebug,
-            "java" => AdapterKind::JavaDebug,
+            "java" | "kt" | "kts" | "class" | "jar" => AdapterKind::Jvm,
             _ => AdapterKind::CodeLldb,
         }
     }
@@ -129,7 +129,7 @@ impl LaunchConfig {
                 .ok_or_else(|| {
                     DapError::Config(format!(
                         "\"{}\": the adapter \"{name}\" is not one of codelldb, lldb-dap, \
-                         debugpy and js-debug.",
+                         debugpy, js-debug and java.",
                         self.name
                     ))
                 });
@@ -182,8 +182,48 @@ impl LaunchConfig {
         Some((host.to_owned(), port))
     }
 
-    /// The arguments of the Java debugger, which `arguments` has started with the fields the
-    /// configuration has besides: to launch, the class to run, or to attach, the port.
+    /// The arguments of Vireo's debugger of the Java virtual machine, which `arguments` has
+    /// started with the fields the configuration has besides: to launch, the class to run and
+    /// where its classes are, or to attach, the port.
+    fn jvm_arguments(&self, mut arguments: Map<String, Value>) -> Result<Value, DapError> {
+        let missing = |what: &str| {
+            Err(DapError::Config(format!(
+                "\"{}\" has no {what}, which {} needs.",
+                self.name,
+                AdapterKind::Jvm.label()
+            )))
+        };
+        arguments.insert("name".to_owned(), json!(self.name));
+        arguments.insert("type".to_owned(), json!("java"));
+        match self.request {
+            RequestKind::Launch => {
+                if !self.extra.contains_key("mainClass") {
+                    return missing("mainClass");
+                }
+                arguments.insert("request".to_owned(), json!("launch"));
+                arguments.insert("args".to_owned(), json!(self.args));
+                arguments.insert("cwd".to_owned(), json!(self.cwd));
+                arguments.insert("env".to_owned(), json!(self.env));
+                arguments.insert("stopOnEntry".to_owned(), json!(self.stop_on_entry));
+                arguments.insert("console".to_owned(), json!(self.console()));
+            }
+            RequestKind::Attach => {
+                let Some(port) = self.port else {
+                    return missing("port");
+                };
+                arguments.insert("request".to_owned(), json!("attach"));
+                arguments.insert(
+                    "hostName".to_owned(),
+                    json!(self.host.as_deref().unwrap_or("127.0.0.1")),
+                );
+                arguments.insert("port".to_owned(), json!(port));
+            }
+        }
+        Ok(Value::Object(arguments))
+    }
+
+    /// The arguments of the Java debugger plugin, which `arguments` has started with the fields
+    /// the configuration has besides: to launch, the class to run, or to attach, the port.
     fn java_arguments(&self, mut arguments: Map<String, Value>) -> Result<Value, DapError> {
         let missing = |what: &str| {
             Err(DapError::Config(format!(
@@ -229,8 +269,10 @@ impl LaunchConfig {
             )))
         };
         let mut arguments = self.extra.clone();
-        if adapter == AdapterKind::JavaDebug {
-            return self.java_arguments(arguments);
+        match adapter {
+            AdapterKind::Jvm => return self.jvm_arguments(arguments),
+            AdapterKind::JavaDebug => return self.java_arguments(arguments),
+            _ => {}
         }
         let mut set = |key: &str, value: Value| {
             arguments.insert(key.to_owned(), value);
@@ -266,7 +308,9 @@ impl LaunchConfig {
                         set("env", json!(self.env));
                         set("console", json!(self.console()));
                     }
-                    AdapterKind::JavaDebug => unreachable!("Java is read by `java_arguments`"),
+                    AdapterKind::Jvm | AdapterKind::JavaDebug => {
+                        unreachable!("Java is read by its own functions")
+                    }
                 }
             }
             (AdapterKind::DebugPy, RequestKind::Attach) => {
@@ -380,7 +424,7 @@ mod tests {
     #[test]
     fn a_java_program_is_launched_by_its_class_with_what_the_language_server_resolved() {
         let config = config(
-            r#"{"name": "Tool", "adapter": "java", "mainClass": "app.Tool",
+            r#"{"name": "Tool", "adapter": "java-debug", "mainClass": "app.Tool",
                 "args": ["-v", "two words"], "vmArgs": "-Xmx1g", "env": {"A": "1"}}"#,
         );
         assert_eq!(
@@ -413,21 +457,54 @@ mod tests {
 
     #[test]
     fn a_java_launch_needs_its_class_and_an_attach_its_port() {
-        let launch = config(r#"{"name": "A", "adapter": "java", "program": "src/App.java"}"#);
+        let launch = config(r#"{"name": "A", "adapter": "java-debug", "program": "src/App.java"}"#);
         let err = launch
             .arguments(AdapterKind::JavaDebug)
             .expect_err("no class");
         assert!(err.to_string().contains("mainClass"), "{err}");
         let attach =
-            config(r#"{"name": "A", "adapter": "java", "request": "attach", "port": 5005}"#);
+            config(r#"{"name": "A", "adapter": "java-debug", "request": "attach", "port": 5005}"#);
         let arguments = attach.arguments(AdapterKind::JavaDebug).expect("arguments");
         assert_eq!(arguments["request"], "attach");
         assert_eq!(arguments["hostName"], "127.0.0.1");
         assert_eq!(arguments["port"], 5005);
-        assert_eq!(
-            LaunchConfig::guess_adapter("src/App.java"),
-            AdapterKind::JavaDebug
+    }
+
+    #[test]
+    fn java_and_kotlin_go_to_vireos_own_debugger() {
+        for program in [
+            "src/App.java",
+            "src/App.kt",
+            "build/app.jar",
+            "out/App.class",
+        ] {
+            assert_eq!(
+                LaunchConfig::guess_adapter(program),
+                AdapterKind::Jvm,
+                "{program}"
+            );
+        }
+        let launch = config(
+            r#"{"name": "App", "adapter": "kotlin", "mainClass": "app.AppKt", "args": ["a b"],
+                "classPaths": ["out"], "cwd": "/p", "env": {"A": "1"}}"#,
         );
+        assert_eq!(launch.adapters().expect("adapters"), [AdapterKind::Jvm]);
+        let arguments = launch.arguments(AdapterKind::Jvm).expect("arguments");
+        assert_eq!(arguments["request"], "launch");
+        assert_eq!(arguments["mainClass"], "app.AppKt");
+        // The words stay words: the debugger starts the program itself.
+        assert_eq!(arguments["args"], json!(["a b"]));
+        assert_eq!(arguments["classPaths"], json!(["out"]));
+        assert_eq!(arguments["console"], "internalConsole");
+        let nameless = config(r#"{"name": "A", "adapter": "java", "program": "src/App.java"}"#);
+        let err = nameless.arguments(AdapterKind::Jvm).expect_err("no class");
+        assert!(err.to_string().contains("mainClass"), "{err}");
+        let attach = config(
+            r#"{"name": "A", "adapter": "java", "request": "attach", "port": 5005, "host": "box"}"#,
+        );
+        let arguments = attach.arguments(AdapterKind::Jvm).expect("arguments");
+        assert_eq!(arguments["hostName"], "box");
+        assert_eq!(arguments["port"], 5005);
     }
 
     #[test]

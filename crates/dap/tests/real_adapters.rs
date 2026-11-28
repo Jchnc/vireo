@@ -39,7 +39,8 @@ use vireo_dap::adapter;
 use vireo_dap::protocol::Continue;
 use vireo_dap::session::Plan;
 use vireo_dap::{
-    AdapterCommand, AdapterKind, Breakpoint, Breakpoints, Client, Connection, Direction, LogSink,
+    AdapterCommand, AdapterKind, Breakpoint, Breakpoints, Client, Connection, Direction, Events,
+    LogSink,
 };
 
 const APP: &str = include_str!("fixtures/app.py");
@@ -312,6 +313,87 @@ fn workspace(with_rust: bool) -> tempfile::TempDir {
         assert!(built.success());
     }
     folder
+}
+
+const DEMO_JAVA: &str = include_str!("fixtures/Demo.java");
+const GREETER_KT: &str = include_str!("fixtures/Greeter.kt");
+
+/// A connection to Vireo's own debugger of the Java virtual machine, which runs on a thread of
+/// this test where Vireo runs it as a process of its own.
+fn jvm_connection(log: LogSink) -> (Client, Events) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("the client");
+        let input = stream.try_clone().expect("a clone");
+        vireo_jvm::adapter::serve(input, stream);
+    });
+    Client::connect_tcp("127.0.0.1", port, Some(log)).expect("the adapter answers")
+}
+
+/// Runs the scenarios of `adapter` against the debugger of the Java virtual machine, once `compile`
+/// has made the classes in the `out` folder of the sample programs.
+fn run_jvm_scenarios(adapter: &str, compile: impl FnOnce(&Path)) {
+    let folder = workspace(false);
+    fs::write(folder.path().join("Demo.java"), DEMO_JAVA).expect("Demo.java");
+    fs::write(folder.path().join("Greeter.kt"), GREETER_KT).expect("Greeter.kt");
+    compile(folder.path());
+    for Scenario { name, plan, drive } in SCENARIOS {
+        if !name.starts_with(adapter) {
+            continue;
+        }
+        eprintln!("running {name}");
+        let recording = Recording::new(name, folder.path());
+        let run = Run::begin_with(
+            jvm_connection(recording.log()),
+            plan(folder.path()),
+            recording.options(),
+        );
+        drive(run, folder.path());
+    }
+}
+
+#[test]
+#[ignore = "needs a JDK"]
+fn java_session_with_the_builtin_debugger() {
+    let Some(jdk) = vireo_jvm::jdk::find(None, &vireo_jvm::jdk::Places::system())
+        .filter(|jdk| jdk.javac().is_some())
+    else {
+        eprintln!("skipped: there is no JDK with a compiler");
+        return;
+    };
+    run_jvm_scenarios("java-", |work| {
+        let built = Command::new(jdk.javac().expect("javac"))
+            .args(["-g", "-d"])
+            .arg(work.join("out"))
+            .arg(work.join("Demo.java"))
+            .status()
+            .expect("javac runs");
+        assert!(built.success());
+    });
+}
+
+#[test]
+#[ignore = "needs a JDK and the Kotlin compiler (VIREO_TEST_KOTLIN)"]
+fn kotlin_session_with_the_builtin_debugger() {
+    let Some(home) = std::env::var_os("VIREO_TEST_KOTLIN").map(PathBuf::from) else {
+        eprintln!("skipped: VIREO_TEST_KOTLIN is not set");
+        return;
+    };
+    run_jvm_scenarios("kotlin-", |work| {
+        let compiler = home.join("bin").join(if cfg!(windows) {
+            "kotlinc.bat"
+        } else {
+            "kotlinc"
+        });
+        let built = Command::new(compiler)
+            .arg(work.join("Greeter.kt"))
+            .args(["-include-runtime", "-d"])
+            .arg(work.join("out.jar"))
+            .status()
+            .expect("kotlinc runs");
+        assert!(built.success());
+    });
 }
 
 /// Runs the scenarios that need `adapter`, which `command` starts.

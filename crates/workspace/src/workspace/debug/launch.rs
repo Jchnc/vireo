@@ -12,10 +12,12 @@ use vireo_dap::session::Plan;
 use vireo_dap::{AdapterKind, Client, DapError, Direction, Events, LaunchConfig, LogSink};
 use vireo_editor_view::{Runnable, RunnableKind};
 use vireo_lsp::LanguageServer;
+use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{AppContext as _, Context, Window};
 use vireo_ui::toast::Toast;
 
+use super::jvm::{self, Jvm};
 use crate::actions::{RestartDebugging, StartDebugging, StopDebugging};
 use crate::debug::cargo_build::Build;
 use crate::debug::model::Phase;
@@ -34,6 +36,8 @@ pub(in crate::workspace) enum Launch {
     Config(Box<LaunchConfig>),
     /// A Rust program or its tests, which are built first.
     Cargo(Box<Cargo>),
+    /// A Java or Kotlin program, built first, or tests that a build tool runs.
+    Jvm(Box<Jvm>),
 }
 
 /// A Rust program or tests, and how to build and run them.
@@ -51,6 +55,16 @@ impl Launch {
         match self {
             Self::Config(config) => config.name.clone(),
             Self::Cargo(cargo) => cargo.name.clone(),
+            Self::Jvm(jvm) => jvm.name.clone(),
+        }
+    }
+
+    /// Where the entry comes from, for the list.
+    pub(in crate::workspace) fn source(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "launch.json",
+            Self::Cargo(_) => "cargo",
+            Self::Jvm(_) => "java",
         }
     }
 }
@@ -62,6 +76,8 @@ pub(in crate::workspace) struct Pending {
     /// The key of the task that has to end well first, until it does.
     pub task: Option<String>,
     pub launch: Launch,
+    /// What builds a Java or Kotlin program, while it builds.
+    pub plan: Option<vireo_jvm::plan::Plan>,
     /// Which attempt it is, so that the answer of one that was given up is dropped.
     pub id: u64,
 }
@@ -69,6 +85,13 @@ pub(in crate::workspace) struct Pending {
 /// The programs of the Cargo project at `root`, one for each binary. Runs cargo, so it
 /// belongs in the background.
 pub(in crate::workspace) fn programs_of(root: &Path) -> Vec<Launch> {
+    let mut programs = cargo_programs(root);
+    programs.extend(jvm::programs_of(root));
+    programs
+}
+
+/// The binaries of the Cargo project at `root`.
+fn cargo_programs(root: &Path) -> Vec<Launch> {
     if !root.join("Cargo.toml").is_file() {
         return Vec::new();
     }
@@ -149,17 +172,10 @@ pub(in crate::workspace) fn launch_for(
         ),
         Setup::Go { .. } => Err("Go cannot be debugged yet.".to_owned()),
         Setup::Java { file: source, .. } if runnable.kind == RunnableKind::Main => {
-            let config = LaunchConfig {
-                name,
-                adapter: Some(AdapterKind::JavaDebug.id().to_owned()),
-                program: Some(root.join(source).display().to_string()),
-                ..LaunchConfig::default()
-            };
-            Ok(Launch::Config(Box::new(config)))
+            Ok(Jvm::program(name, root.join(source)))
         }
         Setup::Java { .. } => Err(
-            "Java tests cannot be debugged yet. A class with a main method can be, with the \
-             play button beside it or with a configuration of the launch file."
+            "The tests of Java and Kotlin are debugged from the Test Explorer, which knows how              the project runs them."
                 .to_owned(),
         ),
     }
@@ -259,6 +275,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An entry of the launch file for a program of Java or Kotlin is built like the rest.
+        let launch = match launch {
+            Launch::Config(config) => jvm::from_config(config, root)
+                .map_or_else(|| launch.clone(), |jvm| Launch::Jvm(Box::new(jvm))),
+            other => other.clone(),
+        };
+        let launch = &launch;
         self.end_debug_session(true, cx);
         self.debug.next_session += 1;
         let id = self.debug.next_session;
@@ -273,6 +296,7 @@ impl Workspace {
             root: root.to_path_buf(),
             task: None,
             launch: launch.clone(),
+            plan: None,
             id,
         };
         match launch {
@@ -283,6 +307,10 @@ impl Workspace {
                 pending.task = Some(task.key());
                 self.debug.pending = Some(pending);
                 self.start_task(task, window, cx);
+            }
+            Launch::Jvm(jvm) => {
+                self.debug.pending = Some(pending);
+                self.begin_jvm(jvm, root, id, window, cx);
             }
             Launch::Config(config) => {
                 self.debug.pending = Some(pending);
@@ -351,19 +379,29 @@ impl Workspace {
         let Some(mut pending) = self.debug.pending.take() else {
             return;
         };
-        if outcome != Outcome::Succeeded {
-            let reason = if outcome == Outcome::Stopped {
-                "The build was stopped."
-            } else {
-                "The build failed, so the program was not started."
+        let tests = matches!(&pending.launch, Launch::Jvm(jvm) if matches!(jvm.target, jvm::Target::Tests { .. }));
+        if tests {
+            self.debug.test_task = None;
+        }
+        if outcome != Outcome::Succeeded || tests {
+            let reason = match (outcome, tests) {
+                (Outcome::Stopped, _) => "The build was stopped.",
+                (Outcome::Succeeded, true) => "The tests ended without stopping at a breakpoint.",
+                (_, true) => "The build failed, so the tests were not run.",
+                _ => "The build failed, so the program was not started.",
             };
             self.debug_failed(pending.id, reason, window, cx);
             return;
         }
         pending.task = None;
         let (id, launch, root) = (pending.id, pending.launch.clone(), pending.root.clone());
+        let plan = pending.plan.take();
         self.debug.pending = Some(pending);
         match launch {
+            Launch::Jvm(jvm) => match plan {
+                Some(plan) => Self::jvm_finish(id, &jvm, plan, window, cx),
+                None => self.debug_failed(id, "The build did not say what to run.", window, cx),
+            },
             Launch::Config(config) => self.connect_adapter(config.resolved(&root), id, window, cx),
             Launch::Cargo(cargo) => {
                 let at = root.clone();
@@ -386,7 +424,7 @@ impl Workspace {
     }
 
     /// Finds the adapter for `config`, starts it, and connects to it.
-    fn connect_adapter(
+    pub(super) fn connect_adapter(
         &mut self,
         config: LaunchConfig,
         id: u64,
@@ -543,6 +581,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.debug_failed_with(id, "Debugging could not start", reason, None, window, cx);
+    }
+
+    /// As [`debug_failed`](Self::debug_failed), with a title of its own and, when it can be
+    /// mended, the button of a page that says how: its label and its address.
+    pub(super) fn debug_failed_with(
+        &mut self,
+        id: u64,
+        title: &str,
+        reason: &str,
+        fix: Option<(&'static str, &'static str)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .debug
             .pending
@@ -556,10 +608,15 @@ impl Workspace {
         self.debug.console.update(cx, |console, cx| {
             console.print(reason, Tone::Failure, cx);
         });
-        window.push_notification(
-            Toast::error(reason.to_owned()).title("Debugging could not start"),
-            cx,
-        );
+        let mut toast = Toast::error(reason.to_owned()).title(title.to_owned());
+        if let Some((label, address)) = fix {
+            toast = toast
+                .action(label, ButtonKind::Primary, move |_, cx| {
+                    cx.open_url(address);
+                })
+                .action("Dismiss", ButtonKind::Ghost, |_, _| {});
+        }
+        window.push_notification(toast, cx);
     }
 }
 
@@ -829,12 +886,12 @@ mod tests {
     }
 
     #[test]
-    fn a_java_main_is_launched_through_the_java_debugger_and_its_tests_are_not_yet() {
+    fn a_java_or_kotlin_main_is_built_and_debugged_and_its_tests_are_the_explorers() {
         let setup = Setup::Java {
-            file: "src/app/Main.java".to_owned(),
+            file: "src/app/Main.kt".to_owned(),
             build: None,
         };
-        let file = Path::new("/p/src/app/Main.java");
+        let file = Path::new("/p/src/app/Main.kt");
 
         let launch = launch_for(
             &runnable(RunnableKind::Main, &["main"]),
@@ -843,15 +900,12 @@ mod tests {
             Path::new("/p"),
         );
 
-        let Ok(Launch::Config(config)) = launch else {
-            panic!("a configuration");
+        let Ok(Launch::Jvm(jvm)) = launch else {
+            panic!("a program of the Java machine");
         };
-        assert_eq!(config.adapter.as_deref(), Some("java"));
+        assert_eq!(jvm.name, "Main.kt");
         assert!(
-            config
-                .program
-                .as_deref()
-                .is_some_and(|path| path.ends_with("Main.java"))
+            matches!(&jvm.target, jvm::Target::Program { file, config: None } if file.ends_with("Main.kt"))
         );
         let test = launch_for(
             &runnable(RunnableKind::Test, &["adds"]),
@@ -859,7 +913,7 @@ mod tests {
             file,
             Path::new("/p"),
         );
-        assert!(matches!(test, Err(message) if message.contains("tests cannot be debugged")));
+        assert!(matches!(test, Err(message) if message.contains("Test Explorer")));
     }
 
     #[test]

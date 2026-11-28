@@ -3,10 +3,12 @@
 //! running one does in `session`.
 
 mod children;
+mod jvm;
 mod launch;
 mod session;
 
-pub(super) use self::launch::launch_for;
+pub(super) use self::jvm::{Jvm, Target as JvmTarget};
+pub(super) use self::launch::{Launch, launch_for};
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +23,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::toast::Toast;
 
-use self::launch::{Launch, Pending};
+use self::launch::Pending;
 use self::session::Session;
 use super::Workspace;
 use super::tasks::notify;
@@ -40,7 +42,8 @@ struct Launches {
     root: PathBuf,
     /// The entries of its `.vireo/launch.json`.
     configs: Vec<LaunchConfig>,
-    /// What can be debugged without a launch file: the programs of a Rust project.
+    /// What can be debugged without a launch file: the programs of a Rust project, and the
+    /// classes of Java and Kotlin that have a `main`.
     programs: Vec<Launch>,
 }
 
@@ -98,6 +101,8 @@ pub(super) struct DebugState {
     pending: Option<Pending>,
     /// What was started last, which restarting starts again, and the folder it runs in.
     last: Option<(PathBuf, Launch)>,
+    /// The task of a build tool that runs the tests being debugged, which ends with the session.
+    test_task: Option<crate::tasks::Task>,
     /// The folder the session that is going on, or the last one, is for.
     running_in: Option<PathBuf>,
 }
@@ -124,6 +129,7 @@ impl Workspace {
             next_session: 0,
             pending: None,
             last: None,
+            test_task: None,
             running_in: None,
         }
     }
@@ -375,7 +381,7 @@ impl Workspace {
                 let programs = launches
                     .programs
                     .iter()
-                    .map(|launch| item(&launches.root, launch.name(), "cargo"));
+                    .map(|launch| item(&launches.root, launch.name(), launch.source()));
                 file.chain(programs)
             })
             .collect()

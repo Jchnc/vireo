@@ -299,14 +299,19 @@ fn python(item: &Runnable, file: &str) -> Command {
 }
 
 /// A Java program is started by the project's build tool, which knows its
-/// classpath, and else from its source, as `java File.java` does. The tests
+/// classpath, and else from its source, as `java File.java` does; a Kotlin program
+/// is started by the build tool, since the compiler makes no program of a file. The tests
 /// are run by the Test Explorer, which knows the build tool too.
 fn java(item: &Runnable, file: &str, build: Option<&JavaBuild>) -> Result<Command, String> {
     match item.kind {
-        RunnableKind::Main => Ok(build.map_or_else(
-            || Command::new("java", &[file], MatcherKind::Generic),
-            JavaBuild::command,
-        )),
+        RunnableKind::Main => match build {
+            Some(build) => Ok(build.command()),
+            None if vireo_jvm::build::is_kotlin(std::path::Path::new(file)) => Err(
+                "A Kotlin file outside a Gradle or Maven project cannot be run from here yet: debug it instead."
+                    .to_owned(),
+            ),
+            None => Ok(Command::new("java", &[file], MatcherKind::Generic)),
+        },
         RunnableKind::Test | RunnableKind::Group => {
             Err("Java tests are run by the Test Explorer.".to_owned())
         }

@@ -10809,6 +10809,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "vireo-jvm",
  "vireo-lsp",
  "which",
 ]
@@ -11182,6 +11183,7 @@ dependencies = [
  "vireo-format",
  "vireo-fs",
  "vireo-git",
+ "vireo-jvm",
  "vireo-language",
  "vireo-lsp",
  "vireo-markdown",
