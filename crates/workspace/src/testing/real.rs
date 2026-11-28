@@ -26,6 +26,7 @@ mod node;
 mod php;
 mod playwright;
 mod pytest;
+mod ruby;
 mod rust;
 mod unittest;
 mod vitest;

@@ -83,6 +83,9 @@ fn frame(line: &str) -> Option<Place> {
 pub(crate) fn within(place: Place, dir: &Path) -> Place {
     let path = Path::new(&place.path);
     if path.is_relative() {
+        // Tools write `./spec/a_spec.rb`; the folder of the project is not
+        // followed by a `.`.
+        let path = path.strip_prefix(".").unwrap_or(path);
         Place {
             path: dir.join(path).to_string_lossy().into_owned(),
             ..place
@@ -176,6 +179,15 @@ mod tests {
         let relative = place("src/a.ts", 1, 1);
         let moved = within(relative, Path::new("/work/app"));
         assert!(moved.path.replace('\\', "/").ends_with("work/app/src/a.ts"));
+        let dotted = within(place("./spec/a_spec.rb", 1, 1), Path::new("/work/app"));
+        assert!(
+            dotted
+                .path
+                .replace('\\', "/")
+                .ends_with("work/app/spec/a_spec.rb"),
+            "{dotted:?}"
+        );
+        assert!(!dotted.path.contains("./"), "{dotted:?}");
         let absolute = place("/x/a.ts", 1, 1);
         assert_eq!(within(absolute.clone(), Path::new("/work")), absolute);
     }
