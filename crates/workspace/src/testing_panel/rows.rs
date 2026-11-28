@@ -12,22 +12,19 @@ use vireo_ui::gpui::{
     uniform_list,
 };
 use vireo_ui::gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
-use vireo_ui::list::{Disclosure, Guides, ListRow, Scope, TREE_GROUP};
+use vireo_ui::list::{Disclosure, ListRow, Scope, TREE_GROUP};
 use vireo_ui::loading::Spinner;
 use vireo_ui::scrolled;
 use vireo_ui::sidebar;
 
 use super::{RunRequest, TestEvent, TestPanel};
 use crate::file_icons;
-use crate::settings;
 use crate::tasks::status::duration_text;
 use crate::testing::model::{Counts, GroupKind, Status};
 use crate::testing::runner;
 use crate::testing::tree::{Node, NodeKind};
+use crate::tree_guides::{self, indent};
 use vireo_ui::zoom::zoomed;
-
-/// How far each level of the tree is set in.
-const INDENT: f32 = 12.0;
 
 /// The icon and color that tell how a test went.
 fn look(status: Status, theme: &Theme) -> (IconName, Hsla) {
@@ -48,13 +45,6 @@ fn took_text(took: Duration) -> String {
     } else {
         duration_text(took)
     }
-}
-
-/// How far a node of the tree at `depth` is set in.
-fn indent(depth: usize) -> f32 {
-    #[expect(clippy::cast_precision_loss, reason = "a tree is a few levels deep")]
-    let depth = depth as f32;
-    depth * INDENT
 }
 
 fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton {
@@ -86,15 +76,17 @@ impl TestPanel {
     /// The group around the selected row, whose guide shows stronger, as far
     /// as the rows before `limit`.
     fn guide_scope(&self, limit: usize, cx: &Context<Self>) -> Option<Scope> {
-        if !settings::tree_lines(cx) {
-            return None;
-        }
-        let key = self.selected.as_deref()?;
+        let key = self.selected.as_deref();
         let node = |row: usize| self.rows.get(row).and_then(|&node| self.tree.node(node));
-        let selected = (0..self.rows.len()).find(|&row| node(row).is_some_and(|n| n.key == key))?;
-        Scope::around(self.rows.len(), selected, limit, |row| {
-            node(row).map_or(0, |node| node.depth)
-        })
+        let selected =
+            (0..self.rows.len()).find(|&row| node(row).is_some_and(|n| Some(&*n.key) == key));
+        tree_guides::scope(
+            self.rows.len(),
+            selected,
+            limit,
+            |row| node(row).map_or(0, |node| node.depth),
+            cx,
+        )
     }
 
     fn render_row(
@@ -110,9 +102,10 @@ impl TestPanel {
         let listed = ListRow::new(("test-row", row))
             .w_full()
             .indent(indent(node.depth))
-            .when(settings::tree_lines(cx), |item| {
-                item.guides(Guides::new(node.depth, INDENT).strong(Scope::level_in(scope, row)))
-            })
+            .when_some(
+                tree_guides::guides(row, node.depth, scope, cx),
+                ListRow::guides,
+            )
             .selected(self.selected.as_deref() == Some(&node.key));
         let row = match node.kind {
             NodeKind::Test => self.test_row(listed, &node, narrow, &theme),

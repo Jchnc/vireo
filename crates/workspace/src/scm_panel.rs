@@ -31,6 +31,7 @@ use vireo_ui::tool_strip::Tool;
 use crate::actions::{GitPush, GitSync};
 use crate::branch_summary::BranchSummary;
 use crate::file_icons;
+use crate::tree_guides::{self, INDENT};
 use crate::{local_history, settings};
 
 mod branch_bar;
@@ -42,7 +43,7 @@ mod stashes;
 mod states;
 
 use message::Counts;
-use picked::{INDENT, Pick};
+use picked::Pick;
 pub(crate) use stashes::StashRequest;
 use stashes::{StashRow, Stashes};
 use vireo_ui::zoom::zoomed;
@@ -546,7 +547,7 @@ impl ScmPanel {
         range
             .filter_map(|index| {
                 let line = self.rows.get(index)?;
-                let guides = picked::guides(index, line.depth(), scope.as_ref(), cx);
+                let guides = tree_guides::guides(index, line.depth(), scope.as_ref(), cx);
                 match line {
                     Row::Header(section, count) => {
                         Some(self.render_header(index, *section, *count, cx))
