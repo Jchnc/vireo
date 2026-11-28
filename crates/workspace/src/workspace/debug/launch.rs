@@ -175,7 +175,8 @@ pub(in crate::workspace) fn launch_for(
             Ok(Jvm::program(name, root.join(source)))
         }
         Setup::Java { .. } => Err(
-            "The tests of Java and Kotlin are debugged from the Test Explorer, which knows how              the project runs them."
+            "The tests of Java and Kotlin are debugged from the Test Explorer, which knows how \
+             the project runs them."
                 .to_owned(),
         ),
     }
@@ -890,6 +891,7 @@ mod tests {
         let setup = Setup::Java {
             file: "src/app/Main.kt".to_owned(),
             build: None,
+            launcher: true,
         };
         let file = Path::new("/p/src/app/Main.kt");
 

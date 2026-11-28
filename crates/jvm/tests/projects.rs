@@ -17,6 +17,8 @@ use support::{Session, jdk, locals, value_of};
 use vireo_jvm::build::{self, Kotlin, Module, Tool};
 use vireo_jvm::classpath;
 use vireo_jvm::jdk::Jdk;
+use vireo_jvm::launcher;
+use vireo_jvm::plan::{self, Finders, Request};
 
 const GREETER: &str = include_str!("fixtures/kotlin/Greeter.kt");
 
@@ -61,6 +63,13 @@ fn copy(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), target).expect("a copy");
         }
     }
+}
+
+/// `path` as the system spells it in full, which is how a folder that was opened is.
+fn long_name(path: &Path) -> PathBuf {
+    let full = std::fs::canonicalize(path).expect("a folder");
+    let text = full.display().to_string();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
 }
 
 fn fixtures(name: &str) -> PathBuf {
@@ -193,6 +202,94 @@ fn kotlin_breakpoints_bind_in_the_kt_file_and_show_kotlin_values() {
     assert!(session.output.contains("total = 8"), "{}", session.output);
 }
 
+/// The Kotlin compiler that `VIREO_TEST_KOTLIN` names.
+fn kotlin() -> Option<Kotlin> {
+    let home = PathBuf::from(std::env::var_os("VIREO_TEST_KOTLIN")?);
+    let compiler = home.join("bin").join(if cfg!(windows) {
+        "kotlinc.bat"
+    } else {
+        "kotlinc"
+    });
+    Some(Kotlin { compiler, home })
+}
+
+/// Plans, builds and finishes the program of `file`, the way the window does for a folder that
+/// has no build file.
+fn prepared(
+    file: &Path,
+    root: &Path,
+    jdk: &Jdk,
+    tool: &dyn Fn(Tool) -> Option<PathBuf>,
+) -> (plan::Plan, plan::Ready) {
+    let cache = root.join("cache");
+    let plan = plan::prepare_with(
+        &Request {
+            file,
+            root,
+            class: None,
+            java_home: None,
+            cache: &cache,
+        },
+        &Finders {
+            jdk: &|_| Some(jdk.clone()),
+            tool: &|which, _| tool(which),
+            kotlin: &kotlin,
+        },
+    )
+    .expect("a plan");
+    let build = plan.build.clone().expect("a build");
+    run(&build.program, &build.args, &build.cwd, jdk);
+    let ready = plan.finish().expect("ready");
+    (plan, ready)
+}
+
+#[test]
+#[ignore = "needs a JDK and the Kotlin compiler"]
+fn a_kotlin_folder_without_a_build_file_is_compiled_and_debugged_across_its_packages() {
+    let (Some(jdk), Some(_)) = (jdk(), kotlin()) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_KOTLIN is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    copy(&fixtures("kotlin-folder"), folder.path());
+    let main = folder.path().join("src/app/Main.kt");
+    let (plan, ready) = prepared(&main, folder.path(), &jdk, &|_| None);
+    assert_eq!(ready.main_class, "app.MainKt");
+
+    let calc = folder.path().join("src/util/Calc.kt");
+    let text = std::fs::read_to_string(&calc).expect("the source");
+    let line = line_of(&text, "val scaled");
+    let (mut session, thread) = debug(
+        &ready.main_class,
+        &ready.class_path,
+        &calc,
+        &[line],
+        folder.path(),
+    );
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "Calc.scale");
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "value"), "1");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": calc}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("scaled = [3, 6, 9]"),
+        "{}",
+        session.output
+    );
+
+    // The same plan runs the program without a debugger, as the launcher of a terminal does.
+    let output = launcher::java_command(&plan, &ready, &["again".into()])
+        .output()
+        .expect("java runs");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("scaled = [3, 6, 9]"));
+}
+
 #[test]
 #[ignore = "needs a JDK and Maven"]
 fn a_maven_project_is_built_and_debugged_with_its_libraries() {
@@ -202,10 +299,7 @@ fn a_maven_project_is_built_and_debugged_with_its_libraries() {
     };
     let folder = tempfile::tempdir().expect("a folder");
     copy(&fixtures("maven"), folder.path());
-    let module = Module {
-        dir: folder.path().to_path_buf(),
-        tool: Tool::Maven,
-    };
+    let module = Module::alone(folder.path().to_path_buf(), Tool::Maven);
     run(
         &mvn,
         &["-q".into(), "-B".into(), "compile".into()],
@@ -260,6 +354,71 @@ fn a_maven_project_is_built_and_debugged_with_its_libraries() {
 }
 
 #[test]
+#[ignore = "needs a JDK and Maven"]
+fn a_maven_module_that_needs_a_sibling_is_built_from_its_parent_and_debugged_in_both() {
+    let (Some(jdk), Some(mvn)) = (jdk(), tool("VIREO_TEST_MAVEN", "mvn")) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_MAVEN is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    // Maven matches `-pl app` with the project's folder by name, so the folder must not be
+    // spelled the 8.3 way that the temporary folder of a Windows account may be.
+    let root = long_name(folder.path());
+    copy(&fixtures("maven-multi"), &root);
+    let main = root.join("app/src/main/java/demo/Main.java");
+    let (plan, ready) = prepared(&main, &root, &jdk, &|_| Some(mvn.clone()));
+    assert_eq!(ready.main_class, "demo.Main");
+    // The sibling's classes and sources are known too, so its code can be stepped into.
+    assert!(
+        ready
+            .class_path
+            .iter()
+            .any(|path| path.replace('\\', "/").ends_with("core/target/classes")),
+        "{:?}",
+        ready.class_path
+    );
+    assert!(
+        ready
+            .source_paths
+            .iter()
+            .any(|path| path.replace('\\', "/").ends_with("core/src/main/java")),
+        "{:?}",
+        ready.source_paths
+    );
+
+    let greeter = root.join("core/src/main/java/lib/Greeter.java");
+    let text = std::fs::read_to_string(&greeter).expect("the source");
+    let line = line_of(&text, "String message");
+    let (mut session, thread) = debug(
+        &ready.main_class,
+        &ready.class_path,
+        &greeter,
+        &[line],
+        &root.join("app"),
+    );
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "Greeter.greet");
+    assert_eq!(trace["stackFrames"][1]["name"], "Main.main");
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "who"), "\"modules\"");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": greeter}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("Hello, modules"),
+        "{}",
+        session.output
+    );
+    let output = launcher::java_command(&plan, &ready, &[])
+        .output()
+        .expect("java runs");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Hello, modules"));
+}
+
+#[test]
 #[ignore = "needs a JDK and Gradle"]
 fn a_gradle_project_of_kotlin_is_built_and_debugged_with_its_libraries() {
     let (Some(jdk), Some(gradle)) = (jdk(), tool("VIREO_TEST_GRADLE", "gradle")) else {
@@ -268,10 +427,7 @@ fn a_gradle_project_of_kotlin_is_built_and_debugged_with_its_libraries() {
     };
     let folder = tempfile::tempdir().expect("a folder");
     copy(&fixtures("gradle"), folder.path());
-    let module = Module {
-        dir: folder.path().to_path_buf(),
-        tool: Tool::Gradle,
-    };
+    let module = Module::alone(folder.path().to_path_buf(), Tool::Gradle);
     run(
         &gradle,
         &["-q".into(), "--console=plain".into(), "classes".into()],

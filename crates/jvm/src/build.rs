@@ -1,7 +1,10 @@
 //! The tools that build Java and Kotlin: Maven and Gradle, found by their build files, and
 //! the compilers for a project that has none.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::jdk::{Jdk, exe};
 use crate::sources::package_of_text;
@@ -89,6 +92,46 @@ pub struct Module {
     pub dir: PathBuf,
     /// The tool.
     pub tool: Tool,
+    /// The folder of the Maven project that builds this module together with its siblings, which
+    /// a module that depends on one of them has to be built from; `None` for a module that stands
+    /// alone and for Gradle, whose projects find each other themselves.
+    pub reactor: Option<PathBuf>,
+}
+
+impl Module {
+    /// A module that the tool builds on its own.
+    pub fn alone(dir: PathBuf, tool: Tool) -> Self {
+        Self {
+            dir,
+            tool,
+            reactor: None,
+        }
+    }
+
+    /// The folder the tool runs in to build the module, and the arguments that select it there:
+    /// the module's own for a project that stands alone, else the top of the project it is part
+    /// of, asked for with the modules it depends on (`-pl <module> -am`).
+    pub fn build_place(&self) -> (PathBuf, Vec<String>) {
+        let Some(top) = &self.reactor else {
+            return (self.dir.clone(), Vec::new());
+        };
+        let inside = self
+            .dir
+            .strip_prefix(top)
+            .map(|inside| {
+                inside
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_default();
+        let mut args = Vec::new();
+        if !inside.is_empty() {
+            args.extend(["-pl".to_owned(), inside, "-am".to_owned()]);
+        }
+        (top.clone(), args)
+    }
 }
 
 /// The module of the closest build file around `file`, looked for upwards as far as `root`.
@@ -96,9 +139,13 @@ pub fn find_module(file: &Path, root: &Path) -> Option<Module> {
     let mut dir = file.parent();
     while let Some(current) = dir {
         if let Some(tool) = Tool::in_files(|name| current.join(name).is_file()) {
+            let reactor = (tool == Tool::Maven)
+                .then(|| maven_reactor(current, root, &|pom| std::fs::read_to_string(pom).ok()))
+                .flatten();
             return Some(Module {
                 dir: current.to_path_buf(),
                 tool,
+                reactor,
             });
         }
         if current == root || current.parent().is_none() {
@@ -107,6 +154,81 @@ pub fn find_module(file: &Path, root: &Path) -> Option<Module> {
         dir = current.parent();
     }
     None
+}
+
+static MODULE_ELEMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<module>\s*([^<]*?)\s*</module>").expect("a pattern"));
+
+static XML_COMMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->").expect("a pattern"));
+
+/// The folders a `pom.xml` lists as its modules, relative to the pom's folder.
+fn modules_of_pom(pom: &str) -> Vec<String> {
+    let text = XML_COMMENT.replace_all(pom, "");
+    MODULE_ELEMENT
+        .captures_iter(&text)
+        .map(|found| {
+            let entry = found[1].replace('\\', "/");
+            // A module may name its pom file instead of its folder.
+            entry
+                .strip_suffix("/pom.xml")
+                .map_or(entry.clone(), str::to_owned)
+        })
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// `base` joined with `entry`, with its `.` and `..` folded away.
+fn joined(base: &Path, entry: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for part in Path::new(entry).components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => out.push(name),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether the project in `dir` lists `target` as a module, or lists a module that lists it.
+fn lists_module(
+    dir: &Path,
+    target: &Path,
+    read: &dyn Fn(&Path) -> Option<String>,
+    depth: usize,
+) -> bool {
+    let Some(pom) = read(&dir.join("pom.xml")) else {
+        return false;
+    };
+    modules_of_pom(&pom).iter().any(|entry| {
+        let module = joined(dir, entry);
+        module == target
+            || (depth > 0
+                && target.starts_with(&module)
+                && lists_module(&module, target, read, depth - 1))
+    })
+}
+
+/// The folder of the topmost Maven project around `module`, as far up as `root`, that builds it as
+/// one of its modules; `read` gives the text of a file. Such a module is built from there, since
+/// the modules it depends on are not anywhere else.
+pub fn maven_reactor(
+    module: &Path,
+    root: &Path,
+    read: &dyn Fn(&Path) -> Option<String>,
+) -> Option<PathBuf> {
+    let mut tops: Vec<&Path> = module
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .collect();
+    tops.reverse();
+    tops.into_iter()
+        .find(|top| lists_module(top, module, read, 8))
+        .map(Path::to_path_buf)
 }
 
 /// The folder a source file's package starts at: `src/app/Main.java` of package `app` is in
@@ -326,10 +448,7 @@ mod tests {
         std::fs::write(module.join("build.gradle"), "").expect("module build");
         assert_eq!(
             find_module(&file, root),
-            Some(Module {
-                dir: module,
-                tool: Tool::Gradle
-            })
+            Some(Module::alone(module, Tool::Gradle))
         );
         let loose = root.join("tools/Loose.java");
         std::fs::create_dir_all(loose.parent().expect("a parent")).expect("folders");
@@ -338,6 +457,73 @@ mod tests {
             Some(Tool::Maven)
         );
         assert_eq!(find_module(&loose, &root.join("tools")), None);
+    }
+
+    /// The poms of a project, found by the folder they are in.
+    fn reactor_of(poms: &[(&str, &str)], module: &str) -> Option<PathBuf> {
+        let read = |path: &Path| {
+            poms.iter()
+                .find(|(dir, _)| Path::new(dir).join("pom.xml") == path)
+                .map(|(_, text)| (*text).to_owned())
+        };
+        maven_reactor(Path::new(module), Path::new("/p"), &read)
+    }
+
+    #[test]
+    fn a_maven_module_is_built_from_the_topmost_project_that_lists_it() {
+        let parent = "<modules><!-- <module>old</module> --><module>core</module>
+<module> services/api </module></modules>";
+        let services = "<modules><module>api</module></modules>";
+        let poms = [
+            ("/p", parent),
+            ("/p/core", ""),
+            ("/p/services", services),
+            ("/p/services/api", ""),
+        ];
+        assert_eq!(reactor_of(&poms, "/p/core"), Some(PathBuf::from("/p")));
+        assert_eq!(
+            reactor_of(&poms, "/p/services/api"),
+            Some(PathBuf::from("/p"))
+        );
+        // A project that nobody lists, and one that is commented out, stand alone.
+        assert_eq!(reactor_of(&poms, "/p/old"), None);
+        assert_eq!(reactor_of(&poms, "/p/other"), None);
+        // The folder of the top project is not its own module.
+        assert_eq!(reactor_of(&poms, "/p"), None);
+    }
+
+    #[test]
+    fn modules_are_listed_by_folder_even_when_they_name_a_pom_or_a_sibling() {
+        let pom = "<modules><module>a/pom.xml</module><module>../shared</module></modules>";
+        assert_eq!(modules_of_pom(pom), ["a", "../shared"]);
+        assert_eq!(
+            joined(Path::new("/p/app"), "../shared"),
+            PathBuf::from("/p/shared")
+        );
+    }
+
+    #[test]
+    fn a_module_of_a_project_is_selected_with_the_modules_it_needs() {
+        let alone = Module::alone(PathBuf::from("/p/app"), Tool::Maven);
+        assert_eq!(alone.build_place(), (PathBuf::from("/p/app"), Vec::new()));
+        let part = Module {
+            dir: PathBuf::from("/p/services/api"),
+            tool: Tool::Maven,
+            reactor: Some(PathBuf::from("/p")),
+        };
+        assert_eq!(
+            part.build_place(),
+            (
+                PathBuf::from("/p"),
+                ["-pl", "services/api", "-am"].map(str::to_owned).to_vec()
+            )
+        );
+        let top = Module {
+            dir: PathBuf::from("/p"),
+            tool: Tool::Maven,
+            reactor: Some(PathBuf::from("/p")),
+        };
+        assert_eq!(top.build_place(), (PathBuf::from("/p"), Vec::new()));
     }
 
     #[test]

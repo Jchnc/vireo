@@ -152,18 +152,53 @@ pub fn libraries(
     Ok(found)
 }
 
+/// The folders of Java and Kotlin sources that a module of Maven has.
+fn maven_sources(dir: &Path) -> impl Iterator<Item = String> {
+    [
+        "src/main/java",
+        "src/main/kotlin",
+        "src/test/java",
+        "src/test/kotlin",
+    ]
+    .into_iter()
+    .map(|sub| dir.join(sub))
+    .filter(|dir| dir.is_dir())
+    .map(|dir| dir.display().to_string())
+}
+
+/// The sources of the modules of the same project that `class_path` holds the classes of: the
+/// `target/classes` of a sibling a module depends on, when the project's own build made them.
+fn sibling_sources(class_path: &[String]) -> Vec<String> {
+    class_path
+        .iter()
+        .filter_map(|entry| {
+            let classes = Path::new(entry);
+            let module = classes.parent()?.parent()?;
+            (classes.ends_with("target/classes") && module.join("pom.xml").is_file())
+                .then(|| module.to_path_buf())
+        })
+        .flat_map(|module| maven_sources(&module).collect::<Vec<_>>())
+        .collect()
+}
+
 fn maven(module: &Module, program: &Path, jdk: &Jdk, cache: &Path) -> Result<Libraries, String> {
     let _ = std::fs::create_dir_all(cache);
     let out = cache.join(format!("maven-{}.cp", fingerprint(module)));
     let _ = std::fs::remove_file(&out);
-    let args = [
-        "-q".to_owned(),
-        "-B".to_owned(),
+    // A module built with its siblings finds them by building them in the same run, and the last
+    // module that run prints the class path of is the one asked for: the siblings come first.
+    let (cwd, select) = module.build_place();
+    let mut args = vec!["-q".to_owned(), "-B".to_owned()];
+    args.extend(select);
+    if module.reactor.is_some() {
+        args.push("compile".to_owned());
+    }
+    args.extend([
         "dependency:build-classpath".to_owned(),
         format!("-Dmdep.outputFile={}", out.display()),
         "-Dmdep.includeScope=test".to_owned(),
-    ];
-    capture(program, &args, &module.dir, jdk)?;
+    ]);
+    capture(program, &args, &cwd, jdk)?;
     let text = std::fs::read_to_string(&out).unwrap_or_default();
     let mut libraries = Libraries::default();
     for sub in ["target/classes", "target/test-classes"] {
@@ -177,17 +212,9 @@ fn maven(module: &Module, program: &Path, jdk: &Jdk, cache: &Path) -> Result<Lib
             .filter(|part| !part.is_empty())
             .map(str::to_owned),
     );
-    for sub in [
-        "src/main/java",
-        "src/main/kotlin",
-        "src/test/java",
-        "src/test/kotlin",
-    ] {
-        let dir = module.dir.join(sub);
-        if dir.is_dir() {
-            libraries.source_paths.push(dir.display().to_string());
-        }
-    }
+    libraries.source_paths.extend(maven_sources(&module.dir));
+    let siblings = sibling_sources(&libraries.class_path);
+    libraries.source_paths.extend(siblings);
     Ok(libraries)
 }
 
@@ -298,10 +325,7 @@ mod tests {
     #[test]
     fn the_fingerprint_changes_when_a_build_file_does() {
         let folder = tempfile::tempdir().expect("folder");
-        let module = Module {
-            dir: folder.path().to_path_buf(),
-            tool: Tool::Maven,
-        };
+        let module = Module::alone(folder.path().to_path_buf(), Tool::Maven);
         let empty = fingerprint(&module);
         std::fs::write(folder.path().join("pom.xml"), "<project/>").expect("a pom");
         let one = fingerprint(&module);
@@ -313,10 +337,7 @@ mod tests {
     #[test]
     fn a_cached_answer_is_used_while_the_build_files_stay() {
         let folder = tempfile::tempdir().expect("folder");
-        let module = Module {
-            dir: folder.path().to_path_buf(),
-            tool: Tool::Maven,
-        };
+        let module = Module::alone(folder.path().to_path_buf(), Tool::Maven);
         std::fs::write(folder.path().join("pom.xml"), "<project/>").expect("a pom");
         let cache = folder.path().join("cache");
         std::fs::create_dir_all(&cache).expect("cache");

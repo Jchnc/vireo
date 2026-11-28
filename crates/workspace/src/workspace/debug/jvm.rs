@@ -51,13 +51,6 @@ impl Jvm {
     }
 }
 
-/// Where what is learned of a project and what is built without a build tool are kept.
-fn cache_dir() -> PathBuf {
-    vireo_platform::config_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("jvm")
-}
-
 /// The programs of the Java and Kotlin sources of the project at `root`, one for each class
 /// that has a `main`. Reads the sources, so it belongs in the background.
 pub(in crate::workspace) fn programs_of(root: &Path) -> Vec<Launch> {
@@ -150,7 +143,7 @@ fn waiting_for_debugger(mut task: Task, port: u16, jdk: &Jdk, dir: &Path) -> Res
     let gradle = vireo_jvm::build::Tool::in_files(|name| dir.join(name).is_file())
         == Some(vireo_jvm::build::Tool::Gradle);
     if gradle {
-        let folder = cache_dir();
+        let folder = crate::jvm_cache_dir();
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
         let script = folder.join(format!("debug-{port}.gradle"));
         std::fs::write(&script, classpath::gradle_debug_script(port))
@@ -248,7 +241,7 @@ impl Workspace {
                                 root: &root,
                                 class: class.as_deref(),
                                 java_home: java_home.as_deref(),
-                                cache: &cache_dir(),
+                                cache: &crate::jvm_cache_dir(),
                             })
                         })
                         .await;

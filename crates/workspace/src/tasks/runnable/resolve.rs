@@ -174,8 +174,10 @@ pub(super) fn javascript(file: &str, root: &str, read: impl Fn(&str) -> Option<S
 /// How to run the Java or Kotlin program of `file`: by the build tool of the closest
 /// Maven or Gradle project around it, when that tool can start the class. A
 /// Gradle project can when its `application` plugin names the class, as `run`
-/// starts what the build file says; Maven's exec plugin starts any class.
-/// `has` tells whether a file exists and `read` gives its text.
+/// starts what the build file says; Maven's exec plugin starts any class of a project that
+/// stands alone, but not one that is built with its siblings. What the tool does not run, and
+/// Kotlin that no tool builds, Vireo runs itself. `has` tells whether a file exists and `read`
+/// gives its text.
 pub(super) fn java(
     file: &str,
     root: &str,
@@ -183,10 +185,17 @@ pub(super) fn java(
     read: impl Fn(&str) -> Option<String>,
 ) -> Setup {
     let class = read(file).map_or_else(String::new, |text| class_of(file, &text));
-    let build = folders(file, root).into_iter().find_map(|dir| {
+    // The closest build file is the project's: the ones above it belong to what contains it.
+    let project = folders(file, root).into_iter().find_map(|dir| {
         let tool = Build::in_files(|name| has(&format!("{dir}/{name}")))?;
+        Some((dir, tool))
+    });
+    let build = project.and_then(|(dir, tool)| {
         let runs = match tool {
-            Build::Maven => true,
+            Build::Maven => {
+                let text = |path: &Path| read(&slashed(path));
+                vireo_jvm::build::maven_reactor(Path::new(dir), Path::new(root), &text).is_none()
+            }
             Build::Gradle => ["build.gradle", "build.gradle.kts"]
                 .iter()
                 .filter_map(|name| read(&format!("{dir}/{name}")))
@@ -199,9 +208,12 @@ pub(super) fn java(
             class: class.clone(),
         })
     });
+    let launcher =
+        build.is_none() && (project.is_some() || vireo_jvm::build::is_kotlin(Path::new(file)));
     Setup::Java {
         file: relative(file, root).to_owned(),
         build,
+        launcher,
     }
 }
 
@@ -520,7 +532,7 @@ mod tests {
     fn a_java_file_of_a_maven_project_runs_by_maven_from_its_module() {
         let files = [(APP, APP_TEXT), ("C:/p/app/pom.xml", "")];
 
-        let Setup::Java { file, build } = java_in(&files, APP) else {
+        let Setup::Java { file, build, .. } = java_in(&files, APP) else {
             panic!("a Java setup");
         };
 
@@ -559,6 +571,44 @@ mod tests {
         };
 
         assert_eq!(build, None);
+    }
+
+    /// Whether Vireo runs the Java or Kotlin `file` of `files` itself.
+    fn runs_itself(files: &[(&str, &str)], file: &str) -> bool {
+        match java_in(files, file) {
+            Setup::Java {
+                build, launcher, ..
+            } => {
+                assert!(!(launcher && build.is_some()));
+                launcher
+            }
+            other => panic!("a Java setup, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn what_no_build_tool_runs_is_run_by_vireo() {
+        const TOOL: &str = "C:/p/src/Tool.kt";
+        // Kotlin that no build file knows.
+        assert!(runs_itself(&[(TOOL, "fun main() {}")], TOOL));
+        // Java that none knows is run from its source.
+        assert!(!runs_itself(&[(APP, APP_TEXT)], APP));
+        // A Gradle project whose build file does not name the class.
+        let files = [
+            (APP, APP_TEXT),
+            ("C:/p/build.gradle", "plugins { id 'java' }"),
+        ];
+        assert!(runs_itself(&files, APP));
+        // A Maven project that stands alone is run by Maven, and one built with its siblings by
+        // Vireo, which builds them as well.
+        let alone = [(APP, APP_TEXT), ("C:/p/app/pom.xml", "")];
+        assert!(!runs_itself(&alone, APP));
+        let parts = [
+            (APP, APP_TEXT),
+            ("C:/p/app/pom.xml", ""),
+            ("C:/p/pom.xml", "<modules><module>app</module></modules>"),
+        ];
+        assert!(runs_itself(&parts, APP));
     }
 
     #[test]

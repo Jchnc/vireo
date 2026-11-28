@@ -32,6 +32,11 @@ fn main() -> Result<()> {
     if let Some(code) = vireo_workspace::run_jvm_adapter(&args) {
         std::process::exit(code);
     }
+    // A Java or Kotlin program that no build tool runs by itself is built and run by this
+    // program once more, on the terminal of its task; it has no window.
+    if let Some(code) = vireo_workspace::run_jvm_program(&args) {
+        std::process::exit(code);
+    }
     // An update that swaps the files of a portable copy runs this program
     // once more, from another place, once the copy has quit; it has no window.
     if let Some(code) = vireo_update::run_helper(&args) {
