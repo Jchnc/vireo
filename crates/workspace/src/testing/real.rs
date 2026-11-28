@@ -14,6 +14,7 @@
 
 mod pytest;
 mod rust;
+mod unittest;
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, PipeReader};
