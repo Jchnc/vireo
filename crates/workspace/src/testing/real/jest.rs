@@ -48,7 +48,7 @@ test('throws', () => {
 });
 "#;
 
-fn write_jest(project: &Project) {
+pub(super) fn write_jest(project: &Project) {
     project
         .write(
             "package.json",

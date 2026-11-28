@@ -71,7 +71,7 @@ def test_with_a_broken_fixture(broken):
     pass
 "#;
 
-fn pytest_project() -> Project {
+pub(super) fn pytest_project() -> Project {
     let project = Project::new("pytest");
     project
         .write("pytest.ini", "[pytest]\npythonpath = .\n")

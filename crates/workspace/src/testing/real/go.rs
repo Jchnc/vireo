@@ -80,7 +80,7 @@ import "testing"
 func TestSub(t *testing.T) {}
 "#;
 
-fn project() -> Project {
+pub(super) fn project() -> Project {
     let project = Project::new("go");
     project
         .write("go.mod", MOD)

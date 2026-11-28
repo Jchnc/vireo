@@ -52,7 +52,7 @@ test('throws', () => {
 });
 "#;
 
-fn project() -> Project {
+pub(super) fn project() -> Project {
     let project = Project::new("node");
     project
         .write("package.json", PACKAGE)

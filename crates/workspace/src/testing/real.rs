@@ -6,7 +6,8 @@
 //! command through the user's shell in a terminal; [`Explorer::run_until`] runs
 //! the very same command line through the same kind of shell, with the
 //! output of both streams read line by line, so that quoting and parsing
-//! meet the real tool.
+//! meet the real tool. [`Explorer::in_terminal`] reads the lines from the
+//! screen of a terminal instead, as the workspace does.
 //!
 //! A test whose tool is missing says so and passes, and every one is
 //! ignored by default: run them with `cargo test -- --ignored`, with the
@@ -29,6 +30,7 @@ mod playwright;
 mod pytest;
 mod ruby;
 mod rust;
+mod terminal;
 mod unittest;
 mod vitest;
 
@@ -37,13 +39,14 @@ use std::io::{BufRead, BufReader, PipeReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use vireo_terminal::{ShellKind, TerminalOptions, shell_kind};
+use vireo_terminal::{ShellKind, Terminal, TerminalEvent, TerminalOptions, shell_kind};
 
 use super::model::{Event, Outcome, Status, Suite, TestCase};
-use super::runner::{self, Selection, TestRunner};
+use super::runner::{self, OutputParser, Selection, TestRunner};
 
 /// How long a run of a real tool may take before the test gives up on it.
 const RUN_LIMIT: Duration = Duration::from_secs(240);
@@ -149,6 +152,8 @@ pub(super) struct Explorer {
     runner: &'static dyn TestRunner,
     dir: PathBuf,
     suite: Suite,
+    /// Whether runs go through a terminal rather than a pipe.
+    terminal: bool,
 }
 
 impl Explorer {
@@ -170,7 +175,31 @@ impl Explorer {
             runner: found.runner,
             dir: dir.to_path_buf(),
             suite: Suite::new(cases, &Suite::default()),
+            terminal: false,
         }
+    }
+
+    /// The explorer, which runs in a terminal from now on.
+    pub fn in_terminal(mut self) -> Self {
+        self.terminal = true;
+        self
+    }
+
+    /// What each test did, without the times: its name, status, and the
+    /// message and place of its failure.
+    pub fn results(&self) -> Vec<String> {
+        self.cases()
+            .iter()
+            .enumerate()
+            .map(|(index, case)| {
+                let outcome = self.suite.outcome(index);
+                let failure = outcome
+                    .failure
+                    .as_ref()
+                    .map(|failure| (&failure.message, &failure.place));
+                format!("{} {:?} {failure:?}", case.filter, outcome.status)
+            })
+            .collect()
     }
 
     pub fn cases(&self) -> &[TestCase] {
@@ -283,34 +312,107 @@ impl Explorer {
             self.suite.focus(self.runner.id(), &batch.project);
             let line = task.launch_line(shell(), &self.dir);
             let mut parser = self.runner.parser(&self.dir);
-            let started = Instant::now();
-            let (mut child, reader) = launch(&line, &task.env, &self.dir);
-            let mut output = Vec::new();
-            let mut code = None;
-            let mut stopped = false;
-            let mut bytes = Vec::new();
-            let mut reader = BufReader::new(reader);
-            while read_line(&mut reader, &mut bytes) {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let text = text.trim_end_matches(['\r', '\n']).to_owned();
-                let events = parser.feed(&text);
-                self.apply(&events);
-                output.push(text.clone());
-                if !stopped && stop(&text) {
-                    stopped = true;
-                    end(&mut child);
-                }
-                assert!(started.elapsed() < RUN_LIMIT, "{line} ran too long");
-            }
-            if let Ok(status) = child.wait() {
-                code = status.code().filter(|_| !stopped);
-            }
+            let (output, code) = if self.terminal {
+                self.drive_terminal(&line, &task.env, &mut parser, &stop)
+            } else {
+                self.drive_pipe(&line, &task.env, &mut *parser, &stop)
+            };
             let events = parser.finish();
             self.apply(&events);
             self.suite.settle();
             ran.push(Ran { output, code });
         }
         ran
+    }
+
+    /// Runs `line` in the shell with its output in a pipe, line by line.
+    fn drive_pipe(
+        &mut self,
+        line: &str,
+        env: &[(String, String)],
+        parser: &mut dyn OutputParser,
+        stop: &impl Fn(&str) -> bool,
+    ) -> (Vec<String>, Option<i32>) {
+        let started = Instant::now();
+        let (mut child, reader) = launch(line, env, &self.dir);
+        let mut output = Vec::new();
+        let mut stopped = false;
+        let mut bytes = Vec::new();
+        let mut reader = BufReader::new(reader);
+        while read_line(&mut reader, &mut bytes) {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let text = text.trim_end_matches(['\r', '\n']).to_owned();
+            let events = parser.feed(&text);
+            self.apply(&events);
+            output.push(text.clone());
+            if !stopped && stop(&text) {
+                stopped = true;
+                end(&mut child);
+            }
+            assert!(started.elapsed() < RUN_LIMIT, "{line} ran too long");
+        }
+        let code = child
+            .wait()
+            .ok()
+            .and_then(|status| status.code())
+            .filter(|_| !stopped);
+        (output, code)
+    }
+
+    /// Runs `line` in a terminal, a pseudo-terminal that is not shown, and
+    /// reads its lines as the workspace does: from the screen, where the
+    /// lines the terminal wrapped are joined and the escape sequences are
+    /// gone.
+    fn drive_terminal(
+        &mut self,
+        line: &str,
+        env: &[(String, String)],
+        parser: &mut Box<dyn OutputParser>,
+        stop: &impl Fn(&str) -> bool,
+    ) -> (Vec<String>, Option<i32>) {
+        let options = TerminalOptions {
+            working_dir: Some(self.dir.clone()),
+            env: env.to_vec(),
+            command: Some(line.to_owned()),
+            ..TerminalOptions::default()
+        };
+        let (sender, events) = mpsc::channel();
+        let mut terminal = Terminal::spawn(&options, move |event| {
+            let _ = sender.send(event);
+        })
+        .expect("a terminal starts");
+        let mut reader = terminal.output_reader();
+        let started = Instant::now();
+        let mut output = Vec::new();
+        let mut stopped = false;
+        let code = loop {
+            let exited = match events.recv_timeout(Duration::from_millis(40)) {
+                Ok(TerminalEvent::Exited(status)) => Some(status),
+                Ok(_) | Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(None),
+            };
+            let read = terminal.read_output(&mut reader, 2000, exited.is_some());
+            if read.restarted {
+                // The lines come again from the top, as the workspace reads
+                // them: the parser starts over.
+                *parser = self.runner.parser(&self.dir);
+                output.clear();
+            }
+            for text in read.lines {
+                let found = parser.feed(&text);
+                self.apply(&found);
+                if !stopped && stop(&text) {
+                    stopped = true;
+                    terminal.kill();
+                }
+                output.push(text);
+            }
+            if let Some(status) = exited {
+                break status.filter(|_| !stopped);
+            }
+            assert!(started.elapsed() < RUN_LIMIT, "{line} ran too long");
+        };
+        (output, code)
     }
 
     /// Takes in what a run printed, as the panel does.

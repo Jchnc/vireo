@@ -77,7 +77,7 @@ fn some_vitest_tests_are_run_alone() {
     check_run_alone(&mut explorer, "src/math.test.js", &Titles::Arrows);
 }
 
-fn write_vitest(project: &Project) {
+pub(super) fn write_vitest(project: &Project) {
     project
         .write(
             "package.json",

@@ -43,7 +43,7 @@ test('throws', async () => {
 });
 "#;
 
-fn write(project: &Project) {
+pub(super) fn write(project: &Project) {
     project
         .write(
             "package.json",

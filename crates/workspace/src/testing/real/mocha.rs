@@ -41,7 +41,7 @@ it('throws', function () {
 });
 "#;
 
-fn write_mocha(project: &Project) {
+pub(super) fn write_mocha(project: &Project) {
     project
         .write(
             "package.json",

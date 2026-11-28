@@ -51,7 +51,7 @@ test("throws", () => {
 });
 "#;
 
-fn project() -> Project {
+pub(super) fn project() -> Project {
     let project = Project::new("bun");
     project
         .write("package.json", PACKAGE)

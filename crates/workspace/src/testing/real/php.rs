@@ -100,7 +100,7 @@ final class MoreTest extends TestCase
 }
 ";
 
-fn project() -> Option<Project> {
+pub(super) fn project() -> Option<Project> {
     let phar = which::which("php").ok()?.parent()?.join("phpunit.phar");
     if !phar.is_file() {
         eprintln!("skipped: no phpunit.phar next to php");

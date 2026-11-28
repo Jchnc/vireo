@@ -58,7 +58,7 @@ const TESTS: &str = r#"defmodule MathTest do
 end
 "#;
 
-fn project() -> Project {
+pub(super) fn project() -> Project {
     let project = Project::new("elixir");
     project
         .write("mix.exs", MIX)

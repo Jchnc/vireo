@@ -57,7 +57,7 @@ void main() {
 
 /// A package with its dependencies fetched, or `None` when that failed, as
 /// it does without a network.
-fn project() -> Option<Project> {
+pub(super) fn project() -> Option<Project> {
     let project = Project::new("dart");
     project
         .write("pubspec.yaml", PUBSPEC)

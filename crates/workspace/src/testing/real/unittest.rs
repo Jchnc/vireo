@@ -56,7 +56,7 @@ if __name__ == "__main__":
     unittest.main()
 "#;
 
-fn unittest_project() -> Project {
+pub(super) fn unittest_project() -> Project {
     let project = Project::new("unittest");
     project
         .write("math_ops.py", MATH)

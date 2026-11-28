@@ -92,7 +92,7 @@ public class MoreTests
 }
 "#;
 
-fn project() -> Project {
+pub(super) fn project() -> Project {
     let project = Project::new("dotnet");
     project
         .write("Sample.csproj", PROJECT)

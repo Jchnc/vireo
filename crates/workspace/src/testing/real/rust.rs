@@ -98,7 +98,7 @@ fn fails_from_outside() {
 }
 ";
 
-fn project() -> Project {
+pub(super) fn project() -> Project {
     let project = Project::new("cargo");
     project
         .write("Cargo.toml", MANIFEST)

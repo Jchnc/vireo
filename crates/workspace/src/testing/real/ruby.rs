@@ -49,7 +49,7 @@ RSpec.describe 'math' do
 end
 "#;
 
-fn project() -> Project {
+pub(super) fn project() -> Project {
     let project = Project::new("ruby");
     project
         .write(".rspec", "--require spec_helper\n")
@@ -169,7 +169,7 @@ class MoreTest < Minitest::Test
 end
 ";
 
-fn minitest_project() -> Project {
+pub(super) fn minitest_project() -> Project {
     let project = Project::new("minitest");
     project
         .write(
