@@ -469,9 +469,13 @@ fn from_url(text: &str) -> String {
 }
 
 /// What a JUnit report of Node's test runner, Bun or Deno says about each
-/// test of the project in `dir`: the file is the one the case names, or
-/// the suite that stands for it, and the titles are the suites inside it.
-pub(crate) fn junit_events(xml: &str, dir: &Path) -> Vec<Event> {
+/// test of the project in `dir`, which `runner` runs: the file is the one
+/// the case names, or the suite that stands for it, and the titles are the
+/// suites inside it. The tests it names are declared as cases of `runner`,
+/// which cannot list the tests that a loop makes: the report of a run is
+/// where the Test Explorer learns of them.
+pub(crate) fn junit_events(runner: &'static str, xml: &str, dir: &Path) -> Vec<Event> {
+    let label = Package::read(dir).map_or_else(|| folder_name(dir), |package| package.name);
     let mut events = Vec::new();
     for case in junit::parse(xml) {
         let Some(file) = case
@@ -496,6 +500,9 @@ pub(crate) fn junit_events(xml: &str, dir: &Path) -> Vec<Event> {
             .cloned()
             .collect();
         titles.push(case.name.clone());
+        events.push(Event::declared(made_case(
+            runner, &label, dir, &relative, &titles,
+        )));
         let failure = (case.status == Status::Failed).then(|| {
             let failure = case.failure();
             Failure {

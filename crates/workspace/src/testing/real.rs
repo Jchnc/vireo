@@ -12,6 +12,7 @@
 //! ignored by default: run them with `cargo test -- --ignored`, with the
 //! tools on the `PATH`.
 
+mod node;
 mod pytest;
 mod rust;
 mod unittest;
