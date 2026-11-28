@@ -19,6 +19,7 @@ pub(crate) mod editorconfig;
 pub(crate) mod layers;
 pub(crate) mod leaves;
 mod scan;
+pub(crate) mod secrets;
 
 use comment_tags::CommentTag;
 
@@ -651,7 +652,8 @@ impl RequestSettings {
         let proxy = match self.proxy.trim() {
             "" | "system" => vireo_chirp::ProxyMode::Environment,
             "none" | "direct" => vireo_chirp::ProxyMode::Direct,
-            address => vireo_chirp::ProxyMode::Url(address.to_owned()),
+            // The password of the address is in the keychain, not in the file.
+            address => vireo_chirp::ProxyMode::Url(secrets::reveal(address)),
         };
         vireo_chirp::Options {
             timeout: std::time::Duration::from_secs(self.timeout_seconds.max(1) as u64),

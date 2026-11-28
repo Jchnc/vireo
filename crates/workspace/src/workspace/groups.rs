@@ -582,8 +582,8 @@ impl Workspace {
         self.move_active_tab(false, window, cx);
     }
 
-    /// Closes the focused group's tabs, asking about unsaved ones, and the
-    /// group with them.
+    /// Closes the focused group's tabs, asking once about the unsaved ones, and the group with
+    /// them. Cancelling the question closes nothing.
     pub(super) fn close_group(
         &mut self,
         _: &CloseGroup,
@@ -591,57 +591,49 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = self.focused_group();
-        let closable = |key: TabKey| {
-            self.group(id)
-                .is_some_and(|group| group.tabs.contains(&key))
-                && !self.area.groups.is_locked(&key)
-        };
+        let tabs = self
+            .group(id)
+            .map(|group| group.tabs.clone())
+            .unwrap_or_default();
+        let closable = |key: &TabKey| tabs.contains(key) && !self.area.groups.is_locked(key);
         let (settings, commits, shortcuts) = (
-            closable(TabKey::Settings),
-            closable(TabKey::Commits),
-            closable(TabKey::Shortcuts),
+            closable(&TabKey::Settings),
+            closable(&TabKey::Commits),
+            closable(&TabKey::Shortcuts),
         );
-        let scratch: Vec<TabKey> = self
-            .group(id)
-            .map(|group| {
-                group
-                    .tabs
-                    .iter()
-                    .copied()
-                    .filter(|key| {
-                        matches!(key, TabKey::Scratch(_)) && !self.area.groups.is_locked(key)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let batch = self.area.closed.begin();
-        if settings {
-            self.close_settings_in(batch, window, cx);
-        }
-        if commits {
-            self.close_commit_graph_in(batch, window, cx);
-        }
-        if shortcuts {
-            self.close_shortcuts_in(batch, window, cx);
-        }
-        self.close_scratch_tabs(batch, &scratch, window, cx);
-        let requests = self
-            .group(id)
-            .map(|group| group.tabs.clone())
-            .unwrap_or_default();
-        self.close_request_tabs(batch, &requests, window, cx);
-        let browsers = self
-            .group(id)
-            .map(|group| group.tabs.clone())
-            .unwrap_or_default();
-        self.close_browsers_in(batch, &browsers, window, cx);
-        self.close_group_if_empty(id);
+        let scratch: Vec<TabKey> = tabs
+            .iter()
+            .copied()
+            .filter(|key| matches!(key, TabKey::Scratch(_)) && !self.area.groups.is_locked(key))
+            .collect();
         let editors = self.without_locked(self.group_editors(id));
-        if editors.is_empty() {
-            self.groups_changed(window, cx);
-        } else {
-            self.close_many_in(batch, editors, window, cx);
-        }
+        let items = self.dirty_of(&editors, &tabs, cx);
+        self.resolve_unsaved(
+            items,
+            window,
+            cx,
+            Box::new(move |this, window, cx| {
+                let batch = this.area.closed.begin();
+                if settings {
+                    this.close_settings_in(batch, window, cx);
+                }
+                if commits {
+                    this.close_commit_graph_in(batch, window, cx);
+                }
+                if shortcuts {
+                    this.close_shortcuts_in(batch, window, cx);
+                }
+                this.close_scratch_tabs(batch, &scratch, window, cx);
+                this.close_request_tabs(batch, &tabs, window, cx);
+                this.close_browsers_in(batch, &tabs, window, cx);
+                this.close_group_if_empty(id);
+                if editors.is_empty() {
+                    this.groups_changed(window, cx);
+                } else {
+                    this.close_editors_in(batch, &editors, window, cx);
+                }
+            }),
+        );
     }
 
     pub(super) fn join_all_groups(

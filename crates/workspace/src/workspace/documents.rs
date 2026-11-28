@@ -68,6 +68,13 @@ impl Documents {
             .is_some_and(|document| document.views.iter().any(|other| *other != view))
     }
 
+    /// Whether the document of `view` is still shown once the views `closing`
+    /// are closed together: closing only some of its views gives nothing up.
+    pub(super) fn stays_shown(&self, view: EntityId, closing: &[EntityId]) -> bool {
+        self.of(view)
+            .is_some_and(|document| document.views.iter().any(|other| !closing.contains(other)))
+    }
+
     /// The views of the document hosted by `host` that are in a tab.
     #[cfg(test)]
     pub(super) fn views_of(&self, host: EntityId) -> &[EntityId] {
@@ -140,6 +147,14 @@ mod tests {
         assert!(documents.has_other_views(id(2)));
         assert_eq!(documents.close(id(2)), Closed::View { host: id(1) });
         assert_eq!(documents.views_of(id(1)), [id(1), id(3)]);
+    }
+
+    #[test]
+    fn a_document_is_given_up_only_when_all_its_views_close_together() {
+        let documents = shown_three_times();
+        assert!(documents.stays_shown(id(2), &[id(2)]));
+        assert!(documents.stays_shown(id(2), &[id(1), id(2)]));
+        assert!(!documents.stays_shown(id(2), &[id(1), id(2), id(3)]));
     }
 
     #[test]

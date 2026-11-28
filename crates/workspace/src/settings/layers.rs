@@ -25,6 +25,7 @@ use super::catalogue::{Kind, Scope, scope_of, spec};
 use super::document::{default_of, defaults};
 use super::editorconfig::{self, Charset, EndOfLine, Properties};
 use super::scan::{Member, Scan, scan};
+use super::secrets;
 pub(crate) use crate::config_problems::{Problem, Severity};
 use crate::config_problems::{plain_message, syntax_error};
 use crate::jsonc;
@@ -830,6 +831,12 @@ pub fn release_workspace(file: &Path, cx: &mut App) {
 /// last applied stay in effect, and the error says where the mistake is.
 /// Otherwise the problems left are keys that are ignored.
 pub fn apply_user_file(text: Option<&str>, cx: &mut App) -> Result<Analysis, String> {
+    // A password in an address goes to the keychain, and the file is written without it.
+    let kept = text.and_then(|text| {
+        let path = super::settings_path()?;
+        secrets::keep_off_disk(text, &path)
+    });
+    let text = kept.as_deref().or(text);
     let mut result = None;
     update(cx, true, |layers| result = Some(layers.set_user_file(text)));
     result.unwrap_or_else(|| Ok(Analysis::default()))

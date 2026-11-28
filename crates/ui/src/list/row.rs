@@ -50,6 +50,8 @@ enum Role {
     Display,
     /// A section header: does not react.
     Header,
+    /// Cannot be chosen: faded, and does not react.
+    Disabled,
 }
 
 /// Where the detail of a row is aligned.
@@ -123,6 +125,9 @@ const DETAIL_SHARE: f32 = 0.5;
 
 /// The narrowest a label is cut down to before the detail starts to give way.
 const LABEL_MIN_WIDTH: f32 = 96.0;
+
+/// How much of itself a row that cannot be chosen keeps.
+const DISABLED_OPACITY: f32 = 0.5;
 
 /// The width of the dot of a row marked with a swatch, at a zoom of one.
 const SWATCH_SIDE: f32 = 9.0;
@@ -269,6 +274,16 @@ impl ListRow {
         self
     }
 
+    /// A row that is shown but cannot be chosen: its content is faded, and it neither tints nor
+    /// shows a hand under the pointer. Say why with a tip over the row.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        if disabled && self.role != Role::Header {
+            self.role = Role::Disabled;
+        }
+        self
+    }
+
     /// Lets Tab reach the row, which then rings when focused from the
     /// keyboard.
     #[must_use]
@@ -407,7 +422,8 @@ impl RenderOnce for ListRow {
             active: theme.list_active,
         };
         let passive = self.role == Role::Header;
-        let look = Look::resolve(tones, self.selected, self.focused, passive);
+        let disabled = self.role == Role::Disabled;
+        let look = Look::resolve(tones, self.selected, self.focused, passive || disabled);
         let (size, radius) = (self.size, theme.radius);
         let (muted, ring) = (theme.muted_foreground, theme.ring);
         let icon_color = self
@@ -444,6 +460,9 @@ impl RenderOnce for ListRow {
             .text_size(zoomed(size.text()))
             .when(!passive, |el| el.hover(move |style| style.bg(hover)))
             .when(self.role == Role::Item, Styled::cursor_pointer)
+            .when(disabled, |el| {
+                el.cursor_not_allowed().opacity(DISABLED_OPACITY)
+            })
             .when(self.focusable, |el| el.tab_index(0).focus_ring(ring))
             .children(guides.into_iter().flatten())
             .when_some(self.disclosure, |el, disclosure| {
@@ -604,6 +623,16 @@ mod tests {
     fn a_passive_row_does_not_react() {
         let look = Look::resolve(tones(), false, false, true);
         assert_eq!(look.hover_background, look.background);
+    }
+
+    #[test]
+    fn a_disabled_row_is_an_item_that_cannot_be_chosen_and_a_heading_stays_one() {
+        assert_eq!(ListRow::new("a").disabled(true).role, Role::Disabled);
+        assert_eq!(ListRow::new("a").disabled(false).role, Role::Item);
+        assert_eq!(
+            ListRow::new("a").passive().disabled(true).role,
+            Role::Header
+        );
     }
 
     #[test]

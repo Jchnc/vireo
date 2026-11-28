@@ -36,6 +36,7 @@ pub mod tip;
 pub mod title_bar;
 pub mod toast;
 pub mod tool_strip;
+pub mod unsaved;
 pub mod zoom;
 
 pub use assets::Assets;
