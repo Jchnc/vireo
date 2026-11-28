@@ -148,7 +148,8 @@ fn config(flavor: Flavor, cx: &App) -> Config {
     let update = settings(cx).update;
     let feed_url = match update.feed_url.trim() {
         "" => default_feed_url().unwrap_or_default().to_owned(),
-        url => url.to_owned(),
+        // The password of the address is in the keychain, not in the file.
+        url => crate::settings::secrets::reveal(url),
     };
     Config {
         feed_url,

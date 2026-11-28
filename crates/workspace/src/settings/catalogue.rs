@@ -983,7 +983,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Network",
         title: "Proxy",
-        description: "system uses the proxy the environment names (HTTPS_PROXY and the like), none sends directly, and an address such as http://localhost:8080 uses that proxy.",
+        description: "system uses the proxy the environment names (HTTPS_PROXY and the like), none sends directly, and an address such as http://localhost:8080 uses that proxy. A password in the address (http://me:secret@host:8080) is kept in the system keychain, not in the file.",
         kind: Kind::Text {
             placeholder: "system",
         },
@@ -1027,7 +1027,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Releases",
         title: "Update Feed",
-        description: "The address of the JSON feed that lists the releases. Leave it empty to use the one built into Vireo, if there is one; no address means no updates.",
+        description: "The address of the JSON feed that lists the releases. Leave it empty to use the one built into Vireo, if there is one; no address means no updates. A password in the address is kept in the system keychain, not in the file.",
         kind: Kind::Text {
             placeholder: "Built-in address",
         },
