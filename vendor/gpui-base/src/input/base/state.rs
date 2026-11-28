@@ -891,8 +891,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             .code_actions(code_actions)
     }
 
+    /// Aligns the lines of the text within the width of the input: each line of a field of
+    /// several lines is aligned on its own, which a code editor does not do.
     pub fn set_text_align(&mut self, text_align: TextAlign, cx: &mut Context<Self>) {
-        if !self.is_single_line() || self.text_align == text_align {
+        if self.is_code_editor() || self.text_align == text_align {
             return;
         }
 

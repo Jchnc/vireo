@@ -155,7 +155,7 @@ pub fn corner_radius(half: Pt) -> f32 {
 }
 
 /// A rectangle with half sides `half`, with corners cut by `radius`, in the frame's turn.
-fn rect_path(to_canvas: &impl Fn(Pt) -> Pt, half: Pt, radius: f32) -> Vec<Seg> {
+pub(super) fn rect_path(to_canvas: &impl Fn(Pt) -> Pt, half: Pt, radius: f32) -> Vec<Seg> {
     let [hx, hy] = half;
     if radius < 0.5 {
         return polygon(&[[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]].map(to_canvas));

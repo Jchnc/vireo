@@ -246,6 +246,8 @@ enum Gesture {
         keep_ratio: bool,
         /// Whether the proportions are kept whatever is held, as they are for text.
         forced: bool,
+        /// Whether the box grows to both sides of its middle, which alt asks for.
+        from_center: bool,
     },
     /// Dragging the handle that turns the box around what is picked, which the pointer was at
     /// `from_angle` from the middle of when it went down.
@@ -254,6 +256,11 @@ enum Gesture {
         from_angle: f32,
         to: Pt,
         snap: bool,
+    },
+    /// Dragging the run across of the elbow arrow `key` to `to`.
+    Bending {
+        key: u64,
+        to: Pt,
     },
     /// Dragging an end of the arrow `key` to `to`, to be tied to `tie`.
     Dragging {
@@ -264,6 +271,10 @@ enum Gesture {
     },
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each thing that is on or off"
+)]
 pub(crate) struct DrawView {
     item: ItemRef,
     file: PathBuf,
@@ -283,6 +294,8 @@ pub(crate) struct DrawView {
     entered: Option<u64>,
     /// Whether the grid is shown and what is drawn and moved goes to it.
     grid: bool,
+    /// Whether the panel of settings is open, rather than tucked into a button.
+    props_open: bool,
     /// Whether the space key is down, which moves the canvas with the pointer.
     space: bool,
     tessellations: Rc<RefCell<Tessellations>>,
@@ -386,6 +399,7 @@ impl DrawView {
             selected: Vec::new(),
             entered: None,
             grid: false,
+            props_open: true,
             space: false,
             tessellations: Rc::default(),
             pictures: Rc::default(),
@@ -393,7 +407,7 @@ impl DrawView {
             bounds: Rc::default(),
             pointer: None,
             hover: None,
-            words: RefField::new(words).lined(LINE_HEIGHT),
+            words: RefField::new(words).lined(LINE_HEIGHT).fitted(),
             editing: None,
             home,
             tracker,
@@ -606,6 +620,7 @@ impl DrawView {
             (Gesture::Resizing { handle, .. }, _) => self.hit_cursor(select::Hit::Resize(*handle)),
             (Gesture::Turning { .. }, _) => self.hit_cursor(select::Hit::Turn),
             (Gesture::Dragging { .. }, _) => CursorStyle::Crosshair,
+            (Gesture::Bending { .. }, _) => self.hit_cursor(select::Hit::Bend),
             (_, Tool::Select) => self.hover.unwrap_or(CursorStyle::Arrow),
             _ => CursorStyle::Crosshair,
         }

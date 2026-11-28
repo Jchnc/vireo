@@ -1,67 +1,185 @@
 //! Text set in outlines. A window cannot turn the letters it draws, so a text or a label that is
 //! turned is drawn from the outlines of the font's glyphs, which are paths like any other; so
 //! is the text of a drawing that is exported as a picture, which has no window to draw it.
+//!
+//! A reference in the words is a chip: its label is set in outlines like the rest, and the pill
+//! behind it and the box of its icon are handed back as boxes, for the caller to fill and to draw
+//! the icon in, turned as the words are.
+
+use std::ops::Range;
 
 use ttf_parser::{Face, OutlineBuilder};
 
+use super::chips::{CHIP_LABEL, CHIP_LABEL_LINE, CHIP_ROUND, ChipBox, Placed, lay_line};
 use super::geometry::{Pt, rotate};
-use super::path::Seg;
+use super::path::{Seg, rect_path};
 use super::shape::{Element, LINE_HEIGHT, Shape, text_extent};
-use crate::plain_text;
+use super::xform::Frame;
+use crate::FileRef;
 
 /// How wide a letter the font has no glyph for is taken to be, in letter heights.
 const MISSING: f32 = 0.5;
 
+/// A chip as it is drawn turned: where it is, and what it points at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChipDrawing {
+    /// The pill behind its label, as a box turned with the words.
+    pub pill: Frame,
+    /// How round the corners of the pill are, in canvas units.
+    pub radius: f32,
+    /// The square the icon of the file is drawn in, turned with the words.
+    pub icon: Frame,
+    /// What it points at.
+    pub reference: FileRef,
+    /// Where its link is in the words, in bytes.
+    pub link: Range<usize>,
+}
+
+impl ChipDrawing {
+    /// The outline of the pill, as it is turned.
+    pub fn pill_path(&self) -> Vec<Seg> {
+        rect_path(&|p| self.pill.to_canvas(p), self.pill.half, self.radius)
+    }
+
+    /// Whether the canvas point `at` is on the chip, as it is turned.
+    pub fn covers(&self, at: Pt) -> bool {
+        let local = self.pill.to_local(at);
+        local[0].abs() <= self.pill.half[0] && local[1].abs() <= self.pill.half[1]
+    }
+}
+
+/// The words of an element drawn as outlines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WordsDrawing {
+    /// The letters, which are filled in the ink of the element: those of the words, and the labels
+    /// of the chips.
+    pub letters: Vec<Seg>,
+    /// The chips, whose pills are tinted behind the letters.
+    pub chips: Vec<ChipDrawing>,
+}
+
 impl Element {
-    /// The outlines of the words of the element, in canvas units and turned as the element is:
-    /// all of a text, the label of a shape, which is in the middle of it. A reference in it is
-    /// set as the label its chip shows. `font` is a TrueType or OpenType file; there are no
-    /// outlines when it cannot be read or the element has no words.
-    pub fn words_outline(&self, font: &[u8]) -> Vec<Seg> {
+    /// The words of the element drawn from the outlines of `font`, in canvas units and turned as
+    /// the element is: all of a text, the label of a shape, which is in the middle of it. A
+    /// reference in it is set as the chip it is. `font` is a TrueType or OpenType file; there is
+    /// nothing drawn when it cannot be read or the element has no words.
+    pub fn words(&self, font: &[u8]) -> WordsDrawing {
+        let mut drawing = WordsDrawing::default();
         let Ok(face) = Face::parse(font, 0) else {
-            return Vec::new();
+            return drawing;
         };
         let (text, size) = match &self.shape {
-            Shape::Text { text, size, .. } => (plain_text(text), *size),
-            _ if !self.label.is_empty() => (plain_text(&self.label), self.label_size),
-            _ => return Vec::new(),
+            Shape::Text { text, size, .. } => (text.as_str(), *size),
+            _ if !self.label.is_empty() => (self.label.as_str(), self.label_size),
+            _ => return drawing,
         };
         let Some(frame) = self.frame() else {
-            return Vec::new();
+            return drawing;
         };
-        let lines: Vec<&str> = text.lines().collect();
-        let widths: Vec<f32> = lines
+        let line_height = size * LINE_HEIGHT;
+        let lines = lines_of(text);
+        let laid: Vec<_> = lines
             .iter()
-            .map(|line| advance(&face, line, size))
+            .map(|(_, line)| lay_line(line, size, |words, size| ((), advance(&face, words, size))))
             .collect();
-        let widest = widths.iter().copied().fold(0.0, f32::max);
-        let height = text_extent(&text, size)[1];
+        let widest = laid.iter().map(|(_, reach)| *reach).fold(0.0, f32::max);
         let centered = !matches!(self.shape, Shape::Text { .. });
         let top_left = match &self.shape {
             Shape::Text { at, .. } => *at,
             _ => [
                 frame.center[0] - widest / 2.0,
-                frame.center[1] - height / 2.0,
+                frame.center[1] - text_extent(text, size)[1] / 2.0,
             ],
         };
-        let mut segs = Vec::new();
-        for (row, (line, width)) in lines.iter().zip(&widths).enumerate() {
+        for (row, ((start, _), (placed, reach))) in lines.iter().zip(&laid).enumerate() {
             #[allow(clippy::cast_precision_loss)]
-            let top = top_left[1] + row as f32 * size * LINE_HEIGHT;
+            let top = top_left[1] + row as f32 * line_height;
             let left = top_left[0]
                 + if centered {
-                    (widest - width) / 2.0
+                    (widest - reach) / 2.0
                 } else {
                     0.0
                 };
-            segs.extend(line_outline(&face, line, [left, top], size));
-        }
-        if self.angle != 0.0 {
-            for seg in &mut segs {
-                turn(seg, frame.center, self.angle);
+            for piece in placed {
+                match piece {
+                    Placed::Words { x, text, .. } => drawing.letters.extend(line_outline(
+                        &face,
+                        text,
+                        [left + x, top],
+                        (size, line_height),
+                    )),
+                    Placed::Chip {
+                        x,
+                        width,
+                        label,
+                        reference,
+                        link,
+                        ..
+                    } => {
+                        let parts = ChipBox::new(*x, *width, size, line_height);
+                        let label_size = size * CHIP_LABEL;
+                        drawing.letters.extend(line_outline(
+                            &face,
+                            label,
+                            [left + parts.label[0], top + parts.label[1]],
+                            (label_size, label_size * CHIP_LABEL_LINE),
+                        ));
+                        let ([pill_x, pill_y], pill) = parts.pill;
+                        let ([icon_x, icon_y], icon) = parts.icon;
+                        drawing.chips.push(ChipDrawing {
+                            pill: boxed([left + pill_x, top + pill_y], pill),
+                            radius: size * CHIP_ROUND,
+                            icon: boxed([left + icon_x, top + icon_y], [icon, icon]),
+                            reference: reference.clone(),
+                            link: start + link.start..start + link.end,
+                        });
+                    }
+                }
             }
         }
-        segs
+        if self.angle != 0.0 {
+            for seg in &mut drawing.letters {
+                turn(seg, frame.center, self.angle);
+            }
+            for chip in &mut drawing.chips {
+                for part in [&mut chip.pill, &mut chip.icon] {
+                    part.center = rotate(part.center, frame.center, self.angle);
+                    part.angle = self.angle;
+                }
+            }
+        }
+        drawing
+    }
+
+    /// The reference whose chip is under the canvas point `at` in the words of the element when
+    /// they are set from `font`, and where its link is in them, in bytes.
+    pub fn chip_at(&self, font: &[u8], at: Pt) -> Option<(FileRef, Range<usize>)> {
+        self.words(font)
+            .chips
+            .into_iter()
+            .find(|chip| chip.covers(at))
+            .map(|chip| (chip.reference, chip.link))
+    }
+}
+
+/// The lines of `text`, each with where it starts in the text, in bytes.
+fn lines_of(text: &str) -> Vec<(usize, &str)> {
+    let mut start = 0;
+    text.split_inclusive('\n')
+        .map(|raw| {
+            let at = start;
+            start += raw.len();
+            (at, raw.trim_end_matches(['\n', '\r']))
+        })
+        .collect()
+}
+
+/// The upright box whose top left corner is at `at` and whose sides are `size`.
+fn boxed(at: Pt, size: Pt) -> Frame {
+    Frame {
+        center: [at[0] + size[0] / 2.0, at[1] + size[1] / 2.0],
+        half: [size[0] / 2.0, size[1] / 2.0],
+        angle: 0.0,
     }
 }
 
@@ -78,12 +196,11 @@ fn advance(face: &Face<'_>, line: &str, size: f32) -> f32 {
 }
 
 /// The outlines of one line set at `size` with its box's top left at `at`, on the baseline the
-/// interface puts it on: centered in a line taller than the letters.
-fn line_outline(face: &Face<'_>, line: &str, at: Pt, size: f32) -> Vec<Seg> {
+/// interface puts it on: centered in a box `box_height` tall.
+fn line_outline(face: &Face<'_>, line: &str, at: Pt, (size, box_height): (f32, f32)) -> Vec<Seg> {
     let scale = size / f32::from(face.units_per_em());
     let ascent = f32::from(face.ascender()) * scale;
     let descent = f32::from(face.descender()) * scale;
-    let box_height = size * LINE_HEIGHT;
     let mut outline = Outline {
         segs: Vec::new(),
         scale,
@@ -226,15 +343,19 @@ mod tests {
             Shape::rect([0.0, 0.0], [10.0, 10.0]).expect("big"),
             &Style::default(),
         );
-        assert_eq!(rect.words_outline(&[1, 2, 3]), []);
-        assert_eq!(text(0.0).words_outline(&[1, 2, 3]), [], "no font");
+        assert_eq!(rect.words(&[1, 2, 3]), WordsDrawing::default());
+        assert_eq!(
+            text(0.0).words(&[1, 2, 3]),
+            WordsDrawing::default(),
+            "no font"
+        );
     }
 
     #[test]
     fn upright_words_lie_inside_the_box_of_the_text() {
         let Some(font) = font() else { return };
         let element = text(0.0);
-        let (low, high) = reach(&element.words_outline(&font));
+        let (low, high) = reach(&element.words(&font).letters);
         let (min, max) = element.extent();
         assert!(
             low[0] >= min[0] - 1.0 && high[0] <= max[0] + 4.0,
@@ -248,8 +369,8 @@ mod tests {
         let Some(font) = font() else { return };
         let upright = text(0.0);
         let quarter = text(std::f32::consts::FRAC_PI_2);
-        let (low, high) = reach(&upright.words_outline(&font));
-        let (turned_low, turned_high) = reach(&quarter.words_outline(&font));
+        let (low, high) = reach(&upright.words(&font).letters);
+        let (turned_low, turned_high) = reach(&quarter.words(&font).letters);
         // A quarter turn swaps the width and the height of what the letters take.
         let (w, h) = (high[0] - low[0], high[1] - low[1]);
         let (tw, th) = (
@@ -277,11 +398,11 @@ mod tests {
             &Style::default(),
         );
         rect.label = "Label".to_owned();
-        let (low, high) = reach(&rect.words_outline(&font));
+        let (low, high) = reach(&rect.words(&font).letters);
         assert!((f32::midpoint(low[0], high[0]) - 100.0).abs() < 4.0);
         assert!((f32::midpoint(low[1], high[1]) - 50.0).abs() < 10.0);
         rect.angle = std::f32::consts::FRAC_PI_2;
-        let (low, high) = reach(&rect.words_outline(&font));
+        let (low, high) = reach(&rect.words(&font).letters);
         assert!(high[1] - low[1] > high[0] - low[0], "it stands upright now");
     }
 
@@ -293,7 +414,7 @@ mod tests {
             panic!("text");
         };
         "H\nH".clone_into(text);
-        let segs = element.words_outline(&font);
+        let segs = element.words(&font).letters;
         let moves: Vec<Pt> = segs
             .iter()
             .filter_map(|seg| match seg {
@@ -306,22 +427,80 @@ mod tests {
         assert!(high[1] - low[1] > 20.0 * LINE_HEIGHT, "two lines tall");
     }
 
+    /// A text of one line that says "see", a reference to `src/main.rs`, and "now".
+    fn linked_text(angle: f32) -> Element {
+        let link = FileRef::new(None, "src/main.rs", Some(12), "").markdown();
+        let mut element = text(angle);
+        let Shape::Text { text, .. } = &mut element.shape else {
+            panic!("text");
+        };
+        *text = format!("see {link} now");
+        element
+    }
+
     #[test]
-    fn a_reference_is_set_as_the_label_its_chip_shows() {
+    fn a_reference_is_a_chip_with_its_label_set_in_it() {
         let Some(font) = font() else { return };
-        let link = crate::FileRef::new(None, "src/main.rs", Some(12), "").markdown();
-        let mut linked = text(0.0);
-        let mut plain = text(0.0);
-        for (element, words) in [
-            (&mut linked, format!("see {link} now")),
-            (&mut plain, "see main.rs:12 now".to_owned()),
-        ] {
-            let Shape::Text { text, .. } = &mut element.shape else {
-                panic!("text");
-            };
-            *text = words;
-        }
-        assert_eq!(linked.words_outline(&font), plain.words_outline(&font));
+        let words = linked_text(0.0).words(&font);
+        let [chip] = words.chips.as_slice() else {
+            panic!("one chip: {:?}", words.chips);
+        };
+        assert_eq!(chip.reference.name(), "main.rs");
+        assert!((chip.pill.half[1] * 2.0 - 20.0 * LINE_HEIGHT * 0.86).abs() < 1e-3);
+        // The icon is inside the pill, and the letters of the label are inside it as well.
+        assert!(chip.icon.center[0] > chip.pill.center[0] - chip.pill.half[0]);
+        assert!(chip.icon.center[0] < chip.pill.center[0]);
+        let plain = text(0.0).words(&font);
+        assert!(words.letters.len() > plain.letters.len());
+        assert_eq!(plain.chips.len(), 0);
+    }
+
+    #[test]
+    fn the_link_of_a_chip_is_found_in_the_text_of_the_element() {
+        let Some(font) = font() else { return };
+        let element = linked_text(0.0);
+        let Shape::Text { text, .. } = &element.shape else {
+            panic!("text");
+        };
+        let chips = element.words(&font).chips;
+        let [chip] = chips.as_slice() else {
+            panic!("one chip");
+        };
+        assert_eq!(&text[chip.link.clone()], chip.reference.markdown());
+    }
+
+    #[test]
+    fn a_chip_is_hit_where_it_is_after_the_text_is_turned() {
+        let Some(font) = font() else { return };
+        let element = linked_text(std::f32::consts::FRAC_PI_2);
+        let center = element.frame().expect("a box").center;
+        let upright = linked_text(0.0).words(&font).chips.remove(0);
+        // The point on the chip, taken about the middle of the box as the text is turned.
+        let turned = rotate(upright.pill.center, center, std::f32::consts::FRAC_PI_2);
+        assert!(element.chip_at(&font, turned).is_some());
+        assert!(element.chip_at(&font, upright.pill.center).is_none());
+        assert!(
+            element
+                .chip_at(&font, [turned[0] + 400.0, turned[1]])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_chips_of_a_label_are_centered_with_the_rest_of_its_line() {
+        let Some(font) = font() else { return };
+        let mut rect = Element::new(
+            1,
+            Shape::rect([0.0, 0.0], [300.0, 100.0]).expect("big"),
+            &Style::default(),
+        );
+        rect.label = FileRef::new(None, "src/main.rs", Some(12), "").markdown();
+        let chips = rect.words(&font).chips;
+        let [chip] = chips.as_slice() else {
+            panic!("one chip");
+        };
+        assert!((chip.pill.center[0] - 150.0).abs() < 2.0, "{:?}", chip.pill);
+        assert!((chip.pill.center[1] - 50.0).abs() < 2.0, "{:?}", chip.pill);
     }
 
     #[test]

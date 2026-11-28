@@ -4,13 +4,16 @@
 use std::sync::Arc;
 
 use super::geometry::{Pt, length, sub};
-use super::route::{Route, leaves_vertically};
+use super::route::{Block, Route, block_of, leaves_vertically};
 use super::shape::{Element, Shape};
 
 /// How far from the outline of the shape an arrow tied to it stops, in canvas units.
 pub const BIND_GAP: f32 = 6.0;
 /// How far away a point is put on a line that is to reach a side of a shape.
 const FAR: f32 = 1.0e5;
+/// How much room an elbow arrow leaves around the shapes it is tied to, in canvas units: less than
+/// the gap it stops at, so that its ends are outside.
+const ROOM: f32 = BIND_GAP / 2.0;
 
 impl Element {
     /// Whether an arrow can be tied to the element: shapes with an inside, text and pictures.
@@ -136,8 +139,20 @@ pub fn follow<'a>(arrow: &Element, find: impl Fn(u64) -> Option<&'a Element>) ->
             *to = point;
         }
         next.vertical = vertical;
-        return next;
+        let blocks: Vec<Block> = [start, end]
+            .into_iter()
+            .flatten()
+            .filter_map(|target| block_of(target, ROOM))
+            .collect();
+        let axis = usize::from(vertical);
+        let forward = if to_at[axis] < from_at[axis] {
+            -1.0
+        } else {
+            1.0
+        };
+        return next.routed(forward, &blocks);
     }
+    next.waypoints.clear();
     let aim_from = end.and_then(Element::middle).unwrap_or(old_to);
     let aim_to = start.and_then(Element::middle).unwrap_or(old_from);
     if let Some(point) = start.and_then(|target| target.attach_point(aim_from, BIND_GAP)) {
@@ -333,5 +348,38 @@ mod tests {
         assert_eq!(freed.end_bind, None);
         assert_eq!(freed.start_bind, Some(1));
         assert_eq!(arrow.end_bind, Some(2), "the arrow itself is not changed");
+    }
+
+    #[test]
+    fn an_elbow_arrow_goes_around_the_shapes_it_is_tied_to_instead_of_through_them() {
+        let a = rect(1, [0.0, 0.0], [200.0, 100.0]);
+        let b = rect(2, [150.0, 110.0], [350.0, 210.0]);
+        let arrow = elbow(3, [0.0, 0.0], [10.0, 10.0], 1, 2);
+        let find = |key: u64| {
+            [Some(&*a), Some(&*b)]
+                .into_iter()
+                .flatten()
+                .find(|e| e.key == key)
+        };
+        let followed = follow(&arrow, find);
+        let points = followed.route_points();
+        assert!(points.len() > 4, "{points:?}");
+        for shape in [&a, &b] {
+            let (min, max) = shape.extent();
+            for pair in points.windows(2) {
+                let inside = pair[0][0].max(pair[1][0]) > min[0]
+                    && pair[0][0].min(pair[1][0]) < max[0]
+                    && pair[0][1].max(pair[1][1]) > min[1]
+                    && pair[0][1].min(pair[1][1]) < max[1];
+                assert!(!inside, "{pair:?} is through {min:?} {max:?}");
+            }
+        }
+        // A bend of the arrow's own is kept as it is.
+        let bent = Element {
+            bend: 20.0,
+            ..arrow.clone()
+        };
+        let kept = follow(&bent, find);
+        assert_eq!(kept.route_points().len(), 4);
     }
 }

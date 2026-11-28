@@ -5,14 +5,17 @@
 use std::rc::Rc;
 
 // The derive of `IntoElement` expands to `gpui::...` paths.
-use vireo_scratchpad::FileRef;
+use vireo_scratchpad::{
+    CHIP_ALPHA, CHIP_HEIGHT, CHIP_ICON, CHIP_LABEL, CHIP_PAD, CHIP_ROUND, FileRef, LINE_HEIGHT,
+};
 use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, Sizable as _};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, StatefulInteractiveElement as _, Styled, Window, div,
+    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled,
+    Window, div, px,
 };
 use vireo_ui::menu::{ContextMenuExt as _, Menu};
 use vireo_ui::tip::{self, Tip};
@@ -83,6 +86,8 @@ pub(crate) struct Chip {
     state: State,
     on_click: Option<Click>,
     menu: Option<MenuOf>,
+    /// The size of the letters the chip is made to fit, when it is drawn as the canvas draws one.
+    fitted: Option<Pixels>,
 }
 
 /// The chip for `reference`, whose file is in `state`.
@@ -93,10 +98,19 @@ pub(crate) fn chip(id: impl Into<ElementId>, reference: &FileRef, state: State) 
         state,
         on_click: None,
         menu: None,
+        fitted: None,
     }
 }
 
 impl Chip {
+    /// The chip as the canvas draws one in letters `size` high, which is what it is while the
+    /// words it is in are typed: the same size and the same pill.
+    #[must_use]
+    pub(crate) fn fitted(mut self, size: Pixels) -> Self {
+        self.fitted = Some(size);
+        self
+    }
+
     /// What a click does.
     #[must_use]
     pub(crate) fn on_click(
@@ -123,6 +137,7 @@ impl RenderOnce for Chip {
             state,
             on_click,
             menu,
+            fitted,
         } = self;
         let theme = cx.theme().clone();
         // A file that Vireo renamed is shown by the name it has now.
@@ -136,6 +151,20 @@ impl RenderOnce for Chip {
             _ => icon.color(cx).unwrap_or(theme.muted_foreground),
         };
         let (missing, closed) = (state == State::Missing, state == State::Closed);
+        if let Some(size) = fitted {
+            let element = fitted_chip(id.clone(), &reference, (icon.glyph(), tint), size, &theme)
+                .when(closed, |chip| chip.opacity(DIMMED))
+                .when_some(on_click, |chip, handler| {
+                    chip.on_click(move |event, window, cx| handler(event, window, cx))
+                });
+            let element = tip::attach(element, &id, tip_of(&reference, &state), window, cx);
+            return match menu {
+                Some(build) => element
+                    .context_menu(move |window, cx| build(window, cx))
+                    .into_any_element(),
+                None => element.into_any_element(),
+            };
+        }
         let element = div()
             .id(id.clone())
             .flex()
@@ -195,4 +224,32 @@ impl RenderOnce for Chip {
             None => element.into_any_element(),
         }
     }
+}
+
+/// The chip as the canvas draws it in letters `size` high: a faint pill with the icon of the file
+/// and its label, all in proportion to the letters, with the room after it that the canvas leaves.
+fn fitted_chip(
+    id: ElementId,
+    reference: &FileRef,
+    (glyph, tint): (Icon, Hsla),
+    size: Pixels,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let size = size.as_f32();
+    let pad = px(size * CHIP_PAD);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(pad)
+        .h(px(size * LINE_HEIGHT * CHIP_HEIGHT))
+        .px(pad)
+        .mr(pad)
+        .rounded(px(size * CHIP_ROUND))
+        .bg(theme.muted_foreground.opacity(CHIP_ALPHA))
+        .text_size(px(size * CHIP_LABEL))
+        .cursor_pointer()
+        .child(glyph.with_size(px(size * CHIP_ICON)).text_color(tint))
+        .child(div().whitespace_nowrap().child(reference.label()))
 }

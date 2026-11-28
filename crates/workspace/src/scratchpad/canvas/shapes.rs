@@ -1,17 +1,23 @@
 //! Painting the elements of a drawing, in the order they are stacked.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
-use vireo_scratchpad::{Element, HATCH_WIDTH, Pt, Seg, Shape, TINT_ALPHA, simplify, text_extent};
+use vireo_scratchpad::{
+    CHIP_ALPHA, ChipDrawing, Element, HATCH_WIDTH, Pt, Seg, Shape, TINT_ALPHA, simplify,
+    text_extent,
+};
+use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme};
 use vireo_ui::gpui::{
-    App, Bounds, Hsla, Path, PathBuilder, Pixels, Point, Window, point, px, size,
+    App, Bounds, Hsla, Path, PathBuilder, Pixels, Point, TransformationMatrix, Window, point, px,
+    radians, size,
 };
 
 use super::pictures::Pictures;
 use super::text::{Align, Block, paint_lines};
 use super::{Frame, ink_color};
+use crate::file_icons;
 
 /// The most elements tessellated on one frame while the zoom catches up.
 const BUDGET: usize = 300;
@@ -34,6 +40,10 @@ struct Made {
     hatch: Option<Path<Pixels>>,
     /// The letters of words that are turned, which a window cannot draw turned itself.
     words: Option<Path<Pixels>>,
+    /// The pills behind the chips of words that are turned.
+    pills: Option<Path<Pixels>>,
+    /// The chips of words that are turned, whose icons are painted apart from the paths.
+    chips: Vec<ChipDrawing>,
 }
 
 /// What an element has been tessellated into.
@@ -60,22 +70,31 @@ pub(in crate::scratchpad) struct Live<'a> {
     pub standing_in: &'a HashMap<u64, Option<Element>>,
 }
 
-/// The font that words are drawn from when they are turned, read once: the same file a picture
-/// of the drawing takes its text from.
-fn outline_font() -> Option<&'static [u8]> {
-    static FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    FONT.get_or_init(|| {
-        vireo_platform::system_font_file().and_then(|file| std::fs::read(file).ok())
-    })
-    .as_deref()
+/// The contents of a font file, which is none when the family has no file the system can show.
+type FontFile = Option<Arc<[u8]>>;
+
+/// The font file words are drawn from when they are turned: the one the interface's text is set
+/// in, so that turned words look like upright ones. It is read once for each family.
+pub(in crate::scratchpad) fn ui_font(cx: &App) -> FontFile {
+    static FONTS: Mutex<Vec<(String, FontFile)>> = Mutex::new(Vec::new());
+    let family = cx.theme().font_family.as_ref();
+    let mut fonts = FONTS.lock().ok()?;
+    if let Some((_, font)) = fonts.iter().find(|(name, _)| name == family) {
+        return font.clone();
+    }
+    let font = vireo_platform::fonts::font_file(family)
+        .and_then(|file| std::fs::read(file).ok())
+        .map(Arc::from);
+    fonts.push((family.to_owned(), font.clone()));
+    font
 }
 
 /// Whether the words of the element are drawn from outlines rather than as text: they are turned,
 /// and there is a font to take the outlines from.
-fn drawn_as_outlines(element: &Element) -> bool {
+fn drawn_as_outlines(element: &Element, font: Option<&[u8]>) -> bool {
     element.angle.abs() > 1e-4
         && (matches!(element.shape, Shape::Text { .. }) || !element.label.is_empty())
-        && outline_font().is_some()
+        && font.is_some()
 }
 
 /// The scale to make triangles at for a zoom: the power of two nearest to it.
@@ -123,7 +142,7 @@ fn filled(segs: &[Seg], scale: f32) -> Option<Path<Pixels>> {
 
 impl Made {
     /// The triangles of `element` at `scale`.
-    fn build(element: &Element, scale: f32) -> Self {
+    fn build(element: &Element, scale: f32, font: Option<&[u8]>) -> Self {
         let mut parts = element.parts();
         // A freehand line is thinned to what the scale can show.
         if let Shape::Stroke { points } = &element.shape
@@ -142,6 +161,9 @@ impl Made {
                 })
                 .collect();
         }
+        let words = font
+            .filter(|font| drawn_as_outlines(element, Some(font)))
+            .map(|font| element.words(font));
         Self {
             scale,
             line: stroked(
@@ -153,20 +175,38 @@ impl Made {
             solid: filled(&parts.solid, scale),
             tint: filled(&parts.tint, scale),
             hatch: stroked(&parts.hatch, HATCH_WIDTH, None, scale),
-            words: outline_font()
-                .filter(|_| drawn_as_outlines(element))
-                .and_then(|font| filled(&element.words_outline(font), scale)),
+            words: words
+                .as_ref()
+                .and_then(|words| filled(&words.letters, scale)),
+            pills: words.as_ref().and_then(|words| {
+                let pills: Vec<Seg> = words
+                    .chips
+                    .iter()
+                    .flat_map(ChipDrawing::pill_path)
+                    .collect();
+                filled(&pills, scale)
+            }),
+            chips: words.map(|words| words.chips).unwrap_or_default(),
         }
     }
 
-    fn paint(&self, window: &mut Window, element: &Element, frame: &Frame, theme: &Theme) {
+    fn paint(
+        &self,
+        window: &mut Window,
+        cx: &App,
+        element: &Element,
+        frame: &Frame,
+        theme: &Theme,
+    ) {
         let ink = ink_color(element.ink, theme).opacity(element.opacity);
         let fill = ink_color(element.fill_ink, theme);
+        let pill = theme.muted_foreground.opacity(CHIP_ALPHA * element.opacity);
         let parts = [
             (&self.tint, fill.opacity(TINT_ALPHA * element.opacity)),
             (&self.hatch, fill.opacity(element.opacity)),
             (&self.line, ink),
             (&self.solid, ink),
+            (&self.pills, pill),
             (&self.words, ink),
         ];
         for (path, color) in parts {
@@ -174,7 +214,42 @@ impl Made {
                 paint_path(window, path, self.scale, frame, color);
             }
         }
+        for chip in &self.chips {
+            paint_turned_icon(window, cx, chip, frame, theme, element.opacity);
+        }
     }
+}
+
+/// Paints the icon of the file a chip points at, turned as the chip is: a window turns what an
+/// icon is drawn into about the middle of it.
+fn paint_turned_icon(
+    window: &mut Window,
+    cx: &App,
+    chip: &ChipDrawing,
+    frame: &Frame,
+    theme: &Theme,
+    opacity: f32,
+) {
+    let center = frame.to_window(chip.icon.center);
+    let side = px(chip.icon.half[0] * 2.0 * frame.zoom);
+    let icon = file_icons::of_name(chip.reference.name(), IconName::File, cx);
+    let tint = icon
+        .color(cx)
+        .unwrap_or(theme.muted_foreground)
+        .opacity(opacity);
+    let factor = window.scale_factor();
+    let turned = TransformationMatrix::unit()
+        .translate(center.scale(factor))
+        .rotate(radians(chip.icon.angle))
+        .translate(center.scale(-factor));
+    let _ = window.paint_svg(
+        Bounds::centered_at(center, size(side, side)),
+        icon.path().to_owned().into(),
+        None,
+        turned,
+        tint,
+        cx,
+    );
 }
 
 /// Paints triangles made at `scale`, moved to where the frame puts them.
@@ -204,6 +279,8 @@ struct Pass {
     view: Bounds<Pixels>,
     /// The scale triangles ought to be made at.
     wanted: f32,
+    /// The font turned words are set from.
+    font: Option<Arc<[u8]>>,
     /// How many elements have been tessellated on this frame.
     remade: usize,
     /// Whether every element has the triangles it should.
@@ -258,15 +335,23 @@ impl Tessellations {
         frame: Frame,
     ) {
         let theme = cx.theme().clone();
-        let made = Made::build(element, scale_for(frame.zoom));
-        made.paint(window, element, &frame, &theme);
-        paint_words(window, cx, element, &frame, &theme);
+        let font = ui_font(cx);
+        let made = Made::build(element, scale_for(frame.zoom), font.as_deref());
+        made.paint(window, cx, element, &frame, &theme);
+        paint_words(window, cx, element, &frame, &theme, font.as_deref());
     }
 }
 
 /// Paints the text of an element: all of a text element, the label of a shape.
-fn paint_words(window: &mut Window, cx: &mut App, element: &Element, frame: &Frame, theme: &Theme) {
-    if drawn_as_outlines(element) {
+fn paint_words(
+    window: &mut Window,
+    cx: &mut App,
+    element: &Element,
+    frame: &Frame,
+    theme: &Theme,
+    font: Option<&[u8]>,
+) {
+    if drawn_as_outlines(element, font) {
         return;
     }
     let color = ink_color(element.ink, theme).opacity(element.opacity);
@@ -322,6 +407,7 @@ pub(in crate::scratchpad) fn paint_scene(
         theme: cx.theme().clone(),
         view,
         wanted: scale_for(frame.zoom),
+        font: ui_font(cx),
         remade: 0,
         settled: true,
     };
@@ -402,15 +488,28 @@ fn paint_element(
                 .is_none_or(|made| (made.scale - pass.wanted).abs() > f32::EPSILON);
             if stale && pass.remade < BUDGET {
                 pass.remade += 1;
-                cached.made = Some(Made::build(element, pass.wanted));
+                cached.made = Some(Made::build(element, pass.wanted, pass.font.as_deref()));
             } else if stale {
                 pass.settled = false;
             }
             if let Some(made) = &cached.made {
-                made.paint(window, element, frame, &pass.theme);
+                made.paint(window, cx, element, frame, &pass.theme);
             }
         }
-        None => Made::build(element, pass.wanted).paint(window, element, frame, &pass.theme),
+        None => Made::build(element, pass.wanted, pass.font.as_deref()).paint(
+            window,
+            cx,
+            element,
+            frame,
+            &pass.theme,
+        ),
     }
-    paint_words(window, cx, element, frame, &pass.theme);
+    paint_words(
+        window,
+        cx,
+        element,
+        frame,
+        &pass.theme,
+        pass.font.as_deref(),
+    );
 }

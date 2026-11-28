@@ -838,6 +838,9 @@ impl Workspace {
         };
         let (drawing, palette, images, copy) = (drawing.clone(), *palette, images.clone(), *copy);
         let name = format!("{}.png", slug(&drawing.title, Kind::Drawing));
+        let family = vireo_ui::gpui::component::ActiveTheme::theme(&**cx)
+            .font_family
+            .to_string();
         let chosen = (!copy).then(|| {
             let directory = vireo_platform::home_dir().unwrap_or_default();
             cx.prompt_for_new_path(&directory, Some(&name))
@@ -852,7 +855,7 @@ impl Workspace {
             };
             let written = cx
                 .background_spawn(async move {
-                    let font = vireo_platform::system_font_file()
+                    let font = vireo_platform::fonts::font_file(&family)
                         .and_then(|file| std::fs::read(file).ok());
                     let exported =
                         export_png(&drawing, &palette, font.as_deref(), 2.0, images.as_ref())?;

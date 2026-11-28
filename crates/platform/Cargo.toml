@@ -20,6 +20,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_Time",
 ] }
+winreg.workspace = true
 
 [lints]
 workspace = true

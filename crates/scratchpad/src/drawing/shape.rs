@@ -163,6 +163,14 @@ pub struct Element {
     /// Whether an elbow arrow leaves along the vertical axis rather than the horizontal one.
     #[serde(default, skip_serializing_if = "is_default")]
     pub vertical: bool,
+    /// How far the run across of an elbow arrow is moved from halfway between its ends, along
+    /// the axis it leaves by.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bend: f32,
+    /// The corners of the route of an elbow arrow between its ends, when it is not the usual
+    /// one: bent, or around the shapes it is tied to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waypoints: Vec<Pt>,
     /// The groups the element is in, the innermost first, by name. What is in a group is picked,
     /// moved, turned and deleted with the rest of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -362,6 +370,8 @@ impl Element {
             end_bind: None,
             route: style.route,
             vertical: false,
+            bend: 0.0,
+            waypoints: Vec::new(),
             groups: Vec::new(),
         };
         if element.route == Route::Elbow {
@@ -456,13 +466,24 @@ impl Element {
     }
 
     /// The element with its text changed, under the name `id`; the same element for anything
-    /// but text.
+    /// but text. Text that is turned stays about the same middle, which is what it turns about,
+    /// so that it grows and shrinks where it is seen and not toward a corner it is not seen by.
     #[must_use]
     pub fn with_text(&self, text: &str, id: u64) -> Self {
         let mut next = self.clone();
         next.id = id;
-        if let Shape::Text { text: own, .. } = &mut next.shape {
+        let middle = self.frame().map(|frame| frame.center);
+        if let Shape::Text {
+            at,
+            text: own,
+            size,
+        } = &mut next.shape
+        {
             text.trim_matches(['\n', '\r']).trim_end().clone_into(own);
+            if let Some(middle) = middle.filter(|_| self.angle != 0.0) {
+                let extent = text_extent(own, *size);
+                *at = [middle[0] - extent[0] / 2.0, middle[1] - extent[1] / 2.0];
+            }
         }
         next
     }
@@ -657,6 +678,7 @@ impl Element {
             Shape::Arrow { from, to } => {
                 *from = at(from);
                 *to = at(to);
+                next.waypoints.iter_mut().for_each(|p| *p = at(p));
             }
             Shape::Rect { min, max }
             | Shape::Diamond { min, max }
@@ -715,6 +737,7 @@ impl Element {
             Shape::Arrow { from, to } => {
                 by(from);
                 by(to);
+                next.waypoints.iter_mut().for_each(by);
             }
             Shape::Rect { min, max }
             | Shape::Diamond { min, max }
@@ -947,13 +970,33 @@ mod tests {
     }
 
     #[test]
+    fn turned_text_keeps_its_middle_when_its_words_change() {
+        let mut turned = element(Shape::text([100.0, 100.0], "one", 20.0).expect("not blank"));
+        turned.angle = 0.5;
+        let before = turned.frame().expect("a box").center;
+        let longer = turned.with_text("a much longer line", 2);
+        let after = longer.frame().expect("a box").center;
+        assert!(
+            (before[0] - after[0]).abs() < 1e-3 && (before[1] - after[1]).abs() < 1e-3,
+            "{before:?} {after:?}"
+        );
+        // Upright text grows to the right of the corner it starts at.
+        let upright = element(Shape::text([100.0, 100.0], "one", 20.0).expect("not blank"));
+        let wider = upright.with_text("a much longer line", 3);
+        let Shape::Text { at, .. } = wider.shape else {
+            panic!("text");
+        };
+        assert!((at[0] - 100.0).abs() < 1e-4 && (at[1] - 100.0).abs() < 1e-4);
+    }
+
+    #[test]
     fn mapping_a_resize_stretches_every_kind_of_element() {
         let frame = Frame::upright([0.0, 0.0], [100.0, 100.0]);
         let map = Map::resizing(
             frame,
             super::super::xform::Handle::SouthEast,
             [200.0, 300.0],
-            false,
+            (false, false),
         );
         let rect = element(Shape::rect([0.0, 0.0], [100.0, 100.0]).expect("big enough"));
         let (min, max) = rect.mapped(&map, 5).extent();

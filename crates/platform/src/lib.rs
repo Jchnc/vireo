@@ -4,6 +4,7 @@
 
 pub mod attention;
 pub mod clock;
+pub mod fonts;
 pub mod frame;
 pub mod instance;
 pub mod priority;

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::bind::follow;
 use super::geometry::Pt;
 use super::pick::union;
+use super::route::Route;
 use super::shape::{Element, Shape};
 use super::style::{Prop, Style};
 use super::view::View;
@@ -158,6 +159,20 @@ impl Board {
         if saved.version < 2 {
             // Pictures were always drawn first. Putting them first makes the drawing look as it did.
             saved.elements.sort_by_key(|element| !element.is_image());
+        }
+        // The routes of the elbow arrows that are tied to shapes are worked out again, for the
+        // ways around shapes that the file may not have known of.
+        let stack = saved.elements.clone();
+        for slot in &mut saved.elements {
+            if slot.route == Route::Elbow && (slot.start_bind.is_some() || slot.end_bind.is_some())
+            {
+                let routed = follow(slot, |key| {
+                    stack.iter().find(|e| e.key == key).map(AsRef::as_ref)
+                });
+                if routed != **slot {
+                    *slot = Arc::new(routed);
+                }
+            }
         }
         let next_id = saved
             .elements
@@ -450,6 +465,21 @@ impl Board {
         };
         let next = arrow.with_end(start, to, tie);
         let next = follow(&next, |key| self.element(key).map(AsRef::as_ref));
+        self.replace_with(&[key], false, |_, id| Element { id, ..next.clone() }) > 0
+    }
+
+    /// Moves the run across of the elbow arrow `key` to the canvas point `to`, as one step that
+    /// can be undone.
+    pub fn bend(&mut self, key: u64, to: Pt) -> bool {
+        let Some(arrow) = self.element(key) else {
+            return false;
+        };
+        let next = follow(&arrow.with_bend_at(to, arrow.id), |key| {
+            self.element(key).map(AsRef::as_ref)
+        });
+        if next == **arrow {
+            return false;
+        }
         self.replace_with(&[key], false, |_, id| Element { id, ..next.clone() }) > 0
     }
 
@@ -1080,6 +1110,38 @@ mod tests {
     }
 
     #[test]
+    fn an_elbow_arrow_read_from_a_file_goes_around_the_shapes_it_is_tied_to() {
+        let first = Element::new(
+            1,
+            Shape::rect([0.0, 0.0], [200.0, 100.0]).expect("big"),
+            &style(),
+        );
+        let second = Element::new(
+            2,
+            Shape::rect([150.0, 110.0], [350.0, 210.0]).expect("big"),
+            &style(),
+        );
+        let mut arrow = Element::new(
+            3,
+            Shape::arrow([206.0, 50.0], [144.0, 160.0]).expect("long"),
+            &Style {
+                route: Route::Elbow,
+                ..style()
+            },
+        );
+        arrow.start_bind = Some(1);
+        arrow.end_bind = Some(2);
+        let saved = Saved {
+            version: 2,
+            elements: [first, second, arrow].map(Arc::new).to_vec(),
+            ..Saved::default()
+        };
+        let board = Board::parse(&saved.to_bytes().expect("writes")).expect("reads");
+        let read = board.element(3).expect("there");
+        assert!(read.route_points().len() > 4, "{:?}", read.route_points());
+    }
+
+    #[test]
     fn elements_move_in_the_stack_one_step_or_all_the_way() {
         let mut board = Board::new("d");
         let [a, b, c, d] = [0.0, 1.0, 2.0, 3.0].map(|x| rect(&mut board, x * 100.0));
@@ -1261,7 +1323,7 @@ mod tests {
             crate::drawing::Frame::upright([300.0, 0.0], [350.0, 50.0]),
             crate::drawing::Handle::SouthEast,
             [450.0, 200.0],
-            false,
+            (false, false),
         );
         let shown = board.preview(&[b], &map);
         assert_eq!(shown.len(), 2, "the shape and the arrow tied to it");

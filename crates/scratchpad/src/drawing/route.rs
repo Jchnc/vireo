@@ -5,6 +5,11 @@
 //! when its ends are put: by where the shapes it is tied to are when it is tied, and by where its
 //! ends are when it is not. Tied, it leaves and arrives by the middle of a side of the shapes
 //! that faces the other end, which is what [`follow`](super::bind::follow) puts its ends at.
+//!
+//! The run across is halfway by default and may be dragged to either side, which is the arrow's
+//! `bend`. An arrow that has not been bent goes around the shapes it is tied to when halfway
+//! would take it through them: it leaves a little way, runs along the side of them and arrives
+//! from outside, which is kept in the arrow as its `waypoints`.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +40,15 @@ impl Route {
     }
 }
 
+/// How far an arrow that goes around shapes runs straight out of the one it leaves and into the
+/// one it arrives at, before it turns, in canvas units.
+const STUB: f32 = 18.0;
+/// How far from the shapes the run that goes around them is, past the room they are given.
+const LANE: f32 = 9.0;
+
+/// A box that an arrow does not cross: its top left corner and its bottom right.
+pub type Block = (Pt, Pt);
+
 /// Whether an elbow arrow from `from` to `to` leaves along the vertical axis: when the way
 /// across the canvas is longer up or down than sideways.
 pub fn leaves_vertically(from: Pt, to: Pt) -> bool {
@@ -46,24 +60,15 @@ fn same(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
 }
 
-/// The corners of the path an elbow arrow takes from `from` to `to`, the ends included, leaving
-/// along the vertical axis when `vertical`. The bend is halfway; a path that is straight has
-/// only its two ends.
-pub fn elbow(from: Pt, to: Pt, vertical: bool) -> Vec<Pt> {
-    let corners = if vertical {
-        let middle = f32::midpoint(from[1], to[1]);
-        [from, [from[0], middle], [to[0], middle], to]
-    } else {
-        let middle = f32::midpoint(from[0], to[0]);
-        [from, [middle, from[1]], [middle, to[1]], to]
-    };
-    let mut path: Vec<Pt> = Vec::with_capacity(4);
+/// The path through `corners` without the corners that repeat one before or lie on the line
+/// between their neighbors.
+fn cleaned(corners: &[Pt]) -> Vec<Pt> {
+    let mut path: Vec<Pt> = Vec::with_capacity(corners.len());
     for corner in corners {
-        if path.last() != Some(&corner) {
-            path.push(corner);
+        if path.last() != Some(corner) {
+            path.push(*corner);
         }
     }
-    // A corner on the line between its neighbors is no corner.
     let mut at = 1;
     while at + 1 < path.len() {
         let (a, b, c) = (path[at - 1], path[at], path[at + 1]);
@@ -78,11 +83,127 @@ pub fn elbow(from: Pt, to: Pt, vertical: bool) -> Vec<Pt> {
     path
 }
 
+/// The corners of the path an elbow arrow takes from `from` to `to`, the ends included, leaving
+/// along the vertical axis when `vertical`. The bend is halfway; a path that is straight has
+/// only its two ends.
+pub fn elbow(from: Pt, to: Pt, vertical: bool) -> Vec<Pt> {
+    bent(from, to, vertical, 0.0)
+}
+
+/// [`elbow`] with the run across moved `bend` from halfway.
+pub fn bent(from: Pt, to: Pt, vertical: bool, bend: f32) -> Vec<Pt> {
+    let corners = if vertical {
+        let middle = f32::midpoint(from[1], to[1]) + bend;
+        [from, [from[0], middle], [to[0], middle], to]
+    } else {
+        let middle = f32::midpoint(from[0], to[0]) + bend;
+        [from, [middle, from[1]], [middle, to[1]], to]
+    };
+    cleaned(&corners)
+}
+
+/// Whether the run from `a` to `b`, which is along an axis, goes through the inside of `block`.
+fn crosses(a: Pt, b: Pt, (min, max): Block) -> bool {
+    a[0].max(b[0]) > min[0]
+        && a[0].min(b[0]) < max[0]
+        && a[1].max(b[1]) > min[1]
+        && a[1].min(b[1]) < max[1]
+}
+
+/// Whether the path goes through none of the blocks.
+fn clear(path: &[Pt], blocks: &[Block]) -> bool {
+    path.windows(2)
+        .all(|run| !blocks.iter().any(|block| crosses(run[0], run[1], *block)))
+}
+
+/// How long a path is.
+fn reach(path: &[Pt]) -> f32 {
+    path.windows(2)
+        .map(|run| (run[1][0] - run[0][0]).abs() + (run[1][1] - run[0][1]).abs())
+        .sum()
+}
+
+/// The path from `from` to `to` that leaves going `forward` along its axis, which is up or down
+/// when `vertical` and to the left or the right otherwise, is 1 or -1, and gets around `blocks`:
+/// out of the shape it leaves, along the side of them in the lane that is the shortest way, and
+/// into the shape it arrives at. `None` when no way is clear.
+fn around(from: Pt, to: Pt, vertical: bool, forward: f32, blocks: &[Block]) -> Option<Vec<Pt>> {
+    // Along the axis the arrow leaves by, and across it.
+    let (along, across) = if vertical { (1, 0) } else { (0, 1) };
+    let point = |u: f32, w: f32| {
+        let mut p = [0.0; 2];
+        p[along] = u;
+        p[across] = w;
+        p
+    };
+    let out = from[along] + forward * STUB;
+    let into = to[along] - forward * STUB;
+    let low = blocks.iter().map(|b| b.0[across]).fold(f32::MAX, f32::min);
+    let high = blocks.iter().map(|b| b.1[across]).fold(f32::MIN, f32::max);
+    let mut lanes = vec![low - LANE, high + LANE];
+    // Between the shapes, when there is room there.
+    let spans: Vec<(f32, f32)> = blocks.iter().map(|b| (b.0[across], b.1[across])).collect();
+    if let [(first_min, first_max), (second_min, second_max)] = spans[..] {
+        if first_max < second_min {
+            lanes.push(f32::midpoint(first_max, second_min));
+        } else if second_max < first_min {
+            lanes.push(f32::midpoint(second_max, first_min));
+        }
+    }
+    lanes
+        .into_iter()
+        .map(|lane| {
+            cleaned(&[
+                from,
+                point(out, from[across]),
+                point(out, lane),
+                point(into, lane),
+                point(into, to[across]),
+                to,
+            ])
+        })
+        .filter(|path| clear(path, blocks))
+        .min_by(|a, b| reach(a).total_cmp(&reach(b)))
+}
+
+/// The path an elbow arrow takes from `from` to `to`, leaving along the vertical axis when
+/// `vertical`: [`bent`] by `bend`, and when it is not bent and goes through one of `blocks`, the
+/// way around them. `forward` is which way along its axis the arrow leaves its shape.
+pub fn planned(
+    (from, to): (Pt, Pt),
+    (vertical, forward, bend): (bool, f32, f32),
+    blocks: &[Block],
+) -> Vec<Pt> {
+    let direct = bent(from, to, vertical, bend);
+    if bend != 0.0 || clear(&direct, blocks) {
+        return direct;
+    }
+    around(from, to, vertical, forward, blocks).unwrap_or(direct)
+}
+
+/// The box of `element` grown by `room` on every side, which an arrow tied to it stays outside
+/// of.
+pub fn block_of(element: &Element, room: f32) -> Option<Block> {
+    element.frame().map(|frame| {
+        let (min, max) = frame.bounds();
+        (
+            [min[0] - room, min[1] - room],
+            [max[0] + room, max[1] + room],
+        )
+    })
+}
+
 impl Element {
     /// The corners of the path of an arrow, from its start to its end: two points when it is
     /// straight. Empty for what is not an arrow.
     pub fn route_points(&self) -> Vec<Pt> {
         match (&self.shape, self.route) {
+            (Shape::Arrow { from, to }, Route::Elbow) if !self.waypoints.is_empty() => {
+                let mut path = vec![*from];
+                path.extend(&self.waypoints);
+                path.push(*to);
+                path
+            }
             (Shape::Arrow { from, to }, Route::Elbow) => elbow(*from, *to, self.vertical),
             (Shape::Arrow { from, to }, Route::Straight) => vec![*from, *to],
             _ => Vec::new(),
@@ -98,7 +219,55 @@ impl Element {
             (Shape::Arrow { from, to }, Route::Elbow) => leaves_vertically(*from, *to),
             _ => false,
         };
+        self.routed(1.0, &[])
+    }
+
+    /// The arrow with the corners of its route worked out again for where its ends are, going
+    /// around `blocks` when it leaves its shape `forward`, which is 1 or -1 along its axis. An
+    /// arrow whose path is the usual one keeps no corners; so does what is not an elbow.
+    #[must_use]
+    pub fn routed(mut self, forward: f32, blocks: &[Block]) -> Self {
+        self.waypoints.clear();
+        if let (Shape::Arrow { from, to }, Route::Elbow) = (&self.shape, self.route) {
+            let path = planned((*from, *to), (self.vertical, forward, self.bend), blocks);
+            if path != elbow(*from, *to, self.vertical) {
+                self.waypoints = path[1..path.len() - 1].to_vec();
+            }
+        }
         self
+    }
+
+    /// The middle of the run across of an elbow arrow, which is held to move it, and whether the
+    /// run is vertical. `None` when the path has no such run: it is straight, or it goes around
+    /// shapes.
+    pub fn bend_handle(&self) -> Option<(Pt, bool)> {
+        let path = self.route_points();
+        let [_, a, b, _] = path[..] else {
+            return None;
+        };
+        (self.route == Route::Elbow).then(|| {
+            (
+                [f32::midpoint(a[0], b[0]), f32::midpoint(a[1], b[1])],
+                same(a[0], b[0]),
+            )
+        })
+    }
+
+    /// The arrow with its run across put where the point `to` is, under the name `id`; the same
+    /// element renamed for anything that is not an elbow.
+    #[must_use]
+    pub fn with_bend_at(&self, to: Pt, id: u64) -> Self {
+        let mut next = self.clone();
+        next.id = id;
+        if let (Shape::Arrow { from, to: end }, Route::Elbow) = (&self.shape, self.route) {
+            let (axis, wanted) = if self.vertical {
+                (1, to[1])
+            } else {
+                (0, to[0])
+            };
+            next.bend = wanted - f32::midpoint(from[axis], end[axis]);
+        }
+        next.routed(1.0, &[])
     }
 }
 
@@ -211,6 +380,112 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Element>(&text).expect("parses"),
             elbow
+        );
+    }
+
+    #[test]
+    fn dragging_the_run_across_moves_it_from_halfway() {
+        assert_eq!(
+            bent([0.0, 0.0], [100.0, 40.0], false, 20.0),
+            [[0.0, 0.0], [70.0, 0.0], [70.0, 40.0], [100.0, 40.0]]
+        );
+        assert_eq!(
+            bent([0.0, 0.0], [40.0, 100.0], true, -30.0),
+            [[0.0, 0.0], [0.0, 20.0], [40.0, 20.0], [40.0, 100.0]]
+        );
+        // Dragged all the way to an end, the run along that end has no length left.
+        assert_eq!(
+            bent([0.0, 0.0], [100.0, 40.0], false, -50.0),
+            [[0.0, 0.0], [0.0, 40.0], [100.0, 40.0]]
+        );
+    }
+
+    #[test]
+    fn the_run_across_is_held_in_its_middle_and_dragged_to_a_point() {
+        let arrow = arrow([0.0, 0.0], [100.0, 40.0], Route::Elbow).aimed();
+        assert_eq!(arrow.bend_handle(), Some(([50.0, 20.0], true)));
+        let dragged = arrow.with_bend_at([80.0, 500.0], 9);
+        assert_eq!(dragged.id, 9);
+        assert!((dragged.bend - 30.0).abs() < 1e-4);
+        assert_eq!(dragged.route_points()[1], [80.0, 0.0]);
+        assert_eq!(dragged.bend_handle(), Some(([80.0, 20.0], true)));
+        // Straight in line there is no run across to hold.
+        let level = Element::new(
+            1,
+            Shape::arrow([0.0, 0.0], [100.0, 0.0]).expect("long"),
+            &Style {
+                route: Route::Elbow,
+                ..Style::default()
+            },
+        )
+        .aimed();
+        assert_eq!(level.bend_handle(), None);
+        let straight = Element::new(
+            1,
+            Shape::arrow([0.0, 0.0], [100.0, 40.0]).expect("long"),
+            &Style::default(),
+        );
+        assert_eq!(straight.bend_handle(), None);
+    }
+
+    #[test]
+    fn a_route_around_shapes_leaves_and_arrives_outside_them_by_right_angles() {
+        // Two boxes whose sides overlap sideways, with a gap between them one above the other:
+        // an arrow tied to the right of the first and the left of the second would go through
+        // both of them.
+        let blocks = [
+            ([0.0, 0.0], [200.0, 100.0]),
+            ([150.0, 110.0], [350.0, 210.0]),
+        ];
+        let (from, to) = ([206.0, 50.0], [144.0, 160.0]);
+        let direct = bent(from, to, false, 0.0);
+        assert!(!clear(&direct, &blocks), "the plain route is through them");
+        let path = planned((from, to), (false, 1.0, 0.0), &blocks);
+        assert_eq!(path.first(), Some(&from));
+        assert_eq!(path.last(), Some(&to));
+        assert!(clear(&path, &blocks), "{path:?}");
+        for pair in path.windows(2) {
+            assert!(same(pair[0][0], pair[1][0]) || same(pair[0][1], pair[1][1]));
+        }
+        // It leaves going away from the first shape and arrives going into the second.
+        assert!(path[1][0] > from[0]);
+        assert!(path[path.len() - 2][0] < to[0]);
+    }
+
+    #[test]
+    fn a_bent_route_and_a_route_that_is_clear_are_left_as_they_are() {
+        let blocks = [([0.0, 0.0], [100.0, 100.0]), ([300.0, 0.0], [400.0, 100.0])];
+        let (from, to) = ([106.0, 50.0], [294.0, 50.0]);
+        assert_eq!(planned((from, to), (false, 1.0, 0.0), &blocks), [from, to]);
+        let through = ([0.0, 0.0], [400.0, 100.0]);
+        assert_eq!(
+            planned((from, to), (false, 1.0, 10.0), &[through]),
+            bent(from, to, false, 10.0),
+            "a bend is the arrow's own choice"
+        );
+    }
+
+    #[test]
+    fn the_corners_of_an_arrow_are_kept_only_when_the_route_is_not_the_usual_one() {
+        let plain = arrow([0.0, 0.0], [100.0, 40.0], Route::Elbow).aimed();
+        assert_eq!(plain.waypoints.len(), 0);
+        let bent = plain.with_bend_at([80.0, 0.0], 2);
+        assert_eq!(bent.waypoints, [[80.0, 0.0], [80.0, 40.0]]);
+        let text = serde_json::to_string(&bent).expect("serializes");
+        assert!(
+            text.contains("waypoints") && text.contains("bend"),
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Element>(&text).expect("parses"),
+            bent
+        );
+        let moved = bent.moved([10.0, 5.0], 3);
+        assert_eq!(moved.route_points()[1], [90.0, 5.0]);
+        assert!(
+            !serde_json::to_string(&plain)
+                .expect("serializes")
+                .contains("waypoints")
         );
     }
 }
