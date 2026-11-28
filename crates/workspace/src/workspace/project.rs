@@ -388,6 +388,12 @@ impl Workspace {
             _panel_events: panel_events,
             _tasks: tasks,
         });
+        // A window being brought back lays its folders out as a whole, once they are all open.
+        if !self.restoring
+            && let Some(root) = self.projects.last().map(|project| project.root.clone())
+        {
+            self.restore_folder_record(&root, cx);
+        }
     }
 
     /// Takes the queued changes of each folder into its index on a

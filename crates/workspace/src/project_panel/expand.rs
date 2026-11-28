@@ -7,6 +7,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
+use futures::future::join_all;
+use vireo_fs::{FileKind, Fs};
 use vireo_project::{DirEntry, EntryKind};
 
 use super::tree::{NOISE, is_noise};
@@ -79,6 +81,18 @@ pub(super) fn open_subtree(
         opened.folders.push((dir, listing));
     }
     opened
+}
+
+/// The folders among `dirs` that `fs` says are there, in the order they came: the ones a layout
+/// remembered as open, which may be gone since. They are asked together, as on a host each is a
+/// round trip; a path that cannot be told to be a folder, for want of an answer too, is left out.
+pub(super) async fn present_dirs(fs: &dyn Fs, dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let answers = join_all(dirs.iter().map(|dir| fs.metadata(dir))).await;
+    dirs.into_iter()
+        .zip(answers)
+        .filter(|(_, answer)| answer.as_ref().is_ok_and(|meta| meta.kind == FileKind::Dir))
+        .map(|(dir, _)| dir)
+        .collect()
 }
 
 #[cfg(test)]
@@ -198,5 +212,23 @@ mod tests {
 
         assert_eq!(names(&opened), ["app"]);
         assert!(!opened.stopped_short);
+    }
+
+    #[test]
+    fn only_the_folders_that_are_there_are_kept_in_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let (src, docs) = (temp.path().join("src"), temp.path().join("docs"));
+        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir(&docs).unwrap();
+        let file = temp.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        let gone = temp.path().join("gone");
+
+        let kept = futures::executor::block_on(present_dirs(
+            vireo_fs::local().as_ref(),
+            vec![src.clone(), gone, file, docs.clone()],
+        ));
+
+        assert_eq!(kept, [src, docs]);
     }
 }

@@ -62,7 +62,7 @@ use crate::keybindings::shortcut;
 use crate::tree_guides::{self, indent};
 use crate::view_state::bounded_open;
 
-use self::expand::Opened;
+use self::expand::{Opened, present_dirs};
 pub(crate) use self::names::rebase;
 use self::names::{
     NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, relative_path,
@@ -487,8 +487,8 @@ impl ProjectPanel {
     }
 
     /// Opens the folders `dirs` that are still there, the shallowest first as they come.
-    /// Whether they are is asked of the disk off the interface thread; the ones that are gone
-    /// stay closed, and so are not remembered again.
+    /// Whether they are is asked of the file system, a host's included, off the interface
+    /// thread; the ones that are gone stay closed, and so are not remembered again.
     pub(crate) fn restore_open(&mut self, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let candidates: Vec<PathBuf> = dirs
@@ -498,12 +498,9 @@ impl ProjectPanel {
         if candidates.is_empty() {
             return;
         }
-        let present = cx.background_spawn(async move {
-            candidates
-                .into_iter()
-                .filter(|dir| dir.is_dir())
-                .collect::<Vec<_>>()
-        });
+        let fs = self.fs();
+        let present =
+            cx.background_spawn(async move { present_dirs(fs.as_ref(), candidates).await });
         cx.spawn(async move |this, cx| {
             let present = present.await;
             let _ = this.update(cx, |this, cx| this.open_dirs(present, cx));
