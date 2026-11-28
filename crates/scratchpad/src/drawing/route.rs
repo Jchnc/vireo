@@ -7,12 +7,14 @@
 //! that faces the other end, which is what [`follow`](super::bind::follow) puts its ends at.
 //!
 //! The run across is halfway by default and may be dragged to either side, which is the arrow's
-//! `bend`. An arrow that has not been bent goes around the shapes it is tied to when halfway
-//! would take it through them: it leaves a little way, runs along the side of them and arrives
-//! from outside, which is kept in the arrow as its `waypoints`.
+//! `bend`. An arrow that has not been bent goes around the shapes in its way when halfway would
+//! take it through them, the shapes it is tied to and the others near it: it leaves a little
+//! way, finds its way between them and arrives from outside, which is kept in the arrow as its
+//! `waypoints`.
 
 use serde::{Deserialize, Serialize};
 
+use super::detour::detour;
 use super::geometry::Pt;
 use super::shape::{Element, Shape};
 
@@ -42,9 +44,9 @@ impl Route {
 
 /// How far an arrow that goes around shapes runs straight out of the one it leaves and into the
 /// one it arrives at, before it turns, in canvas units.
-const STUB: f32 = 18.0;
+pub(super) const STUB: f32 = 18.0;
 /// How far from the shapes the run that goes around them is, past the room they are given.
-const LANE: f32 = 9.0;
+pub(super) const LANE: f32 = 9.0;
 
 /// A box that an arrow does not cross: its top left corner and its bottom right.
 pub type Block = (Pt, Pt);
@@ -62,7 +64,7 @@ fn same(a: f32, b: f32) -> bool {
 
 /// The path through `corners` without the corners that repeat one before or lie on the line
 /// between their neighbors.
-fn cleaned(corners: &[Pt]) -> Vec<Pt> {
+pub(super) fn cleaned(corners: &[Pt]) -> Vec<Pt> {
     let mut path: Vec<Pt> = Vec::with_capacity(corners.len());
     for corner in corners {
         if path.last() != Some(corner) {
@@ -103,7 +105,7 @@ pub fn bent(from: Pt, to: Pt, vertical: bool, bend: f32) -> Vec<Pt> {
 }
 
 /// Whether the run from `a` to `b`, which is along an axis, goes through the inside of `block`.
-fn crosses(a: Pt, b: Pt, (min, max): Block) -> bool {
+pub(super) fn crosses(a: Pt, b: Pt, (min, max): Block) -> bool {
     a[0].max(b[0]) > min[0]
         && a[0].min(b[0]) < max[0]
         && a[1].max(b[1]) > min[1]
@@ -116,59 +118,10 @@ fn clear(path: &[Pt], blocks: &[Block]) -> bool {
         .all(|run| !blocks.iter().any(|block| crosses(run[0], run[1], *block)))
 }
 
-/// How long a path is.
-fn reach(path: &[Pt]) -> f32 {
-    path.windows(2)
-        .map(|run| (run[1][0] - run[0][0]).abs() + (run[1][1] - run[0][1]).abs())
-        .sum()
-}
-
-/// The path from `from` to `to` that leaves going `forward` along its axis, which is up or down
-/// when `vertical` and to the left or the right otherwise, is 1 or -1, and gets around `blocks`:
-/// out of the shape it leaves, along the side of them in the lane that is the shortest way, and
-/// into the shape it arrives at. `None` when no way is clear.
-fn around(from: Pt, to: Pt, vertical: bool, forward: f32, blocks: &[Block]) -> Option<Vec<Pt>> {
-    // Along the axis the arrow leaves by, and across it.
-    let (along, across) = if vertical { (1, 0) } else { (0, 1) };
-    let point = |u: f32, w: f32| {
-        let mut p = [0.0; 2];
-        p[along] = u;
-        p[across] = w;
-        p
-    };
-    let out = from[along] + forward * STUB;
-    let into = to[along] - forward * STUB;
-    let low = blocks.iter().map(|b| b.0[across]).fold(f32::MAX, f32::min);
-    let high = blocks.iter().map(|b| b.1[across]).fold(f32::MIN, f32::max);
-    let mut lanes = vec![low - LANE, high + LANE];
-    // Between the shapes, when there is room there.
-    let spans: Vec<(f32, f32)> = blocks.iter().map(|b| (b.0[across], b.1[across])).collect();
-    if let [(first_min, first_max), (second_min, second_max)] = spans[..] {
-        if first_max < second_min {
-            lanes.push(f32::midpoint(first_max, second_min));
-        } else if second_max < first_min {
-            lanes.push(f32::midpoint(second_max, first_min));
-        }
-    }
-    lanes
-        .into_iter()
-        .map(|lane| {
-            cleaned(&[
-                from,
-                point(out, from[across]),
-                point(out, lane),
-                point(into, lane),
-                point(into, to[across]),
-                to,
-            ])
-        })
-        .filter(|path| clear(path, blocks))
-        .min_by(|a, b| reach(a).total_cmp(&reach(b)))
-}
-
 /// The path an elbow arrow takes from `from` to `to`, leaving along the vertical axis when
 /// `vertical`: [`bent`] by `bend`, and when it is not bent and goes through one of `blocks`, the
-/// way around them. `forward` is which way along its axis the arrow leaves its shape.
+/// way around them. `forward` is which way along its axis the arrow leaves its shape. The plain
+/// path is kept when there is no way around.
 pub fn planned(
     (from, to): (Pt, Pt),
     (vertical, forward, bend): (bool, f32, f32),
@@ -178,7 +131,7 @@ pub fn planned(
     if bend != 0.0 || clear(&direct, blocks) {
         return direct;
     }
-    around(from, to, vertical, forward, blocks).unwrap_or(direct)
+    detour((from, to), (vertical, forward), blocks).unwrap_or(direct)
 }
 
 /// The box of `element` grown by `room` on every side, which an arrow tied to it stays outside

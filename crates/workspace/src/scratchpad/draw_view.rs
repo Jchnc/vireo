@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use vireo_scratchpad::{
     Board, Element, FileRef, Frame as Oriented, GRID, Guide, Handle, ImageStore, ItemRef,
-    LINE_HEIGHT, Palette, Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow,
+    LINE_HEIGHT, Palette, Pt, Saved, Shape, Style, Tool, View, finish_stroke, follow_among,
 };
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -38,7 +38,7 @@ use vireo_ui::gpui::{
 
 use self::paint::{CanvasPaint, Shown};
 use self::words::Words;
-use super::canvas::{Grid, Pictures, Tessellations};
+use super::canvas::{Grid, Pictures, Tessellations, ui_font};
 use super::chip_menu::ChipAction;
 use super::library::Library;
 use super::ref_field::{Ask, RefField};
@@ -334,12 +334,15 @@ impl DrawView {
     pub(crate) fn new(
         item: ItemRef,
         file: PathBuf,
-        board: Board,
+        mut board: Board,
         (library, tracker): (Entity<Library>, Entity<RefTracker>),
         home: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The file was read before the font that its text is measured by was known.
+        ui_font(cx);
+        board.refit();
         let title = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("Untitled drawing");
             state.set_value(board.title().to_owned(), window, cx);
@@ -612,7 +615,7 @@ impl DrawView {
             }
         ) {
             [element.start_bind, element.end_bind] = ties;
-            element = follow(&element, |key| self.board.element(key).map(AsRef::as_ref));
+            element = follow_among(&element, self.board.elements());
         }
         Some(element)
     }

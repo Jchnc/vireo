@@ -3,6 +3,7 @@
 mod bind;
 mod board;
 mod chips;
+mod detour;
 mod geometry;
 mod group;
 mod metrics;
@@ -19,7 +20,7 @@ mod view;
 mod words;
 mod xform;
 
-pub use bind::{BIND_GAP, bind_target, follow};
+pub use bind::{BIND_GAP, bind_target, follow, follow_among};
 pub use board::{Board, Order, Place, Saved};
 pub use chips::{
     CHIP_ALPHA, CHIP_HEIGHT, CHIP_ICON, CHIP_LABEL, CHIP_LABEL_LINE, CHIP_PAD, CHIP_ROUND, ChipBox,

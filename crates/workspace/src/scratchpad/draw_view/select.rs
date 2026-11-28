@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use vireo_scratchpad::{
-    Element, Frame as Oriented, Handle, Map, Pt, Shape, bounds_of_keys, handle_at, in_box,
-    selection_frame, snapped_angle, turn_handle,
+    Element, Frame as Oriented, Handle, Map, Pt, Shape, bounds_of_keys, follow_among, handle_at,
+    in_box, selection_frame, snapped_angle, turn_handle,
 };
 use vireo_ui::gpui::{Context, CursorStyle, Window};
 
@@ -282,16 +282,12 @@ impl DrawView {
 
     /// The arrow with the end `start` at `to`, tied to `tie`, and put on what it is tied to.
     fn dragged_end(&self, arrow: &Element, start: bool, to: Pt, tie: Option<u64>) -> Element {
-        vireo_scratchpad::follow(&arrow.with_end(start, to, tie), |key| {
-            self.board.element(key).map(AsRef::as_ref)
-        })
+        follow_among(&arrow.with_end(start, to, tie), self.board.elements())
     }
 
-    /// The arrow with its run across put at `to`, and kept clear of nothing but what it is tied to.
+    /// The arrow with its run across put at `to`.
     fn dragged_bend(&self, arrow: &Element, to: Pt) -> Element {
-        vireo_scratchpad::follow(&arrow.with_bend_at(to, arrow.id), |key| {
-            self.board.element(key).map(AsRef::as_ref)
-        })
+        follow_among(&arrow.with_bend_at(to, arrow.id), self.board.elements())
     }
 
     /// Whether there are arrows tied to what is picked that do not move with it.
