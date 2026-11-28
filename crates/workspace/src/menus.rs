@@ -264,7 +264,7 @@ const PREFERENCES: &[Node] = &[
     Node::Item(command!("Import Settings…", ImportSettings)),
     Node::Item(command!("Reset Settings to Default…", ResetSettings)),
     Node::Item(command!(
-        "Clear Command and Tool History…",
+        "Clear Command, Tool and File History…",
         ClearCommandHistory
     )),
 ];

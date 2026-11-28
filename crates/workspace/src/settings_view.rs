@@ -252,8 +252,8 @@ const LINKS: &[Link] = &[
     },
     Link {
         page: Page::Profile,
-        title: "Command and Tool History",
-        description: "What the command palette remembers of the commands and tools you run, which it offers first. Clearing it starts the ranking over.",
+        title: "Command, Tool and File History",
+        description: "What the command palette remembers of the commands and tools you run and the files you open, which it offers first. Clearing it starts the ranking over.",
         button: "Clear…",
         action: || Box::new(ClearCommandHistory),
         current: None,

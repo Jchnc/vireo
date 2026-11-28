@@ -106,6 +106,16 @@ impl Frecency {
         self.folders.is_empty()
     }
 
+    /// How many files and places are remembered, in every folder.
+    pub(crate) fn len(&self) -> usize {
+        self.folders.iter().map(|folder| folder.visits.len()).sum()
+    }
+
+    /// Forgets every visit, so the recent files start over.
+    pub(crate) fn clear(&mut self) {
+        self.folders.clear();
+    }
+
     fn folder(&self, folder: &Path) -> Option<&Folder> {
         let folder = folder.to_str()?;
         self.folders
@@ -403,6 +413,19 @@ mod tests {
         let extra = r#"[{"folder":"project","later":1,"visits":[{"path":"a.rs","score":2.0,"at":5,"x":1}]}]"#;
         let read: Frecency = serde_json::from_str(extra).expect("tolerates");
         assert_eq!(read.ranked(folder(), 5)[0].path, "a.rs");
+    }
+
+    #[test]
+    fn clearing_forgets_the_visits_of_every_folder() {
+        let mut frecency = Frecency::default();
+        frecency.visit(folder(), file("a.rs"), NOW);
+        frecency.visit(folder(), place("a.rs", 40, "fn parse"), NOW);
+        frecency.visit(Path::new("other"), file("b.rs"), NOW);
+        assert_eq!(frecency.len(), 3);
+        frecency.clear();
+        assert!(frecency.is_empty());
+        assert_eq!(frecency.len(), 0);
+        assert_eq!(frecency.ranked(folder(), NOW).len(), 0);
     }
 
     #[test]

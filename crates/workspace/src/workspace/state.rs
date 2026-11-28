@@ -210,47 +210,55 @@ impl Workspace {
         self.remembered_state().habits.clone()
     }
 
-    /// Forgets the commands and tools run from the palette, for every window,
-    /// to be written soon; says how many there were.
-    pub(super) fn forget_habits(&mut self, cx: &mut Context<Self>) -> usize {
+    /// How many commands and tools run from the palette, and files and places
+    /// visited, are remembered.
+    pub(super) fn remembered_history(&self) -> (usize, usize) {
+        let state = self.remembered_state();
+        (state.habits.len(), state.frecency.len())
+    }
+
+    /// Forgets the commands and tools run from the palette and the recent
+    /// files, for every window, to be written soon; says how many commands
+    /// and tools, and files and places, there were.
+    pub(super) fn forget_history(&mut self, cx: &mut Context<Self>) -> (usize, usize) {
         let mut state = self.remembered_state();
-        let forgotten = state.habits.len();
+        let forgotten = (state.habits.len(), state.frecency.len());
         state.habits.clear();
+        state.frecency.clear();
         drop(state);
         self.remembered.unsaved = true;
         self.remember_soon(cx);
         forgotten
     }
 
-    /// Asks before forgetting the commands and tools run from the palette,
-    /// which ranks them by how often they were run.
+    /// Asks before forgetting what the palette ranks by: the commands and
+    /// tools run from it, and the files and places visited.
     pub(super) fn clear_command_history(
         &mut self,
         _: &ClearCommandHistory,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let count = self.remembered_habits().len();
-        if count == 0 {
+        if self.remembered_history() == (0, 0) {
             notify(window, cx, "The palette has no history to clear.");
             return;
         }
         let answer = confirm(
             window,
             cx,
-            Prompt::new("Clear the command and tool history?")
-                .message("The palette forgets what you ran and starts ranking again. You can't undo this action.")
+            Prompt::new("Clear the command, tool and recent file history?")
+                .message("The palette forgets the commands and tools you ran and the files you opened, and starts ranking again. You can't undo this action.")
                 .destructive()
                 .primary("Clear"),
         );
         cx.spawn_in(window, async move |this, cx| {
             if answer.await.accepted() {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let forgotten = this.forget_habits(cx);
+                    let (runs, files) = this.forget_history(cx);
                     notify(
                         window,
                         cx,
-                        &format!("Forgot {forgotten} commands and tools."),
+                        &format!("Forgot {runs} commands and tools, and {files} recent files."),
                     );
                 });
             }
