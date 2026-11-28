@@ -1,6 +1,7 @@
 //! The lightbulb of a frame: a small bulb in the strip of the gutter between the numbers and the
-//! text, on the line of the cursor, where bookmarks and the bars of changed lines are too. A
-//! bookmark on the line keeps the strip to itself.
+//! text, on the line of the cursor, where bookmarks and the bars of changed lines are too. The strip
+//! has room for one mark, so a bookmark on the line gives it up while the cursor is there, and the
+//! tip of the bulb says the line is bookmarked.
 
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{
@@ -32,6 +33,8 @@ const HOVER_RADIUS: f32 = 4.0;
 /// The bulb of a frame, when there is one.
 #[derive(Default)]
 pub(super) struct BulbMark {
+    /// The line the bulb is on, which the bookmark of that line leaves the strip to.
+    pub line: Option<usize>,
     icon: Option<(Bounds<Pixels>, Hsla)>,
     /// What lights the bulb while the pointer is on it.
     lit: Option<(Bounds<Pixels>, Hsla)>,
@@ -88,14 +91,15 @@ impl EditorView {
         let Some((line, kind)) = self.current_lightbulb() else {
             return out;
         };
-        let bookmarked = self
-            .bookmarks
-            .hits
-            .iter()
-            .any(|(_, marked)| *marked == line);
-        if !rows.contains(line) || bookmarked || self.path().is_none() {
+        if !rows.contains(line) || self.path().is_none() {
             return out;
         }
+        out.line = Some(line);
+        let bookmarked = self.has_bookmarks()
+            && self
+                .current_bookmarks()
+                .iter()
+                .any(|mark| mark.line == line);
         let colors = &cx.vireo_theme().colors;
         let hsla = |value| Hsla::from(color(value));
         let strip = grid.bounds.left() + px(grid.gutter - gutter_padding_right());
@@ -127,7 +131,15 @@ impl EditorView {
             tint,
         ));
         out.hits.push((hit, ()));
-        out.tip = Some((hit, Tip::new("Show Quick Fixes").keys("Ctrl+.")));
+        let tip = Tip::new("Show Quick Fixes").keys("Ctrl+.");
+        out.tip = Some((
+            hit,
+            if bookmarked {
+                tip.detail("This line is bookmarked")
+            } else {
+                tip
+            },
+        ));
         self.lightbulb.hit = Some(hit);
         out
     }
