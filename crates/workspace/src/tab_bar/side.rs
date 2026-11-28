@@ -32,7 +32,7 @@ use super::{
 use crate::group::{Axis, GroupId};
 use crate::settings;
 use crate::workspace::Workspace;
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
 /// Room around the rows, and between them.
 const PAD: f32 = 6.0;
@@ -70,29 +70,31 @@ pub(super) fn row(element: AnyElement, card: Option<Card>) -> AnyElement {
         return div()
             .w_full()
             .flex_none()
-            .pb(px(GAP))
+            .pb(zoomed(GAP))
             .child(element)
             .into_any_element();
     };
     let slice = div()
         .w_full()
-        .px(px(CARD_PAD))
+        .px(zoomed(CARD_PAD))
         .bg(capsule.fill)
         .border_l_1()
         .border_r_1()
         .border_color(capsule.edge)
         .map(|el| {
             if last {
-                el.pb(px(CARD_PAD)).border_b_1().rounded_b(px(CARD_RADIUS))
+                el.pb(zoomed(CARD_PAD))
+                    .border_b_1()
+                    .rounded_b(zoomed(CARD_RADIUS))
             } else {
-                el.pb(px(GAP))
+                el.pb(zoomed(GAP))
             }
         })
         .child(element);
     div()
         .w_full()
         .flex_none()
-        .when(last, |el| el.pb(px(CARD_BELOW)))
+        .when(last, |el| el.pb(zoomed(CARD_BELOW)))
         .child(slice)
         .into_any_element()
 }
@@ -108,7 +110,7 @@ pub(super) fn heading(
     let hover = capsule.fill.blend(color.opacity(HEADING_HOVER));
     base.w_full()
         .h(zoomed(HEADING))
-        .mt(px(CARD_ABOVE))
+        .mt(zoomed(CARD_ABOVE))
         .pl(zoomed(10.0))
         .pr(zoomed(6.0))
         .gap(zoomed(6.0))
@@ -117,9 +119,9 @@ pub(super) fn heading(
         .border_color(capsule.edge)
         .map(|el| {
             if collapsed {
-                el.rounded(px(CARD_RADIUS)).mb(px(CARD_BELOW))
+                el.rounded(zoomed(CARD_RADIUS)).mb(zoomed(CARD_BELOW))
             } else {
-                el.border_b_0().rounded_t(px(CARD_RADIUS))
+                el.border_b_0().rounded_t(zoomed(CARD_RADIUS))
             }
         })
         .hover(move |style| style.bg(hover))
@@ -180,7 +182,7 @@ pub(crate) fn render(
         v_flex()
             .id(("tab-list", group.get()))
             .size_full()
-            .p(px(PAD))
+            .p(zoomed(PAD))
             .overflow_y_scroll()
             .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
             .children(elements)
@@ -266,11 +268,11 @@ fn header_row(
     h_flex()
         .flex_none()
         .w_full()
-        .h(zoomed(height))
+        .h(crisp(height))
         .items_center()
         .justify_between()
-        .pl(px(PAD + 6.0))
-        .pr(px(PAD))
+        .pl(zoomed(PAD + 6.0))
+        .pr(zoomed(PAD))
         .border_b_1()
         .border_color(theme.border)
         .child(
@@ -289,9 +291,9 @@ fn header_row(
 fn drop_bar(y: f32, color: Hsla) -> impl IntoElement {
     div()
         .absolute()
-        .left(px(PAD))
-        .right(px(PAD))
-        .top(px(y - DROP_BAR / 2.0))
+        .left(zoomed(PAD))
+        .right(zoomed(PAD))
+        .top(px(y) - zoomed(DROP_BAR / 2.0))
         .h(zoomed(DROP_BAR))
         .rounded_full()
         .bg(color)
