@@ -33,7 +33,7 @@ mod view;
 use vireo_ui::gpui;
 use vireo_ui::gpui::{App, KeyBinding, actions};
 
-pub(crate) use hub::{Hub, SHARE, SHARE_DEFAULT, Split, Target, title_of};
+pub(crate) use hub::{Hub, HubEvent, SHARE, SHARE_DEFAULT, Split, Target, title_of};
 pub(crate) use panel::{Ask, Opened, PanelEvent, RequestsPanel, tools};
 pub(crate) use save::{SavedAs, Snapshot};
 pub(crate) use vault::{Owner, Vault};

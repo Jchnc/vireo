@@ -1,10 +1,15 @@
 //! The environments of the HTTP client, read with their secrets and written without them.
 //!
 //! A variable whose name says it is a secret (`token`, `auth.password`, `api_key`) is not left in
-//! the file: its value goes to the keychain and the file holds a placeholder, in the file it was
-//! found in, and in the place it was found, with the rest of the file as it was. A variable can
-//! also be made a secret by choice, and be made plain again, which is what the lock of a variable
-//! in the request tab does. Reading the environments puts the secrets back.
+//! the private file of environments: its value goes to the keychain and the file holds a
+//! placeholder, in the place it was found, with the rest of the file as it was. A variable of that
+//! file can also be made a secret by choice, and be made plain again, which is what the lock of a
+//! variable in the request tab does. Reading the environments puts the secrets back.
+//!
+//! The shared file is never written. It is what a project commits and its people use as it is, so
+//! a placeholder that only this machine's keychain can answer would break it for them. Secrets
+//! found in it are left where they are and are only reported, for the person to move them to the
+//! private file.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -124,6 +129,29 @@ fn toggle(
     rewrite(text, &[(leaf.parts, new)])
 }
 
+/// The names of the variables of the environments file `text` that are named like secrets and hold
+/// their value in plain text, each once and in order, as `set.name`, the set of the shared
+/// variables being `$shared`.
+fn exposed(text: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = leaves(&value)
+        .into_iter()
+        .filter(|leaf| looks_secret(&leaf.name()) && is_plain_secret(&leaf.value))
+        .map(|leaf| leaf.parts.join("."))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Whether the file `origin` names may be written by Vireo: the private one, which stays on this
+/// machine, and never the one a project shares.
+fn is_ours_to_write(origin: Origin) -> bool {
+    origin == Origin::Private
+}
+
 /// Writes `text` over the file `name` of `folder`, when it still holds `old`: what was written
 /// since, by an editor or another program, is not overwritten. Whether it was written.
 fn write_over(folder: &Path, name: &str, old: &str, text: &str) -> bool {
@@ -140,41 +168,48 @@ fn write_over(folder: &Path, name: &str, old: &str, text: &str) -> bool {
     }
 }
 
+/// What reading the environments of a folder found.
+#[derive(Default)]
+pub(crate) struct Loaded {
+    pub environments: Environments,
+    /// The variables of the shared file that hold a secret in plain text, which it is left to the
+    /// person to move to the private file; see [`exposed`].
+    pub exposed: Vec<String>,
+}
+
 /// The environments that `directory` is sent in, which are the files in it or the nearest folder
-/// above it, up to `root`. The values of variables named like secrets that an older version, or
-/// a person, left in the files are moved to the keychain and the files are written without
-/// them; the secrets are put back in what is returned. Blocks on the disk and the keychain.
-pub(crate) fn load(vault: &Vault, directory: &Path, root: Option<&Path>) -> Environments {
+/// above it, up to `root`. The values of variables of the private file that are named like
+/// secrets are moved to the keychain and the file is written without them; the secrets are put
+/// back in what is returned. The shared file is left as it is, and what secrets it holds are
+/// said in what is returned. Blocks on the disk and the keychain.
+pub(crate) fn load(vault: &Vault, directory: &Path, root: Option<&Path>) -> Loaded {
     let Some(mut files) = Environments::find_files(directory, root) else {
-        return Environments::default();
+        return Loaded::default();
     };
     let owner = Owner::Environments(files.folder.clone());
-    for origin in [Origin::Public, Origin::Private] {
-        let Some(old) = files.text(origin).map(str::to_owned) else {
-            continue;
-        };
-        let Some(concealed) = conceal(&old, &mut |secret| vault.keep(&owner, secret)) else {
-            continue;
-        };
-        if write_over(&files.folder, origin.file(), &old, &concealed) {
-            match origin {
-                Origin::Public => files.public = Some(concealed),
-                Origin::Private => files.private = Some(concealed),
-            }
-        }
+    if is_ours_to_write(Origin::Private)
+        && let Some(old) = files.private.clone()
+        && let Some(concealed) = conceal(&old, &mut |secret| vault.keep(&owner, secret))
+        && write_over(&files.folder, Origin::Private.file(), &old, &concealed)
+    {
+        files.private = Some(concealed);
     }
+    let exposed = files.public.as_deref().map(exposed).unwrap_or_default();
     let mut environments = Environments::from_files(&files);
     let ids: Vec<String> = environments.secret_ids().into_iter().collect();
     environments.reveal(vault.lookup(&owner, &ids));
     // What the files no longer name is forgotten, such as the secret of a variable that was
     // deleted or given another value.
     vault.needs(&owner, ids.into_iter().collect::<HashSet<_>>());
-    environments
+    Loaded {
+        environments,
+        exposed,
+    }
 }
 
 /// Makes the variable `name` of `environment`, which `defined` says where it is, a secret that is
-/// kept in the keychain, or plain text again. Whether the file was changed. Blocks on the disk and
-/// the keychain.
+/// kept in the keychain, or plain text again. Whether the file was changed: a variable of the
+/// shared file is never changed. Blocks on the disk and the keychain.
 pub(crate) fn set_secret(
     vault: &Vault,
     folder: &Path,
@@ -182,6 +217,9 @@ pub(crate) fn set_secret(
     name: &str,
     secret: bool,
 ) -> bool {
+    if !is_ours_to_write(defined.origin) {
+        return false;
+    }
     let owner = Owner::Environments(folder.to_path_buf());
     let Ok(old) = std::fs::read_to_string(folder.join(defined.origin.file())) else {
         return false;
@@ -200,7 +238,7 @@ pub(crate) fn set_secret(
 mod tests {
     use std::sync::Arc;
 
-    use vireo_chirp::env::PUBLIC_FILE;
+    use vireo_chirp::env::{PRIVATE_FILE, PUBLIC_FILE};
     use vireo_chirp::secrets::ids_in;
     use vireo_remote::{CredentialStore, MemoryStore};
 
@@ -218,7 +256,7 @@ mod tests {
     }
 
     fn written(dir: &Path) -> String {
-        std::fs::read_to_string(dir.join(PUBLIC_FILE)).unwrap()
+        std::fs::read_to_string(dir.join(PRIVATE_FILE)).unwrap()
     }
 
     #[test]
@@ -291,11 +329,11 @@ mod tests {
     #[test]
     fn the_secrets_come_back_when_the_files_are_read_and_unused_ones_are_forgotten() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(PUBLIC_FILE), FILE).unwrap();
+        std::fs::write(dir.path().join(PRIVATE_FILE), FILE).unwrap();
         let store = Arc::new(MemoryStore::new());
         let vault = Vault::in_store(store.clone());
 
-        let first = load(&vault, dir.path(), None);
+        let first = load(&vault, dir.path(), None).environments;
         let dev = first.variables(Some("dev"));
         assert_eq!(dev["auth.token"], "abc");
         assert_eq!(dev["api_key"], "k-1");
@@ -310,13 +348,13 @@ mod tests {
 
         // A new run, with nothing in memory, reads the same environments.
         let next = Vault::in_store(store.clone());
-        assert_eq!(load(&next, dir.path(), None), first);
+        assert_eq!(load(&next, dir.path(), None).environments, first);
 
         // A variable deleted from the file is not kept any more.
         let (gone, kept): (Vec<_>, Vec<_>) =
             text.lines().partition(|line| line.contains("api_key"));
         let gone = ids_in(gone[0]).remove(0);
-        std::fs::write(dir.path().join(PUBLIC_FILE), kept.join("\n") + "\n").unwrap();
+        std::fs::write(dir.path().join(PRIVATE_FILE), kept.join("\n") + "\n").unwrap();
         load(&next, dir.path(), None);
         assert_eq!(store.get("vireo-chirp", &gone), None);
         assert_eq!(
@@ -328,21 +366,89 @@ mod tests {
     }
 
     #[test]
-    fn setting_a_secret_writes_the_file_and_reading_it_gives_the_value_back() {
+    fn only_the_private_file_is_ours_to_write() {
+        assert!(is_ours_to_write(Origin::Private));
+        assert!(!is_ours_to_write(Origin::Public));
+    }
+
+    #[test]
+    fn the_shared_file_is_left_exactly_as_it_is_and_its_secrets_are_only_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PUBLIC_FILE), FILE).unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let vault = Vault::in_store(store.clone());
+
+        let loaded = load(&vault, dir.path(), None);
+
+        // Not a byte of the shared file changed.
+        let text = std::fs::read_to_string(dir.path().join(PUBLIC_FILE)).unwrap();
+        assert_eq!(text, FILE);
+        // The variables work as they are, and the ones that should not be there are named.
+        let dev = loaded.environments.variables(Some("dev"));
+        assert_eq!(dev["auth.token"], "abc");
+        assert!(!loaded.environments.is_secret(Some("dev"), "auth.token"));
+        assert_eq!(loaded.exposed, ["dev.api_key", "dev.auth.token"]);
+    }
+
+    #[test]
+    fn a_secret_is_kept_when_it_is_in_the_private_file_and_reported_when_it_is_in_the_shared_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(PUBLIC_FILE),
+            r#"{ "dev": { "host": "h", "password": "shared-pw" } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(PRIVATE_FILE),
+            r#"{ "dev": { "token": "private-tok" } }"#,
+        )
+        .unwrap();
+        let vault = Vault::in_store(Arc::new(MemoryStore::new()));
+
+        let loaded = load(&vault, dir.path(), None);
+
+        assert_eq!(loaded.exposed, ["dev.password"]);
+        let shared = std::fs::read_to_string(dir.path().join(PUBLIC_FILE)).unwrap();
+        assert!(shared.contains("shared-pw"));
+        let private = std::fs::read_to_string(dir.path().join(PRIVATE_FILE)).unwrap();
+        assert!(!private.contains("private-tok"), "{private}");
+        let dev = loaded.environments.variables(Some("dev"));
+        assert_eq!(
+            (dev["password"].as_str(), dev["token"].as_str()),
+            ("shared-pw", "private-tok")
+        );
+    }
+
+    #[test]
+    fn a_variable_of_the_shared_file_cannot_be_made_a_secret() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(PUBLIC_FILE), FILE).unwrap();
         let vault = Vault::in_store(Arc::new(MemoryStore::new()));
-        let before = load(&vault, dir.path(), None);
+        let loaded = load(&vault, dir.path(), None).environments;
+        let defined = loaded.definition(Some("dev"), "host").unwrap();
+        assert_eq!(defined.origin, Origin::Public);
+
+        assert!(!set_secret(&vault, dir.path(), &defined, "host", true));
+        let text = std::fs::read_to_string(dir.path().join(PUBLIC_FILE)).unwrap();
+        assert_eq!(text, FILE);
+    }
+
+    #[test]
+    fn setting_a_secret_writes_the_file_and_reading_it_gives_the_value_back() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PRIVATE_FILE), FILE).unwrap();
+        let vault = Vault::in_store(Arc::new(MemoryStore::new()));
+        let before = load(&vault, dir.path(), None).environments;
 
         let defined = before.definition(Some("dev"), "host").unwrap();
         assert!(set_secret(&vault, dir.path(), &defined, "host", true));
-        let after = load(&vault, dir.path(), None);
+        let after = load(&vault, dir.path(), None).environments;
         assert!(after.is_secret(Some("dev"), "host"));
         assert_eq!(after.variables(Some("dev"))["host"], "http://localhost");
         assert!(!written(dir.path()).contains("localhost"));
 
         assert!(set_secret(&vault, dir.path(), &defined, "host", false));
-        let back = load(&vault, dir.path(), None);
+        let back = load(&vault, dir.path(), None).environments;
         assert!(!back.is_secret(Some("dev"), "host"));
         assert_eq!(back.variables(Some("dev"))["host"], "http://localhost");
     }

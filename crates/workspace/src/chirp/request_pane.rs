@@ -1,7 +1,7 @@
 //! The upper half of the tab: the sections of the request, one at a time.
 
 use vireo_chirp::draft::BodyKind;
-use vireo_chirp::env::looks_secret;
+use vireo_chirp::env::{Origin, looks_secret};
 use vireo_chirp::secrets::is_plain_secret;
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
@@ -337,7 +337,10 @@ impl ChirpView {
             .map(|(name, value)| Inherited {
                 secret: hub.environments.is_secret(environment.as_deref(), &name),
                 pinned: looks_secret(&name),
-                lockable: is_plain_secret(&value),
+                shared: hub
+                    .environments
+                    .definition(environment.as_deref(), &name)
+                    .is_some_and(|defined| defined.origin == Origin::Public),
                 name,
                 value,
             })
@@ -420,14 +423,17 @@ impl ChirpView {
         let Inherited {
             secret,
             pinned,
-            lockable,
+            shared,
             ..
         } = *variable;
-        if !secret && !lockable {
+        if !secret && !is_plain_secret(&variable.value) {
             // A reference to another variable, or an empty value: nothing to keep.
             return div().size(zoomed(20.0)).flex_none().into_any_element();
         }
         let tip = match (secret, pinned) {
+            _ if shared => {
+                "In the shared file, which Vireo does not change. Move it to the private file to keep it in your keychain"
+            }
             (true, true) => "Named like a secret, so its value is always kept in your keychain",
             (true, false) => "Kept in your keychain. Click to keep it in the file again",
             (false, _) => "Keep this value in your keychain, and out of the file",
@@ -443,7 +449,7 @@ impl ChirpView {
         )
         .size(FieldSize::Small)
         .tooltip(tip)
-        .disabled(secret && pinned)
+        .disabled(shared || (secret && pinned))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.set_environment_secret(name.clone(), !secret, cx);
         }));
@@ -492,8 +498,8 @@ struct Inherited {
     secret: bool,
     /// Its name says it is a secret, so it is kept there whatever is chosen.
     pinned: bool,
-    /// Its value is something that can be kept there.
-    lockable: bool,
+    /// It is in the file the project shares, which Vireo does not write.
+    shared: bool,
 }
 
 /// A field with its label over it.

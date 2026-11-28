@@ -2,7 +2,7 @@
 //! sent, the environment chosen, the options of the engine, the collections of the folder, the
 //! way the tabs are split, and the answers of the requests that were named.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,12 +91,17 @@ pub(crate) struct Hub {
     /// The answers of the requests that were named, for `{{name.response.body.$.id}}`.
     pub answers: HashMap<String, Answer>,
     writing: Option<Task<()>>,
+    /// The shared files of environments that were said to hold secrets, so that it is said once.
+    told: HashSet<PathBuf>,
 }
 
 /// What the hub tells.
 pub(crate) enum HubEvent {
     /// The history, the collections or the environments changed.
     Changed,
+    /// The shared file of environments holds secrets in plain text, which are left where they
+    /// are: the variables are named, as `set.name`. Said once for each file.
+    SharedSecrets(Vec<String>),
 }
 
 impl vireo_ui::gpui::EventEmitter<HubEvent> for Hub {}
@@ -126,6 +131,7 @@ impl Hub {
             split: Split::default(),
             answers: HashMap::new(),
             writing: None,
+            told: HashSet::new(),
         }
     }
 
@@ -160,13 +166,14 @@ impl Hub {
             })
         };
         cx.spawn(async move |this, cx| {
-            let (collections, environments) = reading.await;
+            let (collections, loaded) = reading.await;
             let _ = this.update(cx, |this, cx| {
                 if this.root.as_deref() != Some(root.as_path()) {
                     return;
                 }
                 this.collections = collections;
-                this.environments = environments;
+                this.tell_of_shared_secrets(&loaded, cx);
+                this.environments = loaded.environments;
                 this.loaded = true;
                 if this
                     .environment
@@ -188,7 +195,9 @@ impl Hub {
         let Some(directory) = file.parent() else {
             return;
         };
-        let found = environments::load(&self.vault, directory, self.root.as_deref());
+        let loaded = environments::load(&self.vault, directory, self.root.as_deref());
+        self.tell_of_shared_secrets(&loaded, cx);
+        let found = loaded.environments;
         if found.is_empty() || found == self.environments {
             return;
         }
@@ -202,6 +211,17 @@ impl Hub {
         }
         cx.emit(HubEvent::Changed);
         cx.notify();
+    }
+
+    /// Says, the first time for each shared file, that it holds secrets in plain text.
+    fn tell_of_shared_secrets(&mut self, loaded: &environments::Loaded, cx: &mut Context<Self>) {
+        let Some(folder) = loaded.environments.folder() else {
+            return;
+        };
+        let file = folder.join(vireo_chirp::env::PUBLIC_FILE);
+        if !loaded.exposed.is_empty() && self.told.insert(file) {
+            cx.emit(HubEvent::SharedSecrets(loaded.exposed.clone()));
+        }
     }
 
     /// Keeps the value of the variable `name` of the environment `environment` in the keychain,
