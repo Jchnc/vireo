@@ -311,7 +311,8 @@ impl Workspace {
                 below: &point.below,
             };
             let written = path_drop::text_for(files, &spot);
-            view.insert_dropped(point.offset, &written.text, written.comma_back, window, cx)
+            let offset = point.offset + written.past;
+            view.insert_dropped(offset, &written.text, written.comma_back, window, cx)
         })
     }
 

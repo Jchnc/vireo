@@ -19,9 +19,13 @@ pub(super) struct Rows {
     /// Whether the last entry is followed by a comma too: when another entry or something
     /// else follows it, or when the list keeps a comma after its last entry.
     pub trailing: bool,
-    /// How many bytes before the drop the entry before it ends, when that entry lacks the comma
-    /// that the entries here need and the drop is not at its end, to put the comma there.
+    /// How many bytes before the place the entries are written the entry before them ends, when
+    /// that entry lacks the comma that the entries here need and the place is not at its end, to
+    /// put the comma there: before the comment that follows it, when it has one.
     pub comma_back: Option<usize>,
+    /// How many bytes after the drop the entries are written: a drop inside a comment that goes
+    /// to the end of the line writes after it, where the comment ends.
+    pub past: usize,
 }
 
 /// What the strings of a line leave of it for the brackets in it to be counted: what is inside
@@ -141,14 +145,18 @@ fn code_end(line: &str) -> usize {
     line.len()
 }
 
+/// What a line has before the comment that goes to the end of it, without the blanks that end it.
+fn code_of(line: &str) -> &str {
+    line[..code_end(line)].trim_end()
+}
+
 /// How many bytes before a drop on a line of its own, which `above` and `before` lead up to, the
 /// entry on the last line of `above` ends, when it needs a comma there to be followed by
 /// another: it has none, and is no opening bracket.
 fn comma_back_of(above: &str, before: &str) -> Option<usize> {
     let kept = above.trim_end();
     let start = kept.rfind('\n').map_or(0, |newline| newline + 1);
-    let line = &kept[start..];
-    let code = line[..code_end(line)].trim_end();
+    let code = code_of(&kept[start..]);
     if code.is_empty() || code.ends_with(['[', ',']) {
         return None;
     }
@@ -162,6 +170,14 @@ fn indentation(line: &str) -> &str {
 /// The line of `lines` nearest to the end that has something in it.
 fn last_filled(text: &str) -> Option<&str> {
     text.lines().rev().find(|line| !line.trim().is_empty())
+}
+
+/// What the last line of `text` that has code on it has of it: a comment is no entry.
+fn last_code(text: &str) -> Option<&str> {
+    text.lines()
+        .rev()
+        .map(code_of)
+        .find(|code| !code.is_empty())
 }
 
 /// The line of `text` nearest to its start that has something in it.
@@ -189,19 +205,23 @@ pub(super) fn rows_at(
     quote: char,
     trailing: bool,
 ) -> Option<Rows> {
-    if !after.trim().is_empty() {
+    // A drop inside a comment that goes to the end of the line writes after the comment.
+    let commented = code_end(before) < before.len();
+    if !after.trim().is_empty() && !commented {
         return None;
     }
     let head = format!("{above}{before}");
     if !in_list_literal(&head) || !list_ends_in(below) {
         return None;
     }
+    let past = if commented { after.len() } else { 0 };
     let ending = before.trim_end();
-    let (lead, indent, comma_before, comma_back) = if ending.is_empty() {
+    let code = code_of(before);
+    let (lead, indent, lacks_comma, comma_back) = if ending.is_empty() {
         // On a line of its own: the entries line up with the one before, or sit a level under
         // the line that opens the list.
         let previous = last_filled(above)?;
-        let indent = if previous.trim_end().ends_with('[') {
+        let indent = if code_of(previous).ends_with('[') {
             first_filled(below)
                 .map(indentation)
                 .filter(|below| below.len() > indentation(previous).len())
@@ -224,7 +244,7 @@ pub(super) fn rows_at(
         // At the end of the line that opens the list, or of an entry: the entries start the
         // lines that follow.
         let line = indentation(before);
-        let indent = if ending.ends_with('[') {
+        let indent = if code.ends_with('[') {
             first_filled(below)
                 .map(indentation)
                 .filter(|below| below.len() > line.len())
@@ -232,19 +252,29 @@ pub(super) fn rows_at(
         } else {
             line.to_owned()
         };
-        let comma_before = !ending.ends_with(['[', ',']);
-        (format!("\n{indent}"), indent, comma_before, None)
+        let lacks_comma = !code.is_empty() && !code.ends_with(['[', ',']);
+        let comma_back = if code.is_empty() {
+            // A line of a comment only: the entry above it is the one that lacks the comma.
+            comma_back_of(above, before)
+        } else if lacks_comma && commented {
+            // The comma goes after the entry, before its comment, not into the comment.
+            Some(before.len() - code.len())
+        } else {
+            None
+        };
+        (format!("\n{indent}"), indent, lacks_comma, comma_back)
     };
     // Something follows the entries unless the list closes right away; a list that closes keeps
     // the way the entries before the drop were written.
     let closes = first_filled(below).is_none_or(|next| next.trim_start().starts_with(']'));
-    let kept = match last_filled_before(above, ending) {
+    let kept = match entry_before(above, code) {
         Some(line) if line.ends_with(',') => true,
         Some(line) if line.ends_with('[') => trailing,
         Some(_) => false,
         None => trailing,
     };
-    let lead = if comma_before {
+    // The comma of an entry that has a comment after it is written before the comment.
+    let lead = if lacks_comma && !commented {
         format!(",{lead}")
     } else {
         lead
@@ -253,18 +283,19 @@ pub(super) fn rows_at(
         quote,
         lead,
         indent,
-        trailing: !closes || (kept && !comma_before),
-        comma_back,
+        trailing: !closes || (kept && !lacks_comma),
+        comma_back: comma_back.map(|back| back + past),
+        past,
     })
 }
 
-/// What the entries before the drop end with: the text before it when that has something in
-/// it, else the last line above.
-fn last_filled_before<'a>(above: &'a str, ending: &'a str) -> Option<&'a str> {
-    if ending.is_empty() {
-        last_filled(above).map(str::trim_end)
+/// What the entries before the drop end with: the code before it on its line when that has
+/// something in it, else the last line of code above.
+fn entry_before<'a>(above: &'a str, code: &'a str) -> Option<&'a str> {
+    if code.is_empty() {
+        last_code(above)
     } else {
-        Some(ending)
+        Some(code)
     }
 }
 
