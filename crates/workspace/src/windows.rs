@@ -13,7 +13,6 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use vireo_ui::gpui::base::Root;
-use vireo_ui::gpui::component::TitleBar;
 use vireo_ui::gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Global, Pixels, Point, WeakEntity,
     Window, WindowBounds, WindowHandle, WindowId, WindowOptions, px, size,
@@ -363,7 +362,7 @@ pub(crate) fn open_window(start: Start, cx: &mut App) -> Result<WindowHandle<Roo
         window_min_size: Some(size(px(vireo_ui::MIN_WINDOW_WIDTH), px(320.0))),
         window_background: window_background(cx.vireo_theme()),
         app_id: Some("vireo".to_owned()),
-        ..TitleBar::window_options()
+        ..vireo_ui::title_bar::window_options()
     };
     let window = cx.open_window(options, move |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(start, window, cx));

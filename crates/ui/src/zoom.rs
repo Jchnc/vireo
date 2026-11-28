@@ -62,6 +62,31 @@ pub fn zoomed(size: f32) -> Pixels {
     px(scale(size))
 }
 
+/// The scale of the screen the windows are on, as the bits of an `f32`: how many device pixels
+/// a pixel of the interface is. A window reports it with [`set_screen_scale`].
+static SCREEN: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// Tells what the screen scale is, which [`crisp`] rounds to. A window calls it as it is drawn.
+pub fn set_screen_scale(scale: f32) {
+    if scale.is_finite() && scale > 0.0 {
+        SCREEN.store(scale.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The scale of the screen: 1 at 96 dpi, 1.25 at a Windows scaling of 125 percent.
+pub fn screen_scale() -> f32 {
+    f32::from_bits(SCREEN.load(Ordering::Relaxed))
+}
+
+/// A height or width in pixels at the zoom now, rounded to a whole number of device pixels so
+/// that the borders and the edges of what it sizes fall on pixels and stay one sharp line. At a
+/// zoom of 1.1 or a screen scale of 1.25 [`zoomed`] gives sizes in fractions of a pixel, which a
+/// bar of that height would draw its border across.
+pub fn crisp(size: f32) -> Pixels {
+    let screen = screen_scale();
+    px((scale(size) * screen).round() / screen)
+}
+
 /// The size of a rem at the zoom now, which the windows are set to.
 pub fn rem_size() -> Pixels {
     px(scale(REM))
@@ -90,6 +115,29 @@ mod tests {
             zoom = set(stepped(zoom, true));
         }
         assert!((zoom - 1.5).abs() < f32::EPSILON);
+        set(1.0);
+    }
+
+    // The screen scale is global too, so this one holds both while it checks the rounding.
+    #[test]
+    fn crisp_sizes_fill_whole_device_pixels() {
+        set(1.1);
+        set_screen_scale(1.0);
+        assert!((crisp(34.0).as_f32() - 37.0).abs() < 0.001);
+        assert!((crisp(26.0).as_f32() - 29.0).abs() < 0.001);
+        set(1.25);
+        set_screen_scale(1.25);
+        for size in [22.0, 24.0, 26.0, 30.0, 34.0, 36.0, 38.0] {
+            let device = crisp(size).as_f32() * 1.25;
+            assert!(
+                (device - device.round()).abs() < 0.001,
+                "{size} gives {device}"
+            );
+        }
+        set_screen_scale(f32::NAN);
+        set_screen_scale(0.0);
+        assert!((screen_scale() - 1.25).abs() < f32::EPSILON);
+        set_screen_scale(1.0);
         set(1.0);
     }
 }

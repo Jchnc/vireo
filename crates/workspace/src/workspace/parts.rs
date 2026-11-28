@@ -13,12 +13,13 @@
 //! does.
 
 use vireo_editor_view::EditorView;
-use vireo_ui::gpui::component::{TitleBar, h_flex, v_flex};
+use vireo_ui::gpui::component::{h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels,
     Render, StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div,
 };
-use vireo_ui::zoom::zoomed;
+use vireo_ui::title_bar::TitleBar;
+use vireo_ui::zoom::{crisp, zoomed};
 
 use super::Workspace;
 use super::sidebar::rail;
@@ -149,9 +150,7 @@ impl Parts {
         sidebar: Option<Pixels>,
     ) -> (TitleBar, Option<AnyElement>, Option<AnyElement>, AnyElement) {
         (
-            TitleBar::new()
-                .h(vireo_ui::title_bar::height())
-                .child(self.title()),
+            TitleBar::new().child(self.title()),
             rail.then(|| self.rail()),
             sidebar.map(|width| self.sidebar(width)),
             self.status(),
@@ -192,7 +191,7 @@ impl Parts {
             &self.status,
             StyleRefinement::default()
                 .flex_none()
-                .h(zoomed(status_bar::HEIGHT)),
+                .h(crisp(status_bar::HEIGHT)),
         )
     }
 }

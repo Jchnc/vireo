@@ -1834,6 +1834,7 @@ impl Render for Workspace {
         window.set_rem_size(vireo_ui::zoom::rem_size());
         self.sync_panel(cx);
         self.sync_bookmarks_visibility(cx);
+        vireo_ui::zoom::set_screen_scale(window.scale_factor());
         self.sync_ref_roots(cx);
         self.hide_unseen_browsers(cx);
         self.crumbs.measure_with(window);
