@@ -116,6 +116,25 @@ enum Section {
     Breakpoints,
 }
 
+impl Section {
+    const ALL: [Self; 4] = [
+        Self::Variables,
+        Self::Watch,
+        Self::CallStack,
+        Self::Breakpoints,
+    ];
+
+    /// The name the sections folded away are kept by.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Variables => "variables",
+            Self::Watch => "watch",
+            Self::CallStack => "call-stack",
+            Self::Breakpoints => "breakpoints",
+        }
+    }
+}
+
 /// A breakpoint, as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BreakpointRow {
@@ -725,6 +744,22 @@ impl DebugPanel {
         cx.emit(DebugEvent::ReadWatches);
     }
 
+    /// The names of the sections folded away, in order.
+    pub(crate) fn folded_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.folded.iter().map(|s| s.name().to_owned()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Folds away the sections `names` name, and unfolds the others.
+    pub(crate) fn fold_names(&mut self, names: &[String], cx: &mut Context<Self>) {
+        self.folded = Section::ALL
+            .into_iter()
+            .filter(|section| names.iter().any(|name| name == section.name()))
+            .collect();
+        cx.notify();
+    }
+
     fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if !self.folded.remove(&section) {
             self.folded.insert(section);
@@ -857,4 +892,15 @@ fn note(text: &'static str) -> EmptyNote {
 /// The text field of the box that takes a new watch.
 fn watch_field(input: &Entity<InputState>) -> impl IntoElement + use<> {
     TextField::new("debug-watch-input", input).size(FieldSize::Small)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sections_have_names_of_their_own_to_be_folded_by() {
+        let names: HashSet<&str> = Section::ALL.iter().map(|section| section.name()).collect();
+        assert_eq!(names.len(), Section::ALL.len());
+    }
 }

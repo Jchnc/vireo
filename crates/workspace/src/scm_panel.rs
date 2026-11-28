@@ -169,6 +169,18 @@ pub(crate) struct ScmPanel {
 
 impl EventEmitter<ScmEvent> for ScmPanel {}
 
+impl Section {
+    /// The name the sections folded away are kept by.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Conflicts => "conflicts",
+            Self::Staged => "staged",
+            Self::Unstaged => "unstaged",
+            Self::Untracked => "untracked",
+        }
+    }
+}
+
 /// The tools over the changes, for the sidebar's header: reading them again
 /// and opening the history of the repository.
 pub(crate) fn tools(panel: &Entity<ScmPanel>) -> Vec<Tool> {
@@ -363,6 +375,23 @@ impl ScmPanel {
         SECTIONS
             .iter()
             .any(|section| !self.list(*section).is_empty())
+    }
+
+    /// The names of the sections folded away, in order.
+    pub(crate) fn folded_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.collapsed.iter().map(|s| s.name().to_owned()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Folds away the sections `names` name, and unfolds the others.
+    pub(crate) fn fold_names(&mut self, names: &[String], cx: &mut Context<Self>) {
+        self.collapsed = SECTIONS
+            .into_iter()
+            .filter(|section| names.iter().any(|name| name == section.name()))
+            .collect();
+        self.rebuild_rows();
+        cx.notify();
     }
 
     /// Folds a section away, or unfolds it.
@@ -851,6 +880,13 @@ fn change_rows(counts: [(Section, usize); 4], collapsed: &HashSet<Section>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sections_have_names_of_their_own_to_be_folded_by() {
+        let names: HashSet<&str> = SECTIONS.iter().map(|section| section.name()).collect();
+        assert_eq!(names.len(), SECTIONS.len());
+        assert!(names.iter().all(|name| !name.is_empty()));
+    }
 
     /// The rows as short words: `H3` is a header over 3 files, `f` a file.
     fn shape(rows: &[Row]) -> Vec<String> {
