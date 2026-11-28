@@ -16,6 +16,7 @@
 
 mod bun;
 mod deno;
+mod dotnet;
 mod go;
 mod jest;
 mod js_tools;
