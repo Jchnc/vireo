@@ -204,6 +204,22 @@ pub(crate) enum Row {
     Loading { depth: usize },
 }
 
+impl Row {
+    /// How many levels the row is in: the scopes are at the top, and what they hold is set in
+    /// from them.
+    pub(crate) fn depth(&self) -> usize {
+        match self {
+            Self::Scope { .. } => 0,
+            Self::Variable { depth, .. } | Self::Loading { depth } => *depth,
+        }
+    }
+
+    /// Whether the row is the variable with the `key`.
+    pub(crate) fn is_variable(&self, key: &str) -> bool {
+        matches!(self, Self::Variable { key: own, .. } if own == key)
+    }
+}
+
 /// The variables of the frame looked at: what was read, and which of them are open.
 #[derive(Debug, Default)]
 pub(crate) struct Variables {

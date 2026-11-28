@@ -4,8 +4,11 @@
 use std::ops::Range;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, Hsla, InteractiveElement as _, IntoElement, Styled as _, div, px};
+use gpui_kit::{
+    App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
+};
 
+use crate::form::FieldSize;
 use crate::zoom::factor;
 
 /// Name of the group a tree stands in, so that its guides show up while the
@@ -52,6 +55,20 @@ impl Guides {
     pub fn strong(mut self, level: Option<usize>) -> Self {
         self.strong = level;
         self
+    }
+
+    /// `content`, which stands among the rows of a tree without being one, such as a note under a
+    /// row, with the lines run through it as through a row of `size`, so that they join those
+    /// of the rows around it.
+    pub fn through(self, content: impl IntoElement, size: FieldSize, cx: &App) -> Div {
+        div()
+            .relative()
+            .w_full()
+            // The border of a row, which the lines are placed inside of.
+            .border_1()
+            .border_color(Hsla::transparent_black())
+            .child(content)
+            .children(self.lines(size.inset(), size.icon(), cx))
     }
 
     /// The lines, for a row whose content starts `start` in, and whose

@@ -6,11 +6,12 @@ use vireo_dap::{Kind, Verification};
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, ClickEvent, Context, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
-use vireo_ui::list::{Disclosure, ListRow};
+use vireo_ui::list::{Disclosure, Guides, ListRow, Scope, TREE_GROUP};
 use vireo_ui::loading::Loading;
 use vireo_ui::sidebar::SectionHeader;
 use vireo_ui::tip::{Tip, Tipped};
@@ -21,23 +22,10 @@ use super::{BreakpointRow, DebugEvent, DebugPanel, ExceptionRow, Section, note, 
 use crate::debug::model::{
     FrameInfo, Phase, Row, TargetRow, ThreadInfo, ValueKind, Watched, clamp_to_line, is_group,
 };
-
-/// How far each level of the variables is set in.
-const INDENT: f32 = 12.0;
-
-/// How far the middle of the arrow of a row is from the row's own start, which is where the
-/// guide of the level below it runs.
-const ARROW_MIDDLE: f32 = 13.0;
+use crate::tree_guides::{self, indent};
 
 fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton {
     IconButton::new(id, icon).row().tooltip(tip)
-}
-
-/// How far a level of a tree is set in.
-fn indent(depth: usize) -> f32 {
-    #[expect(clippy::cast_precision_loss, reason = "a tree is a few levels deep")]
-    let depth = depth as f32;
-    depth * INDENT
 }
 
 /// The color a value is drawn in: the editor's own for text, numbers and the words a language
@@ -56,30 +44,54 @@ fn value_color(value: &str, theme: &Theme, cx: &Context<DebugPanel>) -> Hsla {
         .map_or(theme.muted_foreground, |ink| Hsla::from(color(ink)))
 }
 
-/// `row` with a faint line down each level it is set in, which join those of the rows around it
-/// into the line of the branch they belong to.
-fn guided(row: AnyElement, depth: usize, theme: &Theme) -> AnyElement {
-    if depth == 0 {
-        return row;
+/// `note`, which stands among the rows of a tree, `depth` levels in, with the guides run through
+/// it when the trees have them.
+fn guided(note: impl IntoElement, guides: Option<Guides>, cx: &Context<DebugPanel>) -> AnyElement {
+    match guides {
+        Some(guides) => guides
+            .through(note, FieldSize::Small, cx)
+            .into_any_element(),
+        None => note.into_any_element(),
     }
-    // A line runs under the arrow of each branch the row is in.
-    let guides = (0..depth).map(|level| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(zoomed(ARROW_MIDDLE + indent(level)))
-            .w(zoomed(1.0))
-            .bg(theme.border.opacity(0.8))
-    });
-    div()
-        .relative()
-        .w_full()
-        .child(row)
-        .children(guides)
-        .into_any_element()
 }
 
+/// A row of a tree that stands in it as the guides see it: how deep it is, and the lines to
+/// draw through it, if any.
+#[derive(Clone, Copy)]
+struct Level {
+    depth: usize,
+    guides: Option<Guides>,
+}
+
+impl Level {
+    /// The level of the row `at` of a tree that is `depth` deep, in the `scope` of the selected
+    /// row.
+    fn of(at: usize, depth: usize, scope: Option<&Scope>, cx: &Context<DebugPanel>) -> Self {
+        Self {
+            depth,
+            guides: tree_guides::guides(at, depth, scope, cx),
+        }
+    }
+}
+
+/// What a row of the call stack shows.
+enum Line<'a> {
+    Target(&'a TargetRow),
+    Thread(&'a ThreadInfo),
+    Frame {
+        thread: i64,
+        at: usize,
+        frame: &'a FrameInfo,
+    },
+    /// Words that tell why there are no threads.
+    Paused,
+}
+
+/// A row of the call stack, and how deep it is.
+struct StackLine<'a> {
+    depth: usize,
+    line: Line<'a>,
+}
 /// The name of a variable and its value, which gives way first. A value of several lines shows
 /// its first, and all of it when the pointer rests on it.
 fn name_and_value(
@@ -118,9 +130,10 @@ fn name_and_value(
 }
 
 /// A variable of the tree, and where it is in it.
+#[derive(Clone, Copy)]
 struct Item<'a> {
     key: &'a str,
-    depth: usize,
+    level: Level,
     variable: &'a Variable,
     /// `None` for one without children.
     open: Option<bool>,
@@ -147,6 +160,15 @@ impl DebugPanel {
     pub(super) fn render_variables(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let rows = self.variables.rows();
+        let scope = tree_guides::scope(
+            rows.len(),
+            self.selected_variable
+                .as_deref()
+                .and_then(|selected| rows.iter().position(|row| row.is_variable(selected))),
+            rows.len(),
+            |row| rows[row].depth(),
+            cx,
+        );
         let open = self.is_open(Section::Variables);
         let body = if !open {
             Vec::new()
@@ -157,12 +179,16 @@ impl DebugPanel {
         } else {
             rows.iter()
                 .enumerate()
-                .map(|(at, row)| self.variable_row(at, row, &theme, cx))
+                .map(|(at, row)| {
+                    let level = Level::of(at, row.depth(), scope.as_ref(), cx);
+                    self.variable_row(at, row, level, &theme, cx)
+                })
                 .collect()
         };
         v_flex()
             .child(self.header(Section::Variables, "Variables", None, Vec::new(), cx))
             .children(body)
+            .group(TREE_GROUP)
             .into_any_element()
     }
 
@@ -170,6 +196,7 @@ impl DebugPanel {
         &self,
         at: usize,
         row: &Row,
+        level: Level,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -189,14 +216,13 @@ impl DebugPanel {
             }
             Row::Variable {
                 key,
-                depth,
                 variable,
                 open,
                 ..
             } => {
                 let item = Item {
                     key,
-                    depth: *depth,
+                    level,
                     variable,
                     open: *open,
                 };
@@ -206,10 +232,9 @@ impl DebugPanel {
                 div()
                     .pl(zoomed(indent(*depth) + 28.0))
                     .py_0p5()
-                    .child(Loading::new("Reading").text_size(zoomed(12.0)))
-                    .into_any_element(),
-                *depth,
-                theme,
+                    .child(Loading::new("Reading").text_size(zoomed(12.0))),
+                level.guides,
+                cx,
             ),
         }
     }
@@ -224,7 +249,7 @@ impl DebugPanel {
     ) -> AnyElement {
         let Item {
             key,
-            depth,
+            level: Level { depth, guides },
             variable,
             open,
         } = *item;
@@ -245,13 +270,14 @@ impl DebugPanel {
         let base = ListRow::new(("debug-var", at))
             .w_full()
             .indent(indent(depth))
+            .when_some(guides, ListRow::guides)
             .disclosure(disclosure)
             .selected(selected)
             .focused(true);
         if editing {
             // A click inside the box is not a click on the row.
             let field = self.value_field(&variable.name);
-            return guided(base.passive().field(field).into_any_element(), depth, theme);
+            return base.passive().field(field).into_any_element();
         }
         let mut listed = base.label(name_and_value(
             ("debug-var-value", at).into(),
@@ -297,11 +323,10 @@ impl DebugPanel {
                 this.click_variable(&key, expandable, event.click_count(), window, cx);
             }))
             .into_any_element();
-        let listed = guided(listed, depth, theme);
         match refused {
             Some(reason) => v_flex()
                 .child(listed)
-                .child(Self::refusal(&reason, depth, theme))
+                .child(guided(Self::refusal(&reason, depth, theme), guides, cx))
                 .into_any_element(),
             None => listed,
         }
@@ -444,54 +469,96 @@ impl DebugPanel {
     pub(super) fn render_call_stack(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let open = self.is_open(Section::CallStack);
-        let mut body: Vec<AnyElement> = Vec::new();
-        if open {
-            if self.targets.len() > 1 {
-                // Each program of the session has a row, and the one looked at lists its threads.
-                for target in &self.targets {
-                    body.push(self.target_row(target, &theme, cx));
-                    if target.id == self.focused_target {
-                        body.extend(self.stack_rows(INDENT, true, &theme, cx));
+        let lines = if open { self.stack_lines() } else { Vec::new() };
+        let scope = tree_guides::scope(
+            lines.len(),
+            lines.iter().position(|row| {
+                matches!(row.line, Line::Frame { frame, .. } if self.selected_frame == Some(frame.id))
+            }),
+            lines.len(),
+            |row| lines[row].depth,
+            cx,
+        );
+        let body: Vec<AnyElement> = lines
+            .iter()
+            .enumerate()
+            .map(|(at, row)| {
+                let level = Level::of(at, row.depth, scope.as_ref(), cx);
+                match row.line {
+                    Line::Target(target) => self.target_row(target, &theme, cx),
+                    Line::Thread(thread) => self.thread_row(thread, level, &theme, cx),
+                    Line::Frame { thread, at, frame } => {
+                        self.frame_row(thread, at, level, frame, &theme, cx)
                     }
+                    Line::Paused => note("Shown while the program is paused.").into_any_element(),
                 }
-            } else {
-                body.extend(self.stack_rows(0.0, false, &theme, cx));
-            }
-        }
+            })
+            .collect();
         v_flex()
             .child(self.header(Section::CallStack, "Call stack", None, Vec::new(), cx))
             .children(body)
+            .group(TREE_GROUP)
             .into_any_element()
     }
 
-    /// The threads of the program looked at, and the frames of the one that is open, set in by
-    /// `base`. Under a row for the program, a thread that is alone has no row: it would have the
-    /// name of the program, and its frames follow the program's own row.
-    fn stack_rows(
-        &self,
-        base: f32,
-        under_target: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rows: Vec<AnyElement> = Vec::new();
+    /// The rows of the call stack, top to bottom. With several programs each has a row, and the
+    /// one looked at lists its threads, one level in.
+    fn stack_lines(&self) -> Vec<StackLine<'_>> {
+        if self.targets.len() <= 1 {
+            return self.thread_lines(0, false);
+        }
+        let mut lines = Vec::new();
+        for target in &self.targets {
+            lines.push(StackLine {
+                depth: 0,
+                line: Line::Target(target),
+            });
+            if target.id == self.focused_target {
+                lines.extend(self.thread_lines(1, true));
+            }
+        }
+        lines
+    }
+
+    /// The threads of the program looked at, and the frames of the one that is open, `depth`
+    /// levels in. Under a row for the program, a thread that is alone has no row: it would have
+    /// the name of the program, and its frames follow the program's own row.
+    fn thread_lines(&self, depth: usize, under_target: bool) -> Vec<StackLine<'_>> {
+        let mut lines = Vec::new();
         let alone = under_target && self.threads.len() == 1;
         if self.threads.is_empty() {
-            rows.push(note("Shown while the program is paused.").into_any_element());
+            lines.push(StackLine {
+                depth,
+                line: Line::Paused,
+            });
         }
         for thread in &self.threads {
             if !alone {
-                rows.push(self.thread_row(thread, base, theme, cx));
+                lines.push(StackLine {
+                    depth,
+                    line: Line::Thread(thread),
+                });
             }
             if alone || self.selected_thread == Some(thread.id) {
-                // The frames are one step in from the row they belong to.
-                let frames_base = if alone { base - INDENT } else { base };
-                rows.extend(thread.frames.iter().enumerate().map(|(at, frame)| {
-                    self.frame_row(thread.id, at, frames_base, frame, theme, cx)
-                }));
+                // The frames are one level in from the row they belong to.
+                let frames = if alone { depth } else { depth + 1 };
+                lines.extend(
+                    thread
+                        .frames
+                        .iter()
+                        .enumerate()
+                        .map(|(at, frame)| StackLine {
+                            depth: frames,
+                            line: Line::Frame {
+                                thread: thread.id,
+                                at,
+                                frame,
+                            },
+                        }),
+                );
             }
         }
-        rows
+        lines
     }
 
     /// A program of the session, which a click looks at.
@@ -531,7 +598,7 @@ impl DebugPanel {
     fn thread_row(
         &self,
         thread: &ThreadInfo,
-        base: f32,
+        level: Level,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -539,7 +606,8 @@ impl DebugPanel {
         let current = self.selected_thread == Some(id);
         ListRow::new(("debug-thread", usize::try_from(id).unwrap_or_default()))
             .w_full()
-            .indent(base)
+            .indent(indent(level.depth))
+            .when_some(level.guides, ListRow::guides)
             .disclosure(if current {
                 Disclosure::Expanded
             } else {
@@ -566,7 +634,7 @@ impl DebugPanel {
         &self,
         thread: i64,
         at: usize,
-        base: f32,
+        level: Level,
         frame: &FrameInfo,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -582,7 +650,8 @@ impl DebugPanel {
         });
         let mut row = ListRow::new(("debug-frame", at))
             .w_full()
-            .indent(base + INDENT)
+            .indent(indent(level.depth))
+            .when_some(level.guides, ListRow::guides)
             .selected(selected)
             .focused(true)
             .disclosure(Disclosure::Leaf)
