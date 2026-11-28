@@ -10911,6 +10911,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-jvm"
+version = "0.0.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "which",
+]
+
+[[package]]
 name = "vireo-language"
 version = "0.0.0"
 dependencies = [
