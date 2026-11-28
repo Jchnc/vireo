@@ -307,6 +307,8 @@ impl Workspace {
                 language: language.as_deref(),
                 before: &point.before,
                 after: &point.after,
+                above: &point.above,
+                below: &point.below,
             };
             let text = path_drop::text_for(files, &spot);
             view.insert_dropped(point.offset, &text, window, cx)
