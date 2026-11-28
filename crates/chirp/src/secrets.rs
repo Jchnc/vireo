@@ -5,12 +5,18 @@
 //! for Vireo). The placeholder is a variable that nothing defines, so a request that lost its
 //! secret fails to be sent rather than being sent without it.
 //!
-//! Bodies are not searched: what is a secret in a body is not for the client to guess.
+//! A body is searched by what it says its kind is, and a value is a secret there when the name it
+//! is given says so, the way a variable's name does (see [`looks_secret`]): the members of a JSON
+//! object, the fields of a form, the parts of a multipart body and the elements of an XML
+//! document. A value that is not named so is kept out of a file by being made a variable, which
+//! the environment can keep in the keychain.
 
 use std::ops::Range;
 
 use crate::model::Request;
 use crate::vars::{Piece, pieces};
+
+mod body;
 
 /// What a placeholder begins with, up to the id of the secret.
 const OPENING: &str = "{{vireo-secret:";
@@ -141,6 +147,14 @@ pub fn conceal(request: &mut Request, keep: &mut impl FnMut(&str) -> Option<Stri
     for (span, stand_in) in spans.into_iter().zip(stand_ins).rev() {
         request.url.replace_range(span, &stand_in);
     }
+    let spans = body::secrets(request);
+    let stand_ins: Vec<String> = spans
+        .iter()
+        .map(|span| stand_for(&request.body[span.clone()]))
+        .collect();
+    for (span, stand_in) in spans.into_iter().zip(stand_ins).rev() {
+        request.body.replace_range(span, &stand_in);
+    }
 }
 
 /// Puts back the secrets of `request` that `lookup` knows by id; the others stay placeholders.
@@ -149,6 +163,7 @@ pub fn reveal(request: &mut Request, lookup: &mut impl FnMut(&str) -> Option<Str
         header.value = reveal_text(&header.value, lookup);
     }
     request.url = reveal_text(&request.url, lookup);
+    request.body = reveal_text(&request.body, lookup);
 }
 
 /// The id of the secret when `text` is a placeholder and nothing else.
@@ -189,7 +204,7 @@ pub fn ids(request: &Request) -> Vec<String> {
         .headers
         .iter()
         .map(|header| header.value.as_str())
-        .chain([request.url.as_str()]);
+        .chain([request.url.as_str(), request.body.as_str()]);
     texts.flat_map(ids_in).collect()
 }
 
@@ -208,6 +223,11 @@ pub fn ids_in(text: &str) -> Vec<String> {
     found
 }
 
+/// How many values of the body of `request` are secret and in plain text.
+pub fn body_secret_count(request: &Request) -> usize {
+    body::secrets(request).len()
+}
+
 /// Whether `request` holds a secret in plain text.
 pub fn holds_secret(request: &Request) -> bool {
     request.headers.iter().any(|header| {
@@ -216,6 +236,7 @@ pub fn holds_secret(request: &Request) -> bool {
             .any(|name| header.name.eq_ignore_ascii_case(name))
             && is_secret(&header.value)
     }) || !address_secrets(&request.url).is_empty()
+        || !body::secrets(request).is_empty()
 }
 
 #[cfg(test)]
@@ -345,5 +366,97 @@ mod tests {
         let one = request("http://a/x", &[("Authorization", "{{vireo-secret:s1}}")]);
         assert!(!holds_secret(&one));
         assert_eq!(ids(&one), ["s1"]);
+    }
+
+    fn with_body(content_type: &str, body: &str) -> Request {
+        Request {
+            method: "POST".to_owned(),
+            body: body.to_owned(),
+            ..request("http://a/x", &[("Content-Type", content_type)])
+        }
+    }
+
+    #[test]
+    fn the_members_of_a_json_body_named_like_a_secret_are_secret() {
+        let text = r#"{"user": "ana", "password": "hunter2", "nested": {"clientSecret": "a\"b", "api_key": "{{key}}", "pin": 1234}, "tokens": ["x"]}"#;
+        let mut one = with_body("application/json", text);
+        let kept = concealed(&mut one);
+        assert_eq!(kept, ["hunter2", r#"a\"b"#]);
+        assert_eq!(
+            one.body,
+            r#"{"user": "ana", "password": "{{vireo-secret:s1}}", "nested": {"clientSecret": "{{vireo-secret:s2}}", "api_key": "{{key}}", "pin": 1234}, "tokens": ["x"]}"#
+        );
+        assert!(!holds_secret(&one));
+        assert_eq!(ids(&one), ["s1", "s2"]);
+        let mut back = one.clone();
+        reveal(&mut back, &mut |id| {
+            Some(kept[id[1..].parse::<usize>().ok()? - 1].clone())
+        });
+        assert_eq!(back.body, text);
+    }
+
+    #[test]
+    fn a_body_that_is_not_valid_json_yet_is_searched_as_far_as_it_goes() {
+        let mut one = with_body("", "{\"password\" : \"hunter2\", \"a\": \"unfinished");
+        assert!(holds_secret(&one));
+        assert_eq!(concealed(&mut one), ["hunter2"]);
+        let mut none = with_body("", "{\"password\": \"unfinished");
+        assert!(!holds_secret(&none));
+        assert_eq!(concealed(&mut none), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_fields_of_a_form_named_like_a_secret_are_secret() {
+        let mut one = with_body(
+            "application/x-www-form-urlencoded; charset=utf-8",
+            "grant_type=password&client%5Fsecret=abc%21&user=ana&Password=hunter2\n",
+        );
+        let kept = concealed(&mut one);
+        assert_eq!(kept, ["abc%21", "hunter2"]);
+        assert_eq!(
+            one.body,
+            "grant_type=password&client%5Fsecret={{vireo-secret:s1}}&user=ana&Password={{vireo-secret:s2}}\n"
+        );
+    }
+
+    #[test]
+    fn the_text_parts_of_a_multipart_body_named_like_a_secret_are_secret() {
+        let body = "--B\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nana\r\n--B\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nhunter2\r\n--B\r\nContent-Disposition: form-data; name=\"key\"; filename=\"k.pem\"\r\n\r\n< ./k.pem\r\n--B--";
+        let mut one = with_body("multipart/form-data; boundary=B", body);
+        assert_eq!(concealed(&mut one), ["hunter2"]);
+        assert!(one.body.contains("\r\n\r\n{{vireo-secret:s1}}\r\n--B\r\n"));
+        assert!(one.body.contains("< ./k.pem"));
+        // The tab writes its own boundary and bare line feeds.
+        let mut tab = with_body(
+            "multipart/form-data; boundary=VireoFormBoundary",
+            "--VireoFormBoundary\nContent-Disposition: form-data; name=\"passphrase\"\n\nopen sesame\n--VireoFormBoundary--",
+        );
+        assert_eq!(concealed(&mut tab), ["open sesame"]);
+    }
+
+    #[test]
+    fn the_elements_of_an_xml_body_named_like_a_secret_are_secret() {
+        let mut one = with_body(
+            "application/xml",
+            "<login><user>ana</user><ns:Password> hunter2 </ns:Password><token>{{t}}</token><key/></login>",
+        );
+        assert_eq!(concealed(&mut one), ["hunter2"]);
+        assert_eq!(
+            one.body,
+            "<login><user>ana</user><ns:Password> {{vireo-secret:s1}} </ns:Password><token>{{t}}</token><key/></login>"
+        );
+    }
+
+    #[test]
+    fn other_bodies_are_left_alone() {
+        let mut text = with_body("text/plain", "password=hunter2");
+        assert!(!holds_secret(&text));
+        assert_eq!(concealed(&mut text), Vec::<String>::new());
+        // Without a content type a body is known by how it starts.
+        let mut json = with_body("", r#"["a", {"secret": "s"}]"#);
+        assert_eq!(concealed(&mut json), ["s"]);
+        let mut secret_less = with_body("application/json", r#"{"keyboard": "qwerty"}"#);
+        assert!(!holds_secret(&secret_less));
+        assert_eq!(concealed(&mut secret_less), Vec::<String>::new());
     }
 }
