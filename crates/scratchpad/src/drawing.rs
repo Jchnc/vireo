@@ -33,7 +33,7 @@ pub use path::{
     HATCH_WIDTH, Parts, Seg, TINT_ALPHA, arrow_head, corner_radius, flatten, head_length,
 };
 pub use pick::{bounds_of_keys, first_size, in_box, pick, selection_frame, union};
-pub use route::{Block, Route, bent, elbow, leaves_vertically, planned};
+pub use route::{Block, Route, Run, bent, elbow, leaves_vertically, planned};
 pub use shape::{Element, LINE_HEIGHT, MIN_IMAGE_SIDE, Shape, Tool, text_extent};
 pub use snap::{GRID, Guide, Snapped, snap_box, to_grid};
 pub use style::{

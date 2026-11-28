@@ -486,13 +486,13 @@ impl Board {
         self.replace_with(&[key], false, |_, id| Element { id, ..next.clone() }) > 0
     }
 
-    /// Moves the run across of the elbow arrow `key` to the canvas point `to`, as one step that
-    /// can be undone.
-    pub fn bend(&mut self, key: u64, to: Pt) -> bool {
+    /// Moves the run `index` (see [`Element::runs`]) of the elbow arrow `key` to the canvas point
+    /// `to`, as one step that can be undone.
+    pub fn bend(&mut self, key: u64, index: usize, to: Pt) -> bool {
         let Some(arrow) = self.element(key) else {
             return false;
         };
-        let next = follow_among(&arrow.with_bend_at(to, arrow.id), &self.elements);
+        let next = follow_among(&arrow.with_run_at(index, to, arrow.id), &self.elements);
         if next == **arrow {
             return false;
         }

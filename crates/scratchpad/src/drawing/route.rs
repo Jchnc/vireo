@@ -10,7 +10,8 @@
 //! `bend`. An arrow that has not been bent goes around the shapes in its way when halfway would
 //! take it through them, the shapes it is tied to and the others near it: it leaves a little
 //! way, finds its way between them and arrives from outside, which is kept in the arrow as its
-//! `waypoints`.
+//! `waypoints`. Each run between two corners of such a way can be dragged to either side too, and
+//! how far each was is kept as the arrow's `shifts`.
 
 use serde::{Deserialize, Serialize};
 
@@ -177,12 +178,22 @@ impl Element {
 
     /// The arrow with the corners of its route worked out again for where its ends are, going
     /// around `blocks` when it leaves its shape `forward`, which is 1 or -1 along its axis. An
-    /// arrow whose path is the usual one keeps no corners; so does what is not an elbow.
+    /// arrow whose path is the usual one keeps no corners; so does what is not an elbow. Where
+    /// blocks are given the runs of the way around them are moved by the arrow's `shifts`, when
+    /// they are still the runs those were made for; without blocks nothing is known of what is
+    /// around the arrow, and its shifts are left for when it is.
     #[must_use]
     pub fn routed(mut self, forward: f32, blocks: &[Block]) -> Self {
         self.waypoints.clear();
         if let (Shape::Arrow { from, to }, Route::Elbow) = (&self.shape, self.route) {
-            let path = planned((*from, *to), (self.vertical, forward, self.bend), blocks);
+            let mut path = planned((*from, *to), (self.vertical, forward, self.bend), blocks);
+            if !blocks.is_empty() {
+                if self.bend == 0.0 && path.len() > 4 && self.shifts.len() == path.len() - 3 {
+                    path = shifted(&path, &self.shifts);
+                } else {
+                    self.shifts.clear();
+                }
+            }
             if path != elbow(*from, *to, self.vertical) {
                 self.waypoints = path[1..path.len() - 1].to_vec();
             }
@@ -190,38 +201,126 @@ impl Element {
         self
     }
 
-    /// The middle of the run across of an elbow arrow, which is held to move it, and whether the
-    /// run is vertical. `None` when the path has no such run: it is straight, or it goes around
-    /// shapes.
-    pub fn bend_handle(&self) -> Option<(Pt, bool)> {
+    /// The runs of the route of an elbow arrow that are held to move it: each one between two
+    /// corners that is not at an end of the arrow. The one run across of the usual path, and
+    /// every such run of a way around shapes. Empty for what is not an elbow, and for a path that
+    /// has only a corner or none.
+    pub fn runs(&self) -> Vec<Run> {
+        if self.route != Route::Elbow {
+            return Vec::new();
+        }
         let path = self.route_points();
-        let [_, a, b, _] = path[..] else {
-            return None;
-        };
-        (self.route == Route::Elbow).then(|| {
-            (
-                [f32::midpoint(a[0], b[0]), f32::midpoint(a[1], b[1])],
-                same(a[0], b[0]),
-            )
-        })
+        (1..path.len().saturating_sub(2))
+            .map(|index| {
+                let (a, b) = (path[index], path[index + 1]);
+                Run {
+                    index,
+                    middle: [f32::midpoint(a[0], b[0]), f32::midpoint(a[1], b[1])],
+                    vertical: same(a[0], b[0]),
+                    length: (b[0] - a[0]).abs() + (b[1] - a[1]).abs(),
+                }
+            })
+            .collect()
     }
 
-    /// The arrow with its run across put where the point `to` is, under the name `id`; the same
-    /// element renamed for anything that is not an elbow.
+    /// The arrow with its run `index` (see [`runs`](Self::runs)) put where the point `to` is
+    /// across it, under the name `id`; the same element renamed for anything that is not an
+    /// elbow. The one run across of the usual path is the arrow's `bend`; a run of a way around
+    /// shapes is moved from where the search put it, which is what the arrow's `shifts` keep, and
+    /// stays between the runs on either side of it.
     #[must_use]
-    pub fn with_bend_at(&self, to: Pt, id: u64) -> Self {
+    pub fn with_run_at(&self, index: usize, to: Pt, id: u64) -> Self {
         let mut next = self.clone();
         next.id = id;
-        if let (Shape::Arrow { from, to: end }, Route::Elbow) = (&self.shape, self.route) {
+        let (Shape::Arrow { from, to: end }, Route::Elbow) = (&self.shape, self.route) else {
+            return next.routed(1.0, &[]);
+        };
+        let path = self.route_points();
+        if path.len() == 4 {
             let (axis, wanted) = if self.vertical {
                 (1, to[1])
             } else {
                 (0, to[0])
             };
             next.bend = wanted - f32::midpoint(from[axis], end[axis]);
+            next.shifts.clear();
+            return next.routed(1.0, &[]);
         }
-        next.routed(1.0, &[])
+        if (1..path.len().saturating_sub(2)).contains(&index) {
+            let runs = path.len() - 3;
+            let mut shifts = if self.shifts.len() == runs {
+                self.shifts.clone()
+            } else {
+                vec![0.0; runs]
+            };
+            let axis = across(path[index], path[index + 1]);
+            shifts[index - 1] += slid(&path, index, to[axis] - path[index][axis]);
+            next.shifts = shifts;
+        }
+        next
     }
+}
+
+/// A run of the route of an arrow that is held to move it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Run {
+    /// Which run: the index in the path of the corner it starts at.
+    pub index: usize,
+    /// The middle of it, which is where it is held.
+    pub middle: Pt,
+    /// Whether it runs up and down, and so is moved sideways.
+    pub vertical: bool,
+    /// How long it is, in canvas units.
+    pub length: f32,
+}
+
+/// The least a run beside the one that is moved is left, in canvas units: a corner is not dragged
+/// over the next one, which would take the route back on itself.
+const LEAST_RUN: f32 = 6.0;
+
+/// How far the run `index` of `path` can be moved by `by` across itself: `by`, but not so far
+/// that a run on either side of it is shorter than [`LEAST_RUN`], or turned over.
+fn slid(path: &[Pt], index: usize, by: f32) -> f32 {
+    // The runs on either side of it go across the way it is moved.
+    let axis = across(path[index], path[index + 1]);
+    let (before, after) = (
+        path[index][axis] - path[index - 1][axis],
+        path[index + 2][axis] - path[index + 1][axis],
+    );
+    // A run is turned over, or left too short, when the move takes more than it has, which
+    // matters where it goes toward the corner at the other end of it.
+    let (mut low, mut high) = (f32::MIN, f32::MAX);
+    if before >= 0.0 {
+        low = low.max(LEAST_RUN - before);
+    } else {
+        high = high.min(-LEAST_RUN - before);
+    }
+    if after >= 0.0 {
+        high = high.min(after - LEAST_RUN);
+    } else {
+        low = low.max(after + LEAST_RUN);
+    }
+    // Where it is now is always a place it may stay, even when a run beside it is short.
+    by.clamp(low.min(0.0), high.max(0.0))
+}
+
+/// The axis, 0 across and 1 down, that the run from `a` to `b` is moved along: sideways for a
+/// run that goes up and down.
+fn across(a: Pt, b: Pt) -> usize {
+    usize::from(!same(a[0], b[0]))
+}
+
+/// `path` with each of its runs between corners, those that are not at an end, moved by the
+/// shift of the same place in `shifts`, as far as it can be (see [`slid`]).
+fn shifted(path: &[Pt], shifts: &[f32]) -> Vec<Pt> {
+    let mut moved = path.to_vec();
+    for (index, shift) in (1..).zip(shifts) {
+        let axis = across(moved[index], moved[index + 1]);
+        let by = slid(&moved, index, *shift);
+        moved[index][axis] += by;
+        moved[index + 1][axis] += by;
+    }
+    cleaned(&moved)
 }
 
 #[cfg(test)]
@@ -353,15 +452,31 @@ mod tests {
         );
     }
 
+    fn run(arrow: &Element, index: usize) -> Run {
+        arrow
+            .runs()
+            .into_iter()
+            .find(|run| run.index == index)
+            .expect("a run")
+    }
+
     #[test]
     fn the_run_across_is_held_in_its_middle_and_dragged_to_a_point() {
         let arrow = arrow([0.0, 0.0], [100.0, 40.0], Route::Elbow).aimed();
-        assert_eq!(arrow.bend_handle(), Some(([50.0, 20.0], true)));
-        let dragged = arrow.with_bend_at([80.0, 500.0], 9);
+        assert_eq!(
+            arrow.runs(),
+            [Run {
+                index: 1,
+                middle: [50.0, 20.0],
+                vertical: true,
+                length: 40.0
+            }]
+        );
+        let dragged = arrow.with_run_at(1, [80.0, 500.0], 9);
         assert_eq!(dragged.id, 9);
         assert!((dragged.bend - 30.0).abs() < 1e-4);
         assert_eq!(dragged.route_points()[1], [80.0, 0.0]);
-        assert_eq!(dragged.bend_handle(), Some(([80.0, 20.0], true)));
+        assert_eq!(run(&dragged, 1).middle, [80.0, 20.0]);
         // Straight in line there is no run across to hold.
         let level = Element::new(
             1,
@@ -372,13 +487,98 @@ mod tests {
             },
         )
         .aimed();
-        assert_eq!(level.bend_handle(), None);
+        assert_eq!(level.runs(), []);
         let straight = Element::new(
             1,
             Shape::arrow([0.0, 0.0], [100.0, 40.0]).expect("long"),
             &Style::default(),
         );
-        assert_eq!(straight.bend_handle(), None);
+        assert_eq!(straight.runs(), []);
+        assert_eq!(straight.with_run_at(1, [50.0, 0.0], 4).bend, 0.0);
+    }
+
+    /// An arrow that has to go round a wall, and the wall: out of its start, down past the wall,
+    /// along and up again into its end.
+    fn round_a_wall() -> (Element, Vec<Block>) {
+        let wall = vec![([100.0, -50.0], [140.0, 50.0])];
+        let arrow = arrow([60.0, 0.0], [200.0, 0.0], Route::Elbow)
+            .aimed()
+            .routed(1.0, &wall);
+        (arrow, wall)
+    }
+
+    #[test]
+    fn every_run_of_a_way_around_shapes_is_held_but_the_ends() {
+        let (arrow, _) = round_a_wall();
+        assert_eq!(arrow.route_points().len(), 6, "{:?}", arrow.route_points());
+        let runs = arrow.runs();
+        assert_eq!(
+            runs.iter().map(|run| run.index).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert!(runs[0].vertical && !runs[1].vertical && runs[2].vertical);
+        assert_eq!(runs[1].middle, [136.5, 59.0]);
+    }
+
+    #[test]
+    fn a_run_of_a_way_around_is_dragged_across_and_the_arrow_keeps_how_far() {
+        let (arrow, wall) = round_a_wall();
+        let dragged = arrow.with_run_at(2, [130.0, 90.0], 7);
+        assert_eq!(dragged.id, 7);
+        assert_eq!(dragged.shifts, [0.0, 31.0, 0.0]);
+        assert_eq!(dragged.bend, 0.0, "the way around is not the usual bend");
+        // The arrow is routed again from where its ends are, and the run is where it was put.
+        let routed = dragged.clone().routed(1.0, &wall);
+        assert_eq!(
+            routed.route_points()[2][1],
+            90.0,
+            "{:?}",
+            routed.route_points()
+        );
+        assert_eq!(routed.route_points().len(), 6);
+        // Moving the shape that was gone round, so the way is the same, leaves it there; a
+        // route that has no way around any more has no runs left to have been moved.
+        let clear = routed
+            .clone()
+            .routed(1.0, &[([500.0, 500.0], [510.0, 510.0])]);
+        assert_eq!(clear.route_points(), [[60.0, 0.0], [200.0, 0.0]]);
+        assert_eq!(clear.shifts, Vec::<f32>::new());
+        // Where its ends are being dragged nothing is known of what is around: the shifts stay.
+        let longer = routed.with_end(false, [260.0, 0.0], None);
+        assert_eq!(longer.shifts, [0.0, 31.0, 0.0]);
+    }
+
+    #[test]
+    fn a_run_is_not_dragged_over_the_runs_beside_it() {
+        let (arrow, wall) = round_a_wall();
+        // The run along the bottom is not taken up past the line the ends are on.
+        let up = arrow.with_run_at(2, [130.0, -100.0], 2).routed(1.0, &wall);
+        assert!(
+            (up.route_points()[2][1] - 6.0).abs() < 1e-3,
+            "{:?}",
+            up.route_points()
+        );
+        // The run out of the start is not taken past the one that goes along the bottom's end.
+        let right = arrow.with_run_at(1, [400.0, 0.0], 2).routed(1.0, &wall);
+        let corner = right.route_points()[1][0];
+        assert!(corner > 91.0 && corner < 182.0 - 5.0, "{corner}");
+        // Taken the other way, the run out of the start keeps its distance from the start.
+        let left = arrow.with_run_at(1, [-400.0, 0.0], 2).routed(1.0, &wall);
+        assert!((left.route_points()[1][0] - 66.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn what_a_run_was_dragged_is_kept_in_the_file_only_when_there_is_some() {
+        let (arrow, wall) = round_a_wall();
+        let text = serde_json::to_string(&arrow).expect("serializes");
+        assert!(!text.contains("shifts"), "{text}");
+        let dragged = arrow.with_run_at(2, [130.0, -80.0], 2).routed(1.0, &wall);
+        let text = serde_json::to_string(&dragged).expect("serializes");
+        assert!(text.contains("shifts"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<Element>(&text).expect("parses"),
+            dragged
+        );
     }
 
     #[test]
@@ -422,7 +622,7 @@ mod tests {
     fn the_corners_of_an_arrow_are_kept_only_when_the_route_is_not_the_usual_one() {
         let plain = arrow([0.0, 0.0], [100.0, 40.0], Route::Elbow).aimed();
         assert_eq!(plain.waypoints.len(), 0);
-        let bent = plain.with_bend_at([80.0, 0.0], 2);
+        let bent = plain.with_run_at(1, [80.0, 0.0], 2);
         assert_eq!(bent.waypoints, [[80.0, 0.0], [80.0, 40.0]]);
         let text = serde_json::to_string(&bent).expect("serializes");
         assert!(

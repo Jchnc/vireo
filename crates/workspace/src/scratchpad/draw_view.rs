@@ -260,9 +260,10 @@ enum Gesture {
         to: Pt,
         snap: bool,
     },
-    /// Dragging the run across of the elbow arrow `key` to `to`.
+    /// Dragging the run `run` of the elbow arrow `key` to `to`.
     Bending {
         key: u64,
+        run: usize,
         to: Pt,
     },
     /// Dragging an end of the arrow `key` to `to`, to be tied to `tie`.
@@ -631,7 +632,7 @@ impl DrawView {
             (Gesture::Resizing { handle, .. }, _) => self.hit_cursor(select::Hit::Resize(*handle)),
             (Gesture::Turning { .. }, _) => self.hit_cursor(select::Hit::Turn),
             (Gesture::Dragging { .. }, _) => CursorStyle::Crosshair,
-            (Gesture::Bending { .. }, _) => self.hit_cursor(select::Hit::Bend),
+            (Gesture::Bending { run, .. }, _) => self.hit_cursor(select::Hit::Bend(*run)),
             (_, Tool::Select) => self.hover.unwrap_or(CursorStyle::Arrow),
             _ => CursorStyle::Crosshair,
         }

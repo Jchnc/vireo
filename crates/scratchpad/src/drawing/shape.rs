@@ -173,6 +173,10 @@ pub struct Element {
     /// one: bent, or around the shapes it is tied to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waypoints: Vec<Pt>,
+    /// How far each run of the way an elbow arrow goes around shapes that is not at an end of it
+    /// was dragged sideways from where the search put it, in the order of the runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shifts: Vec<f32>,
     /// The groups the element is in, the innermost first, by name. What is in a group is picked,
     /// moved, turned and deleted with the rest of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -368,6 +372,7 @@ impl Element {
             vertical: false,
             bend: 0.0,
             waypoints: Vec::new(),
+            shifts: Vec::new(),
             groups: Vec::new(),
         };
         if element.route == Route::Elbow {

@@ -42,9 +42,9 @@ pub(in crate::scratchpad) struct Chrome {
     pub frame: Option<(Oriented, Held, bool)>,
     /// The two ends of a line that is picked alone, which are held to move them.
     pub ends: Option<[Pt; 2]>,
-    /// The middle of the run across of an elbow arrow that is picked alone, which is held to bend
-    /// it.
-    pub bend: Option<Pt>,
+    /// The middles of the runs of an elbow arrow that is picked alone, which are held to move
+    /// them, and whether each runs up and down.
+    pub bends: Vec<(Pt, bool)>,
     /// The corners of the shape that an end of an arrow would be tied to.
     pub tie: Option<[Pt; 4]>,
     /// What the picked elements line up with.
@@ -162,12 +162,18 @@ pub(in crate::scratchpad) fn paint_chrome(
             ));
         }
     }
-    if let Some(middle) = chrome.bend {
-        let at = frame.to_window(middle);
-        let side = px(HANDLE - 2.0);
+    for (middle, vertical) in &chrome.bends {
+        // A pill that lies along the run it moves, which slides across.
+        let at = frame.to_window(*middle);
+        let (long, short) = (px(HANDLE + 4.0), px(HANDLE - 3.0));
+        let extent = if *vertical {
+            size(short, long)
+        } else {
+            size(long, short)
+        };
         window.paint_quad(solid(
-            Bounds::centered_at(at, size(side, side)),
-            2.0,
+            Bounds::centered_at(at, extent),
+            (HANDLE - 3.0) / 2.0,
             surface,
             accent,
             1.5,
