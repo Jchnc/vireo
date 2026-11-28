@@ -113,7 +113,7 @@ impl Render for Part {
                 v_flex().size_full().child(sidebar).into_any_element()
             }
             Kind::Status => {
-                let (bar, shown) = workspace.update(cx, Workspace::render_status);
+                let (bar, shown) = workspace.update(cx, |this, cx| this.render_status(window, cx));
                 self.watch(shown, cx);
                 v_flex().size_full().child(bar).into_any_element()
             }
