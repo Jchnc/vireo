@@ -20,7 +20,7 @@ mod toolbar;
 pub use empty::{EmptyNote, EmptyState};
 pub use filter_bar::FilterBar;
 pub use link_button::LinkButton;
-pub use room::{NARROW_BELOW, is_narrow, set_width};
+pub use room::{NARROW_BELOW, ROOMY_FROM, is_narrow, is_roomy, set_width};
 pub use section_header::SectionHeader;
 pub use summary::SummaryLine;
 pub use toolbar::{INSET, ROW_INSET, controls, toolbar};

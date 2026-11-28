@@ -97,7 +97,7 @@ impl Secrets {
                 continue;
             };
             if let Some(value) = vault.get(&connection.id, kind) {
-                found.entry(&connection.id).set(kind, value);
+                found.entry(&connection.id).set(kind, value.as_str());
             }
         }
         found

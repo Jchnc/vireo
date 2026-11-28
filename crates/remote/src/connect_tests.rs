@@ -268,7 +268,10 @@ fn password_is_prompted_then_saved_and_reused() {
     connect(host.clone(), &first, options.clone()).unwrap();
     assert_eq!(first.password_calls(), 1);
     assert_eq!(
-        store.get(CREDENTIAL_SERVICE, &server.account()).as_deref(),
+        store
+            .get(CREDENTIAL_SERVICE, &server.account())
+            .as_deref()
+            .map(String::as_str),
         Some("s3cret")
     );
 

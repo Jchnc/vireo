@@ -1,23 +1,41 @@
 //! The saved connections of the user, kept in `connections.json` in the
 //! configuration folder and shared by every window.
 //!
-//! The list is read once, when first needed, and every change is written at
-//! once, off the interface thread, so a window that closes or crashes a moment
-//! later has lost nothing. A file that cannot be understood is never written
-//! over: the list stays empty for the run and says why, so that what is in the
-//! file can still be mended or moved by hand.
+//! The list is read when first needed, and every change is written at once,
+//! off the interface thread, so a window that closes or crashes a moment later
+//! has lost nothing. A file that cannot be understood is never written over:
+//! the list stays empty for the run and says why, so that what is in the file
+//! can still be mended or moved by hand.
+//!
+//! Windows of this run share the list. Another run of Vireo, or a person with
+//! an editor, may change the file meanwhile: [`watch`] notices that without
+//! looking at the disk over and over, and every window lists the connections
+//! anew.
 
+use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use vireo_remote::{Connections, KeyringStore, LoadError, Vault};
-use vireo_ui::gpui::{App, Context, Global, Subscription};
+use vireo_ui::gpui::{App, AppContext as _, Context, Global, Subscription};
 
 use crate::persist;
 
 const FILE: &str = "connections.json";
+
+/// How long the file is left alone after it changed, so that a write that takes several steps
+/// is read once, when it is done.
+const SETTLE: Duration = Duration::from_millis(150);
+
+/// How many of its latest writes this run remembers, to tell them from another program's.
+const REMEMBERED_WRITES: usize = 8;
 
 /// What the file held when it was read.
 #[derive(Debug, Default)]
@@ -65,7 +83,12 @@ fn read(path: &Path) -> Shared {
             };
         }
     };
-    match Connections::parse(&text) {
+    from_text(&text)
+}
+
+/// What the text of the file holds.
+fn from_text(text: &str) -> Shared {
+    match Connections::parse(text) {
         Ok(loaded) => Shared {
             connections: loaded.connections,
             notice: (!loaded.skipped.is_empty()).then(|| {
@@ -78,7 +101,7 @@ fn read(path: &Path) -> Shared {
             writable: true,
         },
         Err(error) => {
-            tracing::warn!(path = %path.display(), "ignoring the saved connections: {error}");
+            tracing::warn!("ignoring the saved connections: {error}");
             Shared {
                 notice: Some(match error {
                     LoadError::Newer(_) | LoadError::Damaged(_) => {
@@ -109,13 +132,118 @@ pub(crate) fn change<R>(edit: impl FnOnce(&mut Connections) -> R) -> Option<R> {
     if let Some(path) = path() {
         let connections = shared.connections.clone();
         persist::write(path, move || {
-            connections
-                .to_json()
-                .map(String::into_bytes)
-                .map_err(io::Error::other)
+            let text = connections.to_json().map_err(io::Error::other)?;
+            remember_write(&text);
+            Ok(text.into_bytes())
         });
     }
     Some(result)
+}
+
+/// The texts this run wrote to the file lately. The watcher meets them again as changes of the
+/// file, and must not take them for another program's: the latest of them may not be what the
+/// list holds any more.
+static WRITTEN: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+fn remember_write(text: &str) {
+    let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if written.len() == REMEMBERED_WRITES {
+        written.pop_front();
+    }
+    written.push_back(text.to_owned());
+}
+
+fn is_own_write(text: &str) -> bool {
+    WRITTEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|written| written == text)
+}
+
+/// Takes what another program wrote to the file, unless it is what this run wrote itself.
+/// Whether the list, or what is said of the file, changed.
+///
+/// A file that cannot be read now keeps the list there is and shuts writing, as the first reading
+/// does: whoever is mending it by hand is not written over.
+fn adopt(shared: &mut Shared, text: &str) -> bool {
+    if is_own_write(text) {
+        return false;
+    }
+    let mut next = from_text(text);
+    if !next.writable {
+        next.connections = std::mem::take(&mut shared.connections);
+    }
+    let changed = next.connections != shared.connections
+        || next.writable != shared.writable
+        || next.notice != shared.notice;
+    *shared = next;
+    changed
+}
+
+/// Reads the file again after it changed; whether the saved connections are others now.
+fn reload(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let changed = adopt(&mut shared(), &text);
+    if changed {
+        GENERATION.fetch_add(1, Ordering::Release);
+    }
+    changed
+}
+
+/// Keeps the watcher of the file alive.
+struct Watching(#[allow(dead_code)] RecommendedWatcher);
+
+impl Global for Watching {}
+
+/// Watches the file of the saved connections, so that a change made by another run of Vireo is
+/// listed by every window here as soon as it happens. Call once at startup.
+pub(crate) fn watch(cx: &mut App) {
+    let Some(path) = path() else {
+        return;
+    };
+    let Some(folder) = path.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let (touched, mut changes) = mpsc::unbounded::<()>();
+    let watcher =
+        notify::recommended_watcher(move |result: notify::Result<notify::Event>| match result {
+            Ok(event) => {
+                let ours = event
+                    .paths
+                    .iter()
+                    .any(|path| path.file_name() == Some(OsStr::new(FILE)));
+                if ours && !matches!(event.kind, EventKind::Access(_)) {
+                    let _ = touched.unbounded_send(());
+                }
+            }
+            Err(error) => tracing::debug!(%error, "the saved connections are not watched"),
+        })
+        .and_then(|mut watcher| {
+            watcher.watch(&folder, RecursiveMode::NonRecursive)?;
+            Ok(watcher)
+        });
+    let watcher = match watcher {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            tracing::debug!(%error, "the saved connections are not watched");
+            return;
+        }
+    };
+    cx.set_global(Watching(watcher));
+    cx.spawn(async move |cx| {
+        while changes.next().await.is_some() {
+            cx.background_executor().timer(SETTLE).await;
+            while changes.try_recv().is_ok() {}
+            let path = path.clone();
+            if cx.background_spawn(async move { reload(&path) }).await {
+                cx.update(announce);
+            }
+        }
+    })
+    .detach();
 }
 
 /// Set whenever the saved connections change, so that every window can list them anew: a window
@@ -169,6 +297,66 @@ mod tests {
     use vireo_remote::Connection;
 
     use super::*;
+
+    fn text_of(names: &[&str]) -> String {
+        let mut connections = Connections::default();
+        for name in names {
+            connections.insert(Connection {
+                name: (*name).into(),
+                host: format!("{name}.example.com"),
+                user: "ana".into(),
+                ..Connection::default()
+            });
+        }
+        connections.to_json().expect("serializes")
+    }
+
+    #[test]
+    fn what_another_program_wrote_replaces_the_list() {
+        let mut shared = Shared {
+            writable: true,
+            ..Shared::default()
+        };
+        let one = text_of(&["adopted-one"]);
+        assert!(adopt(&mut shared, &one));
+        assert_eq!(shared.connections.all().len(), 1);
+        // The same text again changes nothing.
+        assert!(!adopt(&mut shared, &one));
+        assert!(adopt(
+            &mut shared,
+            &text_of(&["adopted-one", "adopted-two"])
+        ));
+        assert_eq!(shared.connections.all().len(), 2);
+    }
+
+    #[test]
+    fn what_this_run_wrote_itself_is_not_taken_for_a_change() {
+        let own = text_of(&["own-write"]);
+        remember_write(&own);
+        let mut shared = Shared {
+            writable: true,
+            ..Shared::default()
+        };
+        // The list moved on since that write, as it does when changes come quickly.
+        assert!(!adopt(&mut shared, &own));
+        assert!(shared.connections.is_empty());
+    }
+
+    #[test]
+    fn a_file_being_mended_keeps_the_list_and_shuts_writing_until_it_reads_again() {
+        let mut shared = Shared {
+            writable: true,
+            ..Shared::default()
+        };
+        assert!(adopt(&mut shared, &text_of(&["mended-one"])));
+        assert!(adopt(&mut shared, "{ not json"));
+        assert_eq!(shared.connections.all().len(), 1);
+        assert!(!shared.writable);
+        assert!(shared.notice.is_some());
+        assert!(adopt(&mut shared, &text_of(&["mended-one", "mended-two"])));
+        assert!(shared.writable && shared.notice.is_none());
+        assert_eq!(shared.connections.all().len(), 2);
+    }
 
     fn saved() -> String {
         let mut connections = Connections::default();

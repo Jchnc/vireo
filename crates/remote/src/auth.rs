@@ -16,6 +16,7 @@ use crate::error::RemoteError;
 use crate::prompts::Prompts;
 use crate::runtime;
 use crate::session::{ConnectOptions, Handle, ssh_error};
+use zeroize::Zeroizing;
 
 /// Service name under which passwords are saved.
 pub const CREDENTIAL_SERVICE: &str = "vireo-ssh";
@@ -237,7 +238,7 @@ impl Attempt<'_> {
             let Some(passphrase) = self.prompts.passphrase(path).await else {
                 return Err(RemoteError::Cancelled);
             };
-            match decode_secret_key(text, Some(&passphrase)) {
+            match decode_secret_key(text, Some(passphrase.as_str())) {
                 Ok(key) => return Ok(Some(key)),
                 Err(error) => {
                     tracing::debug!(path = %path.display(), %error, "passphrase did not unlock key");
@@ -273,7 +274,7 @@ impl Attempt<'_> {
             };
             if self.send_password(&answer.password, by_password).await? {
                 if answer.remember {
-                    set_saved(&self.options.credentials, &account, answer.password).await;
+                    set_saved(&self.options.credentials, &account, &answer.password).await;
                 }
                 return Ok(true);
             }
@@ -341,7 +342,7 @@ impl Attempt<'_> {
     }
 }
 
-async fn get_saved(store: &Arc<dyn CredentialStore>, account: &str) -> Option<String> {
+async fn get_saved(store: &Arc<dyn CredentialStore>, account: &str) -> Option<Zeroizing<String>> {
     let store = Arc::clone(store);
     let account = account.to_owned();
     runtime::blocking(move || store.get(CREDENTIAL_SERVICE, &account))
@@ -358,9 +359,10 @@ async fn delete_saved(store: &Arc<dyn CredentialStore>, account: &str) {
     }
 }
 
-async fn set_saved(store: &Arc<dyn CredentialStore>, account: &str, password: String) {
+async fn set_saved(store: &Arc<dyn CredentialStore>, account: &str, password: &str) {
     let store = Arc::clone(store);
     let account = account.to_owned();
+    let password = Zeroizing::new(password.to_owned());
     let result =
         runtime::blocking(move || store.set(CREDENTIAL_SERVICE, &account, &password)).await;
     if let Some(Err(error)) = result {

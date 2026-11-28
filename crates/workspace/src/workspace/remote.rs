@@ -23,6 +23,8 @@ use vireo_ui::gpui::{AppContext as _, Context, Entity, Focusable as _, SharedStr
 use super::Workspace;
 use super::project::ProjectSource;
 use super::tasks::notify;
+use zeroize::Zeroizing;
+
 use crate::actions::ConnectToHost;
 use crate::connections;
 use crate::quick_input::{QuickColumn, QuickInput, QuickInputEvent, QuickInputOptions, QuickItem};
@@ -89,7 +91,7 @@ enum Question {
     },
     Passphrase {
         key: PathBuf,
-        reply: oneshot::Sender<Option<String>>,
+        reply: oneshot::Sender<Option<Zeroizing<String>>>,
     },
     Password {
         user: String,
@@ -141,7 +143,7 @@ impl Prompts for WindowPrompts {
         )
     }
 
-    fn passphrase(&self, key_path: &Path) -> BoxFuture<'static, Option<String>> {
+    fn passphrase(&self, key_path: &Path) -> BoxFuture<'static, Option<Zeroizing<String>>> {
         let key = key_path.to_path_buf();
         self.ask(|reply| Question::Passphrase { key, reply }, None)
     }
@@ -297,7 +299,7 @@ impl Workspace {
                     remember,
                 } => {
                     if let Some(then) = then.take() {
-                        then(this, text.clone(), *item, *remember, window, cx);
+                        then(this, text.to_string(), *item, *remember, window, cx);
                     }
                 }
                 QuickInputEvent::Dismissed => {
@@ -408,6 +410,8 @@ impl Workspace {
         };
         let label = host.alias.clone();
         let id = connection.as_ref().map(|connection| connection.id.clone());
+        // The person is connecting by hand: what was trying by itself steps aside.
+        self.stop_retrying();
         self.remote_status = Some(format!("Connecting to {label}…"));
         self.remote_attempt(id.as_deref(), Attempted::Started, cx);
         let connecting = Session::connect(host, prompts, options);
@@ -449,7 +453,7 @@ impl Workspace {
                             connections::change(|saved| saved.touch(id, connections::now()));
                             connections::announce(cx);
                         }
-                        Self::watch_session(&session, cx);
+                        Self::watch_session(&session, window, cx);
                         this.after_connect(session, home, connection.as_ref(), &next, window, cx);
                     }
                     Err(RemoteError::Cancelled | RemoteError::HostKeyRejected) => {
@@ -472,7 +476,7 @@ impl Workspace {
     }
 
     /// A session is made: opens the folder `next` names, or asks for one.
-    fn after_connect(
+    pub(super) fn after_connect(
         &mut self,
         session: Session,
         home: Option<String>,
@@ -585,7 +589,7 @@ impl Workspace {
         title: String,
         placeholder: &'static str,
         remember: Option<bool>,
-        answer: impl FnOnce(Option<(String, bool)>) + 'static,
+        answer: impl FnOnce(Option<(Zeroizing<String>, bool)>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -605,7 +609,7 @@ impl Workspace {
             cx,
             move |_, text, _, remember, _, _| {
                 if let Some(answer) = take(&answer) {
-                    answer(Some((text, remember)));
+                    answer(Some((Zeroizing::new(text), remember)));
                 }
             },
             move |_, _, _| {

@@ -11152,6 +11152,7 @@ dependencies = [
  "futures",
  "ignore",
  "image",
+ "notify 9.0.0",
  "regex",
  "ropey 1.6.1",
  "roxmltree 0.21.2",

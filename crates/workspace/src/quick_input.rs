@@ -22,8 +22,10 @@ use vireo_ui::list::ListRow;
 use vireo_ui::surface::{Surface, popover};
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::{crisp, zoomed};
+use zeroize::Zeroizing;
 
 use crate::ghost;
+use crate::secret_field;
 
 const KEY_CONTEXT: &str = "QuickInput";
 const WIDTH: f32 = 600.0;
@@ -215,7 +217,8 @@ pub(crate) enum QuickInputEvent {
     /// Enter, or a click on a row. `item` is the chosen choice, `None` for
     /// free text.
     Confirmed {
-        text: String,
+        /// What was typed, zeroed once dropped: it may be a password.
+        text: Zeroizing<String>,
         item: Option<usize>,
         remember: bool,
     },
@@ -320,7 +323,9 @@ impl QuickInput {
             }
         });
         let handle = input.focus_handle(cx);
-        let blurred = cx.on_focus_out(&handle, window, |this, _, _, cx| this.dismiss(cx));
+        let blurred = cx.on_focus_out(&handle, window, |this, _, window, cx| {
+            this.dismiss(window, cx);
+        });
         let mut this = Self {
             remember: options.remember.unwrap_or(false),
             options,
@@ -344,8 +349,28 @@ impl QuickInput {
         this
     }
 
+    /// What is typed, to filter the choices by. A hidden field has no choices and its text is
+    /// not copied around: it is read once, when confirmed.
     fn text(&self, cx: &App) -> String {
+        if self.options.masked {
+            return String::new();
+        }
         self.input.read(cx).value().to_string()
+    }
+
+    /// What is typed, as the answer of the panel.
+    fn answer(&self, cx: &App) -> Zeroizing<String> {
+        if self.options.masked {
+            return secret_field::typed(&self.input, cx);
+        }
+        Zeroizing::new(self.text(cx))
+    }
+
+    /// Forgets a hidden text once the panel is done with it.
+    fn wipe(&self, window: &mut Window, cx: &mut App) {
+        if self.options.masked {
+            secret_field::wipe(&[&self.input], window, cx);
+        }
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -396,11 +421,11 @@ impl QuickInput {
         }
     }
 
-    fn confirm_row(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+    fn confirm_row(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if self.finished {
             return;
         }
-        let text = self.text(cx);
+        let text = self.answer(cx);
         let item = match index.and_then(|index| self.rows.get(index)) {
             Some(Row::Item(item, _)) => Some(*item),
             Some(Row::Free(_)) => None,
@@ -409,6 +434,7 @@ impl QuickInput {
             None => return,
         };
         self.finished = true;
+        self.wipe(window, cx);
         cx.emit(QuickInputEvent::Confirmed {
             text,
             item,
@@ -423,9 +449,10 @@ impl QuickInput {
         }
     }
 
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.finished {
             self.finished = true;
+            self.wipe(window, cx);
             cx.emit(QuickInputEvent::Dismissed);
         }
     }
@@ -452,13 +479,13 @@ impl QuickInput {
         }
     }
 
-    fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let row = (!self.rows.is_empty()).then_some(self.selected);
-        self.confirm_row(row, cx);
+        self.confirm_row(row, window, cx);
     }
 
-    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss(cx);
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(window, cx);
     }
 
     fn render_rows(
@@ -515,8 +542,8 @@ impl QuickInput {
                         row.trailing(render_columns(&columns, cx))
                     })
                     .actions(row_buttons(index, item_index, actions, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm_row(Some(index), cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.confirm_row(Some(index), window, cx);
                     }));
                 // The text as written: a subject is never read as key caps.
                 Some(match tooltip {

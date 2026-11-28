@@ -239,6 +239,19 @@ impl Connection {
                 .any(|field| field.to_lowercase().contains(&needle))
     }
 
+    /// When the connection was last used, as a person says it: "3 hours ago", "yesterday".
+    /// `now` is in seconds since the epoch, like [`last_used`](Self::last_used); `None` when it
+    /// was never used.
+    pub fn last_used_text(&self, now: u64) -> Option<String> {
+        self.last_used.map(|at| ago(now.saturating_sub(at)))
+    }
+
+    /// [`last_used_text`](Self::last_used_text) in a few characters, for a row that has no room:
+    /// "now", "5m", "7h", "3d".
+    pub fn last_used_short(&self, now: u64) -> Option<String> {
+        self.last_used.map(|at| ago_short(now.saturating_sub(at)))
+    }
+
     /// The host the session connects to, jump hosts included. `ssh_config`
     /// is the file the jump hosts are looked up in (the user's by default),
     /// which gives them their own ports, users and keys.
@@ -257,7 +270,7 @@ impl Connection {
         let hops: Vec<HostConfig> = self
             .jump_hosts
             .iter()
-            .map(|hop| config::resolve(hop, ssh_config))
+            .map(|hop| config::resolve_hop(hop, ssh_config))
             .collect();
         HostConfig {
             alias: self.name.clone(),
@@ -309,12 +322,12 @@ impl Connection {
             words.push(format!("{port_flag} {}", self.port));
         }
         if !self.jump_hosts.is_empty() {
-            words.push(format!("-J {}", self.jump_hosts.join(",")));
+            words.push(format!("-J {}", shell_word(&self.jump_hosts.join(","))));
         }
         if let Auth::KeyFile { path } = &self.auth {
             words.push(format!("-i {}", shell_word(path)));
         }
-        words.push(format!("{}@{}", self.user, self.host));
+        words.push(shell_word(&format!("{}@{}", self.user, self.host)));
         words.join(" ")
     }
 
@@ -356,6 +369,50 @@ fn default_keys(keys: &[PathBuf]) -> bool {
     !keys.is_empty() && keys.iter().all(|key| defaults.contains(key))
 }
 
+/// How long ago something was that happened `seconds` before now, in words that round down.
+fn ago(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    const WEEK: u64 = 7 * DAY;
+    const MONTH: u64 = 30 * DAY;
+    const YEAR: u64 = 365 * DAY;
+    let (count, unit) = match seconds {
+        0..MINUTE => return "just now".to_owned(),
+        MINUTE..HOUR => (seconds / MINUTE, "minute"),
+        HOUR..DAY => (seconds / HOUR, "hour"),
+        DAY..WEEK => {
+            if seconds < 2 * DAY {
+                return "yesterday".to_owned();
+            }
+            (seconds / DAY, "day")
+        }
+        WEEK..MONTH => (seconds / WEEK, "week"),
+        MONTH..YEAR => (seconds / MONTH, "month"),
+        _ => (seconds / YEAR, "year"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
+}
+
+/// [`ago`] in a few characters.
+fn ago_short(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    const WEEK: u64 = 7 * DAY;
+    const MONTH: u64 = 30 * DAY;
+    const YEAR: u64 = 365 * DAY;
+    match seconds {
+        0..MINUTE => "now".to_owned(),
+        MINUTE..HOUR => format!("{}m", seconds / MINUTE),
+        HOUR..DAY => format!("{}h", seconds / HOUR),
+        DAY..WEEK => format!("{}d", seconds / DAY),
+        WEEK..MONTH => format!("{}w", seconds / WEEK),
+        MONTH..YEAR => format!("{}mo", seconds / MONTH),
+        _ => format!("{}y", seconds / YEAR),
+    }
+}
+
 /// A hop written as `user@host:port`, leaving out what is usual.
 fn hop_target(hop: &HostConfig) -> String {
     let port = if hop.port == DEFAULT_PORT {
@@ -366,10 +423,11 @@ fn hop_target(hop: &HostConfig) -> String {
     format!("{}@{}{port}", hop.user, hop.host_name)
 }
 
-/// `word`, quoted when a shell would split it.
+/// `word`, quoted when a shell would split it: a path or a Windows user name
+/// may have spaces in it.
 fn shell_word(word: &str) -> String {
-    if word.contains(char::is_whitespace) {
-        format!("\"{word}\"")
+    if word.contains(|c: char| c.is_whitespace() || c == '"') {
+        format!("\"{}\"", word.replace('"', "\\\""))
     } else {
         word.to_owned()
     }
@@ -423,6 +481,113 @@ mod tests {
         );
         connection.kind = ConnectionKind::Sftp;
         assert!(connection.command_line().starts_with("sftp -P 2200 "));
+    }
+
+    #[test]
+    fn the_command_line_keeps_a_user_name_with_a_space_in_one_word() {
+        let mut connection = connection();
+        connection.user = "Ana Lopez".into();
+        connection.jump_hosts = vec!["Ana Lopez@gate".into(), "inner".into()];
+        assert_eq!(
+            connection.command_line(),
+            "ssh -J \"Ana Lopez@gate,inner\" \"Ana Lopez@build.example.com\""
+        );
+        assert_eq!(shell_word("say \"hi\""), "\"say \\\"hi\\\"\"");
+    }
+
+    #[test]
+    fn a_jump_host_keeps_a_user_name_with_a_space() {
+        let mut connection = connection();
+        connection.jump_hosts = vec!["Ana Lopez@gate.example.com:2022".into()];
+        let host = connection.host_config(Some(Path::new("no-such-ssh-config")));
+        let Some(Proxy::Jump(hops)) = host.proxy else {
+            panic!("the jump host is a proxy");
+        };
+        assert_eq!(
+            (
+                hops[0].user.as_str(),
+                hops[0].host_name.as_str(),
+                hops[0].port
+            ),
+            ("Ana Lopez", "gate.example.com", 2022)
+        );
+    }
+
+    #[test]
+    fn a_hop_read_from_the_ssh_config_survives_being_saved() {
+        // A hop without a `User` signs in as the local user, whose name may
+        // have a space in it.
+        let hop = HostConfig {
+            alias: "gate".into(),
+            host_name: "gate.example.com".into(),
+            port: 22,
+            user: "Ada Lovelace".into(),
+            identity_files: Vec::new(),
+            proxy: None,
+        };
+        let host = HostConfig {
+            alias: "inner".into(),
+            host_name: "10.0.0.5".into(),
+            port: 22,
+            user: "dev".into(),
+            identity_files: Vec::new(),
+            proxy: Some(Proxy::Jump(vec![hop])),
+        };
+        let saved = Connection::from_host(&host);
+        assert_eq!(saved.jump_hosts, ["Ada Lovelace@gate.example.com"]);
+        let again = saved.host_config(Some(Path::new("no-such-ssh-config")));
+        assert_eq!(again.route()[0].user, "Ada Lovelace");
+        assert_eq!(again.route()[0].host_name, "gate.example.com");
+    }
+
+    #[test]
+    fn the_last_use_is_told_in_words_that_round_down() {
+        let mut connection = connection();
+        assert_eq!(connection.last_used_text(1_000_000), None);
+        connection.last_used = Some(1_000_000);
+        for (later, said) in [
+            (0, "just now"),
+            (59, "just now"),
+            (60, "1 minute ago"),
+            (59 * 60, "59 minutes ago"),
+            (3_600, "1 hour ago"),
+            (23 * 3_600, "23 hours ago"),
+            (86_400, "yesterday"),
+            (2 * 86_400, "2 days ago"),
+            (7 * 86_400, "1 week ago"),
+            (30 * 86_400, "1 month ago"),
+            (400 * 86_400, "1 year ago"),
+        ] {
+            assert_eq!(
+                connection.last_used_text(1_000_000 + later).as_deref(),
+                Some(said),
+                "{later}"
+            );
+        }
+        // A clock that went back is not a reason for a nonsense.
+        assert_eq!(connection.last_used_text(5).as_deref(), Some("just now"));
+    }
+
+    #[test]
+    fn the_short_last_use_fits_a_narrow_row() {
+        let mut connection = connection();
+        assert_eq!(connection.last_used_short(1_000_000), None);
+        connection.last_used = Some(1_000_000);
+        for (later, said) in [
+            (0, "now"),
+            (60, "1m"),
+            (7_500, "2h"),
+            (3 * 86_400, "3d"),
+            (15 * 86_400, "2w"),
+            (90 * 86_400, "3mo"),
+            (800 * 86_400, "2y"),
+        ] {
+            assert_eq!(
+                connection.last_used_short(1_000_000 + later).as_deref(),
+                Some(said),
+                "{later}"
+            );
+        }
     }
 
     #[test]

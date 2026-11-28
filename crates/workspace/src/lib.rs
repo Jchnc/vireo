@@ -53,6 +53,7 @@ mod roots;
 mod scm_panel;
 mod scratchpad;
 mod search_panel;
+mod secret_field;
 mod session;
 mod settings;
 mod settings_view;
@@ -117,6 +118,8 @@ pub fn init(cx: &mut App) {
     scratchpad::init(cx);
     remote_panel::init(cx);
     quick_input::init(cx);
+    connection_import::init(cx);
+    connections::watch(cx);
     workspace::init_links(cx);
     terminal_panel::init(cx);
     // Last, so that every default binding is in place to override.

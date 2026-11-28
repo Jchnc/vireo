@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 
 use crate::card::{self, Answer, INSET};
 use crate::connections;
+use crate::secret_field;
 
 /// Width of the card.
 const WIDTH: f32 = 560.0;
@@ -62,7 +63,12 @@ pub(crate) fn ask(window: &mut Window, cx: &mut App, form: Form) -> Task<Option<
             body.update(cx, |body, cx| body.export(window, cx));
         }
     };
-    let cancel = move |_: &mut Window, _: &mut App| answer.send(None);
+    let cancel = {
+        let body = body.clone();
+        move |window: &mut Window, cx: &mut App| {
+            body.update(cx, |body, cx| body.dismiss(window, cx))
+        }
+    };
     card::open(window, cx, WIDTH, &body, accept, cancel);
     cx.spawn(async move |_| receiver.await.unwrap_or(None))
 }
@@ -102,16 +108,8 @@ impl Body {
         } else {
             form.chosen.into_iter().collect()
         };
-        let secret_field =
-            |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-                cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(placeholder)
-                        .masked(true)
-                })
-            };
-        let passphrase = secret_field("A passphrase for this file", window, cx);
-        let again = secret_field("The same passphrase again", window, cx);
+        let passphrase = secret_field::new("A passphrase for this file", window, cx);
+        let again = secret_field::new("The same passphrase again", window, cx);
         let typing = [&passphrase, &again].map(|input| {
             cx.subscribe(input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -161,13 +159,9 @@ impl Body {
         .detach();
     }
 
-    fn text(input: &Entity<InputState>, cx: &App) -> String {
-        input.read(cx).value().to_string()
-    }
-
     /// The strength of the passphrase typed.
     fn strength(&self, cx: &App) -> Strength {
-        Strength::of(&Self::text(&self.passphrase, cx))
+        Strength::of(&secret_field::typed(&self.passphrase, cx))
     }
 
     /// Whether a secret of the connections chosen is saved, which is what there is to include;
@@ -191,11 +185,11 @@ impl Body {
         if !self.including() {
             return None;
         }
-        let typed = Self::text(&self.passphrase, cx);
+        let typed = secret_field::typed(&self.passphrase, cx);
         if !Strength::of(&typed).is_allowed() {
             return Some("The passphrase needs at least 8 characters.");
         }
-        (typed != Self::text(&self.again, cx)).then_some("The two passphrases differ.")
+        (typed != secret_field::typed(&self.again, cx)).then_some("The two passphrases differ.")
     }
 
     fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -210,16 +204,29 @@ impl Body {
             .collect();
         let passphrase = self
             .including()
-            .then(|| Zeroizing::new(Self::text(&self.passphrase, cx)));
+            .then(|| secret_field::typed(&self.passphrase, cx));
+        self.wipe(window, cx);
         if self.answer.send(Some(Outcome { ids, passphrase })) {
             vireo_ui::gpui::component::WindowExt::close_dialog(window, cx);
         }
     }
 
+    /// Gives up: what was typed is forgotten, and the answer is nothing. Whether the card may
+    /// close, which it may unless it answered already.
+    fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.wipe(window, cx);
+        self.answer.send(None)
+    }
+
     fn cancel(&self, window: &mut Window, cx: &mut App) {
-        if self.answer.send(None) {
+        if self.dismiss(window, cx) {
             vireo_ui::gpui::component::WindowExt::close_dialog(window, cx);
         }
+    }
+
+    /// Forgets the passphrase and its repetition.
+    fn wipe(&self, window: &mut Window, cx: &mut App) {
+        secret_field::wipe(&[&self.passphrase, &self.again], window, cx);
     }
 
     fn set_all(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -408,7 +415,7 @@ impl Body {
             Strength::Fair => theme.warning,
             Strength::Good | Strength::Strong => theme.success,
         };
-        let typed = !Self::text(&self.passphrase, cx).is_empty();
+        let typed = !secret_field::typed(&self.passphrase, cx).is_empty();
         let steps = (0..4).map(|step| {
             div()
                 .w(zoomed(STEP_WIDTH))
@@ -473,6 +480,9 @@ impl Body {
                             if *on {
                                 let first = this.passphrase.focus_handle(cx);
                                 window.focus(&first, cx);
+                            } else {
+                                // The fields go out of sight, and what they hold with them.
+                                this.wipe(window, cx);
                             }
                             cx.notify();
                         })),
@@ -487,8 +497,8 @@ impl Body {
         );
         if self.including() {
             let mismatch = {
-                let again = Self::text(&self.again, cx);
-                (!again.is_empty() && again != Self::text(&self.passphrase, cx))
+                let again = secret_field::typed(&self.again, cx);
+                (!again.is_empty() && again != secret_field::typed(&self.passphrase, cx))
                     .then_some("The two passphrases differ.")
             };
             section = section

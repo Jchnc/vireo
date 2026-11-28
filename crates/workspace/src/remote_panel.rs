@@ -61,6 +61,8 @@ pub(crate) enum Live {
     Connecting,
     /// Signed in, and a folder of it is open.
     Connected(Session),
+    /// Lost, and being tried again: which try it is on, counting from one.
+    Reconnecting(u32),
     /// The last attempt failed, for the reason given.
     Failed(String),
 }
@@ -81,6 +83,8 @@ pub(crate) enum RemoteEvent {
     Delete(String),
     /// Put the `ssh` command that reaches it on the clipboard.
     CopyCommand(String),
+    /// Connect again a connection that was lost, and open the folder it had open.
+    Reconnect(String),
     /// Close the connection and the folders of it.
     Disconnect(String),
     /// Mark it as a favorite, or take the mark away.
@@ -436,8 +440,17 @@ impl RemotePanel {
                 cx.emit(event(id.clone()));
             }
         };
-        let connected = matches!(live, Some(Live::Connected(_)));
-        let mut menu = Menu::new()
+        let connected = matches!(live, Some(Live::Connected(session)) if session.is_connected());
+        let lost = matches!(live, Some(Live::Connected(_) | Live::Reconnecting(_))) && !connected;
+        let mut menu = Menu::new();
+        if lost {
+            menu = menu.item(
+                MenuItem::new("Reconnect")
+                    .icon(IconName::RotateCw)
+                    .on_view(&panel, emit(RemoteEvent::Reconnect)),
+            );
+        }
+        let mut menu = menu
             .item(
                 MenuItem::new(if connected { "Open Again" } else { "Connect" })
                     .icon(IconName::Plug)
@@ -448,7 +461,7 @@ impl RemotePanel {
                     .icon(IconName::FolderOpen)
                     .on_view(&panel, emit(RemoteEvent::OpenFolder)),
             );
-        if connected {
+        if connected || lost {
             menu = menu.item(
                 MenuItem::new("Disconnect")
                     .icon(IconName::Unplug)
@@ -513,13 +526,21 @@ impl RemotePanel {
         let theme = cx.theme().clone();
         let live = self.live.get(&connection.id);
         let connected = matches!(live, Some(Live::Connected(session)) if session.is_connected());
+        let lost = matches!(live, Some(Live::Connected(_) | Live::Reconnecting(_))) && !connected;
         let id = connection.id.clone();
         let more = MenuHandle::default();
         let tint = connection
             .tint
             .map_or(theme.muted_foreground, |tint| tint_color(tint, cx));
 
-        let first = if connected {
+        let first = if lost {
+            IconButton::new(("remote-reconnect", at), IconName::RotateCw)
+                .tooltip("Reconnect")
+                .on_click(cx.listener({
+                    let id = id.clone();
+                    move |_, _, _, cx| cx.emit(RemoteEvent::Reconnect(id.clone()))
+                }))
+        } else if connected {
             IconButton::new(("remote-disconnect", at), IconName::Unplug)
                 .tooltip("Disconnect")
                 .on_click(cx.listener({
@@ -535,9 +556,12 @@ impl RemotePanel {
                 }))
         };
         let narrow = vireo_ui::sidebar::is_narrow(cx);
+        // Where the sidebar has room for the name and every button, they all show; the rest is
+        // in the menu.
+        let roomy = vireo_ui::sidebar::is_roomy(cx);
         let buttons = [
             Some(first),
-            (!narrow).then(|| {
+            roomy.then(|| {
                 IconButton::new(("remote-open-folder", at), IconName::FolderOpen)
                     .tooltip("Open Folder…")
                     .on_click(cx.listener({
@@ -545,7 +569,7 @@ impl RemotePanel {
                         move |_, _, _, cx| cx.emit(RemoteEvent::OpenFolder(id.clone()))
                     }))
             }),
-            (!narrow).then(|| {
+            roomy.then(|| {
                 IconButton::new(("remote-edit", at), IconName::Pencil)
                     .tooltip("Edit")
                     .on_click(cx.listener({
@@ -577,7 +601,8 @@ impl RemotePanel {
                     .gap_1p5()
                     .children(status_mark(at, live, connected, cx))
                     .when(!narrow, |row| {
-                        row.child(kind_label(connection.kind, theme.muted_foreground))
+                        row.children(last_used(at, connection, theme.muted_foreground))
+                            .child(kind_label(connection.kind, theme.muted_foreground))
                     }),
             )
             .selected(self.selected_at == Some(at))
@@ -717,6 +742,29 @@ fn kind_label(kind: ConnectionKind, color: Hsla) -> impl IntoElement {
         .child(kind.label())
 }
 
+/// When the connection was last used, in a few muted characters; nothing for one that never was.
+/// The tip says it in words.
+fn last_used(at: usize, connection: &Connection, color: Hsla) -> Option<AnyElement> {
+    let now = connections::now();
+    let (short, words) = (
+        connection.last_used_short(now)?,
+        connection.last_used_text(now)?,
+    );
+    Some(
+        Tipped::new(
+            ("remote-last-used-tip", at),
+            Tip::new(format!("Last used {words}")),
+            div()
+                .id(("remote-last-used", at))
+                .flex_none()
+                .text_size(zoomed(10.5))
+                .text_color(color.opacity(0.75))
+                .child(short),
+        )
+        .into_any_element(),
+    )
+}
+
 /// How the connection stands: a turning ring while it signs in, a green dot while it is up and a
 /// red mark, with the reason on hover, once it failed.
 fn status_mark(at: usize, live: Option<&Live>, connected: bool, cx: &App) -> Option<AnyElement> {
@@ -727,6 +775,19 @@ fn status_mark(at: usize, live: Option<&Live>, connected: bool, cx: &App) -> Opt
                 .size(12.0)
                 .into_any_element(),
         ),
+        Live::Reconnecting(attempt) => Some(
+            Tipped::new(
+                ("remote-status", at),
+                Tip::new(format!(
+                    "Lost. Trying again, {attempt} of {}",
+                    vireo_remote::reconnect::RETRIES
+                )),
+                div()
+                    .id(("remote-reconnecting", at))
+                    .child(vireo_ui::loading::Spinner::new().size(12.0)),
+            )
+            .into_any_element(),
+        ),
         Live::Connected(_) => {
             let color = if connected {
                 theme.success
@@ -736,7 +797,7 @@ fn status_mark(at: usize, live: Option<&Live>, connected: bool, cx: &App) -> Opt
             let tip = if connected {
                 "Connected"
             } else {
-                "The connection was lost"
+                "The connection was lost. Choose Reconnect to get it back."
             };
             Some(
                 Tipped::new(

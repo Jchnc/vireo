@@ -26,6 +26,7 @@ mod request_pane;
 mod response_pane;
 mod save;
 mod table;
+mod vault;
 mod view;
 
 use vireo_ui::gpui;

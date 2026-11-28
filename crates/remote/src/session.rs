@@ -209,6 +209,11 @@ impl Session {
         self.inner.exec
     }
 
+    /// Whether `other` is the same connection as this one, not another to the same host.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Whether the connection is still up.
     pub fn is_connected(&self) -> bool {
         !self.inner.closed.load(Ordering::Acquire) && !self.inner.handle.is_closed()

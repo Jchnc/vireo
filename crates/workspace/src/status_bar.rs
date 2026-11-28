@@ -279,33 +279,71 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The machine the window works on: its name, which says by its mark whether the connection is
-/// up, and a menu under a click with what can be done about it.
+/// How the connection to the machine of the window stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// Signed in.
+    Up,
+    /// Lost, and being tried again: which try it is on.
+    Retrying(u32),
+    /// Lost, and left for the person to bring back.
+    Lost,
+}
+
+impl Link {
+    fn of(badge: &RemoteBadge) -> Self {
+        match (badge.up, badge.retry) {
+            (true, _) => Self::Up,
+            (false, Some(attempt)) => Self::Retrying(attempt),
+            (false, None) => Self::Lost,
+        }
+    }
+}
+
+/// The machine the window works on: its name, which says by its mark and a word whether the
+/// connection is up, being got back or lost, and a menu under a click with what can be done
+/// about it.
 fn remote_item(badge: &RemoteBadge, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (icon, color, state) = if badge.up {
-        (
-            IconName::Server,
-            badge
-                .tint
-                .map_or(theme.primary, |tint| tint_color(tint, cx)),
-            "connected",
-        )
-    } else {
-        (IconName::Unplug, theme.warning, "connection lost")
-    };
+    let link = Link::of(badge);
     let note = if badge.files_only {
         "Files only: the terminal, git, search and language servers are off."
     } else {
         "Files, terminal, git and search run on the host."
     };
-    let item = StatusItem::new("remote-indicator")
-        .icon(icon)
-        .icon_color(color)
-        .child(badge.name.clone())
-        .truncate()
-        .min_w(zoomed(REMOTE_MIN_WIDTH))
-        .tooltip(Tip::new(format!("{}: {state}", badge.name)).detail(note));
+    let item = StatusItem::new("remote-indicator");
+    let (item, tip) = match link {
+        Link::Up => (
+            item.icon(IconName::Server)
+                .icon_color(
+                    badge
+                        .tint
+                        .map_or(theme.primary, |tint| tint_color(tint, cx)),
+                )
+                .child(badge.name.clone()),
+            Tip::new(format!("{}: connected", badge.name)).detail(note),
+        ),
+        Link::Retrying(attempt) => (
+            item.child(
+                h_flex()
+                    .gap_1p5()
+                    .child(Spinner::new().size(13.0).color(theme.warning))
+                    .child(format!("{} · Reconnecting…", badge.name)),
+            ),
+            Tip::new(format!("{}: connection lost", badge.name)).detail(format!(
+                "Trying again, {attempt} of {}. Choose Reconnect to try right away.",
+                vireo_remote::reconnect::RETRIES
+            )),
+        ),
+        Link::Lost => (
+            item.icon(IconName::Unplug)
+                .icon_color(theme.warning)
+                .child(format!("{} · Lost", badge.name)),
+            Tip::new(format!("{}: connection lost", badge.name))
+                .detail("Choose Reconnect to get it back."),
+        ),
+    };
+    let item = item.truncate().min_w(zoomed(REMOTE_MIN_WIDTH)).tooltip(tip);
     let (name, files_only) = (badge.name.clone(), badge.files_only);
     div()
         .id("remote-menu")
@@ -313,18 +351,24 @@ fn remote_item(badge: &RemoteBadge, cx: &App) -> AnyElement {
         .flex_none()
         .child(item)
         .dropdown_menu(move |_, _| {
-            Menu::new()
-                .header(if files_only {
-                    format!("{name} (SFTP)")
-                } else {
-                    name.to_string()
-                })
-                .item(
-                    MenuItem::action("Open Another Folder…", RemoteOpenFolder)
-                        .icon(IconName::FolderOpen),
-                )
-                .item(MenuItem::action("Reconnect", RemoteReconnect).icon(IconName::RotateCw))
-                .item(MenuItem::action("Disconnect", RemoteDisconnect).icon(IconName::Unplug))
+            let reconnect =
+                || MenuItem::action("Reconnect", RemoteReconnect).icon(IconName::RotateCw);
+            let mut menu = Menu::new().header(if files_only {
+                format!("{name} (SFTP)")
+            } else {
+                name.to_string()
+            });
+            if link != Link::Up {
+                menu = menu.item(reconnect());
+            }
+            menu = menu.item(
+                MenuItem::action("Open Another Folder…", RemoteOpenFolder)
+                    .icon(IconName::FolderOpen),
+            );
+            if link == Link::Up {
+                menu = menu.item(reconnect());
+            }
+            menu.item(MenuItem::action("Disconnect", RemoteDisconnect).icon(IconName::Unplug))
                 .separator()
                 .item(MenuItem::action("Show Remote", ShowRemote).icon(IconName::Server))
         })

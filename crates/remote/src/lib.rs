@@ -47,12 +47,15 @@ mod lsp_tests;
 #[cfg(test)]
 mod process_tests;
 #[cfg(test)]
+mod qa_server;
+#[cfg(test)]
 mod testing;
 
 pub use agent::AgentConfig;
 pub use auth::CREDENTIAL_SERVICE;
 pub use config::{HostConfig, Proxy, default_config_path, resolve, ssh_config_hosts};
 pub use connections::exchange;
+pub use connections::reconnect;
 pub use connections::{
     Auth, AuthChoice, Connection, ConnectionKind, Connections, DEFAULT_PORT, Draft, FORMAT_VERSION,
     Field, FolderCheck, LoadError, Loaded, MAX_JUMPS, MAX_LABEL, Problem, Programs, RECENT_LIMIT,
@@ -67,7 +70,7 @@ pub use git::RemoteGit;
 pub use lsp::RemoteLauncher;
 pub use paths::{alias_of, is_remote_path, root_for, root_name};
 pub use process::{Process, ProcessInput, Pty};
-pub use prompts::{PasswordAnswer, Prompts};
+pub use prompts::{PasswordAnswer, Prompts, Quiet};
 pub use search::RemoteSearch;
 pub use session::{ConnectOptions, ExecOutput, MAX_EXEC_OUTPUT, Session};
 pub use watch::{PollPace, RemoteWatcher, WatchConfig, WatchTargets};

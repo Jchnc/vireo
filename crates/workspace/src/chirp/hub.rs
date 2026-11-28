@@ -13,6 +13,7 @@ use vireo_chirp::{Answer, Environments, Options, Request, Session};
 use vireo_ui::gpui::{AppContext as _, Context, Task};
 
 use super::save::SavedAs;
+use super::vault::HistoryVault;
 
 /// How wide the request may be, as the share of the tab it and the answer divide.
 pub(crate) const SHARE: std::ops::RangeInclusive<f32> = 0.15..=0.85;
@@ -69,6 +70,8 @@ pub(crate) struct Hub {
     /// What was sent, newest first.
     pub history: History,
     history_path: PathBuf,
+    /// Where the secrets of the history are kept: the file has none.
+    vault: Arc<HistoryVault>,
     /// How the engine goes about a request.
     pub options: Options,
     /// The environment chosen, by name.
@@ -112,6 +115,7 @@ impl Hub {
             session: Arc::new(Session::default()),
             history: History::load(&history_path),
             history_path,
+            vault: HistoryVault::system(),
             options: Options::default(),
             environment: None,
             environments: Environments::default(),
@@ -206,6 +210,36 @@ impl Hub {
         cx.notify();
     }
 
+    /// Puts back the secrets of the history, which the file holds in the keychain, and moves to the
+    /// keychain the ones that an older version left in the file. Runs off the thread that draws.
+    pub(crate) fn reveal_history(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.history.secret_ids().into_iter().collect();
+        let migrate = self.history.holds_secrets();
+        if ids.is_empty() && !migrate {
+            return;
+        }
+        let vault = Arc::clone(&self.vault);
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async move { vault.read(&ids) }).await;
+            let _ = this.update(cx, |this, cx| {
+                // What was sent meanwhile is in the history as well: the secrets go where their
+                // placeholders are now.
+                this.history.reveal(|id| {
+                    found
+                        .iter()
+                        .find(|(known, _)| known == id)
+                        .map(|(_, secret)| secret.to_string())
+                });
+                if migrate {
+                    this.write_history(cx);
+                }
+                cx.emit(HubEvent::Changed);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Notes a request that was sent, and keeps the history on disk.
     pub(crate) fn record(&mut self, item: Item, cx: &mut Context<Self>) {
         self.history.push(item);
@@ -232,13 +266,15 @@ impl Hub {
 
     fn write_history(&mut self, cx: &mut Context<Self>) {
         let (history, path) = (self.history.clone(), self.history_path.clone());
+        let vault = Arc::clone(&self.vault);
         // Writes come in order: the next one waits for this one.
         let previous = self.writing.take();
         self.writing = Some(cx.background_spawn(async move {
             if let Some(previous) = previous {
                 previous.await;
             }
-            if let Err(error) = history.save(&path) {
+            // The secrets go to the keychain, and the file keeps what stands for them.
+            if let Err(error) = vault.seal(&history).save(&path) {
                 tracing::warn!(%error, "the request history was not saved");
             }
         }));

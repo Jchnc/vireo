@@ -502,6 +502,8 @@ impl Workspace {
             .detach();
         cx.observe_global_in::<Layers>(window, Self::layers_changed)
             .detach();
+        // The saved connections are listed anew when another run of Vireo changed them.
+        crate::connections::on_change(cx, Self::sync_remote).detach();
         Self::watch_updates(window, cx);
         cx.on_release(Self::release_settings_folder).detach();
         window.on_window_should_close(cx, move |window, cx| {

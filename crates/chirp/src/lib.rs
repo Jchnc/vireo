@@ -17,6 +17,7 @@ pub mod history;
 pub mod model;
 pub mod parse;
 pub mod prepare;
+pub mod secrets;
 pub mod tls;
 pub mod vars;
 pub mod view;

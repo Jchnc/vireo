@@ -15,18 +15,20 @@ use vireo_remote::Connections;
 use vireo_remote::exchange::archive::{Locked, Secrets, UnlockError};
 use vireo_remote::exchange::sources::{Candidate, Format, Source};
 use vireo_remote::exchange::{OnDuplicate, open_file};
+use vireo_ui::focus::FocusRing as _;
 use vireo_ui::form::{
     Button, ButtonKind, CheckField, FieldSize, Segment, SegmentedControl, TextField,
 };
+use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    Window, div,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    PathPromptOptions, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions, div,
 };
 use vireo_ui::loading::Spinner;
 use vireo_ui::popup_scrollbar;
@@ -34,9 +36,27 @@ use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 
 use crate::card::{self, Answer, INSET};
+use crate::secret_field;
 
 /// Width of the card.
 const WIDTH: f32 = 640.0;
+
+const KEY_CONTEXT: &str = "ImportSources";
+
+/// How many lines the first step lists to choose from: a file, then each program.
+const CHOICES: usize = 1 + Source::ALL.len();
+
+actions!(connection_import, [SelectNext, SelectPrevious, Choose]);
+
+/// Registers the key bindings of the list of sources. Call once at startup.
+pub(crate) fn init(cx: &mut App) {
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("down", SelectNext, context),
+        KeyBinding::new("up", SelectPrevious, context),
+        KeyBinding::new("space", Choose, context),
+    ]);
+}
 
 /// Height from which the list of connections scrolls.
 const LIST_MAX_HEIGHT: f32 = 260.0;
@@ -62,7 +82,12 @@ pub(crate) fn ask(window: &mut Window, cx: &mut App, saved: Connections) -> Task
             body.update(cx, |body, cx| body.accept(window, cx));
         }
     };
-    let cancel = move |_: &mut Window, _: &mut App| answer.send(None);
+    let cancel = {
+        let body = body.clone();
+        move |window: &mut Window, cx: &mut App| {
+            body.update(cx, |body, cx| body.dismiss(window, cx))
+        }
+    };
     card::open(window, cx, WIDTH, &body, accept, cancel);
     cx.spawn(async move |_| receiver.await.unwrap_or(None))
 }
@@ -134,6 +159,10 @@ struct Body {
     reading: Option<Task<()>>,
     /// Whether the passphrase field is to be given the focus when next drawn.
     focus_passphrase: bool,
+    /// The lines of the first step, which the arrow keys move between.
+    choices: Vec<FocusHandle>,
+    /// Whether the first line that can be chosen is to be given the focus when next drawn.
+    focus_choices: bool,
     _typing: Subscription,
 }
 
@@ -144,11 +173,7 @@ impl Body {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let passphrase = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("The passphrase the file was exported with")
-                .masked(true)
-        });
+        let passphrase = secret_field::new("The passphrase the file was exported with", window, cx);
         let typing = cx.subscribe_in(
             &passphrase,
             window,
@@ -176,6 +201,8 @@ impl Body {
             list: ScrollHandle::new(),
             reading: None,
             focus_passphrase: false,
+            choices: (0..CHOICES).map(|_| cx.focus_handle()).collect(),
+            focus_choices: true,
             _typing: typing,
         };
         Self::count_sources(cx);
@@ -281,7 +308,7 @@ impl Body {
     }
 
     /// Opens the encrypted passwords of the file with the passphrase typed.
-    fn unlock(&mut self, cx: &mut Context<Self>) {
+    fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Step::Locked {
             locked, opening, ..
         } = &mut self.step
@@ -294,21 +321,27 @@ impl Body {
         *opening = true;
         let (locked, typed) = (
             Arc::clone(locked),
-            self.passphrase.read(cx).value().to_string(),
+            secret_field::typed(&self.passphrase, cx),
         );
         // Opening takes a moment on purpose, and is done off the interface thread.
         let secrets = cx.background_spawn(async move { locked.unlock(&typed) });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = secrets.await;
-            let _ = this.update(cx, |this, cx| this.unlocked(result, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.unlocked(result, window, cx));
         })
         .detach();
         cx.notify();
     }
 
-    fn unlocked(&mut self, result: Result<Secrets, UnlockError>, cx: &mut Context<Self>) {
+    fn unlocked(
+        &mut self,
+        result: Result<Secrets, UnlockError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(mut secrets) => {
+                self.wipe(window, cx);
                 for item in &mut self.items {
                     item.candidate.receive(&mut secrets);
                 }
@@ -343,7 +376,8 @@ impl Body {
 
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.step {
-            Step::Locked { .. } => self.unlock(cx),
+            Step::Sources => self.choose_focused(window, cx),
+            Step::Locked { .. } => self.unlock(window, cx),
             Step::Preview => self.import(window, cx),
             _ => {}
         }
@@ -360,6 +394,7 @@ impl Body {
         if candidates.is_empty() {
             return;
         }
+        self.wipe(window, cx);
         if self.answer.send(Some(Outcome {
             candidates,
             on_duplicate,
@@ -368,38 +403,119 @@ impl Body {
         }
     }
 
+    /// Gives up: what was typed is forgotten, and the answer is nothing. Whether the card may
+    /// close, which it may unless it answered already.
+    fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.wipe(window, cx);
+        self.answer.send(None)
+    }
+
     fn cancel(&self, window: &mut Window, cx: &mut App) {
-        if self.answer.send(None) {
+        if self.dismiss(window, cx) {
             window.close_dialog(cx);
         }
     }
 
-    fn back(&mut self, cx: &mut Context<Self>) {
+    /// Forgets the passphrase typed.
+    fn wipe(&self, window: &mut Window, cx: &mut App) {
+        secret_field::wipe(&[&self.passphrase], window, cx);
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wipe(window, cx);
         self.step = Step::Sources;
         self.items.clear();
         self.skipped.clear();
         self.origin = None;
         self.format = None;
+        self.focus_choices = true;
         cx.notify();
+    }
+
+    // --- The keyboard on the first step ----------------------------------------
+
+    /// Whether line `at` of the first step can be chosen: the file always, a program once it
+    /// was found to have connections.
+    fn choosable(&self, at: usize) -> bool {
+        at == 0
+            || matches!(
+                self.counts.get(&Source::ALL[at - 1]),
+                Some(Count::Found(found)) if *found > 0
+            )
+    }
+
+    /// The line of the first step that has the focus.
+    fn focused_choice(&self, window: &Window) -> Option<usize> {
+        self.choices
+            .iter()
+            .position(|handle| handle.is_focused(window))
+    }
+
+    /// Moves the focus to the next line that can be chosen, or the previous one.
+    fn step_choice(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let choosable: Vec<usize> = (0..CHOICES).filter(|&at| self.choosable(at)).collect();
+        if let Some(at) = next_choice(&choosable, self.focused_choice(window), forward) {
+            window.focus(&self.choices[at], cx);
+        }
+    }
+
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_choice(true, window, cx);
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_choice(false, window, cx);
+    }
+
+    fn choose_action(&mut self, _: &Choose, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_focused(window, cx);
+    }
+
+    /// Takes the line that has the focus.
+    fn choose_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.focused_choice(window) {
+            self.choose(at, window, cx);
+        }
+    }
+
+    /// Takes line `at` of the first step: asks for a file, or reads a program's connections.
+    fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.choosable(at) {
+            return;
+        }
+        match at.checked_sub(1) {
+            None => Self::pick_file(window, cx),
+            Some(program) => {
+                let source = Source::ALL[program];
+                self.read(Origin::Source(source), source.label().into(), cx);
+            }
+        }
     }
 
     // --- Rendering -----------------------------------------------------------
 
-    /// A line to choose from: an icon, what it is, where, and what it holds.
+    /// Line `at` of the first step: an icon, what it is, where, and what it holds. The keyboard
+    /// reaches it only when it can be chosen.
     fn choice(
-        id: &'static str,
+        &self,
+        at: usize,
         icon: IconName,
         title: &'static str,
         detail: &'static str,
         trailing: impl Into<SharedString>,
-        enabled: bool,
         cx: &App,
-    ) -> vireo_ui::gpui::Stateful<vireo_ui::gpui::Div> {
+    ) -> Stateful<Div> {
+        let enabled = self.choosable(at);
+        let focus = &self.choices[at];
         let theme = cx.theme();
         let (foreground, muted, hover) =
             (theme.foreground, theme.muted_foreground, theme.list_hover);
+        let ring = theme.ring;
         h_flex()
-            .id(id)
+            .id(("import-choice", at))
+            .when(enabled, |row| {
+                row.track_focus(focus).tab_index(0).focus_ring(ring)
+            })
             .gap_3()
             .items_center()
             .px_3()
@@ -444,43 +560,42 @@ impl Body {
     }
 
     fn sources(&self, cx: &mut Context<Self>) -> AnyElement {
-        let file = Self::choice(
-            "import-file",
-            IconName::FileKey,
-            "A Vireo file",
-            "A .vireo-remote file exported from Vireo, or the file of another program",
-            "Choose…",
-            true,
-            cx,
-        )
-        .on_click(cx.listener(|_, _, window, cx| Self::pick_file(window, cx)));
-        let mut list = v_flex().gap_2().child(file);
+        let file = self
+            .choice(
+                0,
+                IconName::FileKey,
+                "A Vireo file",
+                "A .vireo-remote file exported from Vireo, or the file of another program",
+                "Choose…",
+                cx,
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.choose(0, window, cx)));
+        let mut list = v_flex()
+            .gap_2()
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::choose_action))
+            .child(file);
         for (at, source) in Source::ALL.into_iter().enumerate() {
             let count = self.counts.get(&source).copied().unwrap_or(Count::Reading);
-            let (trailing, enabled) = match count {
-                Count::Reading => ("Looking…".to_owned(), false),
-                Count::Found(0) => ("Nothing found".to_owned(), false),
-                Count::Found(1) => ("1 found".to_owned(), true),
-                Count::Found(n) => (format!("{n} found"), true),
+            let trailing = match count {
+                Count::Reading => "Looking…".to_owned(),
+                Count::Found(0) => "Nothing found".to_owned(),
+                Count::Found(1) => "1 found".to_owned(),
+                Count::Found(n) => format!("{n} found"),
             };
-            let id = [
-                "import-ssh",
-                "import-putty",
-                "import-winscp",
-                "import-filezilla",
-            ][at];
-            let mut row = Self::choice(
-                id,
+            let mut row = self.choice(
+                at + 1,
                 source_icon(source),
                 source.label(),
                 source.place(),
                 trailing,
-                enabled,
                 cx,
             );
-            if enabled {
-                row = row.on_click(cx.listener(move |this, _, _, cx| {
-                    this.read(Origin::Source(source), source.label().into(), cx);
+            if self.choosable(at + 1) {
+                row = row.on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose(at + 1, window, cx);
                 }));
             }
             list = list.child(row);
@@ -807,7 +922,7 @@ impl Body {
             Button::new("import-back", "Back")
                 .size(FieldSize::Large)
                 .icon(IconName::ArrowLeft)
-                .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
         };
         match &self.step {
             Step::Sources | Step::Reading(_) => card::footer(
@@ -819,7 +934,8 @@ impl Body {
             Step::Locked { opening, .. } => {
                 let skip = Button::new("import-without", "Import Without Passwords")
                     .size(FieldSize::Large)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.wipe(window, cx);
                         this.step = Step::Preview;
                         cx.notify();
                     }));
@@ -828,7 +944,7 @@ impl Body {
                     .size(FieldSize::Large)
                     .busy(*opening)
                     .disabled(*opening)
-                    .on_click(cx.listener(|this, _, _, cx| this.unlock(cx)));
+                    .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx)));
                 card::footer(
                     "",
                     h_flex().gap_2().child(back()).child(skip).child(open),
@@ -919,6 +1035,9 @@ impl Render for Body {
             let field = self.passphrase.focus_handle(cx);
             window.focus(&field, cx);
         }
+        if matches!(self.step, Step::Sources) && std::mem::take(&mut self.focus_choices) {
+            window.focus(&self.choices[0], cx);
+        }
         let hint = match self.step {
             Step::Sources | Step::Reading(_) | Step::Failed(_) => {
                 "Bring in machines from a file or from another program."
@@ -934,9 +1053,39 @@ impl Render for Body {
     }
 }
 
+/// The line of `choosable` that the arrow key moves to from the `focused` line, which wraps
+/// around the ends; with no line focused, the first one going down and the last going up.
+fn next_choice(choosable: &[usize], focused: Option<usize>, forward: bool) -> Option<usize> {
+    let count = choosable.len();
+    let place = focused.and_then(|at| choosable.iter().position(|&line| line == at));
+    let to = match (place, forward) {
+        (_, _) if count == 0 => return None,
+        (Some(place), true) => (place + 1) % count,
+        (Some(place), false) => (place + count - 1) % count,
+        (None, true) => 0,
+        (None, false) => count - 1,
+    };
+    Some(choosable[to])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_arrows_skip_lines_that_cannot_be_chosen_and_wrap_around() {
+        let lines = [0, 2, 4];
+        assert_eq!(next_choice(&lines, Some(0), true), Some(2));
+        assert_eq!(next_choice(&lines, Some(2), true), Some(4));
+        assert_eq!(next_choice(&lines, Some(4), true), Some(0));
+        assert_eq!(next_choice(&lines, Some(0), false), Some(4));
+        assert_eq!(next_choice(&lines, Some(4), false), Some(2));
+        // A line that is no longer choosable has no place: start from an end.
+        assert_eq!(next_choice(&lines, Some(3), true), Some(0));
+        assert_eq!(next_choice(&lines, None, true), Some(0));
+        assert_eq!(next_choice(&lines, None, false), Some(4));
+        assert_eq!(next_choice(&[], None, true), None);
+    }
 
     #[test]
     fn a_sentence_starts_with_a_capital() {

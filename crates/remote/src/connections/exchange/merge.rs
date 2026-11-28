@@ -329,6 +329,12 @@ mod tests {
         let vault = Vault::new(Arc::new(MemoryStore::new()));
         done.stored[0].keep(&vault).expect("kept");
         let id = &saved.all()[0].id;
-        assert_eq!(vault.get(id, Secret::Password).as_deref(), Some("pw"));
+        assert_eq!(
+            vault
+                .get(id, Secret::Password)
+                .as_deref()
+                .map(String::as_str),
+            Some("pw")
+        );
     }
 }
