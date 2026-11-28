@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use super::js::{self, Package};
-use super::model::TestCase;
+use super::model::{Event, TestCase};
 use super::report::{self, FileReport};
 use super::runner::{self, Error, OutputParser, Selection, TestRunner};
 use super::walk;
@@ -66,8 +66,13 @@ impl TestRunner for Bun {
     }
 
     fn parser(&self, dir: &Path) -> Box<dyn OutputParser> {
-        FileReport::at_the_end(dir, report::path(dir, ID, "report.xml"), js::junit_events)
+        FileReport::at_the_end(dir, report::path(dir, ID, "report.xml"), events)
     }
+}
+
+/// What the JUnit report says, with the tests a loop made declared.
+fn events(xml: &str, dir: &Path) -> Vec<Event> {
+    js::junit_events(ID, xml, dir)
 }
 
 /// Whether `path` is a file `bun test` runs: a name ending in `.test`,
@@ -112,7 +117,7 @@ mod tests {
 
     #[test]
     fn the_junit_report_names_each_test_by_file_and_blocks() {
-        let events = js::junit_events(JUNIT, Path::new("/work/bn"));
+        let events = js::junit_events(ID, JUNIT, Path::new("/work/bn"));
 
         let finished: Vec<(&str, Status)> = events
             .iter()

@@ -158,6 +158,10 @@ pub(crate) enum What {
     /// The test exists, which the listing did not know: a loop or a table
     /// of cases made it, so that only running the tests tells their names.
     Declared(Box<TestCase>),
+    /// The test exists, as for [`Declared`](Self::Declared), but from a tool
+    /// that tells the tests as they run: a run of some tests tells only
+    /// those, which does not say that the others are gone.
+    Found(Box<TestCase>),
 }
 
 /// A statement about the test `name`, as the runner's output names it.
@@ -176,6 +180,15 @@ impl Event {
             scope: case.scope.clone(),
             name: case.filter.clone(),
             what: What::Declared(Box::new(case)),
+        }
+    }
+
+    /// What a run says of a test it ran that the listing did not know.
+    pub fn found(case: TestCase) -> Self {
+        Self {
+            scope: case.scope.clone(),
+            name: case.filter.clone(),
+            what: What::Found(Box::new(case)),
         }
     }
 
@@ -277,22 +290,28 @@ impl Suite {
             .unwrap_or_default();
         let mut declared: Vec<TestCase> = Vec::new();
         let mut ids: HashSet<String> = HashSet::new();
+        // The units whose tests the events tell all of.
+        let mut complete: HashSet<(&'static str, String, String)> = HashSet::new();
         for event in events {
-            if let What::Declared(case) = &event.what {
-                let mut case = (**case).clone();
-                case.project.clone_from(&project);
-                self.like_siblings(&mut case);
-                if ids.insert(case.id()) {
-                    declared.push(case);
-                }
+            let (What::Declared(case) | What::Found(case)) = &event.what else {
+                continue;
+            };
+            let mut case = (**case).clone();
+            case.project.clone_from(&project);
+            self.like_siblings(&mut case);
+            if matches!(event.what, What::Declared(_)) {
+                complete.insert((case.runner, case.project.clone(), case.unit.clone()));
+            }
+            if ids.insert(case.id()) {
+                declared.push(case);
             }
         }
         if declared.is_empty() {
             return None;
         }
-        let units: HashSet<(&str, &str, &str)> = declared
+        let units: HashSet<(&str, &str, &str)> = complete
             .iter()
-            .map(|case| (case.runner, case.project.as_str(), case.unit.as_str()))
+            .map(|(runner, project, unit)| (*runner, project.as_str(), unit.as_str()))
             .collect();
         let gone = |case: &TestCase| {
             let id = case.id();
@@ -437,7 +456,7 @@ impl Suite {
                 outcome.failure = Some(failure.clone());
             }
             What::Took(took) => outcome.took = Some(*took),
-            What::Declared(_) => {}
+            What::Declared(_) | What::Found(_) => {}
         }
         *outcome != before
     }
@@ -599,6 +618,37 @@ mod tests {
 
         assert_eq!(suite.status(0), Status::Skipped);
         assert_eq!(suite.status(1), Status::Passed);
+    }
+
+    #[test]
+    fn tests_a_run_found_are_added_without_taking_the_others_away() {
+        let made = |name: &str| TestCase {
+            runner: "rust",
+            groups: Vec::new(),
+            name: name.to_owned(),
+            project: String::new(),
+            unit: "u".to_owned(),
+            scope: None,
+            filter: name.to_owned(),
+            location: None,
+        };
+        let suite = Suite::new(vec![made("listed")], &Suite::default());
+        // Another run tells all of a unit's tests, and the first one of a
+        // table is not one of them any more.
+        let all = suite
+            .with_declared(&[Event::declared(made("one")), Event::declared(made("two"))])
+            .expect("tests are added");
+        assert_eq!(all.len(), 3);
+
+        // A run of one test tells only that one.
+        let some = all
+            .with_declared(&[Event::found(made("three"))])
+            .expect("a test is added");
+
+        let names: Vec<&str> = some.cases().iter().map(|case| case.name.as_str()).collect();
+        assert_eq!(names, ["listed", "one", "three", "two"]);
+        // The same test found again changes nothing.
+        assert!(some.with_declared(&[Event::found(made("three"))]).is_none());
     }
 
     #[test]

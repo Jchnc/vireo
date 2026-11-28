@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use super::exec::{Options, capture_with};
 use super::js::{self, Package};
@@ -100,13 +100,8 @@ impl TestRunner for Jest {
     }
 }
 
-/// A name no test has: Jest runs no test of a file whose tests do not match
-/// it, and reports all of them as skipped.
-const NO_TEST: &str = "vireo-lists-without-running";
-
 /// The tests of `files`, found by loading them and running none: Jest
-/// reports every test it collected, whatever made it. A tool that fails
-/// leaves the tests the source shows; being stopped is an error.
+/// reports every test it collected, whatever made it.
 fn generated(
     program: &str,
     dir: &Path,
@@ -118,23 +113,17 @@ fn generated(
         "--json".to_owned(),
         format!("--outputFile={}", report.display()),
         "--testNamePattern".to_owned(),
-        NO_TEST.to_owned(),
+        js::NO_TEST.to_owned(),
         "--runTestsByPath".to_owned(),
     ];
     args.extend(files.iter().map(|file| file.to_string_lossy().into_owned()));
-    match capture_with(program, &args, dir, &Options::listing(), stop) {
-        Err(error) if stop.load(Ordering::Relaxed) => Err(error),
-        Err(_) => Ok(Vec::new()),
-        Ok(_) => Ok(report::read(&report)
-            .map(|json| js::report_cases(ID, &json, dir))
-            .unwrap_or_default()),
-    }
+    js::collected(ID, program, dir, &args, &report, stop)
 }
 
 /// What the report of a run says, which names the tests the source did not
 /// show, such as those of `test.each`.
 fn events(json: &str, dir: &Path) -> Vec<Event> {
-    js::report_events_declaring(ID, json, dir)
+    js::report_events(ID, json, dir)
 }
 
 /// The files `jest --listTests --json` printed.

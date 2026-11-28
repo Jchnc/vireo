@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(cases[2].name, "by zero is infinity");
         assert_eq!(cases[2].unit, "test/math.test.js");
         assert_eq!(
-            js::spaced_name(&cases[2]),
+            js::titles_of(&cases[2]).join(" "),
             "math division by zero is infinity"
         );
     }

@@ -30,6 +30,8 @@ pub(crate) mod php;
 pub(crate) mod place;
 pub(crate) mod playwright;
 pub(crate) mod pytest;
+#[cfg(test)]
+mod real;
 pub(crate) mod report;
 pub(crate) mod ruby;
 pub(crate) mod runner;

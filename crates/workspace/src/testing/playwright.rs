@@ -77,7 +77,16 @@ impl TestRunner for Playwright {
                 files.dedup();
                 args.extend(files.into_iter().map(str::to_owned));
             } else {
-                args.extend(selection.cases.iter().map(|case| case.filter.clone()));
+                // A line holds the tests a loop or a table makes, which it
+                // runs together.
+                let mut lines: Vec<&str> = selection
+                    .cases
+                    .iter()
+                    .filter_map(|case| case.filter.split(SEPARATOR).next())
+                    .collect();
+                lines.sort_unstable();
+                lines.dedup();
+                args.extend(lines.into_iter().map(str::to_owned));
             }
         }
         let mut task = runner::task(self.label(), js::program(dir, "playwright"), args);
@@ -163,9 +172,20 @@ struct Where {
     column: u32,
 }
 
-/// The name of a spec: its file, relative to the project, and its line.
-fn name_of(dir: &Path, root: &Path, file: &str, line: usize) -> String {
-    format!("{}:{line}", walk::relative(dir, &root.join(file)))
+/// What the parts of the name of a spec are joined with, as the reporters
+/// print them.
+const SEPARATOR: &str = " › ";
+
+/// The name of a spec: its file, relative to the project, and its line, which
+/// is what a command takes, and its titles, since the tests that a loop
+/// makes are on the same line.
+fn name_of(dir: &Path, root: &Path, file: &str, line: usize, titles: &[&str]) -> String {
+    let mut name = format!("{}:{line}", walk::relative(dir, &root.join(file)));
+    for title in titles {
+        name.push_str(SEPARATOR);
+        name.push_str(title);
+    }
+    name
 }
 
 /// Walks the suites of a report, giving each spec with the titles of the
@@ -211,7 +231,13 @@ fn cases(report: &Report, dir: &Path, label: &str) -> Vec<TestCase> {
                 project: String::new(),
                 unit: relative.clone(),
                 scope: None,
-                filter: name_of(dir, &root, &spec.file, spec.line),
+                filter: name_of(
+                    dir,
+                    &root,
+                    &spec.file,
+                    spec.line,
+                    &path_titles.iter().map(String::as_str).collect::<Vec<_>>(),
+                ),
                 location: Some(Location {
                     file: path,
                     line: spec.line.saturating_sub(1),
@@ -238,8 +264,11 @@ fn events(json: &str, dir: &Path) -> Vec<Event> {
     };
     let root = PathBuf::from(&report.config.root);
     let mut events = Vec::new();
-    let mut each = |spec: &Spec, _: &[&str]| {
-        let name = name_of(dir, &root, &spec.file, spec.line);
+    let mut each = |spec: &Spec, titles: &[&str]| {
+        // `titles` starts with the file's suite, which is not a block.
+        let mut named: Vec<&str> = titles.get(1..).unwrap_or_default().to_vec();
+        named.push(&spec.title);
+        let name = name_of(dir, &root, &spec.file, spec.line, &named);
         let status = spec_status(&spec.tests);
         let attempts = spec.tests.iter().flat_map(|test| &test.results);
         let took = attempts
@@ -284,7 +313,7 @@ fn spec_status(tests: &[PlaywrightTest]) -> Status {
 
 static LIST_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^\s*(?P<mark>ok|x|-|!)\s+\d+\s+(?:\[[^\]]*\] › )?(?P<file>.+?):(?P<line>\d+):\d+ › .*?(?: \((?P<ms>[\d.]+)(?P<unit>ms|s)\))?\s*$",
+        r"^\s*(?P<mark>ok|x|-|!)\s+\d+\s+(?:\[[^\]]*\] › )?(?P<file>.+?):(?P<line>\d+):\d+ › (?P<titles>.*?)(?: \((?P<ms>[\d.]+)(?P<unit>ms|s)\))?\s*$",
     )
     .expect("a valid pattern")
 });
@@ -307,7 +336,12 @@ fn ended(line: &str) -> Option<Vec<Event>> {
         };
         Some(Duration::from_secs_f64(seconds))
     });
-    let name = format!("{}:{}", found["file"].replace('\\', "/"), &found["line"]);
+    let name = format!(
+        "{}:{}{SEPARATOR}{}",
+        found["file"].replace('\\', "/"),
+        &found["line"],
+        &found["titles"]
+    );
     Some(Event::ended(name, status, took, None))
 }
 
@@ -338,10 +372,13 @@ mod tests {
         assert_eq!(
             found,
             [
-                ("tests/math.spec.js:3", 2),
-                ("tests/math.spec.js:4", 3),
-                ("tests/math.spec.js:6", 5),
-                ("tests/math.spec.js:7", 6),
+                ("tests/math.spec.js:3 › math › adds", 2),
+                ("tests/math.spec.js:4 › math › fails on purpose", 3),
+                (
+                    "tests/math.spec.js:6 › math › division › by zero is infinity",
+                    5
+                ),
+                ("tests/math.spec.js:7 › math › division › is skipped", 6),
             ]
         );
         let groups: Vec<&str> = cases[2].groups.iter().map(|g| g.label.as_str()).collect();
@@ -367,10 +404,19 @@ mod tests {
         assert_eq!(
             finished,
             [
-                ("tests/math.spec.js:3", Status::Passed),
-                ("tests/math.spec.js:4", Status::Failed),
-                ("tests/math.spec.js:6", Status::Passed),
-                ("tests/math.spec.js:7", Status::Skipped),
+                ("tests/math.spec.js:3 › math › adds", Status::Passed),
+                (
+                    "tests/math.spec.js:4 › math › fails on purpose",
+                    Status::Failed
+                ),
+                (
+                    "tests/math.spec.js:6 › math › division › by zero is infinity",
+                    Status::Passed
+                ),
+                (
+                    "tests/math.spec.js:7 › math › division › is skipped",
+                    Status::Skipped
+                ),
             ]
         );
         let failure = events.iter().find_map(|event| match &event.what {
@@ -399,10 +445,19 @@ mod tests {
         assert_eq!(
             finished,
             [
-                ("tests/math.spec.js:3", Status::Passed),
-                ("tests/math.spec.js:4", Status::Failed),
-                ("tests/math.spec.js:6", Status::Passed),
-                ("tests/math.spec.js:7", Status::Skipped),
+                ("tests/math.spec.js:3 › math › adds", Status::Passed),
+                (
+                    "tests/math.spec.js:4 › math › fails on purpose",
+                    Status::Failed
+                ),
+                (
+                    "tests/math.spec.js:6 › math › division › by zero is infinity",
+                    Status::Passed
+                ),
+                (
+                    "tests/math.spec.js:7 › math › division › is skipped",
+                    Status::Skipped
+                ),
             ]
         );
         assert!(
@@ -417,7 +472,7 @@ mod tests {
         let events = ended("  ok 1 [chromium] › tests/a.spec.ts:12:5 › suite › title (1.2s)")
             .expect("a result");
 
-        assert_eq!(events[0].name, "tests/a.spec.ts:12");
+        assert_eq!(events[0].name, "tests/a.spec.ts:12 › suite › title");
         assert_eq!(events[1].what, What::Took(Duration::from_millis(1200)));
         assert!(ended("Running 4 tests using 1 worker").is_none());
     }
@@ -426,7 +481,7 @@ mod tests {
     fn a_run_names_the_environment_file_and_what_to_run() {
         let case = js::case(ID, "pw", "tests/a.spec.ts", &["x".into()], None);
         let mut case = case;
-        case.filter = "tests/a.spec.ts:12".to_owned();
+        case.filter = "tests/a.spec.ts:12 › x".to_owned();
         let selection = Selection {
             cases: vec![&case],
             whole: false,

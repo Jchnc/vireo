@@ -274,9 +274,9 @@ fn filter(selection: &Selection<'_>) -> Option<String> {
         .map(|case| {
             let base = case.filter.split('(').next().unwrap_or(&case.filter);
             if base.contains('.') {
-                format!("FullyQualifiedName~{base}")
+                format!("FullyQualifiedName={base}")
             } else {
-                format!("Name~{base}")
+                format!("Name={base}")
             }
         })
         .collect();
@@ -515,7 +515,7 @@ mod tests {
 
         assert_eq!(
             filter(&selection).as_deref(),
-            Some("FullyQualifiedName~Demo.MathTests.Positive|Name~Adds")
+            Some("FullyQualifiedName=Demo.MathTests.Positive|Name=Adds")
         );
     }
 

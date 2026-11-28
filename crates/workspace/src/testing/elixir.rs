@@ -97,7 +97,7 @@ impl TestRunner for Mix {
             picked.dedup();
             args.extend(picked);
         }
-        runner::task(self.label(), "mix", args)
+        runner::task(self.label(), program(), args)
     }
 
     fn parser(&self, dir: &Path) -> Box<dyn OutputParser> {
@@ -105,6 +105,18 @@ impl TestRunner for Mix {
             dir: dir.to_path_buf(),
             ..Trace::default()
         })
+    }
+}
+
+/// The program that runs `mix`. Elixir's installation has a PowerShell
+/// script of that name beside its batch file, which a PowerShell terminal
+/// runs instead and which does not pass the exit code of the tests on, so
+/// that a run that failed would end as one that succeeded.
+fn program() -> &'static str {
+    if cfg!(windows) && which::which("mix.bat").is_ok() {
+        "mix.bat"
+    } else {
+        "mix"
     }
 }
 
@@ -117,6 +129,11 @@ static RESULT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static FAILED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s+\d+\) (?:test|doctest) .+ \([\w.]+\)$").expect("a valid pattern")
+});
+/// `test/math_test.exs:9: (test)`: the frame of the test's own code in the
+/// stacktrace of a failure, which is where the assertion stood.
+static TEST_FRAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?P<file>[\w./\\-]+\.exs?):(?P<line>\d+): \(test\)$").expect("a valid pattern")
 });
 static LOCATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s+(?P<file>[\w./\\-]+\.exs?):(?P<line>\d+)$").expect("a valid pattern")
@@ -180,16 +197,29 @@ impl OutputParser for Trace {
 
 impl Trace {
     fn close(&mut self, events: &mut Vec<Event>) {
-        if let Some((name, lines)) = self.failure.take() {
-            let at = name.rsplit_once(':').and_then(|(file, line)| {
-                Some(place::within(
+        if let Some((name, mut lines)) = self.failure.take() {
+            // The stacktrace is below the message, and the test's own frame in
+            // it is where the failure stood, better than where the test starts.
+            let frame = lines.iter().find_map(|line| {
+                let found = TEST_FRAME.captures(line)?;
+                Some((found["file"].to_owned(), found["line"].to_owned()))
+            });
+            if let Some(at) = lines.iter().position(|line| line == "stacktrace:") {
+                lines.truncate(at);
+            }
+            let (file, line) = frame.unwrap_or_else(|| {
+                let (file, line) = name.rsplit_once(':').unwrap_or((&name, "1"));
+                (file.to_owned(), line.to_owned())
+            });
+            let at = line.parse().ok().map(|line| {
+                place::within(
                     Place {
-                        path: file.to_owned(),
-                        line: line.parse().ok()?,
+                        path: file.replace('\\', "/"),
+                        line,
                         column: 1,
                     },
                     &self.dir,
-                ))
+                )
             });
             events.push(Event {
                 scope: None,
@@ -258,7 +288,10 @@ mod tests {
         let (name, failure) = failure.expect("a failure");
         assert_eq!(name, "test/math_test.exs:8");
         assert!(failure.message.starts_with("Assertion with == failed"));
-        assert_eq!(failure.place.as_ref().map(|place| place.line), Some(8));
+        // The message stops where the stacktrace starts, and the place is the
+        // test's own frame in it, not the line the test starts on.
+        assert!(!failure.message.contains("stacktrace"), "{failure:?}");
+        assert_eq!(failure.place.as_ref().map(|place| place.line), Some(9));
         assert!(
             events
                 .iter()

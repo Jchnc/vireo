@@ -252,10 +252,21 @@ fn javascript(
             .to_owned()
     })?;
     // Test runners match the name of a test with its groups' titles before
-    // it, joined by spaces.
-    let name = regex_escape(&item.path.join(" "));
+    // it, joined by spaces; Vitest 5 joins them with ` > `, the versions
+    // before it with spaces.
+    let join = if runner == JsRunner::Vitest {
+        "(?: > | )"
+    } else {
+        " "
+    };
+    let name = item
+        .path
+        .iter()
+        .map(|title| regex_escape(title))
+        .collect::<Vec<_>>()
+        .join(join);
     let pattern = match item.kind {
-        RunnableKind::Group => format!("^{name} "),
+        RunnableKind::Group => format!("^{name}{join}"),
         _ => format!("^{name}$"),
     };
     let command = match runner {
@@ -430,7 +441,7 @@ mod tests {
 
         assert_eq!(
             line(&test, &js_setup(Some(JsRunner::Vitest))),
-            r"npx vitest run src/math.test.ts -t '^math adds \(two\) numbers$'"
+            r"npx vitest run src/math.test.ts -t '^math(?: > | )adds \(two\) numbers$'"
         );
         assert_eq!(
             line(&test, &js_setup(Some(JsRunner::Jest))),
@@ -469,7 +480,7 @@ mod tests {
 
         assert_eq!(
             line(&group, &js_setup(Some(JsRunner::Vitest))),
-            "npx vitest run src/math.test.ts -t '^math '"
+            "npx vitest run src/math.test.ts -t '^math(?: > | )'"
         );
     }
 
