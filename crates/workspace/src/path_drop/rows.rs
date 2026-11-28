@@ -1,0 +1,301 @@
+//! A list that goes over several lines, one entry to a line, as an array of paths is written in
+//! a script or a configuration: `[`, the entries each followed by a comma, and the `]` on a line
+//! of its own. A drop in it is told from the lines around it, which the line of the drop
+//! cannot show.
+
+/// What a drop in a list of several lines writes around its entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Rows {
+    /// What the entries are quoted with.
+    pub quote: char,
+    /// Written before the first entry: a comma when the entry before the drop has none, then a
+    /// line break and the indentation unless the drop is on a line of its own, which has the
+    /// line break already.
+    pub lead: String,
+    /// What starts every entry after the first, after the comma that ends the one before it.
+    pub indent: String,
+    /// Whether the last entry is followed by a comma too: when another entry or something
+    /// else follows it, or when the list keeps a comma after its last entry.
+    pub trailing: bool,
+}
+
+/// What the strings of a line leave of it for the brackets in it to be counted: what is inside
+/// quotes, and a comment that goes to the end of the line, are not looked at.
+fn brackets(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut open: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    let mut comment = false;
+    std::iter::from_fn(move || {
+        while let Some(c) = chars.next() {
+            if c == '\n' {
+                comment = false;
+                open = open.filter(|quote| *quote == '`');
+                continue;
+            }
+            if comment {
+                continue;
+            }
+            match (open, c) {
+                (_, '\\') => {
+                    chars.next();
+                }
+                (None, '\'' | '"' | '`') => open = Some(c),
+                (Some(quote), c) if c == quote => open = None,
+                (None, '/') if chars.peek() == Some(&'/') => comment = true,
+                (None, '#') if chars.peek() == Some(&' ') => comment = true,
+                (None, '[' | ']' | '(' | ')' | '{' | '}') => return Some(c),
+                _ => {}
+            }
+        }
+        None
+    })
+}
+
+/// The bracket that is open at the end of `text`, which has not been closed: the one a drop
+/// there would be inside of.
+fn innermost_open(text: &str) -> Option<char> {
+    let mut stack: Vec<char> = Vec::new();
+    for bracket in brackets(text) {
+        match bracket {
+            '[' | '(' | '{' => stack.push(bracket),
+            // A closer with nothing opened in what was read closes what is above it.
+            _ => {
+                stack.pop();
+            }
+        }
+    }
+    stack.last().copied()
+}
+
+/// Whether the first bracket that `text` closes without having opened it is a `]`: the list the
+/// drop is in ends in what follows. Text that closes nothing is no proof either way, since only
+/// a few lines of it are read.
+fn list_ends_in(text: &str) -> bool {
+    let mut depth = 0_u32;
+    for bracket in brackets(text) {
+        match bracket {
+            '[' | '(' | '{' => depth += 1,
+            _ if depth > 0 => depth -= 1,
+            _ => return bracket == ']',
+        }
+    }
+    true
+}
+
+fn indentation(line: &str) -> &str {
+    &line[..line.len() - line.trim_start().len()]
+}
+
+/// The line of `lines` nearest to the end that has something in it.
+fn last_filled(text: &str) -> Option<&str> {
+    text.lines().rev().find(|line| !line.trim().is_empty())
+}
+
+/// The line of `text` nearest to its start that has something in it.
+fn first_filled(text: &str) -> Option<&str> {
+    text.lines().find(|line| !line.trim().is_empty())
+}
+
+/// How a list indents one level deeper than the line that opens it.
+fn deeper(indent: &str) -> String {
+    let unit = if indent.contains('\t') { "\t" } else { "  " };
+    format!("{indent}{unit}")
+}
+
+/// What dropping at the end of `before` writes when that is a place in a list of several lines,
+/// from the lines `above` and `below` the line of the drop and the rest of it, `after`. `quote`
+/// is what the line uses, and `trailing` whether a list that has no entry yet is written with a
+/// comma after its last one, as it is in a script but not in JSON.
+///
+/// A drop is in such a list when the innermost bracket open at that place is a `[` and the
+/// brackets that follow close it, and it lands where an entry goes: on a line with nothing else,
+/// after the `[` that opens the list or after the entry that ends a line.
+pub(super) fn rows_at(
+    (before, after): (&str, &str),
+    (above, below): (&str, &str),
+    quote: char,
+    trailing: bool,
+) -> Option<Rows> {
+    if !after.trim().is_empty() {
+        return None;
+    }
+    let head = format!("{above}{before}");
+    if innermost_open(&head) != Some('[') || !list_ends_in(below) {
+        return None;
+    }
+    let ending = before.trim_end();
+    let (lead, indent, comma_before) = if ending.is_empty() {
+        // On a line of its own: the entries line up with the one before, or sit a level under
+        // the line that opens the list.
+        let previous = last_filled(above)?;
+        let indent = if previous.trim_end().ends_with('[') {
+            first_filled(below)
+                .map(indentation)
+                .filter(|below| below.len() > indentation(previous).len())
+                .map_or_else(|| deeper(indentation(previous)), str::to_owned)
+        } else {
+            indentation(previous).to_owned()
+        };
+        let lead = if before.is_empty() {
+            indent.clone()
+        } else {
+            String::new()
+        };
+        let indent = if before.is_empty() {
+            indent
+        } else {
+            before.to_owned()
+        };
+        (lead, indent, false)
+    } else {
+        // At the end of the line that opens the list, or of an entry: the entries start the
+        // lines that follow.
+        let line = indentation(before);
+        let indent = if ending.ends_with('[') {
+            first_filled(below)
+                .map(indentation)
+                .filter(|below| below.len() > line.len())
+                .map_or_else(|| deeper(line), str::to_owned)
+        } else {
+            line.to_owned()
+        };
+        let comma_before = !ending.ends_with(['[', ',']);
+        (format!("\n{indent}"), indent, comma_before)
+    };
+    // Something follows the entries unless the list closes right away; a list that closes keeps
+    // the way the entries before the drop were written.
+    let closes = first_filled(below).is_none_or(|next| next.trim_start().starts_with(']'));
+    let kept = match last_filled_before(above, ending) {
+        Some(line) if line.ends_with(',') => true,
+        Some(line) if line.ends_with('[') => trailing,
+        Some(_) => false,
+        None => trailing,
+    };
+    let lead = if comma_before {
+        format!(",{lead}")
+    } else {
+        lead
+    };
+    Some(Rows {
+        quote,
+        lead,
+        indent,
+        trailing: !closes || (kept && !comma_before),
+    })
+}
+
+/// What the entries before the drop end with: the text before it when that has something in
+/// it, else the last line above.
+fn last_filled_before<'a>(above: &'a str, ending: &'a str) -> Option<&'a str> {
+    if ending.is_empty() {
+        last_filled(above).map(str::trim_end)
+    } else {
+        Some(ending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows for a drop at the `|` of `text`.
+    fn at(text: &str) -> Option<Rows> {
+        let at = text.find('|').expect("a | marks the drop");
+        let (head, tail) = (&text[..at], &text[at + 1..]);
+        let line = head.rfind('\n').map_or(0, |newline| newline + 1);
+        let (above, before) = head.split_at(line);
+        let (after, below) = tail.split_once('\n').unwrap_or((tail, ""));
+        rows_at((before, after), (above, below), '\'', true)
+    }
+
+    fn written(rows: &Rows, entries: &[&str]) -> String {
+        let quoted: Vec<String> = entries
+            .iter()
+            .map(|entry| format!("{0}{entry}{0}", rows.quote))
+            .collect();
+        let separator = format!(",\n{}", rows.indent);
+        let comma = if rows.trailing { "," } else { "" };
+        format!("{}{}{comma}", rows.lead, quoted.join(&separator))
+    }
+
+    #[test]
+    fn a_blank_line_between_entries_takes_entries_lined_up_with_the_ones_before() {
+        let rows = at("const f = [\n  'a.ts',\n|\n  'b.ts',\n];").expect("a list");
+        assert_eq!(rows.indent, "  ");
+        assert_eq!(written(&rows, &["x", "y"]), "  'x',\n  'y',");
+    }
+
+    #[test]
+    fn the_caret_in_the_indentation_of_a_blank_line_keeps_it() {
+        let rows = at("const f = [\n  'a.ts',\n    |\n];").expect("a list");
+        assert_eq!(written(&rows, &["x", "y"]), "'x',\n    'y',");
+    }
+
+    #[test]
+    fn a_list_that_has_no_entries_yet_goes_a_level_under_its_opening_line() {
+        let rows = at("  const f = [\n|\n  ];").expect("a list");
+        assert_eq!(written(&rows, &["x"]), "    'x',");
+        let tabbed = at("\tconst f = [\n|\n\t];").expect("a list");
+        assert_eq!(written(&tabbed, &["x"]), "\t\t'x',");
+    }
+
+    #[test]
+    fn the_end_of_the_line_that_opens_the_list_starts_a_line_for_each_entry() {
+        let rows = at("const f = [|\n  'a.ts',\n];").expect("a list");
+        assert_eq!(written(&rows, &["x", "y"]), "\n  'x',\n  'y',");
+        let rows = at("const f = [|\n];").expect("a list");
+        assert_eq!(written(&rows, &["x"]), "\n  'x',");
+    }
+
+    #[test]
+    fn the_end_of_an_entry_that_has_its_comma_continues_the_list() {
+        let rows = at("const f = [\n  'a.ts',|\n  'b.ts',\n];").expect("a list");
+        assert_eq!(written(&rows, &["x", "y"]), "\n  'x',\n  'y',");
+    }
+
+    #[test]
+    fn the_end_of_an_entry_that_has_none_gets_the_comma_it_needs() {
+        let rows = at("const f = [\n  'a.ts'|\n];").expect("a list");
+        assert_eq!(rows.lead, ",\n  ");
+        // The last entry of a list that keeps no comma after it, as JSON has none.
+        let rows = at("[\n  \"a.json\"|\n]").expect("a list");
+        assert_eq!(written(&rows, &["x", "y"]), ",\n  'x',\n  'y'");
+    }
+
+    #[test]
+    fn a_list_that_keeps_no_comma_after_the_last_entry_is_not_given_one() {
+        let rows = at("[\n  \"a.json\",\n  \"b.json\"\n|\n]").expect("a list");
+        assert!(!rows.trailing);
+        let rows = at("[\n  \"a.json\",\n|\n]").expect("a list");
+        assert!(rows.trailing);
+        let first = rows_at(("  ", ""), ("[\n", "\n]"), '"', false).expect("a list");
+        assert!(!first.trailing);
+    }
+
+    #[test]
+    fn what_follows_the_drop_needs_a_comma_after_the_last_entry() {
+        let rows = at("[\n  \"a.json\"\n|\n  \"b.json\"\n]").expect("a list");
+        assert!(rows.trailing);
+    }
+
+    #[test]
+    fn only_a_list_that_ends_where_the_brackets_close_it_is_one() {
+        // Between braces, or parentheses, or outside of any.
+        assert_eq!(at("const o = {\n|\n};"), None);
+        assert_eq!(at("run(\n|\n);"), None);
+        assert_eq!(at("const a = 1;\n|\n"), None);
+        // A list already closed.
+        assert_eq!(at("const f = ['a'];\n|\n"), None);
+        // An index that something other than a bracket closes.
+        assert_eq!(at("const f = [\n|\n)"), None);
+        // Something else on the line of the drop.
+        assert_eq!(at("const f = [\n  |'a.ts',\n];"), None);
+    }
+
+    #[test]
+    fn strings_and_comments_do_not_count_as_brackets() {
+        let rows = at("const f = [\n  ']',\n  // [ ]\n|\n];");
+        assert!(rows.is_some());
+        assert!(at("const f = '[';\n|\n").is_none());
+    }
+}

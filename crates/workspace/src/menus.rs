@@ -34,11 +34,11 @@ use crate::actions::{
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
+use crate::actions::{ClearCommandHistory, ExportSettings, ImportSettings, ResetSettings};
 use crate::actions::{
     ExportRemoteConnections, ImportRemoteConnections, NewRemoteConnection, RemoteDisconnect,
     RemoteOpenFolder, RemoteReconnect, ShowRemote,
 };
-use crate::actions::{ExportSettings, ImportSettings, ResetSettings};
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
 use crate::workspace_file::{is_workspace_file, name_of};
@@ -263,6 +263,10 @@ const PREFERENCES: &[Node] = &[
     Node::Item(command!("Export Settings…", ExportSettings)),
     Node::Item(command!("Import Settings…", ImportSettings)),
     Node::Item(command!("Reset Settings to Default…", ResetSettings)),
+    Node::Item(command!(
+        "Clear Command and Tool History…",
+        ClearCommandHistory
+    )),
 ];
 
 const EDIT: &[Node] = &[

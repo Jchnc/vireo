@@ -6,7 +6,7 @@ use vireo_editor_view::EditorView;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, ClipboardItem, Entity, WeakEntity, Window};
-use vireo_ui::menu::{Menu, MenuItem};
+use vireo_ui::menu::{Menu, MenuItem, reveal_item};
 
 use super::palette;
 use crate::actions::{CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, TogglePreview};
@@ -138,11 +138,7 @@ impl TabMenu {
                 )
             })
             .when_some(local.clone(), |menu, path| {
-                menu.item(
-                    MenuItem::new(REVEAL)
-                        .icon(Lucide::FolderOpen)
-                        .on_click(move |_, cx| cx.reveal_path(&path)),
-                )
+                menu.item(reveal_item(path, true))
             })
             .when_some(local, |menu, path| {
                 menu.separator()
@@ -278,14 +274,6 @@ fn reopen_section(menu: Menu, any: bool) -> Menu {
             .disabled(!any),
     )
 }
-
-const REVEAL: &str = if cfg!(target_os = "macos") {
-    "Reveal in Finder"
-} else if cfg!(windows) {
-    "Reveal in File Explorer"
-} else {
-    "Reveal in File Manager"
-};
 
 fn copy(text: &str, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));

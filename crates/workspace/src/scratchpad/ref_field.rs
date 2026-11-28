@@ -19,19 +19,21 @@ use vireo_ui::gpui::component::input::{
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Size};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, InteractiveElement as _,
-    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, TextAlign, Window, canvas, div, px,
+    AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, Focusable,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _,
+    Pixels, StatefulInteractiveElement as _, Styled as _, TextAlign, Window, canvas, div, px,
 };
 use vireo_ui::list::ListRow;
+use vireo_ui::menu::Menu;
 use vireo_ui::overlay::overlay;
 use vireo_ui::placement::{Place, placed};
 use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
 use super::chip::chip;
+use super::chip_menu::{self, ChipAction, OnAction, removal};
 use super::refs::{Asking, Mentioning, mentioning};
-use super::tracker::RefTracker;
+use super::tracker::{RefTracker, State};
 use crate::file_icons;
 
 /// How wide the menu under the field is, at a zoom of one.
@@ -92,8 +94,12 @@ pub(crate) fn content_of(text: &str) -> InputContent {
     content
 }
 
+/// What a field is told when an item of the menu of one of its chips is chosen: the reference of
+/// the chip, where its link is in the text, and what was chosen.
+pub(crate) type OnChip = Rc<dyn Fn(FileRef, Range<usize>, ChipAction, &mut Window, &mut App)>;
+
 /// An input a [`RefField`] is made of: one of a line, or one of several.
-pub(crate) trait FieldState: Sized + 'static {
+pub(crate) trait FieldState: Focusable + Sized + 'static {
     /// The text of the input.
     fn text(&self) -> String;
     /// Where the cursor is, as a byte of the text.
@@ -228,6 +234,8 @@ pub(crate) struct RefField<S: FieldState = InputState> {
     fitted: bool,
     /// How the lines sit in the width of the field.
     align: TextAlign,
+    /// Whether the menu of one of its chips is open, which has the focus while it is.
+    menu_open: Rc<Cell<bool>>,
 }
 
 impl<S: FieldState> RefField<S> {
@@ -240,7 +248,47 @@ impl<S: FieldState> RefField<S> {
             line_height: None,
             fitted: false,
             align: TextAlign::Left,
+            menu_open: Rc::default(),
         }
+    }
+
+    /// Whether the focus leaving the field is the end of what is typed in it. It is not while
+    /// the menu of one of its chips is open: the menu takes the focus, and gives it back when
+    /// it closes.
+    pub(crate) fn blur_ends_typing(&self) -> bool {
+        !self.menu_open.get()
+    }
+
+    /// The field has the focus again, as it does when the menu of a chip closes.
+    pub(crate) fn focused_again(&self) {
+        self.menu_open.set(false);
+    }
+
+    /// What the menu of the chip `reference`, whose link is at `range` of the text, does to the
+    /// words themselves: the reference is written out as it is typed, which the menu of `@`
+    /// then completes, or taken away. What it does elsewhere is the surface's to do, so the
+    /// action is given back.
+    pub(crate) fn act(
+        &self,
+        (reference, range): (&FileRef, Range<usize>),
+        action: ChipAction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<ChipAction> {
+        let text = self.text(cx);
+        let cut = match action {
+            ChipAction::Edit => range.clone(),
+            ChipAction::Remove => removal(&text, range.clone())?,
+            _ => return Some(action),
+        };
+        let words = text.get(cut.clone())?;
+        let replacement = if action == ChipAction::Edit {
+            reference.mention()
+        } else {
+            String::new()
+        };
+        self.rewrite((cut.clone(), words), &replacement, window, cx);
+        None
     }
 
     /// The field with its chips drawn as the canvas draws them, in proportion to its letters.
@@ -397,7 +445,7 @@ impl<S: FieldState> RefField<S> {
         id: impl Into<ElementId>,
         (tracker, home): (&Entity<RefTracker>, Option<PathBuf>),
         text_size: Pixels,
-        open: impl Fn(FileRef, &mut Window, &mut App) + 'static,
+        (open, act): (impl Fn(FileRef, &mut Window, &mut App) + 'static, OnChip),
         pick: impl Fn(usize, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> AnyElement {
@@ -405,6 +453,10 @@ impl<S: FieldState> RefField<S> {
         let tracker = tracker.clone();
         let fitted = self.fitted;
         let measured = Rc::clone(&self.bounds);
+        let (menu_open, focus) = (
+            Rc::clone(&self.menu_open),
+            self.input.read(cx).focus_handle(cx),
+        );
         let input = S::widget(
             &self.input,
             (text_size, self.line_height.map(|factor| text_size * factor)),
@@ -415,7 +467,15 @@ impl<S: FieldState> RefField<S> {
                 let state = tracker.update(cx, |tracker, cx| {
                     tracker.state(&reference, home.as_deref(), cx)
                 });
-                let chip = chip(("ref-token", token.range().start), &reference, state);
+                let menu = chip_menu_of(&reference, token.range(), &state, &act);
+                let (menu_open, focus) = (Rc::clone(&menu_open), focus.clone());
+                let chip = chip(("ref-token", token.range().start), &reference, state).menu(
+                    move |window, cx| {
+                        // The menu takes the focus from the field, which is still being typed in.
+                        menu_open.set(focus.is_focused(window));
+                        menu(cx)
+                    },
+                );
                 if fitted { chip.fitted(text_size) } else { chip }.into_any_element()
             },
             move |event: &InlineTokenClickEvent, window, cx| {
@@ -514,6 +574,23 @@ impl<S: FieldState> RefField<S> {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+}
+
+/// The menu of a chip typed in a field, made when it opens: its items tell the field.
+fn chip_menu_of(
+    reference: &FileRef,
+    range: Range<usize>,
+    state: &State,
+    act: &OnChip,
+) -> impl Fn(&mut App) -> Menu + use<> {
+    let (reference, state, act) = (reference.clone(), state.clone(), Rc::clone(act));
+    move |_| {
+        let (reference, range, act) = (reference.clone(), range.clone(), Rc::clone(&act));
+        let on: OnAction = Rc::new(move |action, window, cx| {
+            act(reference.clone(), range.clone(), action, window, cx);
+        });
+        chip_menu::menu(&state, &on)
     }
 }
 

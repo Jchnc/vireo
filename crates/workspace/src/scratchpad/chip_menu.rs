@@ -9,7 +9,7 @@ use std::rc::Rc;
 use vireo_scratchpad::FileRef;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{App, Window};
-use vireo_ui::menu::{Menu, MenuItem};
+use vireo_ui::menu::{Menu, MenuItem, reveal_label};
 
 use super::tracker::State;
 
@@ -62,12 +62,6 @@ impl Allowed {
             path: !matches!(state, State::Closed),
         }
     }
-}
-
-/// What the item that shows a file in the file manager says, which each system calls its own
-/// way.
-pub(crate) fn reveal_label() -> &'static str {
-    crate::project_panel::reveal_label()
 }
 
 /// The path of the file inside its folder with the line after it, as it is copied:

@@ -1783,6 +1783,7 @@ impl Workspace {
             .on_action(cx.listener(Self::export_settings))
             .on_action(cx.listener(Self::import_settings))
             .on_action(cx.listener(Self::reset_settings))
+            .on_action(cx.listener(Self::clear_command_history))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::go_to_symbol_in_file))
             .on_action(cx.listener(Self::go_to_symbol_in_workspace))

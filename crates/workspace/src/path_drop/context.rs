@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use super::rows::{Rows, rows_at};
+
 /// The kind of file being edited, which decides how a path is written in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Family {
@@ -48,7 +50,7 @@ impl Family {
 }
 
 /// How the text around the drop wants a path to be written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Context {
     /// Inside a string: the path goes in as it is, and several paths close
     /// and open the string between them. `import` when the line imports
@@ -62,30 +64,50 @@ pub(super) enum Context {
     /// Between the brackets of a list on one line, outside quotes: each path brings its own
     /// quotes and a comma follows it.
     List { quote: char },
+    /// In a list that goes over several lines, on a line of its own or at the end of the one
+    /// that opens it or of an entry: each path brings its own quotes and a comma, and takes a
+    /// line.
+    Rows(Rows),
     /// In the text of a Markdown file: a link, or an image for a picture.
     Link,
     /// Anywhere else: a path from the root of the workspace.
     Plain,
 }
 
+/// The lines around a drop: the text of its line `before` it and `after` it, and the lines
+/// `above` that line and `below` it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Around<'a> {
+    pub before: &'a str,
+    pub after: &'a str,
+    pub above: &'a str,
+    pub below: &'a str,
+}
+
 impl Context {
-    /// The context of a drop on a line of `family` whose text is `before`
-    /// the drop and `after` it.
-    pub(super) fn at(family: Family, before: &str, after: &str) -> Self {
+    /// The context of a drop in a file of `family`, where a list may keep a comma after its
+    /// last entry when `trailing`.
+    pub(super) fn at(family: Family, around: Around<'_>, trailing: bool) -> Self {
         match family {
             Family::Plain => Self::Plain,
             Family::Markdown => {
-                if in_link_destination(before) {
+                if in_link_destination(around.before) {
                     Self::Bare
                 } else {
                     Self::Link
                 }
             }
-            _ => Self::in_code(family, before, after),
+            _ => Self::in_code(family, around, trailing),
         }
     }
 
-    fn in_code(family: Family, before: &str, after: &str) -> Self {
+    fn in_code(family: Family, around: Around<'_>, trailing: bool) -> Self {
+        let Around {
+            before,
+            after,
+            above,
+            below,
+        } = around;
         let import = family == Family::Script && imports(before);
         if let Some(quote) =
             open_quote(before).filter(|quote| *quote != '\'' || after.contains(*quote))
@@ -100,6 +122,18 @@ impl Context {
             return Self::List {
                 quote: line_quote(before, after).unwrap_or(default),
             };
+        }
+        if matches!(family, Family::Script | Family::Code) {
+            let default = if family == Family::Script { '\'' } else { '"' };
+            let quote = line_quote(before, after)
+                .or_else(|| {
+                    let entry = above.lines().rev().find(|line| !line.trim().is_empty())?;
+                    line_quote(entry, "")
+                })
+                .unwrap_or(default);
+            if let Some(rows) = rows_at((before, after), (above, below), quote, trailing) {
+                return Self::Rows(rows);
+            }
         }
         let head = before.trim_end();
         let wants_path = match family {
@@ -209,7 +243,28 @@ mod tests {
 
     fn at(family: Family, line: &str) -> Context {
         let (before, after) = line.split_once('|').expect("a | marks the drop");
-        Context::at(family, before, after)
+        let around = Around {
+            before,
+            after,
+            ..Around::default()
+        };
+        Context::at(family, around, true)
+    }
+
+    /// The context of a drop at the `|` of a text of several lines.
+    fn at_lines(family: Family, text: &str) -> Context {
+        let at = text.find('|').expect("a | marks the drop");
+        let (head, tail) = (&text[..at], &text[at + 1..]);
+        let start = head.rfind('\n').map_or(0, |newline| newline + 1);
+        let (above, before) = head.split_at(start);
+        let (after, below) = tail.split_once('\n').unwrap_or((tail, ""));
+        let around = Around {
+            before,
+            after,
+            above,
+            below,
+        };
+        Context::at(family, around, true)
     }
 
     #[test]
@@ -299,9 +354,9 @@ mod tests {
             at(Family::Script, "const f = [\"a.ts\", |];"),
             Context::List { quote: '"' }
         );
-        // Not a list the line closes, or one that is already closed.
-        assert_eq!(at(Family::Script, "const files = [|"), Context::Plain);
+        // Not a list that is already closed, nor a call.
         assert_eq!(at(Family::Script, "const a = [1]; run(|)"), Context::Plain);
+        assert_eq!(at(Family::Script, "run(|"), Context::Plain);
         // A string inside the list is still a string.
         assert_eq!(
             at(Family::Script, "const f = ['|'];"),
@@ -310,6 +365,31 @@ mod tests {
                 import: false
             }
         );
+    }
+
+    #[test]
+    fn a_list_over_several_lines_asks_for_a_quoted_path_to_a_line() {
+        let list = "const files = [\n  \"a.ts\",\n|\n];";
+        let Context::Rows(rows) = at_lines(Family::Script, list) else {
+            panic!("a list over lines");
+        };
+        // The quote of the entries before it is the one it follows.
+        assert_eq!((rows.quote, rows.indent.as_str()), ('"', "  "));
+        let Context::Rows(rows) = at_lines(Family::Code, "let f = vec![\n|\n];") else {
+            panic!("a list over lines");
+        };
+        assert_eq!(rows.quote, '"');
+        // A block of code, or text in a string, is no list.
+        assert_eq!(at_lines(Family::Script, "if (a) {\n|\n}"), Context::Plain);
+        assert_eq!(
+            at_lines(Family::Script, "const f = [\n  './|'\n];"),
+            Context::Quoted {
+                quote: '\'',
+                import: false
+            }
+        );
+        // Prose has no lists.
+        assert_eq!(at_lines(Family::Plain, "[\n|\n]"), Context::Plain);
     }
 
     #[test]

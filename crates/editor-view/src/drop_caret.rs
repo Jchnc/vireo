@@ -30,6 +30,10 @@ pub(crate) struct DropCaret {
     hint: SharedString,
 }
 
+/// How many lines above the line of a drop and below it are read, to tell whether it lands in a
+/// list that goes over several lines.
+pub const DROP_REACH: usize = 60;
+
 /// A place of the text that something is dropped on, and what is around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropPoint {
@@ -39,6 +43,12 @@ pub struct DropPoint {
     pub before: String,
     /// The text of the line after the place.
     pub after: String,
+    /// The lines above the line of the place, up to [`DROP_REACH`] of them, each with its line
+    /// break.
+    pub above: String,
+    /// The lines below the line of the place, up to [`DROP_REACH`] of them, each with its line
+    /// break but the last of the text.
+    pub below: String,
 }
 
 impl EditorView {
@@ -67,10 +77,30 @@ impl EditorView {
         let row = buffer.offset_to_point(offset).row;
         let start = buffer.point_to_offset(BufferPoint { row, column: 0 });
         let end = start + buffer.line_len(row);
+        let first = row.saturating_sub(DROP_REACH);
+        let above = buffer.point_to_offset(BufferPoint {
+            row: first,
+            column: 0,
+        });
+        let last = (row + DROP_REACH + 1).min(buffer.line_count());
+        // The text after the line break that ends the line, up to the end of the last line read.
+        let below_start = (end + 1).min(buffer.len());
+        let below_end = if last >= buffer.line_count() {
+            buffer.len()
+        } else {
+            buffer.point_to_offset(BufferPoint {
+                row: last,
+                column: 0,
+            })
+        };
         Some(DropPoint {
             offset,
             before: buffer.slice(start..offset).to_string(),
             after: buffer.slice(offset..end).to_string(),
+            above: buffer.slice(above..start).to_string(),
+            below: buffer
+                .slice(below_start..below_end.max(below_start))
+                .to_string(),
         })
     }
 

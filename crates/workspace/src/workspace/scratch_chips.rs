@@ -6,6 +6,7 @@
 //! character and opens it on a click. Typing `@` asks for a file, a `:` after it for a line;
 //! `@src/main.rs:42` typed or pasted whole becomes a chip when it names a file that is there.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use vireo_editor_core::Edit;
 use vireo_editor_view::{Chip, ChipLook, ChipTone, Completion, CompletionKind, EditorView};
-use vireo_scratchpad::{FileRef, Found, Mention, find_mentions, mentions_of, spell};
+use vireo_scratchpad::{FileRef, Found, Mention, find_mentions, link_mentions, mentions_of, spell};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, Context, Entity, Window};
@@ -376,6 +377,20 @@ impl Workspace {
             .collect();
         if !mentions.is_empty() {
             self.link_mentions_in(editor, &mentions, Some(version), window, cx);
+        }
+    }
+
+    /// `text` with each mention in it that names a file written as the reference to it, as the
+    /// words of a todo or of a drawing are when they are kept; `None` when there is none.
+    pub(super) fn linked_mentions(
+        &self,
+        text: &str,
+        home: Option<&Path>,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        match link_mentions(text, |mention| self.mention_reference(mention, home, cx)) {
+            Cow::Owned(linked) => Some(linked),
+            Cow::Borrowed(_) => None,
         }
     }
 

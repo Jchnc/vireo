@@ -529,8 +529,7 @@ impl GoTo {
                 ghost(query.text, asked_before, selected, hits)
             })
             .flatten();
-        self.input
-            .update(cx, |input, cx| input.set_ghost(rest.map(Into::into), cx));
+        crate::ghost::show(&self.input, rest, cx);
     }
 
     /// Tells the editor which place the selection rests on, when that is not

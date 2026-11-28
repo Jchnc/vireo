@@ -4,31 +4,10 @@
 //! the end of the text types it.
 
 use super::list::{Hit, Target};
+use crate::ghost::rest;
 
 /// How many hits are looked at for one that the typed text begins.
 const LOOKED_AT: usize = 16;
-
-/// The rest of `candidate` after `typed`, when `candidate` begins with it,
-/// letters of either case alike. Nothing when `typed` is not a start of it,
-/// or is all of it, or is nothing.
-pub(super) fn rest(typed: &str, candidate: &str) -> Option<String> {
-    let typed = typed.trim_start();
-    if typed.is_empty() {
-        return None;
-    }
-    let mut wanted = candidate.chars();
-    for letter in typed.chars() {
-        if !same_letter(letter, wanted.next()?) {
-            return None;
-        }
-    }
-    let rest = wanted.as_str();
-    (!rest.is_empty()).then(|| rest.to_owned())
-}
-
-fn same_letter(a: char, b: char) -> bool {
-    a == b || a.to_lowercase().eq(b.to_lowercase())
-}
 
 /// What `hit` could be typed as: the whole name of a command, with its
 /// category before it and without, and the request a tool answers to.
@@ -107,36 +86,6 @@ mod tests {
             "Tool",
             "",
         )
-    }
-
-    #[test]
-    fn what_is_left_after_the_typed_start_is_the_rest() {
-        assert_eq!(rest("pass", "password 20").as_deref(), Some("word 20"));
-        assert_eq!(rest("password", "password 20").as_deref(), Some(" 20"));
-        assert_eq!(rest("password ", "password 20").as_deref(), Some("20"));
-    }
-
-    #[test]
-    fn the_case_of_the_letters_does_not_matter_and_the_rest_keeps_its_own() {
-        assert_eq!(rest("SAV", "Save All").as_deref(), Some("e All"));
-        assert_eq!(rest("sav", "SAVE").as_deref(), Some("E"));
-        assert_eq!(rest("ÉCO", "école").as_deref(), Some("le"));
-    }
-
-    #[test]
-    fn nothing_is_left_when_the_text_is_not_a_start_or_is_all_of_it() {
-        assert_eq!(rest("pas", "save"), None);
-        assert_eq!(rest("save all!", "save all"), None);
-        assert_eq!(rest("save", "save"), None);
-        assert_eq!(rest("", "save"), None);
-        assert_eq!(rest("   ", "save"), None);
-        // A letter inside is not a start.
-        assert_eq!(rest("ave", "save"), None);
-    }
-
-    #[test]
-    fn spaces_before_the_text_are_left_where_they_are() {
-        assert_eq!(rest("  pas", "password 20").as_deref(), Some("sword 20"));
     }
 
     #[test]

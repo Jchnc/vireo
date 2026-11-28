@@ -9,7 +9,9 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use vireo_scratchpad::{Element, FileRef, LINE_HEIGHT, Pt, SCHEME, Shape, text_extent};
+use vireo_scratchpad::{
+    Element, FileRef, LINE_HEIGHT, Pt, SCHEME, Shape, find_mentions, text_extent,
+};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     App, Context, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
@@ -20,7 +22,7 @@ use vireo_ui::menu::Menu;
 use super::{DrawEvent, DrawView};
 use crate::scratchpad::canvas::{Align, Block, chip_in, ink_color, ui_font};
 use crate::scratchpad::chip_menu::{self, ChipAction, OnAction, removal};
-use crate::scratchpad::ref_field::{Ask, BLOCK_SIDE, Candidate};
+use crate::scratchpad::ref_field::{Ask, BLOCK_SIDE, Candidate, OnChip};
 
 /// How many rows the box typed in grows to before it scrolls.
 pub(super) const MOST_ROWS: usize = 16;
@@ -140,6 +142,25 @@ impl DrawView {
             let _ = view.update(cx, |this, cx| this.chip_acted(&chip, action, window, cx));
         });
         Some(chip_menu::menu(&state, &on))
+    }
+
+    /// The menu of a chip in the words being typed was used: the words change, or it is for the
+    /// window to do.
+    fn typed_chip_acted(
+        &mut self,
+        (link, range): (FileRef, Range<usize>),
+        action: ChipAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = self.words.act((&link, range), action, window, cx) {
+            cx.emit(DrawEvent::Chip { link, action });
+        } else {
+            if let Some(ask) = self.words.changed(cx) {
+                cx.emit(DrawEvent::Ask(ask));
+            }
+            cx.notify();
+        }
     }
 
     /// The menu of a chip painted on the canvas was used.
@@ -325,33 +346,62 @@ impl DrawView {
 
     /// Puts `value` in the drawing as the words `editing` stands for.
     fn put_words(&mut self, editing: Words, value: &str, cx: &mut Context<Self>) {
-        match editing {
-            Words::New(at) => {
-                if let Some(shape) = Shape::text(at, value, self.style.text_size) {
-                    let element = self.board.add(shape, &self.style);
-                    if !self.sticky {
-                        self.tool = vireo_scratchpad::Tool::Select;
-                        self.selected = vec![element.key];
-                    }
-                    self.changed(cx);
+        let kept = match editing {
+            Words::New(at) => Shape::text(at, value, self.style.text_size).map(|shape| {
+                let element = self.board.add(shape, &self.style);
+                if !self.sticky {
+                    self.tool = vireo_scratchpad::Tool::Select;
+                    self.selected = vec![element.key];
                 }
-            }
+                self.changed(cx);
+                element.key
+            }),
             Words::Text(key) => {
                 if value.trim().is_empty() {
                     self.board.remove(&[key]);
                     self.selected.retain(|picked| *picked != key);
                     self.changed(cx);
-                } else if self.board.set_text(key, value) {
-                    self.changed(cx);
+                    None
+                } else {
+                    if self.board.set_text(key, value) {
+                        self.changed(cx);
+                    }
+                    Some(key)
                 }
             }
             Words::Label(key) => {
                 if self.board.set_label(key, value) {
                     self.changed(cx);
                 }
+                Some(key)
             }
+        };
+        if let Some(key) = kept
+            && !find_mentions(value).is_empty()
+        {
+            cx.emit(DrawEvent::Mentions {
+                key,
+                text: value.to_owned(),
+            });
         }
         cx.notify();
+    }
+
+    /// Writes `linked` over the words `typed` of the element `key`, which have chips in place
+    /// of the mentions in them, unless the words changed since.
+    pub(crate) fn relink(&mut self, key: u64, typed: &str, linked: &str, cx: &mut Context<Self>) {
+        let Some(element) = self.board.element(key) else {
+            return;
+        };
+        let changed = match &element.shape {
+            Shape::Text { text, .. } if text == typed => self.board.set_text(key, linked),
+            _ if element.label == typed => self.board.set_label(key, linked),
+            _ => false,
+        };
+        if changed {
+            self.changed(cx);
+            cx.notify();
+        }
     }
 
     /// Hides what the box that is typed in stands over: the text that is being typed over, and
@@ -448,15 +498,21 @@ impl DrawView {
                     (&self.tracker, self.home.clone()),
                     px(font),
                     {
-                        let view = cx.entity().downgrade();
-                        move |link, _, cx| {
-                            let _ = view.update(cx, |_, cx| {
+                        let (opening, acting) = (cx.entity().downgrade(), cx.entity().downgrade());
+                        let open = move |link, _: &mut Window, cx: &mut App| {
+                            let _ = opening.update(cx, |_, cx| {
                                 cx.emit(DrawEvent::Chip {
                                     link,
                                     action: ChipAction::Open,
                                 });
                             });
-                        }
+                        };
+                        let act: OnChip = Rc::new(move |link, range, action, window, cx| {
+                            let _ = acting.update(cx, |this, cx| {
+                                this.typed_chip_acted((link, range), action, window, cx);
+                            });
+                        });
+                        (open, act)
                     },
                     {
                         let view = cx.entity().downgrade();

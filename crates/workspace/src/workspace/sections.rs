@@ -15,7 +15,7 @@ use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
-use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
+use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem, reveal_item};
 use vireo_ui::sidebar::SectionHeader;
 use vireo_ui::zoom::zoomed;
 
@@ -221,26 +221,10 @@ fn section_menu(
             (index + 1 < names.len()).then_some(index + 1),
         ))
         .separator()
-        .item(
-            MenuItem::new(reveal_label())
-                .icon(Lucide::FolderOpen)
-                .disabled(vireo_remote::is_remote_path(root))
-                .on_click(move |_, cx| cx.reveal_path(&revealing)),
-        )
+        .item(reveal_item(revealing, !vireo_remote::is_remote_path(root)))
         .item(MenuItem::new("Copy Path").icon(Lucide::Copy).on_click(
             move |_: &mut Window, cx: &mut App| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copying.display().to_string()));
             },
         ))
-}
-
-/// What the system's file manager is called, for the item that shows a folder in it.
-fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else if cfg!(windows) {
-        "Reveal in File Explorer"
-    } else {
-        "Reveal in File Manager"
-    }
 }

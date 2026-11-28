@@ -28,6 +28,7 @@ mod drag;
 mod explain_panel;
 mod extensions;
 mod file_icons;
+mod ghost;
 mod go_to;
 mod group;
 mod group_actions;

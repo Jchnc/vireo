@@ -5,12 +5,13 @@
 //! editor only tells what surrounds the drop.
 
 mod context;
+mod rows;
 mod tsconfig;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use self::context::{Context, Family};
+use self::context::{Around, Context, Family};
 pub(crate) use self::tsconfig::TsConfig;
 
 /// Pictures that Markdown shows with `![]()`.
@@ -30,6 +31,10 @@ pub(crate) struct Spot<'a> {
     /// The text of the line before the drop, and after it.
     pub before: &'a str,
     pub after: &'a str,
+    /// The lines above the one of the drop, and the lines below it, which tell whether it is in
+    /// a list that goes over several lines.
+    pub above: &'a str,
+    pub below: &'a str,
 }
 
 /// The text that dropping `files` at `spot` inserts.
@@ -42,7 +47,18 @@ pub(crate) fn text_for(files: &[PathBuf], spot: &Spot) -> String {
 }
 
 fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfig>) -> String {
-    let context = Context::at(family, spot.before, spot.after);
+    let around = Around {
+        before: spot.before,
+        after: spot.after,
+        above: spot.above,
+        below: spot.below,
+    };
+    // JSON has no comma after the last entry of a list.
+    let trailing = !spot.file.is_some_and(|file| {
+        file.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    });
+    let context = Context::at(family, around, trailing);
     let name =
         |file: &PathBuf, import: bool, dot: bool| module_path(file, spot, config, import, dot);
     match context {
@@ -57,6 +73,15 @@ fn write(files: &[PathBuf], spot: &Spot, family: Family, config: Option<&TsConfi
             let path = escape(&name(file, false, true), quote, family);
             format!("{quote}{path}{quote}")
         }),
+        Context::Rows(rows) => {
+            let entries = join_with(files, &format!(",\n{}", rows.indent), |file| {
+                let quote = rows.quote;
+                let path = escape(&name(file, false, true), quote, family);
+                format!("{quote}{path}{quote}")
+            });
+            let comma = if rows.trailing { "," } else { "" };
+            format!("{}{entries}{comma}", rows.lead)
+        }
         Context::Import { quote } => join_with(files, ", ", |file| {
             let path = escape(&name(file, true, true), quote, family);
             format!("{quote}{path}{quote}")
@@ -240,10 +265,13 @@ mod tests {
         }
     }
 
-    /// What dropping `dropped` at the `|` of `line` in `file` inserts, in
-    /// the workspace `w`.
-    fn drop_at(file: Option<&str>, line: &str, dropped: &[&str]) -> String {
-        let (before, after) = line.split_once('|').expect("a | marks the drop");
+    /// What dropping `dropped` at the `|` of `text`, of one line or more, in
+    /// `file` inserts, in the workspace `w`.
+    fn drop_at(file: Option<&str>, text: &str, dropped: &[&str]) -> String {
+        let (head, tail) = text.split_once('|').expect("a | marks the drop");
+        let start = head.rfind('\n').map_or(0, |newline| newline + 1);
+        let (above, before) = head.split_at(start);
+        let (after, below) = tail.split_once('\n').unwrap_or((tail, ""));
         let file = file.map(abs);
         let roots = [abs("w")];
         let files: Vec<PathBuf> = dropped.iter().map(|path| abs(path)).collect();
@@ -253,6 +281,8 @@ mod tests {
             language: None,
             before,
             after,
+            above,
+            below,
         };
         text_for(&files, &spot)
     }
@@ -280,6 +310,8 @@ mod tests {
                 language: None,
                 before: "\"",
                 after: "\"",
+                above: "",
+                below: "",
             };
             assert_eq!(text_for(&[other.to_path_buf()], &spot), "D:/x/a.ts");
         }
@@ -294,6 +326,8 @@ mod tests {
                 language: None,
                 before: "\"",
                 after: "\"",
+                above: "",
+                below: "",
             };
             assert_eq!(
                 text_for(&[PathBuf::from(r"c:\w\src\b\c.txt")], &spot),
@@ -384,9 +418,50 @@ mod tests {
             drop_at(Some("w/a.rs"), "let files = [|];", &["w/b.txt", "w/c.txt"]),
             "\"./b.txt\", \"./c.txt\""
         );
-        // A list that goes on over several lines has no brackets to see on this one.
+        // A list the lines read do not close yet is one, a parenthesis is not.
         assert_eq!(
             drop_at(ts, "const files = [|", &["w/src/a.ts", "w/src/b.ts"]),
+            "\n  './a.ts',\n  './b.ts',"
+        );
+        assert_eq!(
+            drop_at(ts, "run(|", &["w/src/a.ts", "w/src/b.ts"]),
+            "src/a.ts\nsrc/b.ts"
+        );
+    }
+
+    #[test]
+    fn several_files_in_a_list_over_several_lines_take_a_line_each() {
+        let ts = Some("w/src/app.ts");
+        let files = &["w/src/a.ts", "w/lib/b.ts", "w/it's.ts"];
+        assert_eq!(
+            drop_at(ts, "const files = [\n  'x.ts',\n|\n];", files),
+            "  './a.ts',\n  '../lib/b.ts',\n  '../it\\'s.ts',"
+        );
+        // Under the line that opens the list, and after an entry, wherever on it.
+        assert_eq!(
+            drop_at(ts, "const files = [|\n];", &files[..2]),
+            "\n  './a.ts',\n  '../lib/b.ts',"
+        );
+        assert_eq!(
+            drop_at(
+                ts,
+                "export default [\n  \"x.ts\",|\n  \"y.ts\",\n];",
+                &files[..2]
+            ),
+            "\n  \"./a.ts\",\n  \"../lib/b.ts\","
+        );
+        // Strict JSON keeps no comma after the last entry.
+        assert_eq!(
+            drop_at(
+                Some("w/c.json"),
+                "{\n  \"files\": [\n    \"x.txt\"|\n  ]\n}",
+                &["w/a.txt", "w/b.txt"]
+            ),
+            ",\n    \"./a.txt\",\n    \"./b.txt\""
+        );
+        // A block of code takes paths as text, one to a line.
+        assert_eq!(
+            drop_at(ts, "if (a) {\n  |\n}", &["w/src/a.ts", "w/src/b.ts"]),
             "src/a.ts\nsrc/b.ts"
         );
     }
@@ -396,7 +471,7 @@ mod tests {
         let ts = Some("w/src/a.ts");
         assert_eq!(drop_at(ts, "import { b } from |", &["w/src/b.ts"]), "'./b'");
         assert_eq!(
-            drop_at(ts, "import { b } from |;\nlet a = \"x\"", &["w/src/b.ts"]),
+            drop_at(ts, "import { b } from |; let a = \"x\"", &["w/src/b.ts"]),
             "\"./b\""
         );
         assert_eq!(
@@ -473,6 +548,8 @@ mod tests {
             language: None,
             before,
             after: "';",
+            above: "",
+            below: "",
         };
         let files = [root.join("src/lib/b.ts")];
         // Far up, the alias is shorter; close by, relative is as it was.

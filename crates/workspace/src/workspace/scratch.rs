@@ -773,6 +773,11 @@ impl Workspace {
                 let items = self.candidates(&ask.asking, home.as_deref(), cx);
                 view.update(cx, |view, cx| view.offer(ask, items, cx));
             }
+            DrawEvent::Mentions { key, text } => {
+                if let Some(linked) = self.linked_mentions(text, home.as_deref(), cx) {
+                    view.update(cx, |view, cx| view.relink(*key, text, &linked, cx));
+                }
+            }
             DrawEvent::AltUsed => self.menu_bar_alt_used(cx),
         }
     }
@@ -811,6 +816,12 @@ impl Workspace {
                     pick: *pick,
                 };
                 self.pick_reference(target, window, cx);
+            }
+            TodoEvent::Mentions { id, text } => {
+                let home = view.read(cx).home().map(Path::to_path_buf);
+                if let Some(linked) = self.linked_mentions(text, home.as_deref(), cx) {
+                    view.update(cx, |view, cx| view.relink(*id, text, &linked, cx));
+                }
             }
         }
     }
