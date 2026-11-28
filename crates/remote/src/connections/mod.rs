@@ -10,6 +10,7 @@ mod check;
 mod draft;
 pub mod exchange;
 mod model;
+pub mod reconnect;
 mod secrets;
 mod store;
 

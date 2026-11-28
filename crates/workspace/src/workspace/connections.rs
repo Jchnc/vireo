@@ -6,13 +6,16 @@
 //! does with them: connecting, opening a folder, editing, deleting, disconnecting.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use vireo_remote::{ConnectOptions, Connection, RemoteFs, Tint};
+use vireo_remote::{
+    ConnectOptions, Connection, Prompts, Quiet, RemoteFs, SavedAnswers, Session, Tint, reconnect,
+};
 use vireo_ui::confirm::{Kind, Prompt, confirm};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
     AppContext as _, ClipboardItem, Context, Div, Entity, InteractiveElement as _, SharedString,
-    Subscription, Window,
+    Subscription, Task, Window,
 };
 use vireo_ui::toast::Toast;
 
@@ -36,7 +39,19 @@ pub(super) struct RemoteState {
     connecting: HashSet<String>,
     /// The ones whose last attempt failed, with why.
     failed: HashMap<String, String>,
+    /// The connection of the window that was lost and is being tried again, and which try it is.
+    retrying: Option<Retrying>,
+    /// The tries themselves, which end when this is dropped.
+    reconnecting: Option<Task<()>>,
     _events: Subscription,
+}
+
+/// A lost connection that is being tried again.
+struct Retrying {
+    /// The saved connection it is, when it is one.
+    id: Option<String>,
+    /// Which try, counting from one.
+    attempt: u32,
 }
 
 /// A folder of the window that is on a host.
@@ -56,6 +71,8 @@ pub(crate) struct RemoteBadge {
     pub name: SharedString,
     /// Whether the connection is still up.
     pub up: bool,
+    /// Which try of getting a lost connection back is on, counting from one.
+    pub retry: Option<u32>,
     /// Whether the connection only transfers files.
     pub files_only: bool,
     /// The color the connection is marked with.
@@ -73,6 +90,8 @@ impl Workspace {
             panel,
             connecting: HashSet::new(),
             failed: HashMap::new(),
+            retrying: None,
+            reconnecting: None,
             _events: events,
         }
     }
@@ -135,6 +154,7 @@ impl Workspace {
                     );
                 }
             }
+            RemoteEvent::Reconnect(id) => self.reconnect_saved(id, window, cx),
             RemoteEvent::Disconnect(id) => self.disconnect_remote(Some(id.as_str()), window, cx),
             RemoteEvent::ToggleFavorite(id) => {
                 saved::change(|saved| saved.toggle_favorite(id));
@@ -320,15 +340,167 @@ impl Workspace {
         self.sync_remote(cx);
     }
 
-    /// Tells the Remote view when `session` is lost, as it happens, so that the list and the
-    /// status bar say so without waiting to be drawn again.
-    pub(super) fn watch_session(session: &vireo_remote::Session, cx: &mut Context<Self>) {
-        let lost = session.lost();
-        cx.spawn(async move |this, cx| {
+    /// Tells the window when `session` is lost, as it happens, so that the list and the status
+    /// bar say so without waiting to be drawn again, and so that the connection is tried again.
+    pub(super) fn watch_session(session: &Session, window: &mut Window, cx: &mut Context<Self>) {
+        let (lost, session) = (session.lost(), session.clone());
+        cx.spawn_in(window, async move |this, cx| {
             lost.await;
-            let _ = this.update(cx, Self::remote_projects_changed);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.session_lost(&session, window, cx);
+            });
         })
         .detach();
+    }
+
+    /// A connection ended, though nobody asked for that. A window that is nothing but a folder of
+    /// it tries it again by itself, a few times and a little later each time, since a host that
+    /// restarted or a network that came back is reached again without anyone doing anything.
+    /// What needs the person, such as a password that was not saved, waits for them to choose
+    /// Reconnect.
+    fn session_lost(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote_projects_changed(cx);
+        let Some(open) = self.joined_remote() else {
+            return;
+        };
+        let alone = self.projects.len() == 1;
+        if !alone || !open.fs.session().is_same(session) || self.remote.retrying.is_some() {
+            return;
+        }
+        let label = open.label.clone();
+        let saved = open
+            .connection
+            .as_deref()
+            .and_then(|id| saved::with(|saved| saved.get(id).cloned()));
+        let (host, options) = saved.as_ref().map_or_else(
+            || (session.host().clone(), ConnectOptions::default()),
+            |connection| {
+                (
+                    connection.host_config(Some(&vireo_remote::default_config_path())),
+                    connection.connect_options(ConnectOptions::default()),
+                )
+            },
+        );
+        let id = open.connection.clone();
+        let folder = open.folder;
+        window.push_notification(
+            Toast::warning(format!("The connection to {label} was lost. Trying again…"))
+                .replacing::<Retrying>()
+                .fading(),
+            cx,
+        );
+        self.remote.reconnecting = Some(cx.spawn_in(window, async move |this, cx| {
+            for retry in 0..reconnect::RETRIES {
+                let attempt = retry + 1;
+                let noted = this.update(cx, |this, cx| {
+                    this.remote.retrying = Some(Retrying {
+                        id: id.clone(),
+                        attempt,
+                    });
+                    this.remote_projects_changed(cx);
+                });
+                if noted.is_err() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(reconnect::delay(retry))
+                    .await;
+                let quiet: Arc<dyn Prompts> = Arc::new(Quiet);
+                let prompts = match &saved {
+                    Some(connection) => {
+                        Arc::new(SavedAnswers::new(quiet, saved::vault(), &connection.id))
+                            as Arc<dyn Prompts>
+                    }
+                    None => quiet,
+                };
+                match Session::connect(host.clone(), prompts, options.clone()).await {
+                    Ok(fresh) => {
+                        let home = fresh.home_dir().await.ok();
+                        let (saved, folder) = (saved.clone(), folder.clone());
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.reconnected(fresh, home, saved.as_ref(), &folder, window, cx);
+                        });
+                        return;
+                    }
+                    Err(error) if reconnect::worth_retrying(&error) => {}
+                    Err(error) => {
+                        tracing::debug!(%error, "the lost connection is not tried again");
+                        break;
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.remote.retrying = None;
+                this.remote.reconnecting = None;
+                this.remote_projects_changed(cx);
+                window.push_notification(
+                    Toast::error(format!(
+                        "Could not get {label} back. Use Reconnect when it is reachable."
+                    ))
+                    .replacing::<Retrying>(),
+                    cx,
+                );
+            });
+        }));
+    }
+
+    /// A lost connection is back: the folder it had open is opened again on the new one.
+    fn reconnected(
+        &mut self,
+        session: Session,
+        home: Option<String>,
+        connection: Option<&Connection>,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = session.host().alias.clone();
+        self.remote.retrying = None;
+        self.remote.reconnecting = None;
+        if let Some(connection) = connection {
+            saved::change(|saved| saved.touch(&connection.id, saved::now()));
+            saved::announce(cx);
+        }
+        Self::watch_session(&session, window, cx);
+        self.after_connect(
+            session,
+            home,
+            connection,
+            &Next::Folder(folder.to_owned()),
+            window,
+            cx,
+        );
+        window.push_notification(
+            Toast::success(format!("Connected to {label} again."))
+                .replacing::<Retrying>()
+                .fading(),
+            cx,
+        );
+    }
+
+    /// Lets go of the tries to get a lost connection back, for the person has taken over.
+    pub(super) fn stop_retrying(&mut self) {
+        self.remote.retrying = None;
+        self.remote.reconnecting = None;
+    }
+
+    /// Reconnects the connection `id`, opening the folder it had open in this window.
+    fn reconnect_saved(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self
+            .projects
+            .iter()
+            .find_map(|project| match &project.source {
+                ProjectSource::Remote {
+                    connection: Some(own),
+                    sftp,
+                    ..
+                } if own == id => sftp.to_remote(&project.root),
+                _ => None,
+            });
+        match folder {
+            Some(folder) => self.connect_saved(id, Next::Folder(folder), window, cx),
+            None => self.connect_saved(id, Next::Default, window, cx),
+        }
     }
 
     /// Tells the Remote view how the connections stand, and to list them again.
@@ -347,7 +519,19 @@ impl Workspace {
                 ..
             } = &project.source
             {
-                live.insert(id.clone(), Live::Connected(sftp.session().clone()));
+                let retry = self
+                    .remote
+                    .retrying
+                    .as_ref()
+                    .filter(|retrying| retrying.id.as_deref() == Some(id.as_str()))
+                    .map(|retrying| retrying.attempt);
+                live.insert(
+                    id.clone(),
+                    match retry {
+                        Some(attempt) => Live::Reconnecting(attempt),
+                        None => Live::Connected(sftp.session().clone()),
+                    },
+                );
             }
         }
         self.remote.panel.update(cx, |panel, cx| {
@@ -411,6 +595,11 @@ impl Workspace {
         Some(RemoteBadge {
             name: open.label.into(),
             up: open.fs.session().is_connected(),
+            retry: self
+                .remote
+                .retrying
+                .as_ref()
+                .map(|retrying| retrying.attempt),
             files_only: !open.fs.session().allows_exec(),
             tint,
         })
@@ -449,6 +638,7 @@ impl Workspace {
         if sessions.is_empty() {
             return;
         }
+        self.stop_retrying();
         let then: Then = Box::new(move |this, window, cx| {
             this.drop_projects(window, cx);
             for session in &sessions {
@@ -468,6 +658,7 @@ impl Workspace {
         let Some(open) = self.joined_remote() else {
             return;
         };
+        self.stop_retrying();
         let next = Next::Folder(open.folder);
         if let Some(id) = open.connection {
             self.connect_saved(&id, next, window, cx);

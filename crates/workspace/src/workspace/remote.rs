@@ -410,6 +410,8 @@ impl Workspace {
         };
         let label = host.alias.clone();
         let id = connection.as_ref().map(|connection| connection.id.clone());
+        // The person is connecting by hand: what was trying by itself steps aside.
+        self.stop_retrying();
         self.remote_status = Some(format!("Connecting to {label}…"));
         self.remote_attempt(id.as_deref(), Attempted::Started, cx);
         let connecting = Session::connect(host, prompts, options);
@@ -451,7 +453,7 @@ impl Workspace {
                             connections::change(|saved| saved.touch(id, connections::now()));
                             connections::announce(cx);
                         }
-                        Self::watch_session(&session, cx);
+                        Self::watch_session(&session, window, cx);
                         this.after_connect(session, home, connection.as_ref(), &next, window, cx);
                     }
                     Err(RemoteError::Cancelled | RemoteError::HostKeyRejected) => {
@@ -474,7 +476,7 @@ impl Workspace {
     }
 
     /// A session is made: opens the folder `next` names, or asks for one.
-    fn after_connect(
+    pub(super) fn after_connect(
         &mut self,
         session: Session,
         home: Option<String>,

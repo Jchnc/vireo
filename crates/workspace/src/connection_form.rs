@@ -452,6 +452,7 @@ impl Body {
                 if this
                     .update(cx, |this, cx| {
                         this.question = Some(question);
+                        this.scroll.scroll_to_bottom();
                         cx.notify();
                     })
                     .is_err()
@@ -467,9 +468,23 @@ impl Body {
                 this.question = None;
                 this.asking = None;
                 this.running = None;
+                // What came of it is under the button, which may be out of view.
+                this.scroll.scroll_to_bottom();
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    /// Gives up a test that is on its way: the attempt is abandoned, a question about a host key
+    /// is declined, and the card is as it was before.
+    fn stop_test(&mut self, cx: &mut Context<Self>) {
+        self.running = None;
+        self.asking = None;
+        if let Some(question) = self.question.take() {
+            let _ = question.reply.send(false);
+        }
+        self.test = Test::Idle;
         cx.notify();
     }
 
@@ -924,14 +939,17 @@ impl Body {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(
+                    .child(if running {
+                        Button::new("connection-test-stop", "Stop")
+                            .size(FieldSize::Medium)
+                            .icon(IconName::Square)
+                            .on_click(cx.listener(|this, _, _, cx| this.stop_test(cx)))
+                    } else {
                         Button::new("connection-test", "Test Connection")
                             .size(FieldSize::Medium)
                             .icon(IconName::Plug)
-                            .busy(running)
-                            .disabled(running)
-                            .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
-                    )
+                            .on_click(cx.listener(|this, _, _, cx| this.test(cx)))
+                    })
                     .child(
                         div()
                             .flex_1()
