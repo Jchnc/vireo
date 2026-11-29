@@ -301,6 +301,7 @@ impl PairTable {
             .items_start()
             .child(
                 h_flex()
+                    .w_full()
                     .gap_2()
                     .items_start()
                     .text_color(theme.muted_foreground)
