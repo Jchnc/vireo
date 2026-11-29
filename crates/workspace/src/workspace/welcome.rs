@@ -44,9 +44,10 @@ const TWO_COLUMNS: f32 = 500.0;
 const KEYS: f32 = 330.0;
 /// Below this width the page gives up some of its margins.
 const COMPACT: f32 = 440.0;
-/// The narrowest the column is kept: an editor area narrower than this scrolls sideways rather
-/// than break the name and the commands up.
-const LEAST: f32 = 240.0;
+/// The narrowest the column is kept: an editor area narrower than this and its margins scrolls
+/// sideways rather than break the name and the commands up. The window keeps the editor area
+/// wider than that, see `sidebar_width`.
+const LEAST: f32 = 120.0;
 
 /// What the page keeps between frames.
 pub(super) struct Welcome {

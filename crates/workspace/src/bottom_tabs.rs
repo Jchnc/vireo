@@ -34,7 +34,7 @@ const BUTTON: f32 = FieldSize::Small.height();
 
 /// What the row has besides the tabs and what the panel adds to it: the padding at its ends, the
 /// two buttons on the right and the gaps between its three parts.
-const AROUND: f32 = 2.0 * 8.0 + 2.0 * BUTTON + 2.0 + 2.0 * GAP;
+pub(crate) const AROUND: f32 = 2.0 * 8.0 + 2.0 * BUTTON + 2.0 + 2.0 * GAP;
 
 /// Which view of the bottom panel is showing.
 #[derive(Clone, Copy, PartialEq, Eq)]

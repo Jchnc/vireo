@@ -84,6 +84,28 @@ pub(super) struct ScmSection {
     _events: Subscription,
 }
 
+/// The room the editor area keeps beside the sidebar, at a zoom of one: enough for the tabs, the
+/// toolbar and the welcome page to stay usable.
+const EDITOR_AREA_MIN: f32 = 320.0;
+
+/// How narrow a window can squeeze the sidebar, at a zoom of one, when it has no room for the
+/// editor area to keep [`EDITOR_AREA_MIN`] beside even the narrowest sidebar the user can choose.
+/// Its views drop what is secondary from their rows as it narrows.
+const SIDEBAR_WIDTH_SQUEEZED: f32 = 120.0;
+
+/// The widest the sidebar can be in a window `window` wide, with a rail `rail` wide, all at a zoom
+/// of one: what leaves the editor area its minimum, and no less than the squeezed width.
+fn sidebar_room(window: f32, rail: f32) -> f32 {
+    (window - rail - EDITOR_AREA_MIN).max(SIDEBAR_WIDTH_SQUEEZED)
+}
+
+/// The width the sidebar is drawn at when the user chose `chosen`, in a window `window` wide with a
+/// rail `rail` wide, all at a zoom of one. The choice is never changed by the window: it comes
+/// back when the window grows.
+fn fit_sidebar(chosen: f32, window: f32, rail: f32) -> f32 {
+    chosen.min(sidebar_room(window, rail))
+}
+
 pub(super) struct Sidebar {
     pub(super) visible: bool,
     pub(super) view: SidebarView,
@@ -106,6 +128,18 @@ impl Sidebar {
 }
 
 impl Workspace {
+    /// The width the sidebar is drawn at in `window`, at a zoom of one: the width the user chose,
+    /// or less when the window leaves the editor area too little room. Every part of the window
+    /// that depends on the sidebar's width asks here.
+    pub(super) fn sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
+        let width = zoom::unscale(window.viewport_size().width.as_f32());
+        px(fit_sidebar(
+            self.sidebar.width.as_f32(),
+            width,
+            rail::width(cx),
+        ))
+    }
+
     pub(super) fn toggle_sidebar(
         &mut self,
         _: &ToggleSidebar,
@@ -330,7 +364,7 @@ impl Workspace {
     pub(super) fn resize_sidebar(
         &mut self,
         event: &MouseMoveEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.sidebar.resizing {
@@ -338,9 +372,13 @@ impl Workspace {
         }
         if event.dragging() {
             // The width is kept as it is at a zoom of one, which the pointer is not,
-            // and the sidebar starts where the rail ends.
-            self.sidebar.width = (event.position.x / zoom::factor() - px(rail::width(cx)))
-                .clamp(px(*SIDEBAR_WIDTH.start()), px(*SIDEBAR_WIDTH.end()));
+            // and the sidebar starts where the rail ends. It stops short of the room the
+            // editor area keeps, as the sidebar is drawn.
+            let rail = rail::width(cx);
+            let room = sidebar_room(zoom::unscale(window.viewport_size().width.as_f32()), rail);
+            self.sidebar.width = (event.position.x / zoom::factor() - px(rail))
+                .clamp(px(*SIDEBAR_WIDTH.start()), px(*SIDEBAR_WIDTH.end()))
+                .min(px(room.max(*SIDEBAR_WIDTH.start())));
         } else {
             self.sidebar.resizing = false;
         }
@@ -373,7 +411,8 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let width = self.sidebar_width(window, cx);
         let theme = cx.theme().clone();
         let view = self.sidebar.view;
         let title = self.sidebar_title();
@@ -396,9 +435,9 @@ impl Workspace {
             (SidebarView::Remote, _) => crate::remote_panel::tools(&self.remote.panel),
             _ => Vec::new(),
         };
-        let header = self.render_sidebar_header(title, tools, cx);
+        let header = self.render_sidebar_header(title, tools, width, cx);
         // The views drop what is secondary from their rows as the sidebar narrows.
-        vireo_ui::sidebar::set_width(self.sidebar.width.as_f32(), cx);
+        vireo_ui::sidebar::set_width(width.as_f32(), cx);
 
         let body: AnyElement = match view {
             SidebarView::Search => self.render_search(),
@@ -420,7 +459,7 @@ impl Workspace {
             .track_focus(&self.sidebar.focus)
             .flex_none()
             .h_full()
-            .w(zoomed(self.sidebar.width.as_f32()))
+            .w(zoomed(width.as_f32()))
             .child(
                 v_flex()
                     .size_full()
@@ -452,4 +491,47 @@ fn no_folder(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
                     this.open_folder(&OpenFolder, window, cx);
                 })),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The width of the rail, at a zoom of one.
+    const RAIL: f32 = 40.0;
+
+    #[test]
+    fn a_wide_window_keeps_the_width_that_was_chosen() {
+        assert!((fit_sidebar(260.0, 1280.0, RAIL) - 260.0).abs() < f32::EPSILON);
+        assert!((fit_sidebar(640.0, 1280.0, RAIL) - 640.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_narrow_window_leaves_the_editor_area_its_room() {
+        let width = fit_sidebar(260.0, 520.0, RAIL);
+        assert!((width - 160.0).abs() < f32::EPSILON);
+        assert!((520.0 - RAIL - width - EDITOR_AREA_MIN).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_sidebar_is_never_squeezed_below_its_floor() {
+        for window in [200.0, 320.0, 480.0] {
+            let width = fit_sidebar(260.0, window, RAIL);
+            assert!(width >= SIDEBAR_WIDTH_SQUEEZED, "{window}: {width}");
+        }
+        // A width chosen below the floor is not widened.
+        assert!((fit_sidebar(100.0, 300.0, RAIL) - 100.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_chosen_width_comes_back_with_the_window() {
+        let chosen = 300.0;
+        assert!(fit_sidebar(chosen, 500.0, RAIL) < chosen);
+        assert!((fit_sidebar(chosen, 900.0, RAIL) - chosen).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_window_without_a_rail_gives_the_room_to_the_sidebar() {
+        assert!(sidebar_room(520.0, 0.0) > sidebar_room(520.0, RAIL));
+    }
 }

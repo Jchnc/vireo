@@ -33,6 +33,7 @@ use crate::settings::TerminalSettings;
 mod chips;
 mod clipboard;
 mod find;
+mod header;
 mod links;
 mod menu;
 mod metrics;
@@ -42,15 +43,13 @@ mod remote;
 mod tasks;
 
 use find::FindBar;
+use header::Level;
 use links::HoverLink;
 use metrics::{Metrics, cell_pixels};
 use vireo_ui::zoom::{crisp, zoomed};
 
 const KEY_CONTEXT: &str = "Terminal";
 
-/// How much room the header keeps for the three buttons beside the chips, at a zoom of one: the
-/// tabs never take it.
-const TERMINAL_BUTTONS: f32 = 90.0;
 const PADDING: f32 = 8.0;
 
 /// Workspace shortcuts on Ctrl that shells use for line editing; inside
@@ -181,6 +180,9 @@ pub(crate) struct TerminalPanel {
     /// scrolling them by hand is left alone; a shell is named by its program some moments after it
     /// starts, which widens its chip.
     revealed: RefCell<Option<(usize, SharedString)>>,
+    /// How wide the panel was drawn last frame, at a zoom of one, which decides how much of the
+    /// header's shells and buttons it has room for.
+    width: Rc<Cell<f32>>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -222,6 +224,7 @@ impl TerminalPanel {
             find: None,
             chips: ScrollHandle::new(),
             revealed: RefCell::new(None),
+            width: Rc::new(Cell::new(f32::INFINITY)),
         };
         this.add_session(cx);
         this
@@ -788,16 +791,11 @@ impl TerminalPanel {
         rest
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let button = |id: &'static str, icon: Lucide, tip: &'static str| {
-            IconButton::new(id, icon)
-                .size(FieldSize::Small)
-                .tooltip(tip)
-        };
+    /// The strip of the shells' chips, scrolled to rest on a chip, which scrolls when there are
+    /// more than fit.
+    fn chip_strip(&self, labels: Vec<SharedString>, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active;
-        let labels = session_labels(&self.sessions);
-        // The chips give way to the buttons, and scroll when there are more than fit, to the active
-        // one when it or its label changes.
+        // The chips scroll to the active one when it or its label changes.
         let shown = labels.get(active).map(|label| (active, label.clone()));
         let reveal = *self.revealed.borrow() != shown;
         let measured = self.chips.children_count() == labels.len();
@@ -815,46 +813,72 @@ impl TerminalPanel {
             .enumerate()
             .map(|(index, label)| Self::session_chip(index, label, index == active, cx))
             .collect();
-        let extra = h_flex()
+        h_flex()
+            .id("terminal-chips")
             .min_w_0()
             .gap_1()
+            .overflow_x_scroll()
+            .track_scroll(&self.chips)
+            // Scrolling by hand lands on a chip, once the next frame is made.
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .pr(px(rest.padding))
+            .children(chips)
+            .into_any_element()
+    }
+
+    /// The buttons that start, restart and kill a shell.
+    fn header_buttons(cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, icon: Lucide, tip: &'static str| {
+            IconButton::new(id, icon)
+                .size(FieldSize::Small)
+                .tooltip(tip)
+        };
+        h_flex()
+            .flex_none()
+            .gap_1()
             .child(
+                button("terminal-new", Lucide::Plus, "New Terminal (Ctrl+Shift+`)").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.add_session(cx);
+                        window.focus(&this.focus_handle, cx);
+                    }),
+                ),
+            )
+            .child(
+                button("terminal-restart", Lucide::RotateCcw, "Restart")
+                    .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
+            )
+            .child(
+                button("terminal-kill", Lucide::Trash, "Kill Terminal")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_session(this.active, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The header: the panel's tabs, and, as far as the width allows, the chips of the shells and
+    /// the buttons that start, restart and kill one, see [`Level`].
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let labels = session_labels(&self.sessions);
+        let level = Level::of(self.width.get());
+        let extra = match level {
+            Level::Overflow => self.overflow_button(&labels, cx),
+            Level::Strip | Level::Sessions => {
+                let sessions = if level == Level::Strip {
+                    self.chip_strip(labels, cx)
+                } else {
+                    self.sessions_button(&labels, cx)
+                };
                 h_flex()
-                    .id("terminal-chips")
                     .min_w_0()
                     .gap_1()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.chips)
-                    // Scrolling by hand lands on a chip, once the next frame is made.
-                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                    .pr(px(rest.padding))
-                    .children(chips),
-            )
-            .child(div().flex_none().w(zoomed(6.0)))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .child(
-                        button("terminal-new", Lucide::Plus, "New Terminal (Ctrl+Shift+`)")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_session(cx);
-                                window.focus(&this.focus_handle, cx);
-                            })),
-                    )
-                    .child(
-                        button("terminal-restart", Lucide::RotateCcw, "Restart")
-                            .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
-                    )
-                    .child(
-                        button("terminal-kill", Lucide::Trash, "Kill Terminal").on_click(
-                            cx.listener(|this, _, _, cx| this.close_session(this.active, cx)),
-                        ),
-                    ),
-            )
-            .into_any_element();
+                    .child(sessions)
+                    .child(div().flex_none().w(zoomed(header::SPACER)))
+                    .child(Self::header_buttons(cx))
+                    .into_any_element()
+            }
+        };
         bottom_tabs::header(bottom_tabs::Tab::Terminal, self.problem_count)
-            .extra(extra, TERMINAL_BUTTONS)
+            .extra(extra, level.reserve())
             .maximized(self.maximized)
     }
 
@@ -1201,6 +1225,7 @@ impl Render for TerminalPanel {
                     this.update_hover(None, false, cx);
                 }
             }))
+            .child(header::measure(self.width.clone(), cx.entity_id()))
             .child(self.render_header(cx))
             .child(
                 div()

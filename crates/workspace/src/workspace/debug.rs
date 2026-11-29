@@ -750,7 +750,7 @@ impl Workspace {
         }
         let left = super::sidebar::rail::width(cx)
             + if self.sidebar.visible {
-                self.sidebar.width.as_f32()
+                self.sidebar_width(window, cx).as_f32()
             } else {
                 0.0
             };
