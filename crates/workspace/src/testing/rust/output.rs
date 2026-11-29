@@ -1,5 +1,9 @@
 //! Reading libtest's human output: `test name ... ok` lines, and the
 //! `---- name stdout ----` sections after them that say why tests failed.
+//!
+//! A test's own time is not read: libtest prints it only with `--report-time`, which
+//! needs a nightly toolchain, and the lines of tests that run side by side say nothing of how
+//! long each took. A Rust test therefore has no time, which the tree leaves out of its row.
 
 use super::super::model::{Event, Failure, Place, Status, What};
 use super::super::runner::OutputParser;
