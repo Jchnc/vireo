@@ -796,7 +796,11 @@ impl DebugPanel {
             .min_w_0()
             .child(
                 div()
-                    .flex_none()
+                    // A long file name is cut off with an ellipsis, as the detail is.
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
                     .text_color(if enabled {
                         theme.foreground
                     } else {
