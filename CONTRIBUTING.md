@@ -137,6 +137,7 @@ cargo bench -p vireo-editor-core --bench io   # a gigabyte file; VIREO_BENCH_LAR
 - Code that is private to a crate, such as the frame logic of `editor-view`, has `#[ignore]` tests named `timing_*` that print their timings; `xtask bench` runs them in release mode, and `cargo test --release -p vireo-editor-view -- --ignored --nocapture timing` runs one crate's. They never run in `cargo test`.
 - Files written between runs (the session, the recent folders, the view state) go through the one writer of `vireo-workspace`, never straight from the UI thread.
 - `VIREO_LOG=debug` logs how long each startup step took and `VIREO_LOG=info` the time to the first frame.
+- `VIREO_DEBUG_SCALE=1.25` makes a window act as if its screen were at 125 percent (any scale from 1 to 4), to check how it draws at a fractional scale without changing the settings of the system.
 - Put before and after numbers in the body of a `perf` commit. Nothing blocking, such as file reads, scans or git, belongs on the UI thread, and nothing heavy before the first frame.
 
 ## Dependencies

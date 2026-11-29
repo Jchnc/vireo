@@ -442,6 +442,7 @@ impl Workspace {
     /// problems of the settings and watching them, fetching the repositories,
     /// watching the snippets, and listing the recent folders.
     fn start_background_jobs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::try_screen_scale(window);
         Self::watch_settings(window, cx);
         self.start_autofetch(cx);
         self.watch_snippets(window, cx);
