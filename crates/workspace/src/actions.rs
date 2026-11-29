@@ -83,6 +83,7 @@ actions!(
         ShowRequests,
         SendRequest,
         CopyRequestAsCurl,
+        KeepSelectionInKeychain,
         ImportRequestFromCurl,
         OpenInBrowser,
         ExportSettings,

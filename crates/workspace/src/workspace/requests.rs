@@ -20,7 +20,8 @@ use vireo_ui::toast::Toast;
 use super::project::ProjectSource;
 use super::{TabKey, Workspace};
 use crate::actions::{
-    CopyRequestAsCurl, ImportRequestFromCurl, NewRequestTab, SendRequest, ShowRequests,
+    CopyRequestAsCurl, ImportRequestFromCurl, KeepSelectionInKeychain, NewRequestTab, SendRequest,
+    ShowRequests,
 };
 use crate::chirp::{
     ChirpEvent, ChirpView, Hub, HubEvent, Opened, Origin, PanelEvent, RequestsPanel, SavedAs,
@@ -122,6 +123,13 @@ impl Workspace {
         }))
         .on_action(cx.listener(Self::send_request_action))
         .on_action(cx.listener(Self::copy_request_as_curl))
+        .on_action(
+            cx.listener(|this, _: &KeepSelectionInKeychain, window, cx| {
+                if let Some(view) = this.active_request() {
+                    view.update(cx, |view, cx| view.keep_selection(window, cx));
+                }
+            }),
+        )
         .on_action(cx.listener(Self::import_request_from_curl))
     }
 
