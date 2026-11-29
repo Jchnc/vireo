@@ -33,15 +33,23 @@ const LEAD: f32 = 2.0;
 #[derive(IntoElement)]
 pub struct RowActions {
     group: &'static str,
+    inset: Pixels,
     buttons: Vec<IconButton>,
 }
 
 impl RowActions {
     /// `buttons`, shown while the pointer is in the group `group`, which the row names with
-    /// `group`.
-    pub fn new(group: &'static str, buttons: impl IntoIterator<Item = IconButton>) -> Self {
+    /// `group`, `inset` from the end of the row as the padding of the row is: where they wait
+    /// while they are not shown, so that a frame that paints them before the layout has made room
+    /// for them has them where they are once it has.
+    pub fn new(
+        group: &'static str,
+        inset: Pixels,
+        buttons: impl IntoIterator<Item = IconButton>,
+    ) -> Self {
         Self {
             group,
+            inset,
             buttons: buttons.into_iter().map(IconButton::row).collect(),
         }
     }
@@ -54,13 +62,13 @@ impl RowActions {
 
 impl RenderOnce for RowActions {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        tray(self.group).children(self.buttons)
+        tray(self.group, self.inset).children(self.buttons)
     }
 }
 
 /// The element that holds the buttons. It takes no room at all until the group is hovered,
 /// which is what lets the label use the whole row at rest.
-fn tray(group: &'static str) -> Stateful<Div> {
+fn tray(group: &'static str, inset: Pixels) -> Stateful<Div> {
     div()
         .id("row-actions")
         // A click on a button is not a click on the row it is in.
@@ -70,22 +78,24 @@ fn tray(group: &'static str) -> Stateful<Div> {
         .items_center()
         .gap(zoomed(GAP))
         .pl(zoomed(LEAD))
-        .refine_style(&park(StyleRefinement::default()))
+        .refine_style(&park(StyleRefinement::default(), inset))
         .invisible()
         .group_hover(group, take_room)
 }
 
-/// Where the buttons wait while they are out of the flow of the row: at its end, as tall as it.
+/// Where the buttons wait while they are out of the flow of the row: `inset` from its end, as
+/// tall as it.
 ///
 /// Whether the row is hovered is not known when it is laid out until the pointer has moved, so
 /// a frame can paint the buttons that the layout kept out of the flow, and an element out of the
 /// flow with no place of its own is put at the start of the row, over its chevron and its
 /// name, where a click on the row would reach a button instead: the one that stages every file
 /// of a section, in the Source Control view. At the end of the row it is only where the buttons
-/// go anyway. The offsets mean nothing once the buttons are in the flow again, which is
-/// [`take_room`].
-fn park(style: StyleRefinement) -> StyleRefinement {
-    style.absolute().top_0().right_0().bottom_0()
+/// go anyway, as far from it as the padding of the row keeps them in the flow: from the edge
+/// itself they would be painted a few pixels to the right of where the next frame lays them out.
+/// [`take_room`] takes the offsets back, which would move the buttons in the flow.
+fn park(style: StyleRefinement, inset: Pixels) -> StyleRefinement {
+    style.absolute().top_0().bottom_0().right(inset)
 }
 
 /// A layer over the row that has a frame drawn again when the pointer comes on the row or
@@ -133,9 +143,10 @@ pub(super) fn give_way_at_end(style: StyleRefinement, inset: Pixels) -> StyleRef
     give_way(style).top_0().bottom_0().right(inset)
 }
 
-/// What a part of a row looks like once it is shown again: in the flow, taking its room.
+/// What a part of a row looks like once it is shown again: in the flow, taking its room, and not
+/// moved from there by the offset it waited at, which a part in the flow is moved by.
 pub(super) fn take_room(style: StyleRefinement) -> StyleRefinement {
-    style.relative().visible()
+    style.relative().visible().right_0()
 }
 
 #[cfg(test)]
@@ -153,10 +164,11 @@ mod tests {
 
     #[test]
     fn buttons_out_of_the_flow_wait_at_the_end_of_the_row_not_at_its_start() {
-        let style = park(StyleRefinement::default());
+        let style = park(StyleRefinement::default(), px(8.0));
         assert_eq!(style.position, Some(Position::Absolute));
         let zero = Some(px(0.0).into());
-        assert_eq!(style.inset.right, zero);
+        // As far from the end as the padding of the row, where the buttons are in the flow.
+        assert_eq!(style.inset.right, Some(px(8.0).into()));
         // Pinned to the top and the bottom, the buttons are centered in the height of the row.
         assert_eq!((style.inset.top, style.inset.bottom), (zero, zero));
         // Nothing pins them to the start, which is where an element with no place of its own
@@ -180,6 +192,13 @@ mod tests {
         let style = take_room(give_way(StyleRefinement::default()));
         assert_eq!(style.position, Some(Position::Relative));
         assert_eq!(style.visibility, Some(Visibility::Visible));
+    }
+
+    /// An offset moves a part that is in the flow, so the one it waited at must not outlast it.
+    #[test]
+    fn what_takes_room_is_not_moved_by_the_offset_it_waited_at() {
+        let style = take_room(park(StyleRefinement::default(), px(8.0)));
+        assert_eq!(style.inset.right, Some(px(0.0).into()));
     }
 
     /// A hover that changes `display` is painted without being prepared when the pointer

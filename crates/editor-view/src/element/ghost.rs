@@ -6,6 +6,7 @@ use vireo_ui::gpui::{Bounds, Context, Hsla, Pixels, Point, ShapedLine, Window, p
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::inline::Inline;
+use super::lightbulb::BulbMark;
 use super::{Grid, shape_text};
 use crate::conflicts::opens_conflict;
 use crate::lines::{ShapedRow, TextStyle};
@@ -28,11 +29,10 @@ impl EditorView {
     /// is, for the pointer.
     pub(super) fn blame_ghost(
         &mut self,
-        rows: &Visible,
-        shaped: &[Rc<ShapedRow>],
+        (rows, shaped): (&Visible, &[Rc<ShapedRow>]),
         grid: &Grid,
         style: &TextStyle,
-        inline: &Inline,
+        (inline, bulb): (&Inline, &BulbMark),
         (window, cx): (&Window, &Context<Self>),
     ) -> Option<Ghost> {
         self.blame.text = None;
@@ -51,10 +51,12 @@ impl EditorView {
         let text = self.blame_text(row)?;
         let last = shaped.get(index)?.pieces().len().checked_sub(1)?;
         let end = shaped[index].end_x(last);
-        let origin = point(
+        let x = bulb.past(
+            row,
             grid.origin_x + end + px(GAP_COLUMNS * style.digit_width),
-            grid.row_top(row) + px(count(last) * grid.line_height),
+            style,
         );
+        let origin = point(x, grid.row_top(row) + px(count(last) * grid.line_height));
         if origin.x >= grid.bounds.right() {
             return None;
         }

@@ -653,9 +653,10 @@ impl EditorView {
         let annotations = self.annotations(&rows, &shaped, &grid, layout, style.digit_width, cx);
         let marks = self.fold_marks(&rows, &shaped, &grid, &style, window, cx);
         self.fold_ui.hits.clone_from(&marks.hits);
-        let inline = self.inline_messages(&rows, &shaped, &grid, &style, (window, cx));
-        let ghost = self.blame_ghost(&rows, &shaped, &grid, &style, &inline, (window, cx));
-        let (run, debug, bookmarks, bulb) = self.gutter_marks(&rows, &grid, cx);
+        let text = (&rows, &shaped[..]);
+        let (run, debug, bookmarks, bulb) = self.gutter_marks(text, &grid, &style, cx);
+        let inline = self.inline_messages(&rows, &shaped, &grid, (&style, &bulb), (window, cx));
+        let ghost = self.blame_ghost(text, &grid, &style, (&inline, &bulb), (window, cx));
         let conflicts = self.conflict_marks(&rows, &shaped, &grid, &style, (window, cx));
         self.changes.hits.clone_from(&annotations.markers.hits);
 
@@ -744,13 +745,14 @@ impl EditorView {
     /// lightbulb.
     fn gutter_marks(
         &mut self,
-        rows: &Visible,
+        (rows, shaped): (&Visible, &[Rc<ShapedRow>]),
         grid: &Grid,
+        style: &TextStyle,
         cx: &Context<Self>,
     ) -> (RunButtons, DebugMarks, BookmarkMarks, BulbMark) {
         // The buttons come first, as they decide whether the left edge is free for the bulb.
         let runs = self.run_buttons(rows, grid, cx);
-        let bulb = self.bulb_mark(rows, grid, cx);
+        let bulb = self.bulb_mark((rows, shaped), grid, style, cx);
         let bookmarks = self.bookmark_marks(rows, grid, bulb.strip_line, cx);
         let breakpoints = self.debug_marks(rows, grid, bulb.edge_line, cx);
         (runs, breakpoints, bookmarks, bulb)

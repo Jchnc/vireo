@@ -8,6 +8,7 @@ use vireo_ui::gpui::{
     Window, fill, point, px, size,
 };
 
+use super::lightbulb::BulbMark;
 use super::{Grid, paint_line, shape_text};
 use crate::features::{Severity, severity_color};
 use crate::inline::Summary;
@@ -120,7 +121,7 @@ impl EditorView {
         rows: &Visible,
         shaped: &[Rc<ShapedRow>],
         grid: &Grid,
-        style: &TextStyle,
+        (style, bulb): (&TextStyle, &BulbMark),
         (window, cx): (&Window, &Context<Self>),
     ) -> Inline {
         let mut out = Inline::default();
@@ -138,7 +139,11 @@ impl EditorView {
                 continue;
             };
             let end = shaped_row.end_x(last);
-            let x = grid.origin_x + end + px(GAP_COLUMNS * style.digit_width);
+            let x = bulb.past(
+                summary.row,
+                grid.origin_x + end + px(GAP_COLUMNS * style.digit_width),
+                style,
+            );
             let top = grid.row_top(summary.row) + px(super::count_f32(last) * grid.line_height);
             let room = text.right() - x - px(ICON + ICON_GAP + EDGE);
             if room < px(MIN_COLUMNS * style.digit_width) {

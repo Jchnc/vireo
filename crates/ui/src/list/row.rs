@@ -438,7 +438,7 @@ impl RenderOnce for ListRow {
         let has_detail = self.detail.is_some();
         let detail_first = has_detail && self.priority == Priority::Detail;
         let hover = look.hover_background;
-        let buttons = RowActions::new(GROUP, self.actions);
+        let buttons = RowActions::new(GROUP, zoomed(size.inset()), self.actions);
         // The buttons take the place of the trailing part of a row that reacts to the pointer.
         let covered = !passive && !buttons.is_empty();
         let buttons = (!buttons.is_empty()).then_some(buttons);

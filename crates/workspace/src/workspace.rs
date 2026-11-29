@@ -442,6 +442,7 @@ impl Workspace {
     /// problems of the settings and watching them, fetching the repositories,
     /// watching the snippets, and listing the recent folders.
     fn start_background_jobs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::try_screen_scale(window);
         Self::watch_settings(window, cx);
         self.start_autofetch(cx);
         self.watch_snippets(window, cx);
@@ -1581,6 +1582,9 @@ impl Workspace {
         let view = cx.entity().downgrade();
         let room = self.parts.title_room();
         let shown = room.is_enough();
+        // With room for one part only, the folder keeps it, and the file is left out.
+        let parts = usize::from(folder.is_some()) + usize::from(file.is_some());
+        let file = file.filter(|_| room.is_enough_for(parts));
         let title = title_row(room, move |cx| {
             let _ = view.update(cx, |_, cx| cx.notify());
         })

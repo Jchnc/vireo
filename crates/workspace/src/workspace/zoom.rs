@@ -49,6 +49,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Has the window act as if its screen had the scale that `VIREO_DEBUG_SCALE` asks for, when
+    /// it is set: the way to see the window at 125 percent on a screen that is at 100.
+    pub(super) fn try_screen_scale(window: &Window) {
+        if let Some(scale) = vireo_platform::frame::scale_override()
+            && let Some(handle) = vireo_ui::native_window(window)
+        {
+            vireo_platform::frame::pretend_scale(handle, scale);
+        }
+    }
+
     /// Makes the text of every editor in this window a point larger or smaller, for this session.
     pub(super) fn zoom_editor_font(inward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let step = if inward { FONT_STEP } else { -FONT_STEP };
