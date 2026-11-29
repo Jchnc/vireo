@@ -12,7 +12,7 @@ use super::exec::{Options, capture_with};
 use super::js::{self, Package};
 use super::model::{Event, TestCase};
 use super::report::{self, FileReport};
-use super::runner::{self, Error, OutputParser, Selection, TestRunner};
+use super::runner::{self, Debugger, Error, OutputParser, Selection, TestRunner};
 use crate::tasks::Task;
 
 const ID: &str = "jest";
@@ -97,6 +97,15 @@ impl TestRunner for Jest {
 
     fn parser(&self, dir: &Path) -> Box<dyn OutputParser> {
         FileReport::at_the_end(dir, report::path(dir, ID, "report.json"), events)
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::NodePackage {
+            package: "jest",
+            bin: "jest",
+            // Jest runs the files of a run in worker processes unless it is told not to.
+            in_process: &["--runInBand"],
+        })
     }
 }
 

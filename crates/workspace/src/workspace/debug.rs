@@ -3,11 +3,12 @@
 //! running one does in `session`.
 
 mod children;
+mod explorer;
 mod jvm;
 mod launch;
 mod session;
 
-pub(super) use self::jvm::{Jvm, Target as JvmTarget};
+pub(super) use self::explorer::launch_for_cases;
 pub(super) use self::launch::{Launch, launch_for};
 
 use std::path::{Path, PathBuf};

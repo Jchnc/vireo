@@ -17,7 +17,7 @@ use regex::Regex;
 use super::exec::capture;
 use super::locate::Finder;
 use super::model::{Event, Failure, Group, GroupKind, Place, Status, TestCase, What};
-use super::runner::{Error, OutputParser, Selection, TestRunner};
+use super::runner::{Debugger, Error, OutputParser, Selection, TestRunner};
 use crate::tasks::{MatcherKind, Source, Task, ansi};
 
 const ID: &str = "pytest";
@@ -115,6 +115,10 @@ impl TestRunner for Pytest {
 
     fn parser(&self, _: &Path) -> Box<dyn OutputParser> {
         Box::new(Report::default())
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::PythonModule("pytest"))
     }
 }
 

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::exec::capture;
 use super::locate::Finder;
 use super::model::{Group, GroupKind, TestCase};
-use super::runner::{Error, OutputParser, Selection, TestRunner};
+use super::runner::{Debugger, Error, OutputParser, Selection, TestRunner};
 use crate::tasks::detect::{CrateTarget, read_targets};
 use crate::tasks::{MatcherKind, Source, Task};
 
@@ -142,6 +142,10 @@ impl TestRunner for CargoTest {
 
     fn parser(&self, _: &Path) -> Box<dyn OutputParser> {
         Box::new(Libtest::default())
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::Cargo)
     }
 }
 

@@ -183,6 +183,30 @@ pub(crate) fn program(dir: &Path, name: &str) -> String {
     )
 }
 
+/// The script of the program `bin` of the package `package` that the project installed: the file
+/// its `package.json` names, which Node runs, and which a debugger can be given where the
+/// `.bin` launcher of a shell cannot be.
+pub(crate) fn package_script(dir: &Path, package: &str, bin: &str) -> Result<PathBuf, Error> {
+    let found = dir.ancestors().find_map(|folder| {
+        let home = folder.join("node_modules").join(package);
+        let text = std::fs::read_to_string(home.join("package.json")).ok()?;
+        Some((home, serde_json::from_str::<serde_json::Value>(&text).ok()?))
+    });
+    let (home, json) = found.ok_or_else(|| missing(dir, package))?;
+    let script = match json.get("bin") {
+        Some(serde_json::Value::String(only)) => Some(only.as_str()),
+        Some(serde_json::Value::Object(named)) => named
+            .get(bin)
+            .or_else(|| named.values().next())
+            .and_then(serde_json::Value::as_str),
+        _ => None,
+    };
+    script
+        .map(|script| home.join(script.trim_start_matches("./")))
+        .filter(|path| path.is_file())
+        .ok_or_else(|| Error::Failed(format!("{package} has no program called {bin}.")))
+}
+
 /// The error for a tool that the project has not installed.
 pub(crate) fn missing(dir: &Path, package: &str) -> Error {
     let manager = Package::read(dir).map_or(Manager::Npm, |package| package.manager);
@@ -787,6 +811,44 @@ mod tests {
         assert!(declares_dynamically(&named));
         assert!(!declares_dynamically(&plain));
         assert!(!declares_dynamically(&dir.path().join("gone.js")));
+    }
+
+    #[test]
+    fn the_script_of_a_tool_is_the_file_its_package_names_as_its_program() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let package = dir.path().join("node_modules/vitest");
+        std::fs::create_dir_all(package.join("bin")).expect("folders");
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name": "vitest", "bin": {"vitest": "./vitest.mjs"}}"#,
+        )
+        .expect("a package");
+        std::fs::write(package.join("vitest.mjs"), "").expect("the script");
+        let inside = dir.path().join("packages/app");
+        std::fs::create_dir_all(&inside).expect("folders");
+        // A package of a workspace uses the tool the top installed.
+        assert_eq!(
+            package_script(&inside, "vitest", "vitest").ok(),
+            Some(package.join("vitest.mjs"))
+        );
+        // A bin that is one file, as the smaller packages write it.
+        let jest = dir.path().join("node_modules/jest");
+        std::fs::create_dir_all(jest.join("bin")).expect("folders");
+        std::fs::write(jest.join("package.json"), r#"{"bin": "bin/jest.js"}"#).expect("a package");
+        std::fs::write(jest.join("bin/jest.js"), "").expect("the script");
+        assert_eq!(
+            package_script(dir.path(), "jest", "jest").ok(),
+            Some(jest.join("bin/jest.js"))
+        );
+        assert!(matches!(
+            package_script(dir.path(), "mocha", "mocha"),
+            Err(Error::Missing(_))
+        ));
+        std::fs::remove_file(jest.join("bin/jest.js")).expect("removed");
+        assert!(matches!(
+            package_script(dir.path(), "jest", "jest"),
+            Err(Error::Failed(_))
+        ));
     }
 
     #[test]

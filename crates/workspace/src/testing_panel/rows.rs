@@ -124,7 +124,7 @@ impl TestPanel {
                 cx.emit(TestEvent::Run(RunRequest::Cases(cases.clone())));
             }
         }));
-        // Only the tests of the tools a debugger can follow have a button for it.
+        // Only the tests that a debug adapter follows have a button for it.
         let debug = self.debuggable(&cases).then(|| {
             row_button("test-debug", IconName::Bug, "Debug").on_click(cx.listener({
                 let cases = cases.clone();
@@ -140,12 +140,17 @@ impl TestPanel {
         )
     }
 
-    /// Whether a debugger follows the tests at these positions of the suite.
+    /// Whether a debug session follows the tests at these positions of the suite: their tool
+    /// has a debug adapter, and they are what one session runs.
     fn debuggable(&self, cases: &Range<usize>) -> bool {
-        self.suite
-            .cases()
-            .get(cases.start)
-            .is_some_and(|case| runner::by_id(case.runner).is_some_and(|tool| tool.id() == "java"))
+        let Some(chosen) = self.suite.cases().get(cases.clone()) else {
+            return false;
+        };
+        chosen
+            .first()
+            .and_then(|case| runner::by_id(case.runner))
+            .and_then(runner::TestRunner::debugger)
+            .is_some_and(|how| how.follows(chosen))
     }
 
     /// A test: its status as the icon, its time at the end.

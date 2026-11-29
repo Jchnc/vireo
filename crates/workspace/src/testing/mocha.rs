@@ -16,7 +16,7 @@ use super::locate::Finder;
 use super::model::{Event, Failure, Location, Status, TestCase};
 use super::place;
 use super::report::{self, FileReport};
-use super::runner::{self, Error, OutputParser, Selection, TestRunner};
+use super::runner::{self, Debugger, Error, OutputParser, Selection, TestRunner};
 use super::walk;
 use crate::tasks::{Task, ansi};
 
@@ -92,6 +92,15 @@ impl TestRunner for Mocha {
 
     fn parser(&self, dir: &Path) -> Box<dyn OutputParser> {
         FileReport::at_the_end(dir, report::path(dir, ID, "report.json"), events)
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        // Mocha runs its tests in its own process.
+        Some(Debugger::NodePackage {
+            package: "mocha",
+            bin: "mocha",
+            in_process: &[],
+        })
     }
 }
 

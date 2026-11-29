@@ -17,7 +17,7 @@ use super::junit;
 use super::locate::Finder;
 use super::model::{Event, Group, GroupKind, Place, Status, TestCase};
 use super::report;
-use super::runner::{self, Error, OutputParser, Selection, TestRunner};
+use super::runner::{self, Debugger, Error, OutputParser, Selection, TestRunner};
 use super::{js::folder_name, walk};
 use crate::tasks::Task;
 
@@ -162,6 +162,10 @@ impl TestRunner for Java {
         Box::new(Reports {
             dir: dir.to_path_buf(),
         })
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::Jvm)
     }
 }
 
