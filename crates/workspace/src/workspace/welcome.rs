@@ -44,6 +44,9 @@ const TWO_COLUMNS: f32 = 500.0;
 const KEYS: f32 = 330.0;
 /// Below this width the page gives up some of its margins.
 const COMPACT: f32 = 440.0;
+/// The narrowest the column is kept: an editor area narrower than this scrolls sideways rather
+/// than break the name and the commands up.
+const LEAST: f32 = 240.0;
 
 /// What the page keeps between frames.
 pub(super) struct Welcome {
@@ -156,6 +159,7 @@ impl Workspace {
         .render(cx);
         let page = v_flex()
             .w_full()
+            .min_w(zoomed(LEAST))
             .max_w(zoomed(PAGE))
             .items_center()
             .gap(zoomed(36.0))
@@ -178,13 +182,14 @@ impl Workspace {
         let scroller = div()
             .id("welcome")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_scroll()
             .track_focus(&self.welcome.focus)
             .key_context("Welcome")
             .on_key_down(cx.listener(Self::welcome_key_down))
             .child(
                 v_flex()
                     .min_h_full()
+                    .min_w(zoomed(LEAST) + px(2.0 * margin))
                     .items_center()
                     .justify_center()
                     .py(zoomed(40.0))
@@ -233,6 +238,7 @@ impl Workspace {
         h_flex()
             .group(group.clone())
             .block_mouse_except_scroll()
+            .w_full()
             .items_center()
             .justify_center()
             .gap_3()
@@ -293,10 +299,15 @@ impl Workspace {
             .map(|group| group.tabs.len())
             .sum();
         let words = still_open(open);
+        // The words and the button stand in a line while they fit and one over the other when
+        // they do not.
         h_flex()
             .block_mouse_except_scroll()
+            .flex_wrap()
             .items_center()
-            .gap_3()
+            .justify_center()
+            .gap_x_3()
+            .gap_y_1()
             .child(
                 div()
                     .text_size(zoomed(12.5))

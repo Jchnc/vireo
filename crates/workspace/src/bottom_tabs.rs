@@ -1,21 +1,40 @@
 //! The header of the bottom panel: tabs switching between problems and the
-//! terminal, and the buttons that maximize and close it.
+//! terminal, and the buttons that maximize and close it. In a panel too narrow for all the tabs
+//! the ones that do not fit go behind a chevron, which lists them as a menu.
 
+// The derive of `IntoElement` expands to `gpui::...` paths.
 use vireo_ui::form::{FieldSize, IconButton};
+use vireo_ui::gpui;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    Action, AnyElement, App, Entity, EntityId, FontWeight, IntoElement, ParentElement as _,
+    RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, canvas,
 };
 use vireo_ui::list::{TabItem, TabShape};
+use vireo_ui::menu::{Menu, MenuItem};
+use vireo_ui::zoom::{crisp, unscale, zoomed};
 
 use crate::actions::{
     CloseBottomPanel, ToggleDebugConsole, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal,
 };
 use crate::keybindings::with_shortcut;
-use vireo_ui::zoom::crisp;
 
 pub(crate) const HEIGHT: f32 = 30.0;
+
+/// The size of the text of a pill, and what a pill adds around it: the padding on both sides and
+/// the border, at a zoom of one.
+const PILL_TEXT: f32 = 12.0;
+const PILL_CHROME: f32 = 16.0;
+
+/// The space between two tabs, and the side of the button that holds the ones left out.
+const GAP: f32 = 4.0;
+const BUTTON: f32 = FieldSize::Small.height();
+
+/// What the row has besides the tabs and what the panel adds to it: the padding at its ends, the
+/// two buttons on the right and the gaps between its three parts.
+const AROUND: f32 = 2.0 * 8.0 + 2.0 * BUTTON + 2.0 + 2.0 * GAP;
 
 /// Which view of the bottom panel is showing.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,94 +44,270 @@ pub(crate) enum Tab {
     DebugConsole,
 }
 
+impl Tab {
+    /// The tabs, in the order they are shown.
+    const ALL: [Self; 3] = [Self::Problems, Self::Terminal, Self::DebugConsole];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Problems => "bottom-problems",
+            Self::Terminal => "bottom-terminal",
+            Self::DebugConsole => "bottom-debug-console",
+        }
+    }
+
+    /// The label of the tab; the Problems tab counts what it lists.
+    fn label(self, problems: usize) -> String {
+        match self {
+            Self::Problems if problems > 0 => format!("Problems {problems}"),
+            Self::Problems => "Problems".to_owned(),
+            Self::Terminal => "Terminal".to_owned(),
+            Self::DebugConsole => "Debug Console".to_owned(),
+        }
+    }
+
+    /// The label of the tab when the room is too short for its own: the Debug Console is the
+    /// Console, which the other tabs are not long enough to need.
+    fn short_label(self, problems: usize) -> String {
+        match self {
+            Self::DebugConsole => "Console".to_owned(),
+            other => other.label(problems),
+        }
+    }
+
+    /// The command that shows the tab.
+    fn show(self) -> Box<dyn Action> {
+        match self {
+            Self::Problems => Box::new(ToggleProblems),
+            Self::Terminal => Box::new(ToggleTerminal),
+            Self::DebugConsole => Box::new(ToggleDebugConsole),
+        }
+    }
+}
+
+/// Which of the tabs, as wide as `widths` says, are drawn in `room` pixels, all in the same
+/// unit. They all are when they fit. Otherwise the one that is showing stays, as do as many of
+/// the others as the room holds besides the button for the rest, the first ones first.
+fn drawn(widths: &[f32], showing: usize, room: f32) -> Vec<bool> {
+    let all = widths.iter().map(|width| width + GAP).sum::<f32>() - GAP;
+    if all <= room {
+        return vec![true; widths.len()];
+    }
+    let mut left = room - BUTTON - GAP - widths.get(showing).copied().unwrap_or_default();
+    widths
+        .iter()
+        .enumerate()
+        .map(|(at, width)| {
+            if at == showing {
+                return true;
+            }
+            let fits = *width + GAP <= left;
+            if fits {
+                left -= *width + GAP;
+            }
+            fits
+        })
+        .collect()
+}
+
+/// Whether the tab that is showing has to be drawn with its short label: the tabs do not all fit
+/// in `room`, and it does not fit either beside the button for the others.
+fn squeezed(widths: &[f32], showing: usize, room: f32) -> bool {
+    let all = widths.iter().map(|width| width + GAP).sum::<f32>() - GAP;
+    all > room
+        && widths
+            .get(showing)
+            .is_some_and(|own| own + GAP + BUTTON > room)
+}
+
 /// Tabs on the left, `extra` buttons, a maximize or restore button and a
 /// close button on the right. `maximized` is whether the panel fills the
 /// window's body.
-pub(crate) fn header(
+pub(crate) fn header(active: Tab, problems: usize) -> Header {
+    Header {
+        active,
+        problems,
+        extra: None,
+        reserve: 0.0,
+        maximized: false,
+    }
+}
+
+/// The header of the bottom panel, as made by [`header`].
+#[derive(IntoElement)]
+pub(crate) struct Header {
     active: Tab,
     problems: usize,
     extra: Option<AnyElement>,
+    reserve: f32,
     maximized: bool,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let tab = |id: &'static str, label: String, tab: Tab| {
-        let selected = tab == active;
-        TabItem::new(id)
-            .shape(TabShape::Pill)
-            .label(label)
-            .selected(selected)
-            .on_click(move |_, window, cx| match tab {
-                Tab::Problems if !selected => window.dispatch_action(Box::new(ToggleProblems), cx),
-                Tab::Terminal if !selected => window.dispatch_action(Box::new(ToggleTerminal), cx),
-                Tab::DebugConsole if !selected => {
-                    window.dispatch_action(Box::new(ToggleDebugConsole), cx);
-                }
-                _ => {}
-            })
-    };
-    let problems_label = if problems == 0 {
-        "Problems".to_owned()
-    } else {
-        format!("Problems {problems}")
-    };
+}
+
+impl Header {
+    /// Puts `extra` between the tabs and the buttons, which keeps at least `reserve` pixels, at a
+    /// zoom of one, before the tabs take the room.
+    pub(crate) fn extra(mut self, extra: AnyElement, reserve: f32) -> Self {
+        self.extra = Some(extra);
+        self.reserve = reserve;
+        self
+    }
+
+    /// Whether the panel fills the window's body.
+    pub(crate) fn maximized(mut self, maximized: bool) -> Self {
+        self.maximized = maximized;
+        self
+    }
+}
+
+impl RenderOnce for Header {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (active, problems, maximized) = (self.active, self.problems, self.maximized);
+        // How wide the row is drawn is known after it is, so the tabs are laid out for it on the
+        // frame after the one that learned it.
+        let width = window.use_keyed_state((active.id(), 0_usize), cx, |_, _| f32::INFINITY);
+        let view = window.current_view();
+        let known = *width.read(cx);
+        let width_of = |label: &str| {
+            let text = vireo_ui::measure::text_width(
+                label,
+                zoomed(PILL_TEXT),
+                FontWeight::NORMAL,
+                window,
+                cx,
+            );
+            unscale(text) + PILL_CHROME
+        };
+        let mut widths: Vec<f32> = Tab::ALL
+            .iter()
+            .map(|tab| width_of(&tab.label(problems)))
+            .collect();
+        let showing = Tab::ALL.iter().position(|tab| *tab == active).unwrap_or(0);
+        let room = known - AROUND - self.reserve;
+        let short = squeezed(&widths, showing, room);
+        if short {
+            widths[showing] = width_of(&active.short_label(problems));
+        }
+        let shown = drawn(&widths, showing, room);
+        let theme = cx.theme();
+        let tab = |tab: Tab| {
+            let selected = tab == active;
+            TabItem::new(tab.id())
+                .shape(TabShape::Pill)
+                .label(if selected && short {
+                    tab.short_label(problems)
+                } else {
+                    tab.label(problems)
+                })
+                .selected(selected)
+                .on_click(move |_, window, cx| {
+                    if !selected {
+                        window.dispatch_action(tab.show(), cx);
+                    }
+                })
+        };
+        let left_out: Vec<Tab> = Tab::ALL
+            .iter()
+            .zip(&shown)
+            .filter(|(_, shown)| !**shown)
+            .map(|(tab, _)| *tab)
+            .collect();
+        h_flex()
+            .relative()
+            .h(crisp(HEIGHT))
+            .flex_none()
+            .px_2()
+            .gap_1()
+            .items_center()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(measure(width, view))
+            // In a panel too narrow for everything the tabs that do not fit are in the menu, not
+            // cut off. The button of the menu is outside the row that clips, so that no width,
+            // however narrow, takes it away with the tab it follows.
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap_1()
+                    .items_center()
+                    .children(
+                        Tab::ALL
+                            .iter()
+                            .zip(&shown)
+                            .filter(|(_, shown)| **shown)
+                            .map(|(each, _)| tab(*each)),
+                    ),
+            )
+            .when(!left_out.is_empty(), |row| row.child(more_tabs(&left_out)))
+            // What the panel adds shares the rest of the row and gives way before the buttons,
+            // keeping the room the panel said it cannot do without.
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(zoomed(self.reserve))
+                    .overflow_hidden()
+                    .justify_end()
+                    .children(self.extra),
+            )
+            .child(panel_buttons(maximized, cx))
+    }
+}
+
+/// Learns how wide the row is, as it is drawn, into `width`, and has the view `view` drawn again
+/// when that changes, as the tabs it shows depend on it.
+fn measure(width: Entity<f32>, view: EntityId) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), _, cx| {
+            let now = unscale(bounds.size.width.as_f32());
+            if (*width.read(cx) - now).abs() > 0.5 {
+                width.update(cx, |known, _| *known = now);
+                cx.defer(move |cx| cx.notify(view));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The buttons at the end of the row: maximize or restore, and close.
+fn panel_buttons(maximized: bool, cx: &App) -> impl IntoElement {
     h_flex()
-        .h(crisp(HEIGHT))
         .flex_none()
-        .px_2()
-        .gap_1()
-        .items_center()
-        .border_t_1()
-        .border_color(theme.border)
-        // In a panel too narrow for all of them the last tab is cut off, not the buttons.
+        .gap_0p5()
         .child(
-            h_flex()
-                .min_w_0()
-                .overflow_hidden()
-                .gap_1()
-                .items_center()
-                .child(tab("bottom-problems", problems_label, Tab::Problems))
-                .child(tab("bottom-terminal", "Terminal".to_owned(), Tab::Terminal))
-                .child(tab(
-                    "bottom-debug-console",
-                    "Debug Console".to_owned(),
-                    Tab::DebugConsole,
-                )),
-        )
-        // What the panel adds shares the rest of the row and gives way before the buttons.
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .justify_end()
-                .children(extra),
+            IconButton::new("bottom-maximize", maximize_icon(maximized))
+                .size(FieldSize::Small)
+                .tooltip(with_shortcut(
+                    maximize_tip(maximized),
+                    &ToggleMaximizedPanel,
+                    cx,
+                ))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ToggleMaximizedPanel), cx);
+                }),
         )
         .child(
-            h_flex()
-                .flex_none()
-                .gap_0p5()
-                .child(
-                    IconButton::new("bottom-maximize", maximize_icon(maximized))
-                        .size(FieldSize::Small)
-                        .tooltip(with_shortcut(
-                            maximize_tip(maximized),
-                            &ToggleMaximizedPanel,
-                            cx,
-                        ))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(ToggleMaximizedPanel), cx);
-                        }),
-                )
-                .child(
-                    IconButton::new("bottom-close", IconName::X)
-                        .size(FieldSize::Small)
-                        .tooltip("Close Panel")
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(CloseBottomPanel), cx);
-                        }),
-                ),
+            IconButton::new("bottom-close", IconName::X)
+                .size(FieldSize::Small)
+                .tooltip("Close Panel")
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(CloseBottomPanel), cx);
+                }),
         )
+}
+
+/// The chevron that lists the tabs that did not fit, and shows the one that is chosen.
+fn more_tabs(left_out: &[Tab]) -> impl IntoElement + use<> {
+    let left_out = left_out.to_vec();
+    IconButton::new("bottom-more-tabs", IconName::ChevronDown)
+        .size(FieldSize::Small)
+        .tooltip("More Tabs")
+        .dropdown("bottom-more-tabs-menu", move |_, _| {
+            left_out.iter().fold(Menu::new(), |menu, tab| {
+                menu.item(MenuItem::dispatch(tab.label(0), tab.show()))
+            })
+        })
 }
 
 fn maximize_icon(maximized: bool) -> IconName {
@@ -128,5 +323,63 @@ fn maximize_tip(maximized: bool) -> &'static str {
         "Restore Panel Size"
     } else {
         "Maximize Panel"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Problems, Terminal and Debug Console, roughly as wide as they are drawn.
+    const WIDTHS: [f32; 3] = [78.0, 70.0, 100.0];
+    /// All three and the gaps between them.
+    const ALL: f32 = 78.0 + 70.0 + 100.0 + 2.0 * GAP;
+
+    #[test]
+    fn tabs_that_fit_are_all_drawn() {
+        assert_eq!(drawn(&WIDTHS, 0, ALL), [true, true, true]);
+        assert_eq!(drawn(&WIDTHS, 2, 900.0), [true, true, true]);
+        assert_eq!(drawn(&WIDTHS, 1, f32::INFINITY), [true, true, true]);
+    }
+
+    #[test]
+    fn the_last_tabs_go_first_and_leave_room_for_the_button() {
+        // One short of the whole, the third tab goes; the button for it needs room of its own,
+        // so with one more tab short the second goes as well.
+        assert_eq!(drawn(&WIDTHS, 0, ALL - 1.0), [true, true, false]);
+        assert_eq!(
+            drawn(&WIDTHS, 0, 78.0 + 70.0 + GAP + BUTTON + GAP - 1.0),
+            [true, false, false]
+        );
+    }
+
+    #[test]
+    fn the_tab_showing_always_stays() {
+        assert_eq!(drawn(&WIDTHS, 2, 120.0), [false, false, true]);
+        assert_eq!(drawn(&WIDTHS, 1, 0.0), [false, true, false]);
+        // Taking the room of the one showing first, the others fill what is left in order.
+        assert_eq!(
+            drawn(&WIDTHS, 2, 100.0 + GAP + BUTTON + GAP + 78.0 + GAP),
+            [true, false, true]
+        );
+    }
+
+    #[test]
+    fn the_tab_showing_gives_up_its_long_label_only_when_it_cannot_stand_beside_the_button() {
+        let own = WIDTHS[2] + GAP + BUTTON;
+        assert!(!squeezed(&WIDTHS, 2, ALL));
+        assert!(!squeezed(&WIDTHS, 2, own));
+        assert!(squeezed(&WIDTHS, 2, own - 1.0));
+        // When everything fits, nothing is squeezed, however the tabs compare to the button.
+        assert!(!squeezed(&WIDTHS, 0, 900.0));
+    }
+
+    #[test]
+    fn a_tab_that_does_not_fit_does_not_hide_a_later_one_that_does() {
+        let widths = [200.0, 40.0, 40.0];
+        assert_eq!(
+            drawn(&widths, 2, 40.0 + GAP + BUTTON + GAP + 40.0 + GAP),
+            [false, true, true]
+        );
     }
 }

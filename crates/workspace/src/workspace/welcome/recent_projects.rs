@@ -399,14 +399,15 @@ fn labels(
     // A folder says which branch it is on, a workspace that it is one.
     let pill = |icon: IconName, text: String| {
         h_flex()
-            .flex_none()
+            .min_w_0()
+            .overflow_hidden()
             .max_w(zoomed(150.0))
             .items_center()
             .gap_1()
             .text_size(zoomed(11.5))
             .text_color(muted)
-            .child(Icon::new(icon).with_size(zoomed(11.0)))
-            .child(div().truncate().child(text))
+            .child(Icon::new(icon).with_size(zoomed(11.0)).flex_none())
+            .child(div().min_w_0().truncate().child(text))
     };
     // The color the folder's window wears, as a dot after its name.
     let dot = folder
@@ -425,13 +426,17 @@ fn labels(
         .min_w_0()
         .gap(zoomed(2.0))
         .child(
+            // The name keeps its room, up to the row's, and the branch gives way to it: a narrow
+            // row cuts the branch off before the name.
             h_flex()
                 .items_center()
                 .gap_2p5()
                 .min_w_0()
+                .overflow_hidden()
                 .child(
                     div()
-                        .min_w_0()
+                        .flex_none()
+                        .max_w_full()
                         .text_size(zoomed(size.name()))
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()

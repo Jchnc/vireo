@@ -660,7 +660,8 @@ impl DebugConsole {
     /// The tabs of the panel, and the buttons of the console.
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let protocol = self.page == Page::Protocol;
-        let shown = Extras::within(self.room.get());
+        let filtering = self.listed.filtering;
+        let shown = Extras::within(self.room.get(), filtering);
         let extra = h_flex()
             .relative()
             .w_full()
@@ -676,6 +677,7 @@ impl DebugConsole {
                     ),
                 )
             })
+            .when(shown.mark, |row| row.child(self.filter_mark(cx)))
             .when(shown.protocol, |row| {
                 row.child(
                     IconButton::new("console-protocol", IconName::Server)
@@ -708,14 +710,43 @@ impl DebugConsole {
             })
             .child(self.measure_room(cx))
             .into_any_element();
-        bottom_tabs::header(
-            bottom_tabs::Tab::DebugConsole,
-            self.problem_count,
-            Some(extra),
-            self.maximized,
-            cx,
-        )
-        .into_any_element()
+        bottom_tabs::header(bottom_tabs::Tab::DebugConsole, self.problem_count)
+            .extra(extra, Extras::reserve(filtering))
+            .maximized(self.maximized)
+            .into_any_element()
+    }
+
+    /// The button that stands for the filter while its field has no room: it reads as on, with a
+    /// dot, says what the lines are filtered by, and clears the filter, so that no line is left
+    /// out without a sign of it.
+    fn filter_mark(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let wanted = self.filter.read(cx).value().trim().to_owned();
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                IconButton::new("console-filter-mark", IconName::ListFilter)
+                    .size(FieldSize::Small)
+                    .toggled(true)
+                    .tooltip(format!(
+                        "Showing lines with \u{201c}{wanted}\u{201d}. Clear the filter."
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.filter
+                            .update(cx, |filter, cx| filter.set_value("", window, cx));
+                        this.show_lines(cx);
+                    })),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(zoomed(4.0))
+                    .right(zoomed(4.0))
+                    .size(zoomed(6.0))
+                    .rounded_full()
+                    .bg(theme.primary),
+            )
     }
 }
 

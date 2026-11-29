@@ -530,13 +530,7 @@ impl Render for ProblemsPanel {
             .size_full()
             .bg(theme.background)
             .text_size(zoomed(12.5))
-            .child(bottom_tabs::header(
-                bottom_tabs::Tab::Problems,
-                total,
-                None,
-                self.maximized,
-                cx,
-            ))
+            .child(bottom_tabs::header(bottom_tabs::Tab::Problems, total).maximized(self.maximized))
             .child(div().flex_1().min_h_0().child(body))
     }
 }

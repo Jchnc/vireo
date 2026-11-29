@@ -7,7 +7,8 @@
 //! that was only given a size reported bounds shifted down by the height of the button it was
 //! meant to measure.
 
-use gpui_kit::{App, IntoElement};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{App, FontWeight, Hsla, IntoElement, SharedString, TextRun, font};
 use gpui_kit::{Bounds, Pixels, Styled, Window, canvas};
 
 /// Stretches `layer` over its parent, whatever the parent's layout is.
@@ -23,4 +24,26 @@ pub(crate) fn probe(
         move |bounds, window, cx| record(bounds, window, cx),
         |_, (), _, _| {},
     ))
+}
+
+/// How wide `text` is when drawn in `weight` at `size` in the font of the theme, in pixels of
+/// the window, for what has to fit before it is drawn. A line break counts as a space.
+pub fn text_width(text: &str, size: Pixels, weight: FontWeight, window: &Window, cx: &App) -> f32 {
+    let text: SharedString = text.replace(['\n', '\r'], " ").into();
+    let run = TextRun {
+        len: text.len(),
+        font: gpui_kit::Font {
+            weight,
+            ..font(cx.theme().font_family.clone())
+        },
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, size, &[run], None)
+        .width
+        .as_f32()
 }

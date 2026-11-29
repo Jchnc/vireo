@@ -2,9 +2,9 @@
 
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::{
-    App, Div, HitboxBehavior, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, canvas,
-    div,
+    App, Div, Entity, HitboxBehavior, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, RenderOnce, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    canvas, div,
 };
 
 use crate::form::IconButton;
@@ -18,37 +18,34 @@ const LEAD: f32 = 2.0;
 
 /// The buttons at the end of a row: they stay out of the way until the pointer is on the row
 /// they belong to, and then take their own room in it, so the label gives way to them and is
-/// cut off with an ellipsis instead of running under them.
+/// cut off with an ellipsis instead of running under them. Whether they are shown is the row's
+/// to say, see [`follow_pointer`]: whether the pointer is on the row is not something a style can
+/// be asked for while the row is laid out.
 ///
 /// Every button is a [`row`](IconButton::row) button, so the icons and the hit areas are the
 /// same in every list. The buttons sit on whatever the row is tinted with, which makes no
 /// shade of their own to match.
 ///
 /// ```ignore
-/// RowActions::new("vireo-list-row", [stage, discard])
+/// RowActions::new(shown, inset, [stage, discard])
 /// ```
 ///
 /// [`ListRow`](super::ListRow) draws its [`actions`](super::ListRow::actions) with it; a row of
 /// another make uses it to behave the same.
 #[derive(IntoElement)]
 pub struct RowActions {
-    group: &'static str,
+    shown: bool,
     inset: Pixels,
     buttons: Vec<IconButton>,
 }
 
 impl RowActions {
-    /// `buttons`, shown while the pointer is in the group `group`, which the row names with
-    /// `group`, `inset` from the end of the row as the padding of the row is: where they wait
-    /// while they are not shown, so that a frame that paints them before the layout has made room
-    /// for them has them where they are once it has.
-    pub fn new(
-        group: &'static str,
-        inset: Pixels,
-        buttons: impl IntoIterator<Item = IconButton>,
-    ) -> Self {
+    /// `buttons`, taking their room in the row while `shown`, `inset` from the end of the row as
+    /// the padding of the row is: where they wait while they are not shown, so that a frame that
+    /// paints them before the layout has made room for them has them where they are once it has.
+    pub fn new(shown: bool, inset: Pixels, buttons: impl IntoIterator<Item = IconButton>) -> Self {
         Self {
-            group,
+            shown,
             inset,
             buttons: buttons.into_iter().map(IconButton::row).collect(),
         }
@@ -62,14 +59,14 @@ impl RowActions {
 
 impl RenderOnce for RowActions {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        tray(self.group, self.inset).children(self.buttons)
+        tray(self.shown, self.inset).children(self.buttons)
     }
 }
 
-/// The element that holds the buttons. It takes no room at all until the group is hovered,
+/// The element that holds the buttons. It takes no room at all until the row is hovered,
 /// which is what lets the label use the whole row at rest.
-fn tray(group: &'static str, inset: Pixels) -> Stateful<Div> {
-    div()
+fn tray(shown: bool, inset: Pixels) -> Stateful<Div> {
+    let tray = div()
         .id("row-actions")
         // A click on a button is not a click on the row it is in.
         .on_click(|_, _, cx| cx.stop_propagation())
@@ -79,8 +76,12 @@ fn tray(group: &'static str, inset: Pixels) -> Stateful<Div> {
         .gap(zoomed(GAP))
         .pl(zoomed(LEAD))
         .refine_style(&park(StyleRefinement::default(), inset))
-        .invisible()
-        .group_hover(group, take_room)
+        .invisible();
+    if shown {
+        tray.refine_style(&take_room(StyleRefinement::default()))
+    } else {
+        tray
+    }
 }
 
 /// Where the buttons wait while they are out of the flow of the row: `inset` from its end, as
@@ -98,25 +99,31 @@ fn park(style: StyleRefinement, inset: Pixels) -> StyleRefinement {
     style.absolute().top_0().bottom_0().right(inset)
 }
 
-/// A layer over the row that has a frame drawn again when the pointer comes on the row or
-/// leaves it without moving, which is what scrolling or loading a list under it does.
+/// A layer over the row that says, in `shown`, whether the pointer is on it, as of the frame
+/// that was just painted, and has a frame laid out again when that changes.
 ///
-/// The room the buttons take is laid out with whether the pointer was on the row at the
-/// last frame, and nothing tells the row that this changed when only what is under the
-/// pointer moved, so the buttons would be drawn out of place until the pointer moved. The
-/// layer sees the two differ and asks for the frame that lays them out right. It must be a
-/// child of the row, which must be positioned.
-pub(super) fn follow_pointer() -> impl IntoElement {
+/// What a row looks like with the pointer on it takes the room of its buttons, so it has to be
+/// known when the row is laid out. A style asking for the group the row is in is not: the state
+/// it is laid out by is only brought up to date by a listener of the buttons, which they have
+/// once they are painted, and out of sight they are not. A row the pointer had only just come on
+/// was laid out as if it had not until the pointer moved again, and a long label ran under the
+/// buttons. Nor does anything tell the row when what is under the pointer moves, as a list that
+/// is scrolled or loaded does. The layer is painted whatever the row looks like and sees how the
+/// frame was hit. It must be a child of the row, which must be positioned.
+pub(super) fn follow_pointer(shown: Entity<bool>) -> impl IntoElement {
     canvas(
-        |bounds, window, _| {
-            let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-            // Not yet told of what moved under the pointer: what the layout went by.
-            let laid_out_hovered = hitbox.is_hovered(window);
-            (hitbox, laid_out_hovered)
-        },
-        |_, (hitbox, laid_out_hovered), window, _| {
-            if hitbox.is_hovered(window) != laid_out_hovered {
-                window.request_animation_frame();
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, cx| {
+            let hovered = hitbox.is_hovered(window);
+            if *shown.read(cx) != hovered {
+                let shown = shown.clone();
+                // Not while the frame is painted: what draws it again is told after it.
+                cx.defer(move |cx| {
+                    shown.update(cx, |state, cx| {
+                        *state = hovered;
+                        cx.notify();
+                    });
+                });
             }
         },
     )
@@ -199,6 +206,20 @@ mod tests {
     fn what_takes_room_is_not_moved_by_the_offset_it_waited_at() {
         let style = take_room(park(StyleRefinement::default(), px(8.0)));
         assert_eq!(style.inset.right, Some(px(0.0).into()));
+    }
+
+    /// The buttons take their room when the row says the pointer is on it, and wait out of the
+    /// flow at its end otherwise, whatever a style would say of the pointer.
+    #[test]
+    fn the_tray_takes_its_room_only_while_the_row_says_the_pointer_is_on_it() {
+        let mut shown = tray(true, px(8.0));
+        let style = shown.style();
+        assert_eq!(style.position, Some(Position::Relative));
+        assert_eq!(style.visibility, Some(Visibility::Visible));
+        let mut resting = tray(false, px(8.0));
+        let style = resting.style();
+        assert_eq!(style.position, Some(Position::Absolute));
+        assert_eq!(style.visibility, Some(Visibility::Hidden));
     }
 
     /// A hover that changes `display` is painted without being prepared when the pointer

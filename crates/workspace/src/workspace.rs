@@ -455,10 +455,12 @@ impl Workspace {
         match start {
             Start::Path(path) if crate::workspace_file::is_workspace_file(&path) => {
                 self.open_workspace_here(path, window, cx);
+                self.restore_folder_start_layout(window, cx);
                 self.focus_active(window, cx);
             }
             Start::Path(path) if path.is_dir() => {
                 self.set_project(path, window, cx);
+                self.restore_folder_start_layout(window, cx);
                 self.focus_active(window, cx);
             }
             Start::Path(path) => self.open_path(path, window, cx),

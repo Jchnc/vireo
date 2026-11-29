@@ -780,6 +780,15 @@ impl Layout {
             ..self
         }
     }
+
+    /// The layout for a window that starts with a folder: as the last window used was left, but
+    /// with the sidebar shown, as it is whenever a folder opens.
+    pub(crate) fn for_folder_start(self) -> Self {
+        Self {
+            sidebar_visible: true,
+            ..self.without_tabs()
+        }
+    }
 }
 
 /// Everything that is remembered.
@@ -1757,6 +1766,33 @@ mod tests {
             Layout {
                 settings: OpenTab::Closed,
                 commits: OpenTab::Closed,
+                ..layout
+            }
+        );
+    }
+
+    #[test]
+    fn a_window_that_starts_with_a_folder_keeps_the_view_and_folds_but_shows_the_sidebar() {
+        let layout = Layout {
+            sidebar_visible: false,
+            sidebar_width: 320.0,
+            sidebar_pane: SidebarPane::Debug,
+            bottom: Some(BottomPane::Problems),
+            folded: Folded {
+                debug: vec!["watch".to_owned()],
+                ..Folded::default()
+            },
+            settings: OpenTab::Showing,
+            ..Layout::default()
+        };
+        let start = layout.clone().for_folder_start();
+        assert!(start.sidebar_visible);
+        assert_eq!(start.settings, OpenTab::Closed);
+        assert_eq!(
+            start,
+            Layout {
+                sidebar_visible: true,
+                settings: OpenTab::Closed,
                 ..layout
             }
         );

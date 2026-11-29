@@ -3,12 +3,12 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled, Window,
-    div, relative,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, RenderOnce, Stateful, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div, relative,
 };
 
 use super::actions::{RowActions, follow_pointer, give_way_at_end};
@@ -416,14 +416,30 @@ impl ListRow {
     }
 }
 
+impl ListRow {
+    /// Whether the pointer is on the row, for a row whose buttons take its room, which the row
+    /// is laid out by; see [`follow_pointer`].
+    fn pointer_state(&mut self, window: &mut Window, cx: &mut App) -> Option<Entity<bool>> {
+        (self.role != Role::Header && !self.actions.is_empty()).then(|| {
+            let id = self.base.interactivity().element_id.clone();
+            window.use_keyed_state(
+                (id.unwrap_or_else(|| GROUP.into()), "hovered"),
+                cx,
+                |_, _| false,
+            )
+        })
+    }
+}
+
 impl RenderOnce for ListRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let passive = self.role == Role::Header;
+        let hovered = self.pointer_state(window, cx);
         let theme = cx.theme();
         let tones = Tones {
             hover: theme.list_hover,
             active: theme.list_active,
         };
-        let passive = self.role == Role::Header;
         let disabled = self.role == Role::Disabled;
         let look = Look::resolve(tones, self.selected, self.focused, passive || disabled);
         let (size, radius) = (self.size, theme.radius);
@@ -438,9 +454,9 @@ impl RenderOnce for ListRow {
         let has_detail = self.detail.is_some();
         let detail_first = has_detail && self.priority == Priority::Detail;
         let hover = look.hover_background;
-        let buttons = RowActions::new(GROUP, zoomed(size.inset()), self.actions);
         // The buttons take the place of the trailing part of a row that reacts to the pointer.
-        let covered = !passive && !buttons.is_empty();
+        let shown = hovered.as_ref().is_some_and(|hovered| *hovered.read(cx));
+        let buttons = RowActions::new(shown, zoomed(size.inset()), self.actions);
         let buttons = (!buttons.is_empty()).then_some(buttons);
         let guides = self
             .guides
@@ -513,10 +529,10 @@ impl RenderOnce for ListRow {
                         .child(detail),
                 )
             })
-            .when(covered, |el| el.child(follow_pointer()))
+            .when_some(hovered, |el, hovered| el.child(follow_pointer(hovered)))
             .when_some(buttons, ParentElement::child)
             .when_some(self.trailing, |el, trailing| {
-                el.child(trailing_cell(trailing, covered, zoomed(size.inset())))
+                el.child(trailing_cell(trailing, shown, zoomed(size.inset())))
             })
     }
 }
@@ -527,15 +543,15 @@ impl RenderOnce for ListRow {
 /// It has an id, though nothing asks for it: an element without one has no state to keep whether
 /// the pointer is on its row, and so is never laid out as giving way, only drawn as such, which
 /// left the room of the part, with nothing in it, between the buttons and the end of the row.
-fn trailing_cell(trailing: AnyElement, covered: bool, inset: Pixels) -> Stateful<Div> {
+fn trailing_cell(trailing: AnyElement, gives_way: bool, inset: Pixels) -> Stateful<Div> {
     div()
         .id("row-trailing")
         .flex()
         .items_center()
         .flex_none()
         .whitespace_nowrap()
-        .when(covered, |el| {
-            el.group_hover(GROUP, move |style| give_way_at_end(style, inset))
+        .when(gives_way, |el| {
+            el.refine_style(&give_way_at_end(StyleRefinement::default(), inset))
         })
         .child(trailing)
 }

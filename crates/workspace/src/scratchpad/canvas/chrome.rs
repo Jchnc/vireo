@@ -72,17 +72,28 @@ pub(in crate::scratchpad) struct Grid {
 /// line of the grid is as sharp at a screen scale of 1.25 as it is at 1. The size is rounded
 /// before the corner is, so that what moves across the canvas keeps its size.
 fn sharp(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    sharp_at(bounds, zoom::screen_scale())
+}
+
+/// [`sharp`] on a screen of scale `screen`.
+fn sharp_at(bounds: Bounds<Pixels>, screen: f32) -> Bounds<Pixels> {
+    let snap = |value: Pixels| zoom::snap_at(value, screen);
     let side = |length: Pixels| {
         if length > px(0.0) {
-            zoom::snap(length).max(zoom::hairline())
+            snap(length).max(hairline_at(screen))
         } else {
             length
         }
     };
     Bounds::new(
-        point(zoom::snap(bounds.origin.x), zoom::snap(bounds.origin.y)),
+        point(snap(bounds.origin.x), snap(bounds.origin.y)),
         size(side(bounds.size.width), side(bounds.size.height)),
     )
+}
+
+/// [`zoom::hairline`] on a screen of scale `screen`.
+fn hairline_at(screen: f32) -> Pixels {
+    zoom::snap_at(px(1.0), screen).max(px(1.0 / screen))
 }
 
 /// A box of the canvas that is painted as a quad: its corner and sides, and its border, are put
@@ -109,10 +120,57 @@ fn solid(
     )
 }
 
+/// `side` in pixels as a whole and odd number of device pixels on a screen of scale `screen`, so
+/// that a handle that is centered on a line one device pixel wide has both its edges on pixels.
+fn odd(side: f32, screen: f32) -> f32 {
+    let device = (side * screen).round().max(1.0);
+    let device = if device.rem_euclid(2.0) < 0.5 {
+        device + 1.0
+    } else {
+        device
+    };
+    device / screen
+}
+
+/// Whether a closed line through `corners` is a box with upright sides.
+fn is_upright(corners: &[Point<Pixels>; 4]) -> bool {
+    corners[0].y == corners[1].y && corners[1].x == corners[2].x
+}
+
+/// `at`, a place on the outline `raw` of an upright box, moved to the middle of the line there as
+/// it is drawn on whole device pixels (see [`sharp`]): what is centered there is centered on the
+/// line. The right and the bottom line are not at the snapped place of the corner but at the end
+/// of the snapped size, which is up to a device pixel from it. A place between the sides is moved
+/// to the middle of the nearest device pixel.
+fn on_outline(raw: Bounds<Pixels>, at: Point<Pixels>, screen: f32) -> Point<Pixels> {
+    let drawn = sharp_at(raw, screen);
+    let half = hairline_at(screen) / 2.0;
+    let axis = |at: Pixels, (low, high): (Pixels, Pixels), (first, last): (Pixels, Pixels)| {
+        if (at - low).abs() < px(1.0) {
+            first
+        } else if (at - high).abs() < px(1.0) {
+            last
+        } else {
+            zoom::snap_at(at, screen) + half
+        }
+    };
+    point(
+        axis(
+            at.x,
+            (raw.left(), raw.right()),
+            (drawn.left() + half, drawn.right() - half),
+        ),
+        axis(
+            at.y,
+            (raw.top(), raw.bottom()),
+            (drawn.top() + half, drawn.bottom() - half),
+        ),
+    )
+}
+
 /// A closed line through four corners of the window, as a box when it is upright.
 fn outline(window: &mut Window, corners: [Point<Pixels>; 4], color: Hsla, width: f32) {
-    let upright = corners[0].y == corners[1].y && corners[1].x == corners[2].x;
-    if upright {
+    if is_upright(&corners) {
         let bounds = Bounds::from_corners(corners[0], corners[2]);
         window.paint_quad(solid(bounds, 0.0, Hsla::transparent_black(), color, width));
         return;
@@ -233,11 +291,28 @@ fn paint_frame(
     accent: Hsla,
     surface: Hsla,
 ) {
-    let corners = box_.corners();
-    let at = grown(frame, corners, OUTLINE_GAP + 1.0);
-    outline(window, at, accent, 1.0);
-    let side = handle();
+    // The outline and the handles are both worked out from this box, so that a handle sits on a
+    // corner of the line, which a corner pushed out along the diagonal would not be for a box
+    // that is not square.
+    let grown_box = Oriented {
+        half: [
+            box_.half[0] + (OUTLINE_GAP + 1.0) / frame.zoom,
+            box_.half[1] + (OUTLINE_GAP + 1.0) / frame.zoom,
+        ],
+        ..*box_
+    };
+    let corners = grown_box.corners().map(|p| frame.to_window(p));
+    outline(window, corners, accent, 1.0);
+    let raw = Bounds::from_corners(corners[0], corners[2]);
+    let upright = is_upright(&corners);
+    let side = odd(handle(), zoom::screen_scale());
     let square = |window: &mut Window, center: Point<Pixels>, side: f32| {
+        // A box that is turned has no line to be centered on.
+        let center = if upright {
+            on_outline(raw, center, zoom::screen_scale())
+        } else {
+            center
+        };
         window.paint_quad(solid(
             Bounds::centered_at(center, size(px(side), px(side))),
             2.0,
@@ -245,13 +320,6 @@ fn paint_frame(
             accent,
             1.5,
         ));
-    };
-    let grown_box = Oriented {
-        half: [
-            box_.half[0] + (OUTLINE_GAP + 1.0) / frame.zoom,
-            box_.half[1] + (OUTLINE_GAP + 1.0) / frame.zoom,
-        ],
-        ..*box_
     };
     for grip in Handle::ALL {
         let wanted = match held {
@@ -354,4 +422,49 @@ pub(in crate::scratchpad) fn paint_ring(
         color,
         1.0,
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handle_is_a_whole_odd_number_of_device_pixels_wide() {
+        for screen in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for side in [9.0, 9.0 * 1.1, 9.0 * 1.5, 14.0] {
+                let device = odd(side, screen) * screen;
+                assert!((device - device.round()).abs() < 1e-3, "{side} at {screen}");
+                assert!(device.round().rem_euclid(2.0) > 0.5, "{side} at {screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_handle_is_centered_on_the_line_of_the_corner_it_is_held_by() {
+        for screen in [1.0, 1.25, 1.5, 2.0] {
+            // A box whose size does not come to whole device pixels, so that its right and bottom
+            // lines are not where the corner snaps to.
+            let raw = Bounds::new(point(px(100.3), px(50.6)), size(px(200.7), px(120.2)));
+            let drawn = sharp_at(raw, screen);
+            let half = hairline_at(screen) / 2.0;
+            let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1e-3);
+            let top_left = on_outline(raw, raw.origin, screen);
+            assert!(near(top_left.x, drawn.left() + half), "{screen}");
+            assert!(near(top_left.y, drawn.top() + half), "{screen}");
+            let bottom_right = on_outline(raw, raw.bottom_right(), screen);
+            assert!(near(bottom_right.x, drawn.right() - half), "{screen}");
+            assert!(near(bottom_right.y, drawn.bottom() - half), "{screen}");
+            // The middle of a side is on a device pixel, whichever way it is looked at.
+            let middle = on_outline(raw, raw.center(), screen);
+            let device = (middle.x - half).as_f32() * screen;
+            assert!((device - device.round()).abs() < 1e-3, "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_handle_stays_close_to_the_size_it_was_asked_for() {
+        assert!((odd(9.0, 1.0) - 9.0).abs() < f32::EPSILON);
+        assert!((odd(9.0, 1.25) - 8.8).abs() < 1e-3);
+        assert!((odd(9.0, 2.0) - 9.5).abs() < 1e-3);
+    }
 }
