@@ -46,6 +46,7 @@ mod marks;
 mod minimap;
 mod run;
 mod sticky;
+mod strip;
 
 use bookmarks::BookmarkMarks;
 use chips::ChipMarks;
@@ -523,11 +524,8 @@ impl EditorElement {
             }
             if hitbox.is_hovered(window) {
                 view.update(cx, |view, cx| view.mouse_move(event, window, cx));
-            } else if view.read(cx).minimap.hover {
-                view.update(cx, |view, cx| {
-                    view.minimap.hover = false;
-                    cx.notify();
-                });
+            } else {
+                view.update(cx, EditorView::pointer_left);
             }
         });
 
@@ -750,14 +748,12 @@ impl EditorView {
         grid: &Grid,
         cx: &Context<Self>,
     ) -> (RunButtons, DebugMarks, BookmarkMarks, BulbMark) {
+        // The buttons come first, as they decide whether the left edge is free for the bulb.
+        let runs = self.run_buttons(rows, grid, cx);
         let bulb = self.bulb_mark(rows, grid, cx);
-        let bookmarks = self.bookmark_marks(rows, grid, bulb.line, cx);
-        (
-            self.run_buttons(rows, grid, cx),
-            self.debug_marks(rows, grid, cx),
-            bookmarks,
-            bulb,
-        )
+        let bookmarks = self.bookmark_marks(rows, grid, bulb.strip_line, cx);
+        let breakpoints = self.debug_marks(rows, grid, bulb.edge_line, cx);
+        (runs, breakpoints, bookmarks, bulb)
     }
 
     /// What the line numbers show, in `gutter` pixels of room, in the

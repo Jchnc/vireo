@@ -12,7 +12,7 @@ use vireo_editor_view::EditorView;
 use vireo_ui::confirm::{Prompt, confirm};
 use vireo_ui::gpui::{App, Context, Entity, Task, Window, px};
 
-use super::project::ProjectSource;
+use super::project::{Project, ProjectSource};
 use super::sidebar::SidebarView;
 use super::tasks::notify;
 use super::{Workspace, is_markdown};
@@ -24,7 +24,9 @@ use crate::go_to::habits::{Habits, Used};
 use crate::group::SavedGroup;
 use crate::nav_history::NavHistory;
 use crate::sidebar_views::ViewPrefs;
-use crate::view_state::{BottomPane, FileState, Folded, FolderLayout, Layout, OpenTab, State};
+use crate::view_state::{
+    BottomPane, FileState, Folded, FolderLayout, Layout, OpenTab, REMOTE_OPEN_FOLDERS, State,
+};
 
 /// Pause after the first change before the state is written.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -409,23 +411,26 @@ impl Workspace {
 
     /// What each folder of the window keeps in the sidebar, for the folders that keep anything:
     /// the folders its explorer has open, the sections of its changes that are folded away, and
-    /// the views in which its own section is folded away. A folder on another machine keeps no
+    /// the views in which its own section is folded away. A folder on another machine keeps fewer
     /// open folders, as opening them again is a round trip each.
     fn folder_layouts(&self, cx: &App) -> Vec<FolderLayout> {
         self.projects
             .iter()
-            .map(|project| FolderLayout {
-                root: project.root.clone(),
-                open: match project.source {
-                    ProjectSource::Local => project.panel.read(cx).open_below_root(),
-                    ProjectSource::Remote { .. } => Vec::new(),
-                },
-                changes: project.scm.panel.read(cx).folded_names(),
-                collapsed: project
-                    .collapsed
-                    .iter()
-                    .map(|view| (*view).into())
-                    .collect(),
+            .map(|project| {
+                let mut open = project.panel.read(cx).open_below_root();
+                if matches!(project.source, ProjectSource::Remote { .. }) {
+                    open.truncate(REMOTE_OPEN_FOLDERS);
+                }
+                FolderLayout {
+                    root: project.root.clone(),
+                    open,
+                    changes: project.scm.panel.read(cx).folded_names(),
+                    collapsed: project
+                        .collapsed
+                        .iter()
+                        .map(|view| (*view).into())
+                        .collect(),
+                }
             })
             .map(FolderLayout::sanitized)
             .filter(|record| !record.is_empty())
@@ -442,27 +447,7 @@ impl Workspace {
     ) {
         for project in &mut self.projects {
             let record = folders.iter().find(|record| record.root == project.root);
-            let changes = record.map_or(&[][..], |record| &record.changes);
-            project
-                .scm
-                .panel
-                .update(cx, |panel, cx| panel.fold_names(changes, cx));
-            project.collapsed = record
-                .into_iter()
-                .flat_map(|record| &record.collapsed)
-                .map(|pane| SidebarView::from(*pane))
-                .collect();
-            let open: Vec<PathBuf> = record
-                .filter(|_| matches!(project.source, ProjectSource::Local))
-                .into_iter()
-                .flat_map(|record| &record.open)
-                .map(|dir| project.root.join(dir))
-                .collect();
-            if !open.is_empty() {
-                project
-                    .panel
-                    .update(cx, |panel, cx| panel.restore_open(open, cx));
-            }
+            Self::restore_folder(project, record, cx);
         }
         self.debug
             .panel
@@ -473,6 +458,54 @@ impl Workspace {
         self.remote
             .panel
             .update(cx, |panel, cx| panel.fold_names(&folded.remote, cx));
+    }
+
+    /// Puts back what `record` kept of the folder `project`: the sections of its changes and the
+    /// views it is folded away in, which are the defaults without one, and the folders of its
+    /// explorer that are open, which are asked of the folder's own file system, a host's too.
+    fn restore_folder(
+        project: &mut Project,
+        record: Option<&FolderLayout>,
+        cx: &mut Context<Self>,
+    ) {
+        let changes = record.map_or(&[][..], |record| &record.changes);
+        project
+            .scm
+            .panel
+            .update(cx, |panel, cx| panel.fold_names(changes, cx));
+        project.collapsed = record
+            .into_iter()
+            .flat_map(|record| &record.collapsed)
+            .map(|pane| SidebarView::from(*pane))
+            .collect();
+        let open: Vec<PathBuf> = record
+            .into_iter()
+            .flat_map(|record| &record.open)
+            .map(|dir| project.root.join(dir))
+            .collect();
+        if !open.is_empty() {
+            project
+                .panel
+                .update(cx, |panel, cx| panel.restore_open(open, cx));
+        }
+    }
+
+    /// Puts back what was last kept of the folder `root`, which was just opened: how its explorer
+    /// and its sections were left, whichever window left them. This is how a folder of a host
+    /// comes back, which a restart does not bring up with the window.
+    pub(super) fn restore_folder_record(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let record = self
+            .remembered_state()
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.folders.iter().find(|record| record.root == root))
+            .cloned();
+        let Some(record) = record else {
+            return;
+        };
+        if let Some(project) = self.project_at_mut(root) {
+            Self::restore_folder(project, Some(&record), cx);
+        }
     }
 
     /// Schedules a write when the layout is not the one seen last. Called as

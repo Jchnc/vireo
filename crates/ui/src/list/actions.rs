@@ -2,8 +2,9 @@
 
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::{
-    App, Div, HitboxBehavior, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, canvas, div,
+    App, Div, HitboxBehavior, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, canvas,
+    div,
 };
 
 use crate::form::IconButton;
@@ -125,6 +126,13 @@ pub(super) fn give_way(style: StyleRefinement) -> StyleRefinement {
     style.absolute().invisible()
 }
 
+/// As [`give_way`], waiting `inset` from the end of the row, as tall as it, where the part
+/// belongs: a frame can be drawn with the pointer elsewhere than the layout had it, and a part
+/// out of the flow with no place of its own is put at the start of the row, over its name.
+pub(super) fn give_way_at_end(style: StyleRefinement, inset: Pixels) -> StyleRefinement {
+    give_way(style).top_0().bottom_0().right(inset)
+}
+
 /// What a part of a row looks like once it is shown again: in the flow, taking its room.
 pub(super) fn take_room(style: StyleRefinement) -> StyleRefinement {
     style.relative().visible()
@@ -153,6 +161,17 @@ mod tests {
         assert_eq!((style.inset.top, style.inset.bottom), (zero, zero));
         // Nothing pins them to the start, which is where an element with no place of its own
         // is put.
+        assert_eq!(style.inset.left, None);
+    }
+
+    #[test]
+    fn what_gives_way_waits_at_the_end_of_the_row_not_at_its_start() {
+        let style = give_way_at_end(StyleRefinement::default(), px(8.0));
+        assert_eq!(style.position, Some(Position::Absolute));
+        assert_eq!(style.visibility, Some(Visibility::Hidden));
+        assert_eq!(style.inset.right, Some(px(8.0).into()));
+        let zero = Some(px(0.0).into());
+        assert_eq!((style.inset.top, style.inset.bottom), (zero, zero));
         assert_eq!(style.inset.left, None);
     }
 

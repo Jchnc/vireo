@@ -1369,6 +1369,34 @@ impl EditorView {
         });
     }
 
+    /// Forgets what the pointer was over, for it has left the editor: the dot that previews a
+    /// breakpoint, the chevrons of the folds, the bulb and the buttons that light, and the rest
+    /// would otherwise stay as they were left until the pointer came back.
+    pub(crate) fn pointer_left(&mut self, cx: &mut Context<Self>) {
+        let idle = !self.minimap.hover
+            && !self.fold_ui.hovered
+            && !self.lightbulb.hovered
+            && self.changes.hovered.is_none()
+            && self.runs.hovered.is_none()
+            && self.debug.hovered.is_none()
+            && self.conflicts.hovered.is_none()
+            && self.hover_bar.is_none()
+            && self.chip_hover.is_none();
+        if idle {
+            return;
+        }
+        self.minimap.hover = false;
+        self.fold_ui.hovered = false;
+        self.lightbulb.hovered = false;
+        self.changes.hovered = None;
+        self.runs.hovered = None;
+        self.debug.hovered = None;
+        self.conflicts.hovered = None;
+        self.hover_bar = None;
+        self.chip_hover = None;
+        cx.notify();
+    }
+
     pub(crate) fn mouse_move(
         &mut self,
         event: &MouseMoveEvent,

@@ -133,12 +133,25 @@ fn describe(mark: &BreakpointMark) -> (&'static str, Option<String>) {
 }
 
 impl EditorView {
+    /// Whether the slot of `line` at the left edge of the gutter is `slot` and free: there is room
+    /// for it, and no breakpoint, stop of the program or run button has it.
+    pub(super) fn edge_is_free(&self, line: usize, slot: Bounds<Pixels>) -> bool {
+        self.appearance.line_numbers.shown()
+            && !has_run_button(self, slot)
+            && !self.current_marks().iter().any(|mark| mark.line == line)
+            && self
+                .current_execution()
+                .is_none_or(|stopped| stopped.line != line)
+    }
+
     /// The marks of the lines in view: a dot for each breakpoint, the arrow and the band of the
-    /// line the program stopped on, and a faint dot on the line under the pointer.
+    /// line the program stopped on, and a faint dot on the line under the pointer, unless the
+    /// lightbulb of `bulb` has the slot of that line.
     pub(super) fn debug_marks(
         &mut self,
         rows: &Visible,
         grid: &Grid,
+        bulb: Option<usize>,
         cx: &Context<Self>,
     ) -> DebugMarks {
         let mut out = DebugMarks::default();
@@ -180,6 +193,7 @@ impl EditorView {
                         .push((slot, note.map_or(tip.clone(), |note| tip.detail(note))));
                 }
                 None if hovered == Some(line)
+                    && bulb != Some(line)
                     && execution.is_none_or(|at| at.line != line)
                     && !has_run_button(self, slot) =>
                 {

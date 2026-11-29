@@ -558,11 +558,17 @@ pub(crate) const FOLDER_RECORDS: usize = 24;
 /// has open after Expand All is not remembered to the last one.
 pub(crate) const OPEN_FOLDERS: usize = 200;
 
+/// How many open folders of the explorer a folder on another machine keeps: opening each again
+/// is a round trip, so fewer are put back than from a disk of the computer.
+pub(crate) const REMOTE_OPEN_FOLDERS: usize = 48;
+
 /// What the sidebar keeps of one folder of the window, which is put back when that folder is
 /// open again, however many folders the window has.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct FolderLayout {
+    /// The folder. One on another machine is by the virtual folder that stands for it, which
+    /// names the host and the path on it, so a connection is told from another by its host.
     pub root: PathBuf,
     /// The folders of the explorer that are open, as paths from the root, the shallowest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -745,6 +751,14 @@ impl Layout {
             .filter(|record| !window.contains(&record.root))
             .cloned();
         self.folders = bounded_folders(self.folders.into_iter().chain(others).collect());
+        self
+    }
+
+    /// The layout without what it keeps of folders on other machines, which a session leaves out
+    /// as it does the folders themselves: the state of the explorer keeps those.
+    pub(crate) fn without_remote_folders(mut self) -> Self {
+        self.folders
+            .retain(|record| !vireo_remote::is_remote_path(&record.root));
         self
     }
 
@@ -1526,6 +1540,35 @@ mod tests {
         let kept = bounded_open(many);
         assert_eq!(kept.len(), OPEN_FOLDERS);
         assert_eq!(kept[0], PathBuf::from("top"));
+    }
+
+    #[test]
+    fn the_same_folder_on_two_hosts_is_remembered_apart_and_across_a_restart() {
+        let on = |host: &str, open: &str| FolderLayout {
+            root: vireo_remote::root_for(host).join("srv"),
+            open: vec![PathBuf::from(open)],
+            ..FolderLayout::default()
+        };
+        let layout = Layout {
+            folders: vec![on("box", "app"), on("lab", "logs")],
+            ..Layout::default()
+        }
+        .sanitized();
+        let remembered = State {
+            layout: Some(layout.clone()),
+            ..State::default()
+        };
+
+        let back = State::parse(&remembered.to_json().expect("serializes")).expect("reads");
+
+        assert_eq!(back.layout, Some(layout));
+        let kept = back.layout.expect("a layout").folders;
+        let of = |host: &str| {
+            let root = vireo_remote::root_for(host).join("srv");
+            kept.iter().find(|record| record.root == root).cloned()
+        };
+        assert_eq!(of("box"), Some(on("box", "app")));
+        assert_eq!(of("lab"), Some(on("lab", "logs")));
     }
 
     #[test]

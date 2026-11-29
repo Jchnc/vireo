@@ -1,30 +1,22 @@
 //! The bookmarks of a frame: a small bookmark in the strip of the gutter between
 //! the numbers and the text, where the marks of changed lines are too. It
-//! shares no room with breakpoints or run buttons, which have the left edge,
-//! nor with the lightbulb, which takes the strip on the line of the cursor.
+//! shares no room with breakpoints or run buttons, which have the left edge;
+//! the lightbulb of the line of the cursor takes the left edge too when it can,
+//! and the strip when it cannot, which the bookmark then gives up.
 
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{
     AnyElement, App, Bounds, Context, Hsla, Pixels, SharedString, TransformationMatrix, Window,
-    point, px, size,
+    size,
 };
 use vireo_ui::tip::Tip;
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use super::strip::{self, ICON};
 use super::{Grid, tip_over};
-use crate::geometry::gutter_padding_right;
 use crate::rows::Visible;
 use crate::view::EditorView;
-
-/// Side of the icon. A bookmark fills about half of its width, so the box is
-/// wider than what is seen.
-const ICON: f32 = 12.0;
-/// Where the box of the icon starts in the strip, past the bar of a changed
-/// line, which is drawn at its left edge.
-const LEFT: f32 = 5.0;
-/// Where a click lands: the box of the icon, less what the bar takes.
-const HIT_LEFT: f32 = 6.0;
 
 /// The bookmarks of the lines in view.
 #[derive(Default)]
@@ -75,7 +67,7 @@ impl BookmarkMarks {
 
 impl EditorView {
     /// The bookmarks of the lines in view, in the strip right of the numbers, but for the line of
-    /// the lightbulb `bulb`.
+    /// the lightbulb `bulb`, when the bulb has the strip.
     pub(super) fn bookmark_marks(
         &mut self,
         rows: &Visible,
@@ -89,21 +81,11 @@ impl EditorView {
             return out;
         }
         out.color = Hsla::from(color(cx.vireo_theme().colors.accent));
-        let strip = grid.bounds.left() + px(grid.gutter - gutter_padding_right());
         for mark in self.current_bookmarks() {
             if !rows.contains(mark.line) || bulb == Some(mark.line) {
                 continue;
             }
-            let top = grid.row_top(mark.line);
-            let line_height = px(grid.line_height);
-            let hit = Bounds::new(
-                point(strip + zoomed(HIT_LEFT), top),
-                size(px(gutter_padding_right()) - zoomed(HIT_LEFT), line_height),
-            );
-            let slot = Bounds::new(
-                point(strip + zoomed(LEFT), top),
-                size(zoomed(ICON), line_height),
-            );
+            let (slot, hit) = strip::cell(grid, grid.row_top(mark.line));
             out.icons.push((
                 Bounds::centered_at(slot.center(), size(zoomed(ICON), zoomed(ICON))),
                 IconName::Bookmark.path(),

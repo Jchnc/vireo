@@ -1,7 +1,10 @@
 //! The lightbulb of a frame: a small bulb in the strip of the gutter between the numbers and the
 //! text, on the line of the cursor, where bookmarks and the bars of changed lines are too. The strip
-//! has room for one mark, so a bookmark on the line gives it up while the cursor is there, and the
-//! tip of the bulb says the line is bookmarked.
+//! has room for one mark, so on a bookmarked line the bulb goes to the left edge of the gutter, to
+//! the slot of the breakpoints, which is free unless the line has a breakpoint or a run button;
+//! the bookmark keeps the strip, and both are seen. Where the edge is not free the bulb takes the
+//! strip, the bookmark gives it up while the cursor is there, and the tip of the bulb says the
+//! line is bookmarked.
 
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{
@@ -12,29 +15,46 @@ use vireo_ui::tip::Tip;
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use super::strip::{self, ICON};
 use super::{Grid, tip_over};
-use crate::geometry::gutter_padding_right;
+use crate::geometry::gutter_padding_left;
 use crate::lightbulb::LightbulbKind;
 use crate::rows::Visible;
 use crate::view::EditorView;
 
-/// Side of the icon, which is the one of the other marks of the gutter.
-const ICON: f32 = 12.0;
-/// Where the box of the icon starts in the strip, past the bar of a changed line.
-const LEFT: f32 = 5.0;
-/// Where a click lands: the box of the icon, less what the bar takes.
-const HIT_LEFT: f32 = 6.0;
 /// How much of its color a bulb that only offers refactorings keeps.
 const IDLE_OPACITY: f32 = 0.5;
 /// How much of the accent color the bulb under the pointer gets behind it.
 const HOVER_OPACITY: f32 = 0.16;
 const HOVER_RADIUS: f32 = 4.0;
 
+/// Where the bulb of a line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BulbPlace {
+    /// In the strip, which the bookmark of the line, if it has one, leaves to it.
+    Strip,
+    /// At the left edge, in the slot of the breakpoints, which leaves the strip to the bookmark.
+    Edge,
+}
+
+/// Where the bulb of a line goes, knowing whether the line is `bookmarked` and whether the slot
+/// at the left edge is `edge_free`: it keeps to the strip unless a bookmark is there, and
+/// then it moves to the edge when it can, so that both are seen.
+pub(super) fn bulb_place(bookmarked: bool, edge_free: bool) -> BulbPlace {
+    if bookmarked && edge_free {
+        BulbPlace::Edge
+    } else {
+        BulbPlace::Strip
+    }
+}
+
 /// The bulb of a frame, when there is one.
 #[derive(Default)]
 pub(super) struct BulbMark {
-    /// The line the bulb is on, which the bookmark of that line leaves the strip to.
-    pub line: Option<usize>,
+    /// The line whose strip the bulb has, which the bookmark of that line leaves to it.
+    pub strip_line: Option<usize>,
+    /// The line whose slot at the left edge the bulb has, which a breakpoint preview leaves to it.
+    pub edge_line: Option<usize>,
     icon: Option<(Bounds<Pixels>, Hsla)>,
     /// What lights the bulb while the pointer is on it.
     lit: Option<(Bounds<Pixels>, Hsla)>,
@@ -79,7 +99,8 @@ impl BulbMark {
 }
 
 impl EditorView {
-    /// The lightbulb, when the cursor is on a line in view that it was given for.
+    /// The lightbulb, when the cursor is on a line in view that it was given for. The run
+    /// buttons of the frame have been laid out, which decide whether the left edge is free.
     pub(super) fn bulb_mark(
         &mut self,
         rows: &Visible,
@@ -94,25 +115,31 @@ impl EditorView {
         if !rows.contains(line) || self.path().is_none() {
             return out;
         }
-        out.line = Some(line);
         let bookmarked = self.has_bookmarks()
             && self
                 .current_bookmarks()
                 .iter()
                 .any(|mark| mark.line == line);
-        let colors = &cx.vireo_theme().colors;
-        let hsla = |value| Hsla::from(color(value));
-        let strip = grid.bounds.left() + px(grid.gutter - gutter_padding_right());
         let top = grid.row_top(line);
         let line_height = px(grid.line_height);
-        let hit = Bounds::new(
-            point(strip + zoomed(HIT_LEFT), top),
-            size(px(gutter_padding_right()) - zoomed(HIT_LEFT), line_height),
+        let edge = Bounds::new(
+            point(grid.bounds.left(), top),
+            size(px(gutter_padding_left()), line_height),
         );
-        let slot = Bounds::new(
-            point(strip + zoomed(LEFT), top),
-            size(zoomed(ICON), line_height),
-        );
+        let edge_free = self.edge_is_free(line, edge);
+        let place = bulb_place(bookmarked, edge_free);
+        let (slot, hit) = match place {
+            BulbPlace::Edge => {
+                out.edge_line = Some(line);
+                (edge, edge)
+            }
+            BulbPlace::Strip => {
+                out.strip_line = Some(line);
+                strip::cell(grid, top)
+            }
+        };
+        let colors = &cx.vireo_theme().colors;
+        let hsla = |value| Hsla::from(color(value));
         // The pointer is not known to be over a bulb that moved, as when the editor shifted.
         if previous != Some(hit) {
             self.lightbulb.hovered = false;
@@ -134,7 +161,7 @@ impl EditorView {
         let tip = Tip::new("Show Quick Fixes").keys("Ctrl+.");
         out.tip = Some((
             hit,
-            if bookmarked {
+            if bookmarked && place == BulbPlace::Strip {
                 tip.detail("This line is bookmarked")
             } else {
                 tip
@@ -142,5 +169,26 @@ impl EditorView {
         ));
         self.lightbulb.hit = Some(hit);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_without_a_bookmark_keeps_the_bulb_in_the_strip() {
+        assert_eq!(bulb_place(false, true), BulbPlace::Strip);
+        assert_eq!(bulb_place(false, false), BulbPlace::Strip);
+    }
+
+    #[test]
+    fn a_bookmarked_line_moves_the_bulb_to_the_edge_when_it_is_free() {
+        assert_eq!(bulb_place(true, true), BulbPlace::Edge);
+    }
+
+    #[test]
+    fn a_bookmarked_line_whose_edge_is_taken_keeps_the_bulb_in_the_strip() {
+        assert_eq!(bulb_place(true, false), BulbPlace::Strip);
     }
 }

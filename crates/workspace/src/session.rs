@@ -183,7 +183,7 @@ impl Session {
             .shape()
             .filter_map(&mut |file: PathBuf| local(&file).then_some(file));
         Self {
-            layout: self.layout.clone(),
+            layout: self.layout.clone().map(Layout::without_remote_folders),
             more_folders: self
                 .more_folders
                 .iter()
@@ -483,6 +483,28 @@ mod tests {
         let local = session.local();
 
         assert_eq!(folders_of(&local), [Path::new("/w/api")]);
+    }
+
+    #[test]
+    fn what_a_layout_keeps_of_folders_on_a_host_is_left_out_of_the_session() {
+        use crate::view_state::FolderLayout;
+        let record = |root: PathBuf| FolderLayout {
+            root,
+            open: vec![PathBuf::from("src")],
+            ..FolderLayout::default()
+        };
+        let layout = Layout {
+            folders: vec![
+                record(PathBuf::from("/w/api")),
+                record(vireo_remote::root_for("box").join("srv")),
+            ],
+            ..Layout::default()
+        };
+        let session = Session::new(Some(PathBuf::from("/w/api")), None).with_layout(layout);
+
+        let kept = session.local().layout.expect("the layout stays").folders;
+
+        assert_eq!(kept, [record(PathBuf::from("/w/api"))]);
     }
 
     fn two_groups() -> Shape<PathBuf> {
