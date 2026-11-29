@@ -906,3 +906,54 @@ fn a_step_over_does_not_lose_a_coroutine_that_goes_on_before_its_thread_has_left
         });
     }
 }
+
+#[test]
+#[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
+fn a_step_out_of_a_suspend_lambda_that_ends_in_the_library_stops_in_the_code_that_goes_on() {
+    let (Some(jdk), Some(_), Some(library)) =
+        (jdk(), kotlin(), std::env::var_os("VIREO_TEST_COROUTINES"))
+    else {
+        eprintln!("skipped: no JDK, VIREO_TEST_KOTLIN or VIREO_TEST_COROUTINES");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let root = long_name(folder.path());
+    copy(&fixtures("coroutines-lambda"), &root);
+    std::fs::create_dir_all(root.join("lib")).expect("lib");
+    std::fs::copy(&library, root.join("lib/coroutines.jar")).expect("the library");
+    let main = root.join("src/demo/Main.kt");
+    let (_plan, ready) = prepared(&main, &root, &jdk, &|_| None);
+    let text = std::fs::read_to_string(&main).expect("the source");
+    let line = |needle: &str| i64::try_from(line_of(&text, needle)).expect("a line");
+
+    // In the lambda of `withContext`, which has been suspended and is back on a thread of the
+    // other dispatcher.
+    let (mut session, thread) = debug(
+        &ready.main_class,
+        &ready.class_path,
+        &main,
+        &[line_of(&text, "raw.uppercase()")],
+        &root,
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "raw"), "\"item-1\"");
+
+    // Out of the lambda, which ends in the library that goes on with `load`: the stop is in
+    // `load`, which has the result, and not nowhere.
+    let (name, at, thread) = step_on_thread(&mut session, thread, "stepOut");
+    assert_eq!((name.as_str(), at), ("MainKt.load", line("return text")));
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "text"), "\"ITEM-1\"");
+
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": main}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("loaded = ITEM-1"),
+        "{}",
+        session.output
+    );
+}

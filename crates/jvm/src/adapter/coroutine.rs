@@ -4,7 +4,7 @@
 //! machine: a method that is left when it suspends, and entered again, at the line after the call,
 //! when the coroutine goes on, maybe on another thread and long after. A step over such a call
 //! would end in what the compiler wrote around it, and then in the code of the library that
-//! schedules coroutines. So a step over in the body of a coroutine is followed:
+//! schedules coroutines. So a step over or out in the body of a coroutine is followed:
 //!
 //! - when the method is left because it suspended, the step is not over: the program goes on
 //!   until the coroutine is started again, which is told by a breakpoint where its object's
@@ -39,6 +39,14 @@ const SUSPENDED: &str = "COROUTINE_SUSPENDED";
 
 /// The local variable of a suspend function that holds its coroutine.
 const CONTINUATION_LOCAL: &str = "$continuation";
+
+/// The fields that tie a coroutine to the one it goes on with when it is done: `completion` of
+/// what the compiler makes of a suspend function or lambda, and `uCont` of the coroutines that
+/// functions of the library such as `withContext` start.
+const FOLLOWED_FIELDS: &[&str] = &["completion", "uCont"];
+
+/// How many objects of the library may stand between a coroutine and the one it goes on with.
+const WRAPPERS: usize = 4;
 
 /// The signature of the method that goes on with a coroutine.
 const RESUME_SIGNATURE: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
@@ -249,16 +257,25 @@ impl Adapter {
     }
 
     /// The coroutine that `coroutine` goes on with when it is done: the one that called it,
-    /// when it is code of the program.
+    /// when it is code of the program. A function of the library that the program calls with a
+    /// lambda, such as `withContext`, stands between the lambda and its caller, with the caller
+    /// in a field of it.
     fn caller_of(&mut self, thread: ObjectId, coroutine: ObjectId) -> Option<ObjectId> {
         let mut inspector = self.inspector_for(thread, None).ok()?;
-        match inspector
-            .field(&Value::Object(b'L', coroutine), "completion")
-            .ok()?
-        {
-            Value::Object(_, id) if id != 0 => resume_point(inspector.vm, id).map(|_| id),
-            _ => None,
+        let mut current = coroutine;
+        for _ in 0..WRAPPERS {
+            let next = FOLLOWED_FIELDS.iter().find_map(|name| {
+                match inspector.field(&Value::Object(b'L', current), name).ok()? {
+                    Value::Object(_, id) if id != 0 => Some(id),
+                    _ => None,
+                }
+            })?;
+            if is_program_coroutine(inspector.vm, next) {
+                return Some(next);
+            }
+            current = next;
         }
+        None
     }
 
     /// Whether `value`, returned by a method of `thread`, is the mark of a suspension.
@@ -375,6 +392,18 @@ impl Adapter {
             _ => false,
         }
     }
+}
+
+/// Whether the coroutine `object` is the program's own, and not the library's, and so has the
+/// `invokeSuspend` that it goes on with.
+fn is_program_coroutine(vm: &mut super::vm::Vm, object: ObjectId) -> bool {
+    let Ok((_, class)) = vm.conn.object_type(object) else {
+        return false;
+    };
+    let library = vm
+        .signature(class)
+        .is_ok_and(|signature| signature.starts_with("Lkotlin") || signature.starts_with("Ljava"));
+    !library && resume_point(vm, object).is_some()
 }
 
 /// Asks the machine to stop the program where `coroutine` is started again, which only that

@@ -364,7 +364,8 @@ impl Adapter {
         self.stopped = None;
         self.clear_step();
         self.end_watch();
-        if how == Step::Over {
+        // Out of a coroutine, as over its end, goes on where the coroutine that called it does.
+        if matches!(how, Step::Over | Step::Out) {
             self.begin_watch(thread);
         }
         let times = std::mem::take(&mut self.suspensions).max(1);
