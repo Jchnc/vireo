@@ -32,6 +32,7 @@ use vireo_ui::toast::Toast;
 
 use super::hub::Hub;
 use super::pretty::{self, Shown};
+use super::preview;
 use super::request_pane::{FORM, HEADERS, PARAMS, PARTS, VARIABLES};
 use super::save::SavedAs;
 use super::table::{PairTable, TableEvent};
@@ -39,7 +40,6 @@ use super::{
     FindInResponse, FocusAddress, KEY_CONTEXT, NextSection, PreviousSection, SaveRequestAs,
     StopRequest, ToggleLayout,
 };
-use super::{layout, preview};
 use crate::actions::{CopyRequestAsCurl, ImportRequestFromCurl, Save, SendRequest};
 
 /// How many characters one change of the address must add for it to be a paste.
@@ -1276,7 +1276,6 @@ fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
 impl Render for ChirpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let this = cx.entity().downgrade();
         vireo_ui::gpui::component::v_flex()
             .id("chirp")
             .key_context(KEY_CONTEXT)
@@ -1308,6 +1307,5 @@ impl Render for ChirpView {
             }))
             .child(self.render_bar(window, cx))
             .child(self.render_content(cx))
-            .child(layout::measure(self.area.clone(), this))
     }
 }

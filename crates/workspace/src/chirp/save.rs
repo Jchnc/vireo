@@ -53,6 +53,11 @@ pub(crate) struct Snapshot {
     /// The name the tab was given.
     #[serde(default)]
     pub title: Option<String>,
+    /// The ids of the values that stand as placeholders in `baseline` only in a written copy: the
+    /// request was marked after the file was read, so the file still has them in plain text, and
+    /// the copy kept for the next start has them in the keychain like the request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
 }
 
 impl Snapshot {
@@ -62,11 +67,19 @@ impl Snapshot {
     }
 
     /// Replaces the secrets of the requests by what `keep` says stands for them, so that a file
-    /// the snapshot is written to has none.
-    pub(crate) fn conceal(&mut self, keep: &mut impl FnMut(&str) -> Option<String>) {
+    /// the snapshot is written to has none. The values the request has marked, which `secret_of`
+    /// gives by id, are taken out of the baseline too: it is the request as the file had it, and
+    /// has them in plain text until the request is saved.
+    pub(crate) fn conceal(
+        &mut self,
+        keep: &mut impl FnMut(&str) -> Option<String>,
+        secret_of: &mut impl FnMut(&str) -> Option<String>,
+    ) {
         for request in self.requests_mut() {
             secrets::conceal(request, keep);
         }
+        let marks = secrets::marks(&self.request, secret_of);
+        self.hidden = secrets::hide(&mut self.baseline, &marks);
     }
 
     /// Puts back the secrets of the requests that `lookup` knows by id.
@@ -74,6 +87,8 @@ impl Snapshot {
         for request in self.requests_mut() {
             secrets::reveal(request, lookup);
         }
+        let hidden = std::mem::take(&mut self.hidden);
+        secrets::show(&mut self.baseline, &hidden, lookup);
     }
 
     /// The ids of the secrets the placeholders of the requests stand for.
@@ -150,6 +165,7 @@ impl ChirpView {
             baseline: self.baseline.clone(),
             saved_as: self.saved_as.clone(),
             title: self.title.clone(),
+            hidden: Vec::new(),
         }
     }
 
@@ -201,15 +217,19 @@ mod tests {
             request,
             saved_as: None,
             title: None,
+            hidden: Vec::new(),
         };
         let original = snapshot.clone();
         assert!(snapshot.holds_secret());
 
         let mut kept = Vec::new();
-        snapshot.conceal(&mut |secret| {
-            kept.push(secret.to_owned());
-            Some(format!("s{}", kept.len()))
-        });
+        snapshot.conceal(
+            &mut |secret| {
+                kept.push(secret.to_owned());
+                Some(format!("s{}", kept.len()))
+            },
+            &mut |_| None,
+        );
         assert!(!snapshot.holds_secret());
         let written = serde_json::to_string(&snapshot).unwrap();
         assert!(
@@ -237,14 +257,18 @@ mod tests {
             request,
             saved_as: None,
             title: None,
+            hidden: Vec::new(),
         };
         let original = snapshot.clone();
         assert!(snapshot.holds_secret());
         let mut kept = Vec::new();
-        snapshot.conceal(&mut |secret| {
-            kept.push(secret.to_owned());
-            Some(format!("s{}", kept.len()))
-        });
+        snapshot.conceal(
+            &mut |secret| {
+                kept.push(secret.to_owned());
+                Some(format!("s{}", kept.len()))
+            },
+            &mut |_| None,
+        );
         let written = serde_json::to_string(&snapshot).unwrap();
         assert!(!written.contains("hunter2"), "{written}");
         assert!(
@@ -266,6 +290,7 @@ mod tests {
                 line: 3,
             }),
             title: None,
+            hidden: Vec::new(),
         };
         let text = serde_json::to_string(&snapshot).unwrap();
         assert_eq!(serde_json::from_str::<Snapshot>(&text).unwrap(), snapshot);

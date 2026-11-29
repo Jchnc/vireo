@@ -284,6 +284,97 @@ pub fn ids_in(text: &str) -> Vec<String> {
     found
 }
 
+/// The texts of `request` that can hold a secret or its placeholder: the values of the headers,
+/// the address and the body.
+fn texts_mut(request: &mut Request) -> impl Iterator<Item = &mut String> {
+    request
+        .headers
+        .iter_mut()
+        .map(|header| &mut header.value)
+        .chain([&mut request.url, &mut request.body])
+}
+
+/// The secrets that the placeholders of `request` stand for, as pairs of secret and id, as far as
+/// `secret_of` knows them by id: the longest first, so that one that holds another is found whole.
+pub fn marks(
+    request: &Request,
+    secret_of: &mut impl FnMut(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = ids(request)
+        .into_iter()
+        .filter_map(|id| {
+            let secret = secret_of(&id)?;
+            (!secret.trim().is_empty()).then_some((secret, id))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    found.dedup_by(|a, b| a.0 == b.0);
+    found
+}
+
+/// Swaps the plain copies of the secrets in `marks` that `request` still holds for their
+/// placeholders: the copy of a request that is kept beside the one that was marked, as the file
+/// had it, must not hold what the other has put in the keychain. Gives the ids it swapped in.
+pub fn hide(request: &mut Request, marks: &[(String, String)]) -> Vec<String> {
+    let mut hidden = Vec::new();
+    for text in texts_mut(request) {
+        if let Some(swapped) = hide_in(text, marks, &mut hidden) {
+            *text = swapped;
+        }
+    }
+    hidden.sort();
+    hidden.dedup();
+    hidden
+}
+
+/// `text` with each secret of `marks` swapped for its placeholder, or `None` when it holds none.
+/// A placeholder that is already there is not looked into.
+fn hide_in(text: &str, marks: &[(String, String)], hidden: &mut Vec<String>) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut changed = false;
+    while let Some(letter) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let held = rest
+            .starts_with(OPENING)
+            .then(|| rest.find(CLOSING))
+            .flatten();
+        if let Some(end) = held {
+            let end = end + CLOSING.len();
+            out.push_str(&rest[..end]);
+            at += end;
+        } else if let Some((secret, id)) = marks.iter().find(|(secret, _)| rest.starts_with(secret))
+        {
+            out.push_str(&placeholder(id));
+            hidden.push(id.clone());
+            at += secret.len();
+            changed = true;
+        } else {
+            out.push(letter);
+            at += letter.len_utf8();
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Puts back, wherever `request` has them, the secrets of the placeholders among `only` that
+/// `lookup` knows by id: what [`hide`] swapped out.
+pub fn show(
+    request: &mut Request,
+    only: &[String],
+    lookup: &mut impl FnMut(&str) -> Option<String>,
+) {
+    let mut lookup = |id: &str| {
+        only.iter()
+            .any(|one| one == id)
+            .then(|| lookup(id))
+            .flatten()
+    };
+    for text in texts_mut(request) {
+        *text = reveal_text(text, &mut lookup);
+    }
+}
+
 /// How many values of the body of `request` are kept in the keychain, or will be: the ones
 /// named like a secret that are in plain text, and the placeholders of values that were marked.
 pub fn kept_in_body(request: &Request) -> usize {
@@ -581,5 +672,57 @@ mod tests {
         );
         assert_eq!(kept_in_body(&marked), 3);
         assert_eq!(kept_in_body(&with_body("text/plain", "plain")), 0);
+    }
+
+    #[test]
+    fn the_copy_beside_a_marked_request_is_hidden_and_shown_by_the_marks() {
+        let mut marked = request("http://a/x?q=1", &[("X-Sig", "{{vireo-secret:m1}}")]);
+        marked.body = "name={{vireo-secret:m2}}&n={{vireo-secret:m1}}".to_owned();
+        let secrets = |id: &str| match id {
+            "m1" => Some("sig-9".to_owned()),
+            "m2" => Some("ana".to_owned()),
+            _ => None,
+        };
+        let found = marks(&marked, &mut |id| secrets(id));
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].0, "sig-9", "the longest first");
+
+        let mut file = request("http://a/x?q=1", &[("X-Sig", "sig-9")]);
+        file.body = "name=ana&n=sig-9&other=banana".to_owned();
+        let original = file.clone();
+        let hidden = hide(&mut file, &found);
+        assert_eq!(hidden, ["m1", "m2"]);
+        assert_eq!(file.headers[0].value, "{{vireo-secret:m1}}");
+        assert!(
+            !file.body.contains("sig-9") && !file.body.contains("name=ana"),
+            "{}",
+            file.body
+        );
+        // A placeholder that is there already is not looked into.
+        assert_eq!(
+            hide(&mut file, &found),
+            Vec::<String>::new(),
+            "nothing is left to swap"
+        );
+
+        show(&mut file, &hidden, &mut |id| secrets(id));
+        assert_eq!(file, original);
+        let mut some = file.clone();
+        hide(&mut some, &found);
+        show(&mut some, &["m2".to_owned()], &mut |id| secrets(id));
+        assert_eq!(some.headers[0].value, "{{vireo-secret:m1}}");
+        assert!(some.body.starts_with("name=ana&n={{vireo-secret:m1}}"));
+    }
+
+    #[test]
+    fn a_mark_that_is_not_known_or_is_blank_hides_nothing() {
+        let marked = request(
+            "http://a/x",
+            &[("X", "{{vireo-secret:m1}} {{vireo-secret:m2}}")],
+        );
+        let found = marks(&marked, &mut |id| (id == "m2").then(|| "  ".to_owned()));
+        assert_eq!(found.len(), 0);
+        let mut file = request("http://a/x", &[("X", "  ")]);
+        assert_eq!(hide(&mut file, &found).len(), 0);
     }
 }

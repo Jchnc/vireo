@@ -541,7 +541,11 @@ impl EditorElement {
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             // Overlays such as the pinned headers let the wheel through.
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
-                view.update(cx, |view, cx| view.scroll_wheel(event, cx));
+                // What the editor scrolled is not scrolled again by what holds it, such as the
+                // request of a tab that scrolls; at the end of the text the turn goes on to it.
+                if view.update(cx, |view, cx| view.scroll_wheel(event, cx)) {
+                    cx.stop_propagation();
+                }
             }
         });
     }

@@ -214,11 +214,6 @@ impl EventListener for Proxy {
             // The status arrives first; `Exit` follows once the output has been drained.
             Event::ChildExit(status) => {
                 *lock(&shared.child_status) = Some(status);
-                // ConPTY flushes the last output a few milliseconds after the
-                // process ends, and the loop drains the pipe right after this
-                // event; without a pause a short command loses its final lines.
-                #[cfg(windows)]
-                std::thread::sleep(std::time::Duration::from_millis(100));
             }
             Event::Exit => {
                 let code = lock(&shared.child_status).take().map(exit_code);

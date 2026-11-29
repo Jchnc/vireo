@@ -264,7 +264,10 @@ impl Sessions {
     fn sealed(mut self, vault: &Vault) -> Self {
         let mut ids = std::collections::HashSet::new();
         for snapshot in self.snapshots_mut() {
-            snapshot.conceal(&mut |secret| vault.keep(&Owner::Session, secret));
+            snapshot.conceal(
+                &mut |secret| vault.keep(&Owner::Session, secret),
+                &mut |id| vault.get(id).map(|secret| secret.to_string()),
+            );
             ids.extend(snapshot.secret_ids());
         }
         vault.needs(&Owner::Session, ids);
@@ -356,6 +359,7 @@ mod tests {
             request,
             saved_as: None,
             title: None,
+            hidden: Vec::new(),
         };
         let session = Session::new(Some(PathBuf::from("/w/api")), None)
             .with_pages(vec![Page::Request(Box::new(snapshot))]);
@@ -391,6 +395,42 @@ mod tests {
         assert!(store.get("vireo-chirp", &id).is_some());
         Sessions::default().sealed(&next);
         assert_eq!(store.get("vireo-chirp", &id), None);
+    }
+
+    #[test]
+    fn a_value_marked_after_the_file_was_read_is_not_kept_in_the_baseline_either() {
+        use vireo_remote::MemoryStore;
+
+        let store = std::sync::Arc::new(MemoryStore::new());
+        let vault = Vault::in_store(store);
+        // The file has the value in plain text; the tab has marked it since.
+        let mut file = vireo_chirp::Request::get("https://api.test/x");
+        file.method = "POST".to_owned();
+        file.body = "note=moonlight&n=1".to_owned();
+        let id = vault.keep(&Owner::Session, "moonlight").unwrap();
+        let mut request = file.clone();
+        request.body = format!("note={}&n=1", vireo_chirp::secrets::placeholder(&id));
+        let snapshot = Snapshot {
+            request,
+            baseline: file,
+            saved_as: None,
+            title: None,
+            hidden: Vec::new(),
+        };
+        let plain = Sessions {
+            windows: vec![
+                Session::new(Some(PathBuf::from("/w/api")), None)
+                    .with_pages(vec![Page::Request(Box::new(snapshot))]),
+            ],
+        };
+
+        let written = serde_json::to_string(&plain.clone().sealed(&vault)).unwrap();
+        assert!(!written.contains("moonlight"), "{written}");
+
+        // The next start has the baseline as the file had it, so the tab still shows changed.
+        let mut read = Sessions::parse(&written).unwrap();
+        assert!(!read.reveal(&vault));
+        assert_eq!(read, plain);
     }
 
     #[test]
