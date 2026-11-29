@@ -34,6 +34,7 @@ use crate::debug::model::{
     is_group,
 };
 
+mod fit;
 mod sections;
 
 /// The context of the panel for key bindings.
@@ -785,7 +786,7 @@ impl DebugPanel {
 }
 
 impl Render for DebugPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         v_flex()
             .key_context(if self.editing.is_some() {
@@ -809,8 +810,8 @@ impl Render for DebugPanel {
                         .track_scroll(&self.scroll)
                         .px_1()
                         .pb_2()
-                        .child(self.render_variables(cx))
-                        .child(self.render_watch(cx))
+                        .child(self.render_variables(window, cx))
+                        .child(self.render_watch(window, cx))
                         .child(self.render_call_stack(cx))
                         .child(self.render_breakpoints(cx)),
                     &self.scroll,
