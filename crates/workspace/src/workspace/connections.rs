@@ -670,7 +670,8 @@ impl Workspace {
 
     /// Closes the folders that are on the connection `id` (or, with none, on any host that is not
     /// a saved connection) and the tabs of their files, which asks about what is not saved, and
-    /// hangs up. The other folders of the window and their tabs stay as they are.
+    /// hangs up. The other folders of the window and their tabs stay as they are; when there are
+    /// none, the window goes back to the welcome page, as when its last folder is closed.
     pub(super) fn disconnect_remote(
         &mut self,
         id: Option<&str>,
@@ -720,6 +721,12 @@ impl Workspace {
                 session.disconnect();
             }
             this.remote_projects_changed(cx);
+            // With no folder left the window is as one whose folder was closed: the tabs of
+            // what is on this machine go too, which asks about what is not saved, and the
+            // welcome page is what is left.
+            if this.projects.is_empty() {
+                this.close_all_then(Box::new(Self::drop_projects), window, cx);
+            }
         });
         let batch = self.area.closed.begin();
         self.close_many_then(batch, editors, then, window, cx);
