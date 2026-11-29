@@ -9,7 +9,7 @@ use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Bounds, Context, IntoElement, ParentElement as _, Pixels, Point, Size, Styled as _,
-    WeakEntity, canvas, div, relative,
+    WeakEntity, canvas, div, px, relative,
 };
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{Edge, Press, ResizeHandle, follow_pointer};
@@ -26,8 +26,9 @@ const MIN_RESPONSE_HEIGHT: f32 = 140.0;
 /// The least of the width each keeps when they are side by side.
 const MIN_SIDE_WIDTH: f32 = 300.0;
 
-/// Notes the size of the tab each time it is drawn, and draws it again when that changed, since
-/// what fits in it follows. Fills its parent, which must be positioned.
+/// Notes the size of the room the request and its answer share each time it is drawn, and draws
+/// it again when that changed, since what fits in it follows. Fills its parent, which must be
+/// positioned.
 pub(super) fn measure(
     area: Rc<Cell<Size<Pixels>>>,
     view: WeakEntity<ChirpView>,
@@ -122,9 +123,14 @@ impl ChirpView {
         let edge = if side { Edge::Left } else { Edge::Top };
         let request = self.render_request(cx);
         let response = self.render_response(cx);
+        let room = f32::from(self.area.get().height);
         let first = div().flex_none().overflow_hidden().map(|el| {
             if side {
                 el.w(relative(share)).min_w(zoomed(MIN_SIDE_WIDTH))
+            } else if room > 0.0 {
+                let zoom = vireo_ui::zoom::factor();
+                let least = (MIN_REQUEST_HEIGHT * zoom, MIN_RESPONSE_HEIGHT * zoom);
+                el.h(px(stacked_request(room, share, least)))
             } else {
                 el.h(relative(share)).min_h(zoomed(MIN_REQUEST_HEIGHT))
             }
@@ -138,6 +144,8 @@ impl ChirpView {
             .map(|el| {
                 if side {
                     el.min_w(zoomed(MIN_SIDE_WIDTH)).border_l_1()
+                } else if room > 0.0 {
+                    el.border_t_1()
                 } else {
                     el.min_h(zoomed(MIN_RESPONSE_HEIGHT)).border_t_1()
                 }
@@ -159,7 +167,8 @@ impl ChirpView {
             .min_w_0()
             .map(|el| if side { el.flex_row() } else { el.flex_col() })
             .child(first.child(request))
-            .child(second);
+            .child(second)
+            .child(measure(self.area.clone(), cx.entity().downgrade()));
         if self.resizing {
             content
                 .child(follow_pointer(
@@ -175,6 +184,18 @@ impl ChirpView {
         } else {
             content.into_any_element()
         }
+    }
+}
+
+/// The height of the request when the request and its answer are stacked in `room` pixels: its
+/// `share`, kept so that each keeps its least (given in pixels). When the room is too short for
+/// both least sizes they are shrunk together, so that the answer is not pushed out of the tab and
+/// the request, which scrolls, is not cut off below what it can scroll to.
+fn stacked_request(room: f32, share: f32, least: (f32, f32)) -> f32 {
+    if room >= least.0 + least.1 {
+        (share * room).clamp(least.0, room - least.1)
+    } else {
+        room * least.0 / (least.0 + least.1)
     }
 }
 
@@ -210,6 +231,22 @@ mod tests {
     #[test]
     fn the_least_sizes_grow_with_the_zoom() {
         assert!((share_at(0.0, 1000.0, (200.0, 100.0), 1.5) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stacked_the_request_keeps_its_share_between_the_least_sizes() {
+        assert!((stacked_request(1000.0, 0.45, (230.0, 140.0)) - 450.0).abs() < 1e-3);
+        assert!((stacked_request(1000.0, 0.1, (230.0, 140.0)) - 230.0).abs() < 1e-3);
+        assert!((stacked_request(1000.0, 0.9, (230.0, 140.0)) - 860.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn stacked_in_a_short_tab_both_shrink_and_both_stay_in_it() {
+        let height = stacked_request(300.0, 0.45, (230.0, 140.0));
+        assert!(height > 0.0 && height < 300.0);
+        assert!((height - 300.0 * 230.0 / 370.0).abs() < 1e-3);
+        // The answer gets what the request does not.
+        assert!(300.0 - height > 0.0);
     }
 
     #[test]
