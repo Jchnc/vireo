@@ -26,6 +26,8 @@ use crate::zoom::zoomed;
 const MAX_WIDTH: f32 = 320.0;
 /// The tallest a tip grows before it scrolls.
 const MAX_HEIGHT: f32 = 260.0;
+/// The lines a tip's text may have before it is cut, which no text comes to.
+const UNCLAMPED_LINES: usize = 10_000;
 /// Above the menus and popups a trigger may be in.
 const PRIORITY: usize = 200;
 /// Space between the trigger and its tip, which the pointer crosses: enough that the tip never
@@ -105,7 +107,7 @@ pub(super) fn popup(
             selection,
         ));
     }
-    let tip = div()
+    let mut tip = div()
         .id("tip")
         .relative()
         .occlude()
@@ -118,6 +120,10 @@ pub(super) fn popup(
         .font_weight(FontWeight::NORMAL)
         .text_size(zoomed(12.0))
         .line_height(zoomed(17.0));
+    // A trigger that cuts its text off with an ellipsis passes that on to its tip, which would cut
+    // the lines of the tip's text at the width of one; a line limit that is never reached keeps
+    // the text whole.
+    tip.text_style().line_clamp = Some(UNCLAMPED_LINES);
     overlay(
         placed(Place::centered(trigger, GAP)),
         popover(tip, theme, Surface::Small)
