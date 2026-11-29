@@ -560,6 +560,15 @@ fn a_maven_test_is_debugged_through_the_option_of_its_test_plugin() {
     let variables = locals(&mut session, thread);
     assert_eq!(value_of(&variables, "expected"), "12");
     assert_eq!(value_of(&variables, "actual"), "12");
+    // `this` is in the table of the compiler and is listed by the adapter: once.
+    assert_eq!(
+        variables
+            .iter()
+            .filter(|variable| variable["name"] == "this")
+            .count(),
+        1,
+        "{variables:?}"
+    );
     session.request(
         "setBreakpoints",
         &json!({"source": {"path": source}, "breakpoints": []}),

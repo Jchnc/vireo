@@ -172,7 +172,9 @@ impl Adapter {
         match (source, path) {
             (Some(name), Some(path)) => {
                 json["source"] = json!({"name": &*name, "path": path.display().to_string()});
-                if generated {
+                // What has no lines is made by the compiler, as the `main` that Kotlin adds to
+                // call yours, and is no code to look at.
+                if lines.lines.is_empty() {
                     json["presentationHint"] = json!("subtle");
                 }
             }

@@ -46,8 +46,22 @@ pub fn class_signature(name: &str) -> String {
 /// The name without its package, and without the classes around it: `app.Main$Inner` is
 /// `Inner`.
 pub fn simple_name(name: &str) -> &str {
-    let name = name.rsplit('.').next().unwrap_or(name);
-    name.rsplit('$').next().unwrap_or(name)
+    let mut parts = name.rsplit('.');
+    let last = parts.next().unwrap_or(name);
+    // The class of a lambda form is named with an address, `LambdaForm$MH.0x00007f`, which says
+    // nothing: it is known by what comes before.
+    if is_address(last)
+        && let Some(before) = parts.next()
+    {
+        return before;
+    }
+    last.rsplit('$').next().unwrap_or(last)
+}
+
+/// Whether `part` is the address the machine gives a class it made on the way.
+fn is_address(part: &str) -> bool {
+    part.strip_prefix("0x")
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_hexdigit()))
 }
 
 /// The package of a class signature: `Lapp/util/Tool$Part;` is `app.util`; empty for the
@@ -94,6 +108,11 @@ mod tests {
         assert_eq!(package_of("Lapp/util/Tool$Part;"), "app.util");
         assert_eq!(package_of("LMain;"), "");
         assert_eq!(simple_name("app.Main$Inner"), "Inner");
+        assert_eq!(
+            simple_name("java.lang.invoke.LambdaForm$MH.0x000000009a0c8000"),
+            "LambdaForm$MH"
+        );
+        assert_eq!(simple_name("app.Main$0x"), "0x");
         assert_eq!(outermost("app.Main$Inner$1"), "app.Main");
         assert_eq!(outermost("app.Main"), "app.Main");
     }
