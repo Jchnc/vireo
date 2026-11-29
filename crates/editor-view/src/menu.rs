@@ -41,6 +41,11 @@ pub struct MenuContext {
 /// Where the menu gets its [`MenuContext`] from, asked each time the menu opens.
 pub(crate) type MenuSource = Rc<dyn Fn(&App) -> MenuContext>;
 
+/// What a window adds to the menu of an editor, just under the quick actions, for the commands
+/// that only it can carry out: given the menu so far and the editor it opens on. It ends what
+/// it adds with a separator.
+pub type MenuExtra = Rc<dyn Fn(Menu, &Entity<EditorView>, &App) -> Menu>;
+
 /// What is true where the menu was opened.
 #[derive(Clone, Copy, Debug, Default)]
 // A flag for each thing the menu looks at.
@@ -159,6 +164,11 @@ impl EditorView {
     /// Tells the view where to ask what the window knows, when its menu opens.
     pub fn set_menu_context(&mut self, source: impl Fn(&App) -> MenuContext + 'static) {
         self.menu_source = Some(Rc::new(source));
+    }
+
+    /// Gives the menu commands of the window's own, right below the quick actions.
+    pub fn set_menu_extra(&mut self, extra: Option<MenuExtra>) {
+        self.menu_extra = extra;
     }
 
     /// Gets the view ready for a menu opened by a click at `at`: focuses it, and puts the cursor
@@ -454,7 +464,7 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
         }),
     };
     let weak = view.downgrade();
-    Menu::new()
+    let mut menu = Menu::new()
         // Cut and Copy take the line of the cursor when nothing is selected, so they stay on.
         .quick_actions([
             MenuItem::action("Copy", Copy).icon(Lucide::Copy),
@@ -465,8 +475,11 @@ fn build(view: &Entity<EditorView>, cx: &App) -> Menu {
             MenuItem::action("Select All", SelectAll).icon(Lucide::ScanText),
             MenuItem::action("Toggle Comment", ToggleComment).icon(Lucide::MessageSquare),
             MenuItem::action("Duplicate Lines", DuplicateLines).icon(Lucide::CopyPlus),
-        ])
-        .when(enabled.conflict, |menu| conflict_items(menu).separator())
+        ]);
+    if let Some(extra) = editor.menu_extra.clone() {
+        menu = extra(menu, view, cx);
+    }
+    menu.when(enabled.conflict, |menu| conflict_items(menu).separator())
         .item(
             MenuItem::action("Go to Definition", GoToDefinition)
                 .icon(Lucide::LocateFixed)

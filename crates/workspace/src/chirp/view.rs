@@ -280,6 +280,18 @@ pub(super) fn editor(
     })
 }
 
+/// What the tab says when a request holds secrets that this keychain does not.
+fn lost_secrets(lost: usize) -> String {
+    let which = if lost == 1 {
+        "A value of the request was kept in a keychain".to_owned()
+    } else {
+        format!("{lost} values of the request were kept in a keychain")
+    };
+    format!(
+        "{which} that is not this computer's, so it cannot be sent. Type the value again to send the request."
+    )
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -310,8 +322,17 @@ impl ChirpView {
             window,
             |this, table, _: &TableEvent, window, cx| this.params_edited(table, window, cx),
         ));
-        for other in [&headers, &form, &parts, &variables] {
-            subscriptions.push(cx.subscribe(other, |this, _, _: &TableEvent, cx| this.edited(cx)));
+        subscriptions.push(cx.subscribe(&variables, |this, _, _: &TableEvent, cx| this.edited(cx)));
+        for other in [&headers, &form, &parts] {
+            subscriptions.push(cx.subscribe_in(
+                other,
+                window,
+                |this, table, event: &TableEvent, window, cx| match event {
+                    TableEvent::Changed => this.edited(cx),
+                    TableEvent::Keep(index) => this.keep_row(table, *index, window, cx),
+                    TableEvent::Release(index) => this.release_row(table, *index, window, cx),
+                },
+            ));
         }
         for input in [&auth_a, &auth_b, &file] {
             subscriptions.push(cx.subscribe(input, |this, _, event: &InputEvent, cx| {
@@ -321,7 +342,7 @@ impl ChirpView {
             }));
         }
         let body_events = Self::watch_body(&body, cx);
-        Self {
+        let mut this = Self {
             hub,
             focus: cx.focus_handle(),
             draft: Draft::default(),
@@ -361,14 +382,22 @@ impl ChirpView {
             reply_scroll: vireo_ui::gpui::ScrollHandle::new(),
             body_events,
             _subscriptions: subscriptions,
-        }
+        };
+        this.equip_body(cx);
+        this
     }
 
     /// Follows the edits of the editor of the request's body.
     fn watch_body(body: &Entity<EditorView>, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe(body, |this, _, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::Changed) {
-                this.edited(cx);
+            match event {
+                EditorEvent::Changed => {
+                    this.refresh_secret_chips(cx);
+                    this.edited(cx);
+                }
+                // The button under the body follows what is selected.
+                EditorEvent::SelectionsChanged => cx.notify(),
+                _ => {}
             }
         })
     }
@@ -494,6 +523,8 @@ impl ChirpView {
         };
         self.body = editor(&draft.text, language, false, window, cx);
         self.body_events = Self::watch_body(&self.body, cx);
+        self.equip_body(cx);
+        self.read_secrets_of(request, cx);
         self.file.update(cx, |input, cx| {
             input.set_value(draft.file.clone(), window, cx);
         });
@@ -620,6 +651,10 @@ impl ChirpView {
     /// Puts the request, with its variables filled in, on the clipboard as a cURL command.
     pub(crate) fn copy_curl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.request(cx);
+        let Ok(request) = self.with_secrets(&request, cx) else {
+            Self::tell_missing(window, cx);
+            return;
+        };
         let variables = self.variables_now(cx);
         let (filled, _) = vireo_chirp::fill(&request, &variables, &mut Dynamic::new());
         cx.write_to_clipboard(ClipboardItem::new_string(curl::to_curl(&filled)));
@@ -681,6 +716,15 @@ impl ChirpView {
             self.focus_address(window, cx);
             return;
         }
+        let sendable = match self.with_secrets(&request, cx) {
+            Ok(sendable) => sendable,
+            Err(lost) => {
+                self.phase = Phase::Failed(lost_secrets(lost));
+                self.reply = Reply::Body;
+                cx.notify();
+                return;
+            }
+        };
         let variables = self.variables_now(cx);
         let (session, options, environment, directory) = {
             let hub = self.hub.read(cx);
@@ -696,7 +740,7 @@ impl ChirpView {
         };
         let mut dynamic = Dynamic::new();
         let prepared = prepare(
-            &request,
+            &sendable,
             &mut PrepareContext {
                 variables: &variables,
                 dynamic: &mut dynamic,

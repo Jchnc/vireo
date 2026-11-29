@@ -4,6 +4,7 @@
 //! offers the rows people add most, rather than showing an empty grid.
 
 use vireo_chirp::draft::Pair;
+use vireo_chirp::secrets::{is_plain_secret, placeholder_id};
 use vireo_ui::form::{Button, ButtonKind, CheckField, FieldSize, IconButton, TextArea, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState, TextareaState};
@@ -37,12 +38,18 @@ pub(crate) struct Spec {
     pub separator: Separator,
     /// Rows to offer an empty table, as a name and a value.
     pub suggestions: &'static [(&'static str, &'static str)],
+    /// Whether the value of a row can be kept in the keychain, which a lock on the row does.
+    pub keepable: bool,
 }
 
 /// What the table tells whoever shows it.
 pub(crate) enum TableEvent {
     /// A name, a value or a box changed, or a row was added or removed.
     Changed,
+    /// The lock of the row at this index was used to keep its value in the keychain.
+    Keep(usize),
+    /// The lock of the row at this index was used to take its value out of the keychain.
+    Release(usize),
 }
 
 impl EventEmitter<TableEvent> for PairTable {}
@@ -96,6 +103,28 @@ impl PairTable {
                 })
             })
             .collect()
+    }
+
+    /// The value of the row at `index`, as it is now.
+    pub(crate) fn value_at(&self, index: usize, cx: &vireo_ui::gpui::App) -> Option<String> {
+        let row = self.rows.get(index)?;
+        Some(row.value.read(cx).value().to_string())
+    }
+
+    /// Puts `value` in the row at `index`, as if it was typed.
+    pub(crate) fn set_value_at(
+        &mut self,
+        index: usize,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.rows.get(index) {
+            row.value.update(cx, |input, cx| {
+                input.set_value(value.to_owned(), window, cx);
+            });
+            Self::changed(cx);
+        }
     }
 
     /// Shows `pairs` instead of what the table held, without telling that it changed.
@@ -340,10 +369,56 @@ impl PairTable {
             .into_any_element()
     }
 
+    /// The lock of a row: closed and always there when its value is kept in the keychain, an
+    /// open one that shows on hover when the value could be.
+    fn render_locks(
+        &self,
+        index: usize,
+        kept: bool,
+        keepable: bool,
+        group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = |part: &str| SharedString::from(format!("{}-{part}", self.id));
+        h_flex()
+            .flex_none()
+            .when(kept, |line| {
+                line.child(
+                    IconButton::new((id("release"), index), IconName::LockOpen)
+                        .size(FieldSize::Small)
+                        .tooltip("Take Out of Keychain")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TableEvent::Release(index));
+                        })),
+                )
+            })
+            .when(keepable, |line| {
+                line.child(
+                    div()
+                        .invisible()
+                        .group_hover(group.clone(), vireo_ui::gpui::Styled::visible)
+                        .child(
+                            IconButton::new((id("keep"), index), IconName::Lock)
+                                .size(FieldSize::Small)
+                                .tooltip("Keep in Keychain")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(TableEvent::Keep(index));
+                                })),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_rows(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let rows = self.rows.iter().enumerate().map(|(index, row)| {
             let enabled = row.enabled;
+            let value = row.value.read(cx).value().to_string();
+            let kept = self.spec.keepable && placeholder_id(&value).is_some();
+            // A part that starts with @ is the path of a file, which is not kept.
+            let keepable =
+                self.spec.keepable && !kept && is_plain_secret(&value) && !value.starts_with('@');
             let id = |part: &str| SharedString::from(format!("{}-{part}", self.id));
             let group = id(&format!("row-{index}"));
             h_flex()
@@ -379,12 +454,16 @@ impl PairTable {
                         .flex_1()
                         .min_w_0()
                         .opacity(if enabled { 1.0 } else { 0.5 })
-                        .child(
+                        .child(if kept {
+                            kept_value(&theme)
+                        } else {
                             TextField::new((id("value"), index), &row.value)
                                 .size(FieldSize::Small)
-                                .bare(true),
-                        ),
+                                .bare(true)
+                                .into_any_element()
+                        }),
                 )
+                .child(self.render_locks(index, kept, keepable, &group, cx))
                 .child(
                     div()
                         .flex_none()
@@ -417,6 +496,20 @@ impl PairTable {
             )
             .into_any_element()
     }
+}
+
+/// What stands where the value of a row that is kept in the keychain would be.
+fn kept_value(theme: &vireo_ui::gpui::component::Theme) -> AnyElement {
+    h_flex()
+        .h(zoomed(24.0))
+        .px_2()
+        .gap_1p5()
+        .items_center()
+        .text_size(zoomed(12.0))
+        .text_color(theme.muted_foreground)
+        .child(Icon::new(IconName::Lock).small())
+        .child("Kept in your keychain")
+        .into_any_element()
 }
 
 impl Render for PairTable {

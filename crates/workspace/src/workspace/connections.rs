@@ -696,6 +696,8 @@ impl Workspace {
         for session in &sessions {
             self.stop_retrying_of(session);
         }
+        // The explorers of the host's folders are kept as they were left, before they are gone.
+        self.remember_now(cx);
         // The files of the host cannot be saved once it is gone, so their tabs go with it.
         let editors: Vec<_> = self
             .tabs()

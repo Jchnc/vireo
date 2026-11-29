@@ -26,6 +26,7 @@ use crate::nav_history::NavHistory;
 use crate::sidebar_views::ViewPrefs;
 use crate::view_state::{
     BottomPane, FileState, Folded, FolderLayout, Layout, OpenTab, REMOTE_OPEN_FOLDERS, State,
+    open_differs,
 };
 
 /// Pause after the first change before the state is written.
@@ -269,6 +270,36 @@ impl Workspace {
     /// The files and places visited in `folder`, best first.
     pub(super) fn remembered_visits(&mut self, folder: &Path, now: u64) -> Vec<Ranked> {
         self.remembered_state().frecency.ranked(folder, now)
+    }
+
+    /// Notes that the explorer of the folder `root` changed, which for a folder on another
+    /// machine is kept soon after: its open folders are a round trip each to open again, and
+    /// the connection can end, by the user or not, before the window is laid out again. Nothing
+    /// is done for a folder of this computer, whose explorer is kept with the layout, as it
+    /// always was.
+    pub(super) fn explorer_changed(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(project) = self
+            .project_at(root)
+            .filter(|project| matches!(project.source, ProjectSource::Remote { .. }))
+        else {
+            return;
+        };
+        let mut open = project.panel.read(cx).open_below_root();
+        open.truncate(REMOTE_OPEN_FOLDERS);
+        let differs = open_differs(self.remembered_state().layout.as_ref(), root, &open);
+        if differs {
+            self.remembered.unsaved = true;
+            self.remember_soon(cx);
+        }
+    }
+
+    /// Takes the state of the window and has it written now, for what is about to go away: the
+    /// folders of a host that is being disconnected keep how their explorer was left.
+    pub(super) fn remember_now(&mut self, cx: &mut Context<Self>) {
+        if !self.restoring {
+            self.remember_all(cx);
+            self.write_remembered();
+        }
     }
 
     /// Notes that something worth remembering changed. The state is taken

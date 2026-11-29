@@ -9,7 +9,11 @@
 //! is given says so, the way a variable's name does (see [`looks_secret`]): the members of a JSON
 //! object, the fields of a form, the parts of a multipart body and the elements of an XML
 //! document. A value that is not named so is kept out of a file by being made a variable, which
-//! the environment can keep in the keychain.
+//! the environment can keep in the keychain, or by being marked: the person picks the value and
+//! its text is swapped for a placeholder of its own, so the mark lives in the text and goes where
+//! the text goes. A stored copy of a request keeps such a placeholder as it is
+//! ([`reveal`] puts back only what [`conceal`] took out); the request that is about to be sent
+//! has them all filled in ([`resolve`]).
 
 use std::ops::Range;
 
@@ -92,6 +96,13 @@ fn is_secret(text: &str) -> bool {
 /// The parts of the address that are secret, as byte ranges in order: the password of the user
 /// info, and the value of each sensitive parameter of the query.
 fn address_secrets(url: &str) -> Vec<Range<usize>> {
+    let mut found = address_places(url);
+    found.retain(|range| !range.is_empty() && is_secret(&url[range.clone()]));
+    found
+}
+
+/// Where the address keeps what is secret in it, whatever those places hold now.
+fn address_places(url: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let authority_start = url.find("://").map_or(0, |at| at + 3);
     let authority_end = url[authority_start..]
@@ -122,7 +133,6 @@ fn address_secrets(url: &str) -> Vec<Range<usize>> {
             start += pair.len() + 1;
         }
     }
-    found.retain(|range| !range.is_empty() && is_secret(&url[range.clone()]));
     found
 }
 
@@ -157,13 +167,64 @@ pub fn conceal(request: &mut Request, keep: &mut impl FnMut(&str) -> Option<Stri
     }
 }
 
-/// Puts back the secrets of `request` that `lookup` knows by id; the others stay placeholders.
+/// Puts back the secrets that [`conceal`] took out of `request`, where `lookup` knows them by id;
+/// the others stay placeholders. A placeholder anywhere else was put there by a person, to keep
+/// that value out of the files, so it stays one: see [`resolve`] for sending.
 pub fn reveal(request: &mut Request, lookup: &mut impl FnMut(&str) -> Option<String>) {
+    for header in &mut request.headers {
+        if HEADERS
+            .iter()
+            .any(|name| header.name.eq_ignore_ascii_case(name))
+        {
+            header.value = reveal_text(&header.value, lookup);
+        }
+    }
+    let places = address_places(&request.url);
+    reveal_places(&mut request.url, places, lookup);
+    let places = body::places(request);
+    reveal_places(&mut request.body, places, lookup);
+}
+
+/// Fills in the placeholders that lie in `places` of `text`, which are in order and apart.
+fn reveal_places(
+    text: &mut String,
+    places: Vec<Range<usize>>,
+    lookup: &mut impl FnMut(&str) -> Option<String>,
+) {
+    // Back to front, so that a replacement does not move the places before it.
+    for place in places.into_iter().rev() {
+        let revealed = reveal_text(&text[place.clone()], lookup);
+        if revealed != text[place.clone()] {
+            text.replace_range(place, &revealed);
+        }
+    }
+}
+
+/// Puts back every secret of `request` that `lookup` knows by id, wherever its placeholder is:
+/// the request as it is sent.
+pub fn resolve(request: &mut Request, lookup: &mut impl FnMut(&str) -> Option<String>) {
     for header in &mut request.headers {
         header.value = reveal_text(&header.value, lookup);
     }
     request.url = reveal_text(&request.url, lookup);
     request.body = reveal_text(&request.body, lookup);
+}
+
+/// Where the placeholders are in `text`, as byte ranges in order.
+pub fn placeholders(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(open) = text[at..].find(OPENING).map(|offset| at + offset) {
+        let after = open + OPENING.len();
+        let Some(close) = text[after..].find(CLOSING).map(|offset| after + offset) else {
+            break;
+        };
+        if close > after {
+            found.push(open..close + CLOSING.len());
+        }
+        at = close + CLOSING.len();
+    }
+    found
 }
 
 /// The id of the secret when `text` is a placeholder and nothing else.
@@ -223,9 +284,10 @@ pub fn ids_in(text: &str) -> Vec<String> {
     found
 }
 
-/// How many values of the body of `request` are secret and in plain text.
-pub fn body_secret_count(request: &Request) -> usize {
-    body::secrets(request).len()
+/// How many values of the body of `request` are kept in the keychain, or will be: the ones
+/// named like a secret that are in plain text, and the placeholders of values that were marked.
+pub fn kept_in_body(request: &Request) -> usize {
+    body::secrets(request).len() + placeholders(&request.body).len()
 }
 
 /// Whether `request` holds a secret in plain text.
@@ -458,5 +520,66 @@ mod tests {
         let mut secret_less = with_body("application/json", r#"{"keyboard": "qwerty"}"#);
         assert!(!holds_secret(&secret_less));
         assert_eq!(concealed(&mut secret_less), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_value_marked_by_a_person_keeps_its_placeholder_until_the_request_is_sent() {
+        let body =
+            r#"{"user": "ana", "note": "{{vireo-secret:m1}}", "password": "{{vireo-secret:s1}}"}"#;
+        let mut one = with_body("application/json", body);
+        one.headers
+            .push(Header::new("X-Signature", "{{vireo-secret:m2}}"));
+        one.headers
+            .push(Header::new("Authorization", "{{vireo-secret:s2}}"));
+        let lookup = |id: &str| Some(format!("<{id}>"));
+
+        // Stored copies get back what was taken out of them, and nothing else.
+        let mut stored = one.clone();
+        reveal(&mut stored, &mut |id| lookup(id));
+        assert_eq!(
+            stored.body,
+            r#"{"user": "ana", "note": "{{vireo-secret:m1}}", "password": "<s1>"}"#
+        );
+        assert_eq!(stored.headers[1].value, "{{vireo-secret:m2}}");
+        assert_eq!(stored.headers[2].value, "<s2>");
+        assert_eq!(ids(&stored), ["m2", "m1"]);
+
+        // What is sent has them all.
+        resolve(&mut one, &mut |id| lookup(id));
+        assert_eq!(
+            one.body,
+            r#"{"user": "ana", "note": "<m1>", "password": "<s1>"}"#
+        );
+        assert_eq!(one.headers[1].value, "<m2>");
+    }
+
+    #[test]
+    fn a_marked_value_stays_a_placeholder_in_the_address_too() {
+        let mut one = request(
+            "https://api.test/x?sig={{vireo-secret:m1}}&api_key={{vireo-secret:s1}}",
+            &[],
+        );
+        reveal(&mut one, &mut |id| Some(format!("<{id}>")));
+        assert_eq!(
+            one.url,
+            "https://api.test/x?sig={{vireo-secret:m1}}&api_key=<s1>"
+        );
+    }
+
+    #[test]
+    fn placeholders_are_found_where_they_are_and_counted_with_the_secrets_of_a_body() {
+        let text =
+            "a{{vireo-secret:x}}b{{token}}{{vireo-secret:}}{{vireo-secret:y}}{{vireo-secret:z";
+        let found = placeholders(text);
+        assert_eq!(found, [1..19, 46..64]);
+        assert_eq!(&text[found[1].clone()], "{{vireo-secret:y}}");
+        assert_eq!(placeholders("").len(), 0);
+
+        let marked = with_body(
+            "application/json",
+            r#"{"password": "hunter2", "note": "{{vireo-secret:m1}}", "a": "{{vireo-secret:m2}}"}"#,
+        );
+        assert_eq!(kept_in_body(&marked), 3);
+        assert_eq!(kept_in_body(&with_body("text/plain", "plain")), 0);
     }
 }

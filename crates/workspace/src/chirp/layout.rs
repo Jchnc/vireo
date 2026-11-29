@@ -20,7 +20,7 @@ use super::view::ChirpView;
 /// How wide the tab must be for the answer to sit beside the request.
 pub(super) const SIDE_BY_SIDE_WIDTH: f32 = 880.0;
 /// The least of the height the request keeps when they are stacked.
-const MIN_REQUEST_HEIGHT: f32 = 150.0;
+const MIN_REQUEST_HEIGHT: f32 = 230.0;
 /// The least of the height the answer keeps when they are stacked.
 const MIN_RESPONSE_HEIGHT: f32 = 140.0;
 /// The least of the width each keeps when they are side by side.

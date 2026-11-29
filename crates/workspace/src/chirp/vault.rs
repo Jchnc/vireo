@@ -130,6 +130,14 @@ impl Vault {
         });
     }
 
+    /// The secret kept under `id` when this run already holds it, from having kept it or read
+    /// it; the keychain is not asked, so it never blocks.
+    pub(crate) fn known(&self, id: &str) -> Option<String> {
+        let state = self.state();
+        let (secret, _) = state.kept.iter().find(|(_, known)| known == id)?;
+        Some(secret.to_string())
+    }
+
     /// The secret kept under `id`, as it was found or kept. Blocks on the keychain.
     pub(crate) fn get(&self, id: &str) -> Option<Zeroizing<String>> {
         if let Some((secret, _)) = self.state().kept.iter().find(|(_, known)| known == id) {
@@ -314,5 +322,22 @@ mod tests {
         assert_eq!(lookup("a1").as_deref(), Some("tok"));
         vault.needs(&Owner::History, HashSet::new());
         assert!(store.get(SERVICE, "a1").is_some());
+    }
+
+    #[test]
+    fn a_marked_value_is_known_to_the_run_that_kept_it_without_asking_the_keychain() {
+        let store = Arc::new(MemoryStore::new());
+        store.set(SERVICE, "a1", "from-before").unwrap();
+        let vault = Vault::in_store(store.clone());
+        let id = vault.keep(&Owner::Session, "marked").unwrap();
+        assert_eq!(vault.known(&id).as_deref(), Some("marked"));
+        // What only the keychain holds is not known until it is read.
+        assert_eq!(vault.known("a1"), None);
+        vault.read(&Owner::Session, &["a1".to_owned()]);
+        assert_eq!(vault.known("a1").as_deref(), Some("from-before"));
+        // A tab that no longer holds the placeholder lets it go.
+        vault.needs(&Owner::Session, HashSet::new());
+        assert_eq!(vault.known(&id), None);
+        assert_eq!(store.get(SERVICE, &id), None);
     }
 }

@@ -198,7 +198,7 @@ pub(crate) fn tools(panel: &Entity<RemotePanel>) -> Vec<Tool> {
     vec![
         Tool::new("remote-new", IconName::Plus, "New Connection")
             .on_view(panel, |_, _, cx| cx.emit(RemoteEvent::New)),
-        Tool::new("remote-import", IconName::FileUp, "Import Connections…")
+        Tool::new("remote-import", IconName::Import, "Import Connections…")
             .on_view(panel, |_, _, cx| cx.emit(RemoteEvent::Import)),
         Tool::new("remote-export", IconName::FileDown, "Export Connections…")
             .on_view(panel, |_, _, cx| cx.emit(RemoteEvent::Export(Vec::new()))),

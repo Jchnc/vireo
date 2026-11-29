@@ -9,10 +9,18 @@ use crate::model::{Request, media_type, parameter};
 
 /// The spans of `request.body` that are secret, in order and apart from each other.
 pub(super) fn secrets(request: &Request) -> Vec<Range<usize>> {
+    let mut found = places(request);
+    found.retain(|span| !span.is_empty() && super::is_secret(&request.body[span.clone()]));
+    found
+}
+
+/// The spans of `request.body` where a secret belongs, by the name they are given, whatever they
+/// hold now: in order and apart from each other.
+pub(super) fn places(request: &Request) -> Vec<Range<usize>> {
     let body = request.body.as_str();
     let content_type = request.header("content-type").unwrap_or_default();
     let kind = media_type(content_type).to_ascii_lowercase();
-    let mut found = if kind == "application/x-www-form-urlencoded" {
+    if kind == "application/x-www-form-urlencoded" {
         form(body)
     } else if kind == "multipart/form-data" {
         multipart(body, parameter(content_type, "boundary"))
@@ -24,9 +32,7 @@ pub(super) fn secrets(request: &Request) -> Vec<Range<usize>> {
         xml(body)
     } else {
         Vec::new()
-    };
-    found.retain(|span| !span.is_empty() && super::is_secret(&body[span.clone()]));
-    found
+    }
 }
 
 /// The index just after the string that starts at the quote `open`; `None` when it has no end.

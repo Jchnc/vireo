@@ -2,8 +2,8 @@
 
 use vireo_chirp::draft::BodyKind;
 use vireo_chirp::env::{Origin, looks_secret};
-use vireo_chirp::secrets::{body_secret_count, is_plain_secret};
-use vireo_ui::form::{FieldSize, IconButton, TextField};
+use vireo_chirp::secrets::{is_plain_secret, kept_in_body};
+use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -22,6 +22,13 @@ use super::view::{AuthKind, ChirpView, Section};
 /// Height of the row of sections.
 const SECTION_HEIGHT: f32 = 32.0;
 
+/// The least height of the editor of a body, which the lines of a short window may take from.
+const EDITOR_HEIGHT: f32 = 70.0;
+
+/// The least height of a typed body with the kinds above it and the line under it: with less
+/// room than this the request scrolls.
+const BODY_HEIGHT: f32 = 170.0;
+
 /// The headers that are added most.
 const COMMON_HEADERS: &[(&str, &str)] = &[
     ("Content-Type", "application/json"),
@@ -38,6 +45,7 @@ pub(super) const PARAMS: Spec = Spec {
     value_hint: "value",
     separator: Separator::Equals,
     suggestions: &[],
+    keepable: false,
 };
 
 /// The headers.
@@ -48,6 +56,7 @@ pub(super) const HEADERS: Spec = Spec {
     value_hint: "value",
     separator: Separator::Colon,
     suggestions: COMMON_HEADERS,
+    keepable: true,
 };
 
 /// The fields of a form body.
@@ -58,6 +67,7 @@ pub(super) const FORM: Spec = Spec {
     value_hint: "value",
     separator: Separator::Equals,
     suggestions: &[],
+    keepable: true,
 };
 
 /// The parts of a multipart body.
@@ -68,6 +78,7 @@ pub(super) const PARTS: Spec = Spec {
     value_hint: "value, or @path of a file",
     separator: Separator::Equals,
     suggestions: &[],
+    keepable: true,
 };
 
 /// The variables of the request itself.
@@ -78,6 +89,7 @@ pub(super) const VARIABLES: Spec = Spec {
     value_hint: "value",
     separator: Separator::Equals,
     suggestions: &[],
+    keepable: false,
 };
 
 impl ChirpView {
@@ -124,7 +136,6 @@ impl ChirpView {
                 "Variables",
                 "chirp-section-variables",
             ));
-        let filling = self.section == Section::Body && self.draft.body_kind.is_text();
         let content = match self.section {
             Section::Params => self.params.clone().into_any_element(),
             Section::Headers => self.headers.clone().into_any_element(),
@@ -136,24 +147,20 @@ impl ChirpView {
             .size_full()
             .child(tabs)
             .child(div().h(vireo_ui::gpui::px(1.0)).w_full().bg(theme.border))
-            .child(if filling {
-                div().flex_1().min_h_0().child(content).into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(scrolled(
-                        div()
-                            .id("chirp-request-scroll")
-                            .size_full()
-                            .scroll_gutter()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(content),
-                        &self.scroll,
-                    ))
-                    .into_any_element()
-            })
+            // A body that is typed fills the room there is, and scrolls with the rest once the
+            // room is less than it needs: a short window, or a large zoom.
+            .child(
+                div().flex_1().min_h_0().child(scrolled(
+                    div()
+                        .id("chirp-request-scroll")
+                        .size_full()
+                        .scroll_gutter()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .child(content),
+                    &self.scroll,
+                )),
+            )
             .into_any_element()
     }
 
@@ -177,7 +184,7 @@ impl ChirpView {
             ),
             BodyKind::Json | BodyKind::Text | BodyKind::Xml => div()
                 .flex_1()
-                .min_h(zoomed(90.0))
+                .min_h(zoomed(EDITOR_HEIGHT))
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(theme.border)
@@ -199,7 +206,7 @@ impl ChirpView {
         let fills = self.draft.body_kind.is_text();
         let kept = self.secrets_line(cx);
         v_flex()
-            .when(fills, vireo_ui::gpui::Styled::h_full)
+            .when(fills, |body| body.h_full().min_h(zoomed(BODY_HEIGHT)))
             .px_2()
             .py_2()
             .gap_2()
@@ -210,8 +217,9 @@ impl ChirpView {
     }
 
     /// The line under a body that says its secrets are kept in the keychain: the values named
-    /// like a secret (`password`, `token`, `client_secret`), which no file of Vireo holds. It
-    /// teaches the rule while there is nothing yet to show for it.
+    /// like a secret (`password`, `token`, `client_secret`), which no file of Vireo holds, and
+    /// the ones that were picked. It teaches the rule while there is nothing yet to show for it,
+    /// and under a text body offers to keep the selected value.
     fn secrets_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if matches!(
             self.draft.body_kind,
@@ -220,11 +228,16 @@ impl ChirpView {
             return None;
         }
         let theme = cx.theme().clone();
-        let count = body_secret_count(&self.collected(cx).to_request());
+        let count = kept_in_body(&self.collected(cx).to_request());
         let (icon, text) = match count {
             0 => (
                 IconName::LockOpen,
-                "Values named password, token, secret or key are kept in your keychain".to_owned(),
+                if self.draft.body_kind.is_text() {
+                    "Values named password, token, secret or key are kept in your keychain"
+                } else {
+                    "Values named password, token, secret or key are kept in your keychain. The lock on a row keeps any other value."
+                }
+                .to_owned(),
             ),
             1 => (
                 IconName::Lock,
@@ -240,14 +253,59 @@ impl ChirpView {
         } else {
             theme.foreground
         };
+        let picks = self.draft.body_kind.is_text();
+        let (hint, selected) = if picks {
+            (
+                "Keep the selected value in your keychain, not in Vireo's files",
+                self.body
+                    .read(cx)
+                    .editor()
+                    .selections()
+                    .iter()
+                    .any(|selection| !selection.is_empty()),
+            )
+        } else {
+            ("", false)
+        };
         Some(
             h_flex()
-                .gap_1p5()
+                .gap_x_3()
+                .gap_y_1()
+                .flex_wrap()
                 .items_center()
                 .text_size(zoomed(11.5))
                 .text_color(color)
-                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
-                .child(text)
+                .child(
+                    // The words wrap inside the room there is, beside their lock.
+                    h_flex()
+                        .max_w_full()
+                        .gap_1p5()
+                        .items_start()
+                        .child(
+                            Icon::new(icon)
+                                .small()
+                                .flex_none()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(div().min_w_0().child(text)),
+                )
+                .when(picks, |line| {
+                    line.child(
+                        Button::new("chirp-keep-selection", "Keep Selection")
+                            .kind(ButtonKind::Ghost)
+                            .size(FieldSize::Small)
+                            .icon(IconName::Lock)
+                            .disabled(!selected)
+                            .tooltip(if selected {
+                                hint
+                            } else {
+                                "Select a value in the body first"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.keep_selection(window, cx);
+                            })),
+                    )
+                })
                 .into_any_element(),
         )
     }

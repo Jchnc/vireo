@@ -53,7 +53,7 @@ use crate::inlays::{InlayHint, Inlays};
 use crate::inline::InlineState;
 use crate::lightbulb::Lightbulb;
 use crate::lines::{LineCache, RowSource, ShapedRow, TextStyle, Want};
-use crate::menu::{MenuSource, editor_menu, keyboard_menu_anchor};
+use crate::menu::{MenuExtra, MenuSource, editor_menu, keyboard_menu_anchor};
 use crate::minimap::MinimapState;
 use crate::peers::Peers;
 use crate::rows::RowMap;
@@ -409,6 +409,7 @@ pub struct EditorView {
     pub(crate) chip_menu: Option<ChipMenu>,
     /// Where the right-click menu asks what the window around the view knows.
     pub(crate) menu_source: Option<MenuSource>,
+    pub(crate) menu_extra: Option<MenuExtra>,
     /// Where the keyboard is opening the menu, for the build that follows.
     pub(crate) menu_origin: Option<Point<Pixels>>,
     pub(crate) find: Option<crate::find::FindBar>,
@@ -508,6 +509,7 @@ impl EditorView {
             blame: InlineBlame::default(),
             inlays: Inlays::default(),
             menu_source: None,
+            menu_extra: None,
             menu_origin: None,
             find: None,
             frame_highlights: Vec::new(),
