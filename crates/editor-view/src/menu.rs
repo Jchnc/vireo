@@ -332,12 +332,20 @@ fn run_menu(view: &Entity<EditorView>, index: usize, cx: &App) -> Menu {
                     this.run_item(index, RunAction::Run, cx);
                 }),
         )
-        .item(
-            MenuItem::new("Debug")
-                .icon(Lucide::Bug)
-                .on_view(&weak, move |this, _, cx| {
-                    this.run_item(index, RunAction::Debug, cx);
-                }),
+        // Only the languages that a debug adapter follows have the command.
+        .when(
+            view.read(cx)
+                .run_language()
+                .is_some_and(vireo_language::is_debuggable),
+            |menu| {
+                menu.item(
+                    MenuItem::new("Debug")
+                        .icon(Lucide::Bug)
+                        .on_view(&weak, move |this, _, cx| {
+                            this.run_item(index, RunAction::Debug, cx);
+                        }),
+                )
+            },
         )
         .separator()
         .when_some(view.read(cx).run_item_line(index), |menu, line| {

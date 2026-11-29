@@ -24,6 +24,6 @@ pub use folds::{FoldKind, FoldRange, from_indentation, normalize};
 pub use highlight::{Highlight, HighlightSpan};
 pub use language::{Language, QueryCompileError};
 pub use registry::LanguageRegistry;
-pub use runnables::{Runnable, RunnableKind, scan};
+pub use runnables::{Runnable, RunnableKind, is_debuggable, scan};
 pub use syntax::{MAX_PARSE_BYTES, Syntax};
 pub use window::Window;
