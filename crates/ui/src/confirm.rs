@@ -162,6 +162,7 @@ pub struct Prompt {
     title: SharedString,
     message: Option<SharedString>,
     items: Vec<SharedString>,
+    whole_items: bool,
     primary: SharedString,
     secondary: Option<SharedString>,
     cancel: Option<SharedString>,
@@ -178,6 +179,7 @@ impl Prompt {
             title: title.into(),
             message: None,
             items: Vec::new(),
+            whole_items: false,
             primary: "OK".into(),
             secondary: None,
             cancel: Some("Cancel".into()),
@@ -214,6 +216,14 @@ impl Prompt {
     #[must_use]
     pub fn items(mut self, items: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.items = items.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Lets each listed name wrap over several lines instead of being cut short with an
+    /// ellipsis, for a name that must be read in full, such as a key's fingerprint.
+    #[must_use]
+    pub fn items_whole(mut self) -> Self {
+        self.whole_items = true;
         self
     }
 
@@ -427,7 +437,7 @@ impl Body {
                     .gap_0p5()
                     .children(self.request.items.iter().map(|item| {
                         div()
-                            .truncate()
+                            .when(!self.request.whole_items, gpui_kit::Styled::truncate)
                             .text_size(zoomed(12.5))
                             .line_height(zoomed(20.0))
                             .text_color(theme.foreground)
@@ -555,6 +565,13 @@ mod tests {
         let request = Prompt::new("Save?").primary("Save").secondary("Don't Save");
         let order: Vec<_> = request.buttons().into_iter().map(|(c, ..)| c).collect();
         assert_eq!(order, [Choice::Cancel, Choice::Secondary, Choice::Primary]);
+    }
+
+    #[test]
+    fn listed_names_are_cut_short_unless_asked_to_be_whole() {
+        let list = Prompt::new("Trust?").items(["SHA256:abc"]);
+        assert!(!list.whole_items);
+        assert!(list.items_whole().whole_items);
     }
 
     #[test]

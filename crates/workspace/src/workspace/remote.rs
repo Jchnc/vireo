@@ -541,6 +541,7 @@ impl Workspace {
                             .kind(Kind::Danger)
                             .message(detail)
                             .items([fingerprint])
+                            .items_whole()
                             .without_cancel(),
                     );
                     cx.background_spawn(async move {
@@ -561,6 +562,7 @@ impl Workspace {
                     Prompt::new(format!("Do you trust {target}?"))
                         .message(detail)
                         .items([fingerprint])
+                        .items_whole()
                         .primary("Connect"),
                 );
                 cx.background_spawn(async move {
