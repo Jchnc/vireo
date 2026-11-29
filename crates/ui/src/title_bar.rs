@@ -43,6 +43,9 @@ const TITLE_SIZE: f32 = 12.0;
 /// How far the title keeps from what is beside it in the bar, before the zoom.
 const TITLE_MARGIN: f32 = 10.0;
 
+/// The space between two parts of the title, before the zoom.
+const TITLE_GAP: f32 = 6.0;
+
 /// The least width, before the zoom, the title has for its text: in less it would be a few letters
 /// and an ellipsis, which is noise, and it is left out whole.
 const TITLE_LEAST: f32 = 96.0;
@@ -56,16 +59,24 @@ pub struct TitleRoom(Rc<Cell<Option<Pixels>>>);
 impl TitleRoom {
     /// Whether the room is enough to show the title in. It is until a frame says it is not.
     pub fn is_enough(&self) -> bool {
-        self.0
-            .get()
-            .is_none_or(|room| room >= zoomed(TITLE_LEAST + 2.0 * TITLE_MARGIN))
+        self.is_enough_for(1)
     }
 
-    /// Takes note of the `room` a frame found, and says whether that changes [`Self::is_enough`].
+    /// Whether the room is enough for `parts` parts of the title side by side, each of which
+    /// keeps the least width of its own: in less room the last ones are left out rather than
+    /// every part cut down to an ellipsis. It is until a frame says it is not.
+    pub fn is_enough_for(&self, parts: usize) -> bool {
+        let parts = f32::from(u8::try_from(parts.max(1)).unwrap_or(u8::MAX));
+        let least = parts * TITLE_LEAST + (parts - 1.0) * TITLE_GAP + 2.0 * TITLE_MARGIN;
+        self.0.get().is_none_or(|room| room >= zoomed(least))
+    }
+
+    /// Takes note of the `room` a frame found, and says whether that changes what
+    /// [`Self::is_enough_for`] says of one part or of two.
     fn measured(&self, room: Pixels) -> bool {
-        let before = self.is_enough();
+        let before = (self.is_enough_for(1), self.is_enough_for(2));
         self.0.set(Some(room));
-        self.is_enough() != before
+        (self.is_enough_for(1), self.is_enough_for(2)) != before
     }
 }
 
@@ -85,7 +96,7 @@ pub fn title_row(room: &TitleRoom, redraw: impl Fn(&mut App) + 'static) -> Div {
         .min_w_0()
         .items_center()
         .justify_center()
-        .gap(zoomed(6.0))
+        .gap(zoomed(TITLE_GAP))
         .px(zoomed(TITLE_MARGIN))
         .overflow_hidden()
         .whitespace_nowrap()
@@ -420,5 +431,19 @@ mod tests {
         );
         assert!(room.measured(px(400.0)), "and room again");
         assert!(room.is_enough());
+    }
+
+    #[test]
+    fn two_parts_need_the_room_of_two_and_the_last_is_left_out_before_both_are_cut_to_nothing() {
+        let room = TitleRoom::default();
+        assert!(room.is_enough_for(2), "nothing was measured yet");
+        // Room for one part and a margin each side, but not for a second.
+        assert!(room.measured(zoomed(TITLE_LEAST + 2.0 * TITLE_MARGIN + 2.0)));
+        assert!(room.is_enough_for(1));
+        assert!(!room.is_enough_for(2));
+        assert!(!room.measured(zoomed(TITLE_LEAST + 2.0 * TITLE_MARGIN + 4.0)));
+        assert!(room.measured(zoomed(2.0 * TITLE_LEAST + TITLE_GAP + 2.0 * TITLE_MARGIN)));
+        assert!(room.is_enough_for(2));
+        assert_eq!(room.is_enough_for(0), room.is_enough_for(1));
     }
 }
