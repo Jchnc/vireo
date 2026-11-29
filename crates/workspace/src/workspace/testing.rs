@@ -221,6 +221,7 @@ impl Workspace {
         match event {
             TestEvent::Discover => self.discover_tests(root, cx),
             TestEvent::Run(request) => self.run_tests(root, request, window, cx),
+            TestEvent::Debug(request) => self.debug_tests(root, request, window, cx),
             TestEvent::Stop => self.stop_tests(cx),
             TestEvent::Open { path, line, column } => {
                 let line = u32::try_from(*line).ok();
@@ -314,6 +315,42 @@ impl Workspace {
             return;
         }
         self.run_cases(root, &indices, window, cx);
+    }
+
+    /// Debugs the tests `request` names, which have to be of one tool and project.
+    fn debug_tests(
+        &mut self,
+        root: &Path,
+        request: &RunRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .running_test_panel()
+            .is_some_and(|panel| panel.read(cx).is_running())
+        {
+            notify(window, cx, "Tests are running already.");
+            return;
+        }
+        let Some(panel) = self.test_panel_of(root) else {
+            return;
+        };
+        let (cases, whole, everything) = {
+            let panel = panel.read(cx);
+            let indices = panel.cases_of(request);
+            let batches = runner::batches(panel.suite(), &indices);
+            let [batch] = batches.as_slice() else {
+                notify(window, cx, "Debug the tests of one tool at a time.");
+                return;
+            };
+            let cases: Vec<TestCase> = batch
+                .cases
+                .iter()
+                .map(|index| panel.suite().cases()[*index].clone())
+                .collect();
+            (cases, batch.whole, batch.everything)
+        };
+        self.debug_listed_tests(root, &cases, whole, everything, "these", window, cx);
     }
 
     /// Runs the cases at `indices` of the suite of the folder `root`.

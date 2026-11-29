@@ -124,11 +124,28 @@ impl TestPanel {
                 cx.emit(TestEvent::Run(RunRequest::Cases(cases.clone())));
             }
         }));
+        // Only the tests of the tools a debugger can follow have a button for it.
+        let debug = self.debuggable(&cases).then(|| {
+            row_button("test-debug", IconName::Bug, "Debug").on_click(cx.listener({
+                let cases = cases.clone();
+                move |_, _, _, cx| {
+                    cx.emit(TestEvent::Debug(RunRequest::Cases(cases.clone())));
+                }
+            }))
+        });
         Some(
-            row.actions(std::iter::once(run).chain(output))
+            row.actions(debug.into_iter().chain(std::iter::once(run)).chain(output))
                 .on_click(cx.listener(move |this, _, _, cx| this.click_node(&key, cx)))
                 .into_any_element(),
         )
+    }
+
+    /// Whether a debugger follows the tests at these positions of the suite.
+    fn debuggable(&self, cases: &Range<usize>) -> bool {
+        self.suite
+            .cases()
+            .get(cases.start)
+            .is_some_and(|case| runner::by_id(case.runner).is_some_and(|tool| tool.id() == "java"))
     }
 
     /// A test: its status as the icon, its time at the end.

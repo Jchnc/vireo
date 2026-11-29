@@ -290,7 +290,10 @@ impl Workspace {
         self.debug.running_in = Some(root.to_path_buf());
         self.debug.console.update(cx, |console, cx| {
             console.start_afresh(cx);
-            console.print(&format!("Debugging {}", launch.name()), Tone::Note, cx);
+            // The names of the entries of the list say what is done already.
+            let name = launch.name();
+            let shown = name.strip_prefix("Debug ").unwrap_or(&name);
+            console.print(&format!("Debugging {shown}"), Tone::Note, cx);
         });
         self.debug_phase(Phase::Starting, None, cx);
         let mut pending = Pending {
