@@ -604,6 +604,27 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Lays out a window that started with a folder as the last window used was left: which view
+    /// the sidebar showed and how wide it was, what the panels folded away and the bottom panel.
+    /// Nothing is put back when the settings say a window does not pick up where it was.
+    pub(super) fn restore_folder_start_layout(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::settings::settings(cx).window.restore_session {
+            return;
+        }
+        let layout = self
+            .remembered_state()
+            .layout
+            .clone()
+            .map(Layout::for_folder_start);
+        if layout.is_some() {
+            self.restore_layout(layout, window, cx);
+        }
+    }
+
     /// Queues what changed to be written in the background.
     fn write_remembered(&mut self) {
         if !self.remembered.unsaved {
