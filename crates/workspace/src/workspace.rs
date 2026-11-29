@@ -102,7 +102,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, AnyWindowHandle, AppContext as _, Context, Div, Entity, EntityId, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _,
-    PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription, Window, div,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
 use vireo_ui::confirm::alert;
@@ -1614,11 +1614,11 @@ impl Workspace {
 
 impl Workspace {
     /// The editor area for the focused group's tab, or the empty state without one.
-    fn render_main(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let editor_area = width.as_f32()
+    fn render_main(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let editor_area = window.viewport_size().width.as_f32()
             - sidebar::rail::scaled_width(cx)
             - if self.sidebar.visible {
-                vireo_ui::zoom::scale(self.sidebar.width.as_f32())
+                vireo_ui::zoom::scale(self.sidebar_width(window, cx).as_f32())
             } else {
                 0.0
             };
@@ -1806,10 +1806,10 @@ impl Render for Workspace {
         self.watch_layout(cx);
         let (title, rail, sidebar, status) = self.parts.chrome(
             settings::view_rail(cx),
-            self.sidebar.visible.then_some(self.sidebar.width),
+            self.sidebar.visible.then(|| self.sidebar_width(window, cx)),
         );
 
-        let main = self.render_main(window.viewport_size().width, cx);
+        let main = self.render_main(window, cx);
         let (body, _) = panel::body_of(window.viewport_size().height.as_f32());
         let bottom = self
             .bottom_view()

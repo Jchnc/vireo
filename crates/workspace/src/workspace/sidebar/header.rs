@@ -11,8 +11,8 @@ use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div, px,
+    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    SharedString, Styled as _, div, px,
 };
 
 use vireo_ui::tool_strip::{Tool, ToolStrip};
@@ -42,10 +42,11 @@ impl Workspace {
         &self,
         title: SharedString,
         tools: Vec<Tool>,
+        width: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let room = self.sidebar.width.as_f32() - TITLE_ROOM - ROW_MARGIN;
+        let room = width.as_f32() - TITLE_ROOM - ROW_MARGIN;
         let row = h_flex()
             .h(crisp(tab_bar::height(cx)))
             .flex_none()

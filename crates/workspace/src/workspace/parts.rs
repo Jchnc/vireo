@@ -109,7 +109,7 @@ impl Render for Part {
                 v_flex().size_full().child(rail).into_any_element()
             }
             Kind::Sidebar => {
-                let sidebar = workspace.update(cx, Workspace::render_sidebar);
+                let sidebar = workspace.update(cx, |this, cx| this.render_sidebar(window, cx));
                 v_flex().size_full().child(sidebar).into_any_element()
             }
             Kind::Status => {
