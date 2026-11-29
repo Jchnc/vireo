@@ -738,7 +738,11 @@ impl Workspace {
     }
 
     /// The toolbar that floats over the editors while a program is debugged.
-    pub(super) fn render_debug_toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_debug_toolbar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let phase = self.debug.phase();
         if !phase.is_active() {
             return None;
@@ -752,8 +756,10 @@ impl Workspace {
         // Under the tabs and the breadcrumbs, which the toolbar leaves readable.
         let top = super::TITLE_BAR_HEIGHT + crate::tab_bar::height(cx) + BREADCRUMBS_HEIGHT + 8.0;
         let target = self.debug_target_name();
+        let room =
+            window.viewport_size().width.as_f32() / vireo_ui::zoom::zoomed(1.0).as_f32() - left;
         Some(
-            crate::debug_toolbar::toolbar(phase, target.as_deref(), (left, top), cx)
+            crate::debug_toolbar::toolbar(phase, target.as_deref(), (left, top), room, cx)
                 .into_any_element(),
         )
     }

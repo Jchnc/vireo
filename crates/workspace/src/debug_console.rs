@@ -1,7 +1,9 @@
 //! The Debug Console in the bottom panel: what the program and the adapter print, the
 //! expressions typed and what they came to, and the protocol traffic on a second page.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use vireo_dap::Direction;
 use vireo_ui::form::{FieldSize, IconButton, SearchField, TextField};
@@ -12,12 +14,15 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FollowMode, Hsla, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div, list, px,
+    Styled as _, Subscription, Window, canvas, div, list, px,
 };
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{unscale, zoomed};
 use vireo_ui::{ScrollGutter as _, scrolled};
 
 use crate::bottom_tabs;
+
+mod extras;
+use extras::{Extras, FILTER_MAX};
 
 /// How many lines the console keeps; the oldest give way.
 const MAX_LINES: usize = 5000;
@@ -32,8 +37,8 @@ const LINE_HEIGHT: f32 = 20.0;
 /// them being drawn.
 const OVERDRAW: f32 = 400.0;
 
-/// How wide the filter is.
-const FILTER_WIDTH: f32 = 176.0;
+/// The room the header has beside the tabs before it was measured, which is enough for all of it.
+const ROOM_UNKNOWN: f32 = FILTER_MAX + 100.0;
 
 /// What the console asks of the workspace.
 pub(crate) enum ConsoleEvent {
@@ -339,6 +344,9 @@ pub(crate) struct DebugConsole {
     filter: Entity<InputState>,
     problem_count: usize,
     maximized: bool,
+    /// How wide the row beside the tabs was drawn, in pixels at a zoom of one, which is what
+    /// the header shows depends on.
+    room: Rc<Cell<f32>>,
     _input_events: Subscription,
     _filter_events: Subscription,
 }
@@ -389,6 +397,7 @@ impl DebugConsole {
             filter,
             problem_count: 0,
             maximized: false,
+            room: Rc::new(Cell::new(ROOM_UNKNOWN)),
             _input_events: events,
             _filter_events: filter_events,
         }
@@ -627,45 +636,77 @@ impl DebugConsole {
             .into_any_element()
     }
 
+    /// Measures the row beside the tabs as it is drawn, and draws again when its width has
+    /// changed, as what fits in it depends on that.
+    fn measure_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (room, view) = (Rc::clone(&self.room), cx.entity().downgrade());
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), _, cx| {
+                let now = unscale(bounds.size.width.as_f32());
+                if (room.get() - now).abs() > 0.5 {
+                    room.set(now);
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
     /// The tabs of the panel, and the buttons of the console.
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let protocol = self.page == Page::Protocol;
+        let shown = Extras::within(self.room.get());
         let extra = h_flex()
+            .relative()
+            .w_full()
+            .justify_end()
             .gap_0p5()
             .items_center()
-            .child(
-                div().w(zoomed(FILTER_WIDTH)).mr_1().child(
-                    SearchField::new("console-filter", &self.filter)
+            .when_some(shown.filter, |row, width| {
+                row.child(
+                    div().w(zoomed(width)).mr_1().child(
+                        SearchField::new("console-filter", &self.filter)
+                            .size(FieldSize::Small)
+                            .w_full(),
+                    ),
+                )
+            })
+            .when(shown.protocol, |row| {
+                row.child(
+                    IconButton::new("console-protocol", IconName::Server)
                         .size(FieldSize::Small)
-                        .w_full(),
-                ),
-            )
-            .child(
-                IconButton::new("console-protocol", IconName::Server)
-                    .size(FieldSize::Small)
-                    .toggled(protocol)
-                    .tooltip(if protocol {
-                        "Show the Console"
-                    } else {
-                        "Show the Protocol Traffic"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.show(
-                            if protocol {
-                                Page::Console
-                            } else {
-                                Page::Protocol
-                            },
-                            cx,
-                        );
-                    })),
-            )
-            .child(
-                IconButton::new("console-clear", IconName::Eraser)
-                    .size(FieldSize::Small)
-                    .tooltip("Clear")
-                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-            )
+                        .toggled(protocol)
+                        .tooltip(if protocol {
+                            "Show the Console"
+                        } else {
+                            "Show the Protocol Traffic"
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show(
+                                if protocol {
+                                    Page::Console
+                                } else {
+                                    Page::Protocol
+                                },
+                                cx,
+                            );
+                        })),
+                )
+            })
+            .when(shown.clear, |row| {
+                row.child(
+                    IconButton::new("console-clear", IconName::Eraser)
+                        .size(FieldSize::Small)
+                        .tooltip("Clear")
+                        .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                )
+            })
+            .child(self.measure_room(cx))
             .into_any_element();
         bottom_tabs::header(
             bottom_tabs::Tab::DebugConsole,
@@ -989,7 +1030,7 @@ three
             );
         }
         let mut matches = Matches::default();
-        let reads = std::cell::Cell::new(0_usize);
+        let reads = Cell::new(0_usize);
         let read = |transcript: &Transcript, matches: &mut Matches| {
             reads.set(0);
             matches.update(

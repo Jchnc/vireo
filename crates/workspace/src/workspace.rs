@@ -1878,7 +1878,7 @@ impl Render for Workspace {
             .child(status)
             .children(border)
             .when_some(dragging, |el, edge| el.child(ResizeHandle::overlay(edge)))
-            .children(self.render_debug_toolbar(cx))
+            .children(self.render_debug_toolbar(window, cx))
             .when_some(self.quick_input.as_ref(), |el, (input, _)| {
                 el.child(picker_overlay(input.clone()))
             })

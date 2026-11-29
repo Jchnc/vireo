@@ -6,8 +6,10 @@
 //! the adapter is up to the workspace, which the panel tells through [`DebugEvent`] and which
 //! answers by filling the panel in.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use vireo_dap::Breakpoints;
@@ -22,7 +24,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions, canvas, div,
 };
 use vireo_ui::scrolled;
 use vireo_ui::sidebar::{EmptyNote, SummaryLine, controls, toolbar};
@@ -34,7 +36,12 @@ use crate::debug::model::{
     is_group,
 };
 
+mod fit;
 mod sections;
+
+/// How wide the panel is taken to be before it was drawn: wide enough for every row to show all it
+/// has.
+const VIEW_UNKNOWN: f32 = 10_000.0;
 
 /// The context of the panel for key bindings.
 const KEY_CONTEXT: &str = "DebugPanel";
@@ -221,6 +228,8 @@ pub(crate) struct DebugPanel {
     threads: Vec<ThreadInfo>,
     selected_thread: Option<i64>,
     selected_frame: Option<i64>,
+    /// The runs of frames of libraries that are open, by the id of their first frame.
+    open_runs: HashSet<i64>,
     watches: Vec<Watch>,
     /// The watch that was clicked last, or added, which the keys act on.
     selected_watch: Option<usize>,
@@ -234,6 +243,8 @@ pub(crate) struct DebugPanel {
     folded: HashSet<Section>,
     /// How far the sections are scrolled.
     scroll: ScrollHandle,
+    /// How wide the panel was drawn, in pixels, which what its rows show depends on.
+    view: Rc<Cell<f32>>,
     focus_handle: FocusHandle,
     _watch_input_events: Subscription,
     _value_input_events: Subscription,
@@ -293,6 +304,7 @@ impl DebugPanel {
             threads: Vec::new(),
             selected_thread: None,
             selected_frame: None,
+            open_runs: HashSet::new(),
             watches: Vec::new(),
             selected_watch: None,
             editing_watch: None,
@@ -302,6 +314,7 @@ impl DebugPanel {
             exceptions: Vec::new(),
             folded: HashSet::new(),
             scroll: ScrollHandle::new(),
+            view: Rc::new(Cell::new(VIEW_UNKNOWN)),
             focus_handle: cx.focus_handle(),
             _watch_input_events: events,
             _value_input_events: value_events,
@@ -400,6 +413,7 @@ impl DebugPanel {
         self.threads.clear();
         self.selected_thread = None;
         self.selected_frame = None;
+        self.open_runs.clear();
         self.variables.reset();
     }
 
@@ -760,6 +774,14 @@ impl DebugPanel {
         cx.notify();
     }
 
+    /// Opens or folds the run of frames of libraries `run`.
+    fn toggle_run(&mut self, run: i64, cx: &mut Context<Self>) {
+        if !self.open_runs.remove(&run) {
+            self.open_runs.insert(run);
+        }
+        cx.notify();
+    }
+
     fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if !self.folded.remove(&section) {
             self.folded.insert(section);
@@ -773,7 +795,7 @@ impl DebugPanel {
 }
 
 impl Render for DebugPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         v_flex()
             .key_context(if self.editing.is_some() {
@@ -784,9 +806,11 @@ impl Render for DebugPanel {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::edit_value))
             .on_action(cx.listener(Self::cancel_value_edit))
+            .relative()
             .size_full()
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
+            .child(self.measure_view(cx))
             .child(self.render_launch(cx))
             .child(
                 scrolled(
@@ -797,8 +821,8 @@ impl Render for DebugPanel {
                         .track_scroll(&self.scroll)
                         .px_1()
                         .pb_2()
-                        .child(self.render_variables(cx))
-                        .child(self.render_watch(cx))
+                        .child(self.render_variables(window, cx))
+                        .child(self.render_watch(window, cx))
                         .child(self.render_call_stack(cx))
                         .child(self.render_breakpoints(cx)),
                     &self.scroll,
@@ -809,6 +833,27 @@ impl Render for DebugPanel {
 }
 
 impl DebugPanel {
+    /// Measures the panel as it is drawn, and draws again when its width has changed, as what
+    /// its rows have room for depends on it.
+    fn measure_view(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (view, panel) = (Rc::clone(&self.view), cx.entity().downgrade());
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), _, cx| {
+                let now = bounds.size.width.as_f32();
+                if (view.get() - now).abs() > 0.5 {
+                    view.set(now);
+                    let panel = panel.clone();
+                    cx.defer(move |cx| {
+                        let _ = panel.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
     /// The block at the top: the launch configuration and the button that starts or stops the
     /// session in one row, and under it, subtly, what the session is doing.
     fn render_launch(&self, cx: &mut Context<Self>) -> AnyElement {

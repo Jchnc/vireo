@@ -8,8 +8,9 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, ClickEvent, Context, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, App, ClickEvent, Context, ElementId, Font, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TextRun, Window, div, font, px,
 };
 use vireo_ui::list::{Disclosure, Guides, ListRow, Scope, TREE_GROUP};
 use vireo_ui::loading::Loading;
@@ -18,10 +19,12 @@ use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
+use super::fit::{Fit, NAME_SHRINK, Widths};
 use super::{BreakpointRow, DebugEvent, DebugPanel, ExceptionRow, Section, note, watch_field};
 use crate::debug::model::{
     FrameInfo, Phase, Row, TargetRow, ThreadInfo, ValueKind, Watched, clamp_to_line, is_group,
 };
+use crate::debug::stack::{Entry, fold};
 use crate::tree_guides::{self, indent};
 
 fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton {
@@ -83,6 +86,12 @@ enum Line<'a> {
         at: usize,
         frame: &'a FrameInfo,
     },
+    /// A run of frames of libraries, folded into one row or the row they stand under.
+    Library {
+        run: i64,
+        len: usize,
+        open: bool,
+    },
     /// Words that tell why there are no threads.
     Paused,
 }
@@ -92,41 +101,117 @@ struct StackLine<'a> {
     depth: usize,
     line: Line<'a>,
 }
-/// The name of a variable and its value, which gives way first. A value of several lines shows
-/// its first, and all of it when the pointer rests on it.
+/// The width `text` takes in a row of a tree, drawn in `weight`.
+fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 {
+    // A shaped line is one line.
+    let text: SharedString = text.replace(['\n', '\r'], " ").into();
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            weight,
+            ..font(cx.theme().font_family.clone())
+        },
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, zoomed(FieldSize::Small.text()), &[run], None)
+        .width
+        .as_f32()
+}
+
+/// How much smaller the type at the end of a row is drawn than the text of the row, which
+/// [`ListRow`] sets, as a share of it.
+const TYPE_SCALE: f32 = 11.5 / 12.5;
+
+/// What a row of variables or of watches says.
+struct Say<'a> {
+    name: &'a str,
+    value: &'a str,
+    type_name: Option<&'a str>,
+}
+
+/// The tip of a row that may not be seen whole: the name, in the code font, over the value and
+/// the type when the row leaves it out; for a name that is short, and a type that is shown, only
+/// the value.
+fn whole_tip(say: &Say<'_>, name_cut: bool, type_left_out: bool) -> Tip {
+    if !name_cut && !type_left_out {
+        return Tip::new(say.value.to_owned()).monospace().copyable();
+    }
+    let detail = match say.type_name.filter(|_| type_left_out) {
+        Some(type_name) => format!("{}\n{type_name}", say.value),
+        None => say.value.to_owned(),
+    };
+    Tip::new(say.name.to_owned())
+        .monospace()
+        .detail(detail)
+        .copyable_as(say.value.to_owned())
+}
+
+/// The name of a variable and its value, which keeps the room: a short name stays whole, a long
+/// one shrinks with an ellipsis down to a floor ([`fit`]) once the two do not fit. A value of
+/// several lines shows its first, and all of it, with a name that is cut, when the pointer rests
+/// on the row's text. `view` is how wide the rows are and `indent` how far in this one is, in
+/// pixels at the zoom now. The answer tells whether the row has room for its type.
 fn name_and_value(
     id: ElementId,
-    name: &str,
-    value: &str,
-    name_color: Hsla,
-    value_color: Hsla,
-) -> impl IntoElement + use<> {
-    let clamped = clamp_to_line(value);
-    let shown = clamped.as_deref().unwrap_or(value).to_owned();
-    let text = div()
-        .id(id.clone())
-        .min_w_0()
+    say: &Say<'_>,
+    inks: (Hsla, Hsla),
+    (view, indent): (f32, f32),
+    window: &Window,
+    cx: &App,
+) -> (AnyElement, bool) {
+    let (name_color, value_color) = inks;
+    let clamped = clamp_to_line(say.value);
+    let shown = clamped.as_deref().unwrap_or(say.value).to_owned();
+    let widths = Widths {
+        name: text_width(say.name, FontWeight::MEDIUM, window, cx),
+        value: text_width(&shown, FontWeight::NORMAL, window, cx),
+        type_name: say
+            .type_name
+            .map(|type_name| text_width(type_name, FontWeight::NORMAL, window, cx) * TYPE_SCALE),
+        view,
+        indent,
+    };
+    let fit = Fit::of(widths, zoomed(1.0).as_f32(), clamped.is_some());
+    let value_text = div()
+        .min_w(px(fit.value_min))
         .overflow_hidden()
         .text_ellipsis()
         .whitespace_nowrap()
         .text_color(value_color)
         .child(shown);
-    let text = if clamped.is_some() {
-        Tipped::new(id, Tip::new(value.to_owned()).monospace().copyable(), text).into_any_element()
+    let name_text = div()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(name_color)
+        .child(say.name.to_owned());
+    let name_cut = widths.name > fit.name_min;
+    let name_text = if name_cut {
+        name_text
+            .flex_shrink(NAME_SHRINK)
+            .min_w(px(fit.name_min))
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
     } else {
-        text.into_any_element()
+        name_text.flex_none()
     };
-    h_flex()
+    let line = h_flex()
+        .id(id.clone())
         .gap_1p5()
         .min_w_0()
-        .child(
-            div()
-                .flex_none()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(name_color)
-                .child(name.to_owned()),
-        )
-        .child(text)
+        .child(name_text)
+        .child(value_text);
+    let left_out = say.type_name.is_some() && !fit.type_shown;
+    let row = if fit.tipped {
+        Tipped::new(id, whole_tip(say, name_cut, left_out), line).into_any_element()
+    } else {
+        line.into_any_element()
+    };
+    (row, fit.type_shown)
 }
 
 /// A variable of the tree, and where it is in it.
@@ -157,7 +242,7 @@ impl DebugPanel {
             .into_any_element()
     }
 
-    pub(super) fn render_variables(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_variables(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let rows = self.variables.rows();
         let scope = tree_guides::scope(
@@ -181,7 +266,7 @@ impl DebugPanel {
                 .enumerate()
                 .map(|(at, row)| {
                     let level = Level::of(at, row.depth(), scope.as_ref(), cx);
-                    self.variable_row(at, row, level, &theme, cx)
+                    self.variable_row(at, row, level, &theme, window, cx)
                 })
                 .collect()
         };
@@ -198,6 +283,7 @@ impl DebugPanel {
         row: &Row,
         level: Level,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match row {
@@ -226,7 +312,7 @@ impl DebugPanel {
                     variable,
                     open: *open,
                 };
-                self.variable_item(at, &item, theme, cx)
+                self.variable_item(at, &item, theme, window, cx)
             }
             Row::Loading { depth } => guided(
                 div()
@@ -245,6 +331,7 @@ impl DebugPanel {
         at: usize,
         item: &Item<'_>,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Item {
@@ -279,18 +366,28 @@ impl DebugPanel {
             let field = self.value_field(&variable.name);
             return base.passive().field(field).into_any_element();
         }
-        let mut listed = base.label(name_and_value(
+        let say = Say {
+            name: &variable.name,
+            value: &variable.value,
+            type_name: variable.type_name.as_deref(),
+        };
+        let (label, type_shown) = name_and_value(
             ("debug-var-value", at).into(),
-            &variable.name,
-            &variable.value,
-            if is_group(variable) {
-                theme.muted_foreground
-            } else {
-                theme.foreground
-            },
-            value_color(&variable.value, theme, cx),
-        ));
-        if let Some(type_name) = &variable.type_name {
+            &say,
+            (
+                if is_group(variable) {
+                    theme.muted_foreground
+                } else {
+                    theme.foreground
+                },
+                value_color(&variable.value, theme, cx),
+            ),
+            (self.view.get(), zoomed(indent(depth)).as_f32()),
+            window,
+            cx,
+        );
+        let mut listed = base.label(label);
+        if let Some(type_name) = variable.type_name.as_ref().filter(|_| type_shown) {
             listed = listed.detail(type_name.clone()).detail_end();
         }
         let expression = variable
@@ -365,7 +462,7 @@ impl DebugPanel {
             .child(reason.to_owned())
     }
 
-    pub(super) fn render_watch(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_watch(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let actions = vec![
             row_button("debug-add-watch", IconName::Plus, "Add Expression")
@@ -393,7 +490,7 @@ impl DebugPanel {
                 self.watches
                     .iter()
                     .enumerate()
-                    .map(|(at, watch)| self.watch_row(at, watch, &theme, cx)),
+                    .map(|(at, watch)| self.watch_row(at, watch, &theme, window, cx)),
             );
             if self.watches.is_empty() && !self.adding_watch {
                 body.push(note("Add an expression to track it at every stop.").into_any_element());
@@ -416,6 +513,7 @@ impl DebugPanel {
         at: usize,
         watch: &crate::debug::model::Watch,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (value, error) = match &watch.value {
@@ -441,29 +539,34 @@ impl DebugPanel {
                 .field(watch_field(&self.watch_input))
                 .into_any_element();
         }
-        let listed = base
-            .label(name_and_value(
-                ("debug-watch-value", at).into(),
-                &watch.expression,
-                &value,
-                theme.foreground,
-                value_ink,
-            ))
+        let type_name = match &watch.value {
+            Watched::Value { type_name, .. } => type_name.as_deref(),
+            _ => None,
+        };
+        let say = Say {
+            name: &watch.expression,
+            value: &value,
+            type_name,
+        };
+        let (label, type_shown) = name_and_value(
+            ("debug-watch-value", at).into(),
+            &say,
+            (theme.foreground, value_ink),
+            (self.view.get(), 0.0),
+            window,
+            cx,
+        );
+        let mut listed = base
+            .label(label)
             .actions([row_button("debug-remove-watch", IconName::X, "Remove")
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugEvent::RemoveWatch(at))))])
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.click_watch(at, event.click_count(), window, cx);
             }));
-        match &watch.value {
-            Watched::Value {
-                type_name: Some(type_name),
-                ..
-            } => listed
-                .detail(type_name.clone())
-                .detail_end()
-                .into_any_element(),
-            _ => listed.into_any_element(),
+        if let Some(type_name) = type_name.filter(|_| type_shown) {
+            listed = listed.detail(type_name.to_owned()).detail_end();
         }
+        listed.into_any_element()
     }
 
     pub(super) fn render_call_stack(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -489,6 +592,9 @@ impl DebugPanel {
                     Line::Thread(thread) => self.thread_row(thread, level, &theme, cx),
                     Line::Frame { thread, at, frame } => {
                         self.frame_row(thread, at, level, frame, &theme, cx)
+                    }
+                    Line::Library { run, len, open } => {
+                        Self::library_row(run, at, len, open, level, &theme, cx)
                     }
                     Line::Paused => note("Shown while the program is paused.").into_any_element(),
                 }
@@ -543,16 +649,20 @@ impl DebugPanel {
                 // The frames are one level in from the row they belong to.
                 let frames = if alone { depth } else { depth + 1 };
                 lines.extend(
-                    thread
-                        .frames
-                        .iter()
-                        .enumerate()
-                        .map(|(at, frame)| StackLine {
-                            depth: frames,
-                            line: Line::Frame {
-                                thread: thread.id,
-                                at,
-                                frame,
+                    fold(&thread.frames, self.selected_frame, &self.open_runs)
+                        .into_iter()
+                        .map(|entry| match entry {
+                            Entry::Frame { at, in_run } => StackLine {
+                                depth: frames + usize::from(in_run),
+                                line: Line::Frame {
+                                    thread: thread.id,
+                                    at,
+                                    frame: &thread.frames[at],
+                                },
+                            },
+                            Entry::Library { run, len, open, .. } => StackLine {
+                                depth: frames,
+                                line: Line::Library { run, len, open },
                             },
                         }),
                 );
@@ -627,6 +737,35 @@ impl DebugPanel {
                     .child("paused"),
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugEvent::SelectThread(id))))
+            .into_any_element()
+    }
+
+    /// The row of a run of frames of libraries, quiet as they are, which a click folds or opens.
+    fn library_row(
+        run: i64,
+        at: usize,
+        len: usize,
+        open: bool,
+        level: Level,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        ListRow::new(("debug-library", at))
+            .w_full()
+            .indent(indent(level.depth))
+            .when_some(level.guides, ListRow::guides)
+            .focused(true)
+            .disclosure(if open {
+                Disclosure::Expanded
+            } else {
+                Disclosure::Collapsed
+            })
+            .label(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{len} library frames")),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(run, cx)))
             .into_any_element()
     }
 
