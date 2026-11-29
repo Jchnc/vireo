@@ -403,7 +403,7 @@ impl Workspace {
         self.debug.pending = Some(pending);
         match launch {
             Launch::Jvm(jvm) => match plan {
-                Some(plan) => Self::jvm_finish(id, &jvm, plan, window, cx),
+                Some(plan) => self.jvm_build_next(id, &jvm, plan, window, cx),
                 None => self.debug_failed(id, "The build did not say what to run.", window, cx),
             },
             Launch::Config(config) => self.connect_adapter(config.resolved(&root), id, window, cx),

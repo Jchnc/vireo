@@ -1,6 +1,7 @@
 //! The tools that build Java and Kotlin: Maven and Gradle, found by their build files, and
 //! the compilers for a project that has none.
 
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -328,6 +329,51 @@ pub fn javac(
         args,
         cwd: source_root.to_path_buf(),
         output: Some(out.to_path_buf()),
+    })
+}
+
+/// The compile of the Java sources of a project that has Kotlin too, after the Kotlin is
+/// compiled: `javac` is given the sources listed in `argument_file` (see [`argument_file`]),
+/// with the classes of the Kotlin and the libraries on its class path, and puts its classes
+/// beside those. Kotlin sees the Java sources by itself, and Java needs the Kotlin classes, so
+/// the two go in that order.
+pub fn javac_sources(
+    jdk: &Jdk,
+    argument_file: &Path,
+    source_root: &Path,
+    out: &Path,
+    class_path: &[PathBuf],
+) -> Option<Command> {
+    let program = jdk.javac()?;
+    let args = vec![
+        "-g".to_owned(),
+        "-encoding".to_owned(),
+        "UTF-8".to_owned(),
+        "-d".to_owned(),
+        out.display().to_string(),
+        "-cp".to_owned(),
+        join_paths(class_path),
+        format!("@{}", argument_file.display()),
+    ];
+    Some(Command {
+        program,
+        args,
+        cwd: source_root.to_path_buf(),
+        output: Some(out.to_path_buf()),
+    })
+}
+
+/// The text of the argument file that names `sources` to `javac`, which a long list does not
+/// fit on the command line as: one quoted path to a line, with forward slashes, for a
+/// backslash is an escape there.
+pub fn argument_file(sources: &[PathBuf]) -> String {
+    sources.iter().fold(String::new(), |mut text, path| {
+        let _ = writeln!(
+            text,
+            "\"{}\"",
+            path.display().to_string().replace('\\', "/")
+        );
+        text
     })
 }
 

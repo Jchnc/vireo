@@ -127,6 +127,18 @@ impl Sources {
     }
 }
 
+/// The Java and Kotlin sources below `dir`, in the order of their paths: what a compiler is
+/// given together when the project has no build tool to say.
+pub fn sources_below(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    walk(dir, &mut |path| {
+        found.push(path.to_path_buf());
+        found.len() < LIMIT
+    });
+    found.sort();
+    found
+}
+
 /// Calls `visit` with each source file below `dir`, until it says `false`.
 fn walk(dir: &Path, visit: &mut impl FnMut(&Path) -> bool) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {

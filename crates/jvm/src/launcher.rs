@@ -38,7 +38,7 @@ pub fn run(args: &[OsString], cache: &Path) -> Option<i32> {
 fn start(file: &Path, arguments: &[OsString], cache: &Path) -> Result<i32, String> {
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
     let file = root.join(file);
-    let plan = plan::prepare(&Request {
+    let mut plan = plan::prepare(&Request {
         file: &file,
         root: &root,
         class: None,
@@ -49,8 +49,8 @@ fn start(file: &Path, arguments: &[OsString], cache: &Path) -> Result<i32, Strin
         let advice = problem.advice();
         format!("{}. {}", advice.title, advice.body)
     })?;
-    if let Some(build) = &plan.build {
-        let status = build_command(build, &plan.jdk).status().map_err(|error| {
+    while let Some(build) = plan.next_build() {
+        let status = build_command(&build, &plan.jdk).status().map_err(|error| {
             format!("{} could not be started: {error}", build.program.display())
         })?;
         if !status.success() {

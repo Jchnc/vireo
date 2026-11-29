@@ -250,8 +250,9 @@ fn prepared(
         },
     )
     .expect("a plan");
-    let build = plan.build.clone().expect("a build");
-    run(&build.program, &build.args, &build.cwd, jdk);
+    for build in &plan.builds {
+        run(&build.program, &build.args, &build.cwd, jdk);
+    }
     let ready = plan.finish().expect("ready");
     (plan, ready)
 }
@@ -301,6 +302,60 @@ fn a_kotlin_folder_without_a_build_file_is_compiled_and_debugged_across_its_pack
         .expect("java runs");
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("scaled = [3, 6, 9]"));
+}
+
+#[test]
+#[ignore = "needs a JDK and the Kotlin compiler"]
+fn a_folder_of_kotlin_and_java_is_compiled_in_two_passes_and_debugged_across_both() {
+    let (Some(jdk), Some(_)) = (jdk(), kotlin()) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_KOTLIN is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    copy(&fixtures("mixed"), folder.path());
+    let main = folder.path().join("src/app/Main.kt");
+    let (plan, ready) = prepared(&main, folder.path(), &jdk, &|_| None);
+    // Kotlin first, which reads the Java it needs, and then the Java that needs the Kotlin.
+    assert_eq!(plan.builds.len(), 2);
+    assert_eq!(ready.main_class, "app.MainKt");
+
+    let shape = folder.path().join("src/app/Shape.kt");
+    let helper = folder.path().join("src/app/Helper.java");
+    let shape_text = std::fs::read_to_string(&shape).expect("the source");
+    let helper_text = std::fs::read_to_string(&helper).expect("the source");
+    let (mut session, thread) = debug(
+        &ready.main_class,
+        &ready.class_path,
+        &shape,
+        &[line_of(&shape_text, "val squared")],
+        folder.path(),
+    );
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": helper},
+                "breakpoints": [{"line": line_of(&helper_text, "String text")}]}),
+    );
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "Shape.area");
+    assert_eq!(trace["stackFrames"][1]["name"], "Helper.describe");
+    session.request("continue", &json!({"threadId": thread}));
+    let stopped = session.event("stopped");
+    let thread = stopped["threadId"].as_u64().expect("a thread");
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "Helper.describe");
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "area"), "16");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": helper}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("shape: square of 16"),
+        "{}",
+        session.output
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! has a build between: [`prepare`] finds the JDK and the tools and says what to build, and
 //! [`Plan::finish`] asks the build tool for the libraries once it is built, and says what to run.
 
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::build::{self, Command, Kotlin, Module, Tool};
 use crate::classpath;
 use crate::jdk::{self, Jdk, Places};
-use crate::mains;
+use crate::{mains, sources};
 
 /// What is asked: the program of a source file.
 #[derive(Debug, Clone)]
@@ -119,8 +120,10 @@ enum Source {
 pub struct Plan {
     /// The JDK that builds and runs it.
     pub jdk: Jdk,
-    /// The command that builds it, when it needs one.
-    pub build: Option<Command>,
+    /// The commands that build it, one after the other, each when the one before it has
+    /// succeeded: a Kotlin and Java folder is compiled in two, and a program of a build tool in
+    /// one.
+    pub builds: VecDeque<Command>,
     source: Source,
     class: String,
     root: PathBuf,
@@ -186,9 +189,9 @@ pub fn prepare_with(request: &Request<'_>, finders: &Finders<'_>) -> Result<Plan
     };
     let source_root = build::source_root(request.file, &text);
     let cache = request.cache.to_path_buf();
-    let common = |build, source| Plan {
+    let common = |builds: Vec<Command>, source| Plan {
         jdk: jdk.clone(),
-        build,
+        builds: builds.into(),
         source,
         class: class.clone(),
         root: request.root.to_path_buf(),
@@ -214,27 +217,61 @@ pub fn prepare_with(request: &Request<'_>, finders: &Finders<'_>) -> Result<Plan
             cwd,
             output: None,
         };
-        return Ok(common(Some(command), Source::Module { module, program }));
+        return Ok(common(vec![command], Source::Module { module, program }));
     }
     let libs = build::jars_of(request.root);
     let out = output_folder(request.cache, request.root);
-    if build::is_kotlin(request.file) {
-        let kotlin = (finders.kotlin)().ok_or(Problem::NoKotlin)?;
-        let mut libraries = kotlin.libraries();
-        libraries.extend(libs.iter().cloned());
-        let command = build::kotlinc(&kotlin, &source_root, &out, &libs);
-        let source = Source::Plain {
-            out,
-            libs: libraries,
-        };
-        return Ok(common(Some(command), source));
+    let sources = sources::sources_below(&source_root);
+    // Kotlin is compiled when the file is, and when the folder has some, if there is a compiler
+    // for it: a Java file that needs none is built as before.
+    let wants_kotlin =
+        build::is_kotlin(request.file) || sources.iter().any(|file| build::is_kotlin(file));
+    let kotlin = wants_kotlin.then(finders.kotlin).flatten();
+    if build::is_kotlin(request.file) && kotlin.is_none() {
+        return Err(Problem::NoKotlin);
     }
-    let command = build::javac(&jdk, request.file, &source_root, &out, &libs)
-        .ok_or_else(|| Problem::NoCompiler(jdk.home.clone()))?;
-    Ok(common(Some(command), Source::Plain { out, libs }))
+    let no_compiler = || Problem::NoCompiler(jdk.home.clone());
+    let Some(kotlin) = kotlin else {
+        let command =
+            build::javac(&jdk, request.file, &source_root, &out, &libs).ok_or_else(no_compiler)?;
+        return Ok(common(vec![command], Source::Plain { out, libs }));
+    };
+    let mut libraries = kotlin.libraries();
+    libraries.extend(libs.iter().cloned());
+    let mut builds = vec![build::kotlinc(&kotlin, &source_root, &out, &libs)];
+    let java: Vec<PathBuf> = sources
+        .into_iter()
+        .filter(|file| !build::is_kotlin(file))
+        .collect();
+    if !java.is_empty() {
+        // Kotlin reads the Java sources it needs, but compiles none of them: `javac` does that
+        // after it, with the Kotlin classes on its class path.
+        let argument_file = out.with_extension("javac");
+        std::fs::create_dir_all(request.cache.join("classes"))
+            .and_then(|()| std::fs::write(&argument_file, build::argument_file(&java)))
+            .map_err(|error| Problem::Other(format!("{}: {error}", argument_file.display())))?;
+        let class_path: Vec<PathBuf> = std::iter::once(out.clone())
+            .chain(libraries.iter().cloned())
+            .collect();
+        builds.push(
+            build::javac_sources(&jdk, &argument_file, &source_root, &out, &class_path)
+                .ok_or_else(no_compiler)?,
+        );
+    }
+    let source = Source::Plain {
+        out,
+        libs: libraries,
+    };
+    Ok(common(builds, source))
 }
 
 impl Plan {
+    /// The next command of the build, which is taken off the plan: `None` once the build is
+    /// done.
+    pub fn next_build(&mut self) -> Option<Command> {
+        self.builds.pop_front()
+    }
+
     /// Once the build is done: asks the build tool for the libraries, which may take a while the
     /// first time, and says what to run.
     pub fn finish(&self) -> Result<Ready, String> {
@@ -357,7 +394,7 @@ mod tests {
         let fixture = fixture();
         let file = fixture.write("src/app/Main.java", MAIN);
         let plan = fixture.prepare(&file, None, false).expect("a plan");
-        let build = plan.build.clone().expect("a build");
+        let build = plan.builds[0].clone();
         assert!(build.program.ends_with(jdk::exe("javac")));
         assert_eq!(build.args[0], "-g");
         assert_eq!(build.cwd, fixture.root().join("src"));
@@ -382,7 +419,7 @@ mod tests {
             Some(Problem::NoKotlin)
         );
         let plan = fixture.prepare(&file, None, true).expect("a plan");
-        let build = plan.build.clone().expect("a build");
+        let build = plan.builds[0].clone();
         assert!(build.program.ends_with("kotlinc"));
         assert_eq!(plan.finish().expect("ready").main_class, "MainKt");
     }
@@ -393,7 +430,7 @@ mod tests {
         fixture.write("pom.xml", "<project/>");
         let file = fixture.write("src/main/java/app/Main.java", MAIN);
         let plan = fixture.prepare(&file, Some("mvn"), false).expect("a plan");
-        let build = plan.build.clone().expect("a build");
+        let build = plan.builds[0].clone();
         assert_eq!(build.program, PathBuf::from("mvn"));
         assert_eq!(build.args, ["-q", "-B", "test-compile"]);
         assert_eq!(plan.working_dir(), fixture.root());
@@ -406,12 +443,57 @@ mod tests {
         let plan = fixture
             .prepare(&file, Some("gradle"), false)
             .expect("a plan");
-        assert!(
-            plan.build
-                .expect("a build")
-                .args
-                .contains(&"classes".to_owned())
+        assert!(plan.builds[0].args.contains(&"classes".to_owned()));
+    }
+
+    #[test]
+    fn a_folder_of_java_and_kotlin_is_compiled_by_kotlinc_and_then_javac() {
+        let fixture = fixture();
+        let file = fixture.write("src/app/Main.kt", "package app\nfun main() {}");
+        fixture.write("src/app/Helper.java", "package app;\nclass Helper {}");
+        fixture.write(
+            "src/app/more/Other.java",
+            "package app.more;\nclass Other {}",
         );
+        let mut plan = fixture.prepare(&file, None, true).expect("a plan");
+        let [kotlin, java] = plan.builds.make_contiguous() else {
+            panic!("two builds");
+        };
+        assert!(kotlin.program.ends_with("kotlinc"));
+        assert!(java.program.ends_with(jdk::exe("javac")));
+        let out = kotlin.output.clone().expect("classes");
+        assert_eq!(java.output.as_ref(), Some(&out));
+        // The Kotlin classes are on the class path of the Java that needs them, and both Java
+        // sources are named.
+        assert!(
+            java.args
+                .windows(2)
+                .any(|pair| pair[0] == "-cp" && pair[1].starts_with(&out.display().to_string()))
+        );
+        let listed = java.args.last().expect("the argument file");
+        let names = std::fs::read_to_string(listed.trim_start_matches('@')).expect("a file");
+        assert!(names.contains("Helper.java") && names.contains("Other.java"));
+        assert!(!names.contains("Main.kt"));
+        // What runs has the output of both and the Kotlin library.
+        assert_eq!(
+            plan.finish().expect("ready").class_path[0],
+            out.display().to_string()
+        );
+    }
+
+    #[test]
+    fn java_that_mentions_no_kotlin_needs_no_compiler_of_it() {
+        let fixture = fixture();
+        let file = fixture.write("src/app/Main.java", MAIN);
+        fixture.write("src/app/Extra.kt", "package app\nclass Extra");
+        // The folder has Kotlin, but there is no Kotlin compiler: javac goes on as it did.
+        let plan = fixture.prepare(&file, None, false).expect("a plan");
+        assert_eq!(plan.builds.len(), 1);
+        assert!(plan.builds[0].program.ends_with(jdk::exe("javac")));
+        // With one, Kotlin is compiled first.
+        let plan = fixture.prepare(&file, None, true).expect("a plan");
+        assert_eq!(plan.builds.len(), 2);
+        assert!(plan.builds[0].program.ends_with("kotlinc"));
     }
 
     #[test]
@@ -428,7 +510,7 @@ mod tests {
         );
         let file = fixture.write("app/src/main/java/app/Main.java", MAIN);
         let plan = fixture.prepare(&file, Some("mvn"), false).expect("a plan");
-        let build = plan.build.clone().expect("a build");
+        let build = plan.builds[0].clone();
         assert_eq!(build.cwd, fixture.root());
         // The module is named by its artifact, so the spelling of the folder does not matter.
         assert_eq!(
