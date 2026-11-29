@@ -1028,8 +1028,13 @@ impl EditorView {
         moved
     }
 
-    pub(crate) fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let Some(layout) = self.layout else { return };
+    /// Scrolls by the wheel, and whether the editor took the turn: it did when text moved, or
+    /// when the turn zoomed the font. At the end of the text it did not, and what holds the editor
+    /// is to have the turn.
+    pub(crate) fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+        let Some(layout) = self.layout else {
+            return false;
+        };
         let mut delta = event.delta.pixel_delta(px(layout.line_height));
         if event.modifiers.control && self.appearance.mouse_wheel_zoom {
             if delta.y != px(0.0) {
@@ -1037,7 +1042,7 @@ impl EditorView {
                     inward: delta.y > px(0.0),
                 });
             }
-            return;
+            return true;
         }
         if matches!(event.delta, ScrollDelta::Pixels(_)) {
             // Touchpads rarely scroll along one axis exactly; locking to the
@@ -1051,12 +1056,14 @@ impl EditorView {
         if event.modifiers.shift && delta.x == px(0.0) {
             delta = point(delta.y, px(0.0));
         }
-        if self.set_scroll(
+        let moved = self.set_scroll(
             self.scroll_top - delta.y.as_f32(),
             self.scroll_left - delta.x.as_f32(),
-        ) {
+        );
+        if moved {
             cx.notify();
         }
+        moved
     }
 
     pub(crate) fn bar(&self, axis: Axis) -> Option<Bar> {
