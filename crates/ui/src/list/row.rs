@@ -7,11 +7,11 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled, Window, div,
-    relative,
+    ParentElement, Pixels, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled, Window,
+    div, relative,
 };
 
-use super::actions::{RowActions, follow_pointer, give_way};
+use super::actions::{RowActions, follow_pointer, give_way_at_end};
 use super::delegate_element;
 use super::guides::Guides;
 use crate::FileIcon;
@@ -516,22 +516,27 @@ impl RenderOnce for ListRow {
             .when(covered, |el| el.child(follow_pointer()))
             .when_some(buttons, ParentElement::child)
             .when_some(self.trailing, |el, trailing| {
-                el.child(trailing_cell(trailing, covered))
+                el.child(trailing_cell(trailing, covered, zoomed(size.inset())))
             })
     }
 }
 
-/// The trailing part of a row, which gives way to the row's buttons when they are shown.
+/// The trailing part of a row, which gives way to the row's buttons when they are shown, leaving
+/// the flow of the row to wait `inset` from its end.
 ///
 /// It has an id, though nothing asks for it: an element without one has no state to keep whether
 /// the pointer is on its row, and so is never laid out as giving way, only drawn as such, which
 /// left the room of the part, with nothing in it, between the buttons and the end of the row.
-fn trailing_cell(trailing: AnyElement, covered: bool) -> Stateful<Div> {
+fn trailing_cell(trailing: AnyElement, covered: bool, inset: Pixels) -> Stateful<Div> {
     div()
         .id("row-trailing")
+        .flex()
+        .items_center()
         .flex_none()
         .whitespace_nowrap()
-        .when(covered, |el| el.group_hover(GROUP, give_way))
+        .when(covered, |el| {
+            el.group_hover(GROUP, move |style| give_way_at_end(style, inset))
+        })
         .child(trailing)
 }
 
@@ -549,7 +554,7 @@ type DiscloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// The chevron of a row of a tree.
 struct Chevron {
     disclosure: Disclosure,
-    side: gpui_kit::Pixels,
+    side: Pixels,
     color: Hsla,
     /// The color under the pointer, for a chevron that is a button.
     hover: Hsla,
