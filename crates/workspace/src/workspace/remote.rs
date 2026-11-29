@@ -529,7 +529,7 @@ impl Workspace {
                 };
                 if changed {
                     let detail = format!(
-                        "The {algorithm} key it presented has fingerprint {fingerprint}, \
+                        "The {algorithm} key it presented has the fingerprint below, \
                          which does not match the one in your known_hosts file. Someone could be \
                          intercepting the connection, or the host was reinstalled. Remove the old \
                          entry from known_hosts if you trust the new key."
@@ -540,6 +540,7 @@ impl Workspace {
                         Prompt::new(format!("The identity of {target} has changed."))
                             .kind(Kind::Danger)
                             .message(detail)
+                            .items([fingerprint])
                             .without_cancel(),
                     );
                     cx.background_spawn(async move {
@@ -551,7 +552,7 @@ impl Workspace {
                 }
                 let detail = format!(
                     "This is the first connection to this host. Its {algorithm} key has \
-                     fingerprint {fingerprint}. Connect only if it matches what the \
+                     the fingerprint below. Connect only if it matches what the \
                      host's administrator gave you."
                 );
                 let answer = confirm(
@@ -559,6 +560,7 @@ impl Workspace {
                     cx,
                     Prompt::new(format!("Do you trust {target}?"))
                         .message(detail)
+                        .items([fingerprint])
                         .primary("Connect"),
                 );
                 cx.background_spawn(async move {
