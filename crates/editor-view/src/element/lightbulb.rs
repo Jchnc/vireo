@@ -2,9 +2,13 @@
 //! text, on the line of the cursor, where bookmarks and the bars of changed lines are too. The strip
 //! has room for one mark, so on a bookmarked line the bulb goes to the left edge of the gutter, to
 //! the slot of the breakpoints, which is free unless the line has a breakpoint or a run button;
-//! the bookmark keeps the strip, and both are seen. Where the edge is not free the bulb takes the
-//! strip, the bookmark gives it up while the cursor is there, and the tip of the bulb says the
-//! line is bookmarked.
+//! the bookmark keeps the strip, and both are seen. Where the edge is not free either, the bulb
+//! sits after the text of the line, and what is written there, the diagnostic or the blame, steps
+//! past it, so that the bookmark, the mark of the edge and the bulb are all in view. Only a line
+//! too long for that gives the strip to the bulb, and the tip of the bulb then says the line is
+//! bookmarked.
+
+use std::rc::Rc;
 
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::{
@@ -17,8 +21,9 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 
 use super::strip::{self, ICON};
 use super::{Grid, tip_over};
-use crate::geometry::gutter_padding_left;
+use crate::geometry::{count_f32, gutter_padding_left};
 use crate::lightbulb::LightbulbKind;
+use crate::lines::{ShapedRow, TextStyle};
 use crate::rows::Visible;
 use crate::view::EditorView;
 
@@ -27,6 +32,12 @@ const IDLE_OPACITY: f32 = 0.5;
 /// How much of the accent color the bulb under the pointer gets behind it.
 const HOVER_OPACITY: f32 = 0.16;
 const HOVER_RADIUS: f32 = 4.0;
+/// Space between the end of the text and a bulb written after it, in digit widths.
+const INLINE_GAP_COLUMNS: f32 = 1.5;
+/// Space a bulb written after the text leaves before what follows it, in digit widths.
+const CLEARANCE_COLUMNS: f32 = 1.5;
+/// Space kept free at the view edge by a bulb written after the text.
+const EDGE: f32 = 8.0;
 
 /// Where the bulb of a line is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,16 +46,20 @@ pub(super) enum BulbPlace {
     Strip,
     /// At the left edge, in the slot of the breakpoints, which leaves the strip to the bookmark.
     Edge,
+    /// After the text of the line, which leaves the strip to the bookmark and the edge to what
+    /// has it.
+    Inline,
 }
 
-/// Where the bulb of a line goes, knowing whether the line is `bookmarked` and whether the slot
-/// at the left edge is `edge_free`: it keeps to the strip unless a bookmark is there, and
-/// then it moves to the edge when it can, so that both are seen.
-pub(super) fn bulb_place(bookmarked: bool, edge_free: bool) -> BulbPlace {
-    if bookmarked && edge_free {
-        BulbPlace::Edge
-    } else {
-        BulbPlace::Strip
+/// Where the bulb of a line goes, knowing whether the line is `bookmarked`, whether the slot at
+/// the left edge is `edge_free`, and whether there is `room` after the text: it keeps to the strip
+/// unless a bookmark is there, and then it moves to the edge when it can, and after the text when
+/// it cannot, so that both are seen.
+pub(super) fn bulb_place(bookmarked: bool, edge_free: bool, room: bool) -> BulbPlace {
+    match (bookmarked, edge_free, room) {
+        (false, _, _) | (true, false, false) => BulbPlace::Strip,
+        (true, true, _) => BulbPlace::Edge,
+        (true, false, true) => BulbPlace::Inline,
     }
 }
 
@@ -55,6 +70,8 @@ pub(super) struct BulbMark {
     pub strip_line: Option<usize>,
     /// The line whose slot at the left edge the bulb has, which a breakpoint preview leaves to it.
     pub edge_line: Option<usize>,
+    /// The line that has the bulb after its text, and where the bulb ends.
+    inline: Option<(usize, Pixels)>,
     icon: Option<(Bounds<Pixels>, Hsla)>,
     /// What lights the bulb while the pointer is on it.
     lit: Option<(Bounds<Pixels>, Hsla)>,
@@ -65,6 +82,17 @@ pub(super) struct BulbMark {
 }
 
 impl BulbMark {
+    /// `x`, where something is written after the text of `row`, moved right past the bulb that
+    /// row has after its text, if any.
+    pub(super) fn past(&self, row: usize, x: Pixels, style: &TextStyle) -> Pixels {
+        match self.inline {
+            Some((line, end)) if line == row => {
+                x.max(end + px(CLEARANCE_COLUMNS * style.digit_width))
+            }
+            _ => x,
+        }
+    }
+
     /// Lays out the tip of the bulb.
     pub(super) fn prepaint_tips(&mut self, window: &mut Window, cx: &mut App) {
         self.tip_element = self
@@ -98,13 +126,36 @@ impl BulbMark {
     }
 }
 
+/// The box for a bulb after the last row of `line`, when the view has room for it there.
+fn after_text(
+    line: usize,
+    (rows, shaped): (&Visible, &[Rc<ShapedRow>]),
+    grid: &Grid,
+    style: &TextStyle,
+) -> Option<Bounds<Pixels>> {
+    let row = shaped.get(rows.index_of(line)?)?;
+    let last = row.pieces().len().checked_sub(1)?;
+    let x = grid.origin_x + row.end_x(last) + px(INLINE_GAP_COLUMNS * style.digit_width);
+    let text_left = grid.bounds.left() + px(grid.gutter);
+    let width = zoomed(ICON);
+    if x < text_left || x + width > grid.bounds.right() - px(EDGE) {
+        return None;
+    }
+    let top = grid.row_top(line) + px(count_f32(last) * grid.line_height);
+    Some(Bounds::new(
+        point(x, top),
+        size(width, px(grid.line_height)),
+    ))
+}
+
 impl EditorView {
     /// The lightbulb, when the cursor is on a line in view that it was given for. The run
     /// buttons of the frame have been laid out, which decide whether the left edge is free.
     pub(super) fn bulb_mark(
         &mut self,
-        rows: &Visible,
+        (rows, shaped): (&Visible, &[Rc<ShapedRow>]),
         grid: &Grid,
+        style: &TextStyle,
         cx: &Context<Self>,
     ) -> BulbMark {
         let mut out = BulbMark::default();
@@ -127,13 +178,18 @@ impl EditorView {
             size(px(gutter_padding_left()), line_height),
         );
         let edge_free = self.edge_is_free(line, edge);
-        let place = bulb_place(bookmarked, edge_free);
-        let (slot, hit) = match place {
-            BulbPlace::Edge => {
+        let after = after_text(line, (rows, shaped), grid, style);
+        let place = bulb_place(bookmarked, edge_free, after.is_some());
+        let (slot, hit) = match (place, after) {
+            (BulbPlace::Edge, _) => {
                 out.edge_line = Some(line);
                 (edge, edge)
             }
-            BulbPlace::Strip => {
+            (BulbPlace::Inline, Some(slot)) => {
+                out.inline = Some((line, slot.right()));
+                (slot, slot)
+            }
+            _ => {
                 out.strip_line = Some(line);
                 strip::cell(grid, top)
             }
@@ -178,17 +234,26 @@ mod tests {
 
     #[test]
     fn a_line_without_a_bookmark_keeps_the_bulb_in_the_strip() {
-        assert_eq!(bulb_place(false, true), BulbPlace::Strip);
-        assert_eq!(bulb_place(false, false), BulbPlace::Strip);
+        for edge_free in [true, false] {
+            for room in [true, false] {
+                assert_eq!(bulb_place(false, edge_free, room), BulbPlace::Strip);
+            }
+        }
     }
 
     #[test]
     fn a_bookmarked_line_moves_the_bulb_to_the_edge_when_it_is_free() {
-        assert_eq!(bulb_place(true, true), BulbPlace::Edge);
+        assert_eq!(bulb_place(true, true, true), BulbPlace::Edge);
+        assert_eq!(bulb_place(true, true, false), BulbPlace::Edge);
     }
 
     #[test]
-    fn a_bookmarked_line_whose_edge_is_taken_keeps_the_bulb_in_the_strip() {
-        assert_eq!(bulb_place(true, false), BulbPlace::Strip);
+    fn a_bookmarked_line_whose_edge_is_taken_puts_the_bulb_after_the_text() {
+        assert_eq!(bulb_place(true, false, true), BulbPlace::Inline);
+    }
+
+    #[test]
+    fn a_bookmarked_line_with_neither_edge_nor_room_keeps_the_bulb_in_the_strip() {
+        assert_eq!(bulb_place(true, false, false), BulbPlace::Strip);
     }
 }
