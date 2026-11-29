@@ -452,6 +452,48 @@ impl Drop for Kill {
     }
 }
 
+/// Tests of `unittest`, which a module run stops in as in any other code.
+const CALC_TEST: &str = "import unittest\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        left = 2\n        result = left + 3\n        self.assertEqual(result, 5)\n";
+
+#[test]
+#[ignore = "needs debugpy"]
+fn a_python_module_is_run_and_stopped_in_as_the_tests_of_a_project_are() {
+    let Some(command) = debugpy() else {
+        eprintln!("skipped: debugpy is not available");
+        return;
+    };
+    let folder = workspace(false);
+    let test = folder.path().join("calc_test.py");
+    fs::write(&test, CALC_TEST).expect("the tests");
+    // The entry the window makes for the tests of `unittest`: a module with its arguments.
+    let config: vireo_dap::LaunchConfig = serde_json::from_value(json!({
+        "name": "Debug test_add", "adapter": "debugpy", "module": "unittest",
+        "args": ["-v", "calc_test.CalcTest.test_add"], "cwd": folder.path(),
+    }))
+    .expect("a configuration");
+    let arguments = config.arguments(AdapterKind::DebugPy).expect("arguments");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(&test, Breakpoint::new(7));
+    let recording = Recording::new("debugpy-module", folder.path());
+    let mut run = Run::begin_with(
+        Client::spawn(&command, Some(recording.log())).expect("the adapter starts"),
+        plan("debugpy", arguments, breakpoints),
+        recording.options(),
+    );
+
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!((top.line, top.name.as_str()), (7, "test_add"));
+    let locals = run.locals(top.id, "locals");
+    assert_eq!(variable(&locals, "left").value, "2");
+    run.go::<Continue>(thread);
+    run.terminates();
+    assert!(run.output.contains("test_add"), "{}", run.output);
+    assert!(run.output.contains("OK"), "{}", run.output);
+    run.end();
+}
+
 #[test]
 #[ignore = "needs debugpy"]
 fn python_attach_to_a_waiting_program_and_leave_it_running() {
