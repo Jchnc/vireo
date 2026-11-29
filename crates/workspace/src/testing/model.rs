@@ -155,6 +155,13 @@ pub(crate) enum What {
     Finished(Status),
     Failure(Failure),
     Took(Duration),
+    /// A fixture of the group of tests whose filters begin with the event's
+    /// name, such as the `setUpClass` of a class, failed: the tests under it
+    /// either could not run (`setup`) or could not be cleaned up after.
+    Fixture {
+        failure: Failure,
+        setup: bool,
+    },
     /// The test exists, which the listing did not know: a loop or a table
     /// of cases made it, so that only running the tests tells their names.
     Declared(Box<TestCase>),
@@ -436,6 +443,9 @@ impl Suite {
 
     /// Takes in what a run's output said. Returns whether anything changed.
     pub fn apply(&mut self, event: &Event) -> bool {
+        if let What::Fixture { failure, setup } = &event.what {
+            return self.apply_fixture(&event.name, failure, *setup);
+        }
         let Some(index) = self.find(event) else {
             return false;
         };
@@ -456,9 +466,37 @@ impl Suite {
                 outcome.failure = Some(failure.clone());
             }
             What::Took(took) => outcome.took = Some(*took),
-            What::Declared(_) | What::Found(_) => {}
+            What::Fixture { .. } | What::Declared(_) | What::Found(_) => {}
         }
         *outcome != before
+    }
+
+    /// A fixture of the tests whose filters are under `group` failed. Those
+    /// that were to run and did not get to fail with it; after a failed clean-up only
+    /// the tests that had passed do, the others have their own reasons.
+    fn apply_fixture(&mut self, group: &str, failure: &Failure, setup: bool) -> bool {
+        let under = format!("{group}.");
+        let mut changed = false;
+        for (case, outcome) in self.cases.iter().zip(&mut self.outcomes) {
+            let here = self
+                .focus
+                .as_ref()
+                .is_none_or(|(runner, project)| case.runner == *runner && case.project == *project);
+            let reached = if setup {
+                outcome.status == Status::Running
+            } else {
+                outcome.status == Status::Passed
+            };
+            if here && reached && case.filter.starts_with(&under) {
+                *outcome = Outcome {
+                    status: Status::Failed,
+                    failure: Some(failure.clone()),
+                    ..outcome.clone()
+                };
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Sets `status` on the cases at `indices`, forgetting their old
@@ -698,6 +736,58 @@ mod tests {
         assert_eq!(suite.status(0), Status::Passed);
         assert_eq!(suite.status(1), Status::NotRun);
         assert!(!suite.settle());
+    }
+
+    #[test]
+    fn a_failing_fixture_fails_the_tests_it_was_to_run_or_had_passed() {
+        let dotted = |class: &str, name: &str| TestCase {
+            filter: format!("m.{class}.{name}"),
+            ..case("u", "", &[class], name)
+        };
+        let mut suite = Suite::new(
+            vec![
+                dotted("A", "one"),
+                dotted("A", "two"),
+                dotted("B", "one"),
+                dotted("B", "two"),
+            ],
+            &Suite::default(),
+        );
+        let fixture = |name: &str, setup| Event {
+            scope: None,
+            name: name.to_owned(),
+            what: What::Fixture {
+                failure: Failure {
+                    message: "boom".to_owned(),
+                    place: None,
+                },
+                setup,
+            },
+        };
+        suite.mark(0..2, Status::Running);
+        suite.mark(2..4, Status::Running);
+        suite.apply(&finished(None, "m.B.one", Status::Passed));
+        suite.apply(&finished(None, "m.B.two", Status::Failed));
+
+        assert!(suite.apply(&fixture("m.A", true)));
+        assert!(suite.apply(&fixture("m.B", false)));
+
+        let statuses: Vec<Status> = (0..4).map(|index| suite.status(index)).collect();
+        assert_eq!(statuses, [Status::Failed; 4]);
+        assert_eq!(
+            suite
+                .outcome(0)
+                .failure
+                .as_ref()
+                .map(|f| f.message.as_str()),
+            Some("boom")
+        );
+        // The test that failed on its own keeps its own reason.
+        assert_eq!(suite.outcome(3).failure, None);
+        // A test that did not run is not told it failed.
+        suite.mark(0..4, Status::NotRun);
+        assert!(!suite.apply(&fixture("m.A", true)));
+        assert_eq!(suite.status(0), Status::NotRun);
     }
 
     #[test]

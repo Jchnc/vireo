@@ -2,7 +2,7 @@
 
 use vireo_chirp::draft::BodyKind;
 use vireo_chirp::env::{Origin, looks_secret};
-use vireo_chirp::secrets::is_plain_secret;
+use vireo_chirp::secrets::{body_secret_count, is_plain_secret};
 use vireo_ui::form::{FieldSize, IconButton, TextField};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -197,6 +197,7 @@ impl ChirpView {
                 .into_any_element(),
         };
         let fills = self.draft.body_kind.is_text();
+        let kept = self.secrets_line(cx);
         v_flex()
             .when(fills, vireo_ui::gpui::Styled::h_full)
             .px_2()
@@ -204,7 +205,51 @@ impl ChirpView {
             .gap_2()
             .child(h_flex().gap_1().flex_wrap().children(kinds))
             .child(content)
+            .children(kept)
             .into_any_element()
+    }
+
+    /// The line under a body that says its secrets are kept in the keychain: the values named
+    /// like a secret (`password`, `token`, `client_secret`), which no file of Vireo holds. It
+    /// teaches the rule while there is nothing yet to show for it.
+    fn secrets_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if matches!(
+            self.draft.body_kind,
+            BodyKind::None | BodyKind::Text | BodyKind::File
+        ) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let count = body_secret_count(&self.collected(cx).to_request());
+        let (icon, text) = match count {
+            0 => (
+                IconName::LockOpen,
+                "Values named password, token, secret or key are kept in your keychain".to_owned(),
+            ),
+            1 => (
+                IconName::Lock,
+                "1 value is kept in your keychain, not in Vireo's files".to_owned(),
+            ),
+            count => (
+                IconName::Lock,
+                format!("{count} values are kept in your keychain, not in Vireo's files"),
+            ),
+        };
+        let color = if count == 0 {
+            theme.muted_foreground
+        } else {
+            theme.foreground
+        };
+        Some(
+            h_flex()
+                .gap_1p5()
+                .items_center()
+                .text_size(zoomed(11.5))
+                .text_color(color)
+                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                .child(text)
+                .into_any_element(),
+        )
     }
 
     fn render_auth(&self, cx: &mut Context<Self>) -> AnyElement {

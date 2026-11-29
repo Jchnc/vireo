@@ -227,6 +227,35 @@ mod tests {
     }
 
     #[test]
+    fn the_secrets_of_a_body_are_not_written_either() {
+        let mut request = Request::get("https://api.test/login");
+        request.method = "POST".to_owned();
+        request.set_header("Content-Type", "application/json");
+        request.body = r#"{"user": "ana", "password": "hunter2"}"#.to_owned();
+        let mut snapshot = Snapshot {
+            baseline: request.clone(),
+            request,
+            saved_as: None,
+            title: None,
+        };
+        let original = snapshot.clone();
+        assert!(snapshot.holds_secret());
+        let mut kept = Vec::new();
+        snapshot.conceal(&mut |secret| {
+            kept.push(secret.to_owned());
+            Some(format!("s{}", kept.len()))
+        });
+        let written = serde_json::to_string(&snapshot).unwrap();
+        assert!(!written.contains("hunter2"), "{written}");
+        assert!(
+            written.contains("ana"),
+            "the rest of the body stays readable"
+        );
+        snapshot.reveal(&mut |id| kept.get(id[1..].parse::<usize>().ok()? - 1).cloned());
+        assert_eq!(snapshot, original);
+    }
+
+    #[test]
     fn a_snapshot_survives_the_file_it_is_kept_in() {
         let snapshot = Snapshot {
             request: Request::get("http://x/a"),

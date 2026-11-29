@@ -188,7 +188,7 @@ const VERDICT: &str = r"ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected su
 /// id.
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"^\s*\w+ \((?P<id>[\w.]+)\)(?P<sub> \(.+\))?(?: \.\.\. ?(?P<rest>.*))?$|^(?P<doc>.*) \.\.\. (?P<late>{VERDICT})$"
+        r"^\s*(?P<fn>\w+) \((?P<id>[\w.]+)\)(?P<sub> \(.+\))?(?: \.\.\. ?(?P<rest>.*))?$|^(?P<doc>.*) \.\.\. (?P<late>{VERDICT})$"
     ))
     .expect("a valid pattern")
 });
@@ -197,7 +197,8 @@ static HEADER: LazyLock<Regex> = LazyLock::new(|| {
 static VERDICT_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("^(?:{VERDICT})$")).expect("a valid pattern"));
 static SECTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:FAIL|ERROR): \w+ \((?P<id>[\w.]+)\)(?: \(.*\))?$").expect("a valid pattern")
+    Regex::new(r"^(?:FAIL|ERROR): (?P<fn>\w+) \((?P<id>[\w.]+)\)(?: \(.*\))?$")
+        .expect("a valid pattern")
 });
 static FRAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^\s*File "(?P<path>.+)", line (?P<line>\d+)"#).expect("a valid pattern")
@@ -212,8 +213,19 @@ fn status_of(verdict: &str) -> Status {
     }
 }
 
+/// The fixtures whose failure `unittest` tells like a test's, by a line and a
+/// section named after them and the class or module they are of.
+const FIXTURES: [&str; 4] = [
+    "setUpClass",
+    "tearDownClass",
+    "setUpModule",
+    "tearDownModule",
+];
+
 /// A failure section being read.
 struct Section {
+    /// What failed: a test, or a fixture of a class or a module.
+    what: String,
     id: String,
     lines: Vec<String>,
 }
@@ -242,6 +254,7 @@ impl OutputParser for Report {
         if let Some(found) = SECTION.captures(line) {
             self.close(&mut events);
             self.section = Some(Section {
+                what: found["fn"].to_owned(),
                 id: found["id"].to_owned(),
                 lines: Vec::new(),
             });
@@ -264,6 +277,13 @@ impl Report {
     /// A line outside the failures: it may tell how a test ended.
     fn result(&mut self, line: &str, events: &mut Vec<Event>) {
         if let Some(found) = HEADER.captures(line) {
+            // A fixture that failed ends on its line, and its section tells why.
+            if found
+                .name("fn")
+                .is_some_and(|name| FIXTURES.contains(&name.as_str()))
+            {
+                return;
+            }
             if let (Some(doc), Some(late)) = (found.name("doc"), found.name("late"))
                 && let Some(id) = self.waiting.take()
                 && !doc.as_str().is_empty()
@@ -300,15 +320,34 @@ impl Report {
 
     /// Ends the failure section being read, if any.
     fn close(&mut self, events: &mut Vec<Event>) {
-        if let Some(section) = self.section.take()
-            && self.failed.insert(section.id.clone())
-        {
-            events.push(Event {
-                scope: None,
-                name: section.id,
-                what: What::Failure(failure(&section.lines, &self.dir)),
-            });
+        let Some(section) = self.section.take() else {
+            return;
+        };
+        let mut failure = failure(&section.lines, &self.dir);
+        let fixture = FIXTURES.contains(&section.what.as_str());
+        let key = if fixture {
+            format!("{} {}", section.what, section.id)
+        } else {
+            section.id.clone()
+        };
+        if !self.failed.insert(key) {
+            return;
         }
+        let what = if fixture {
+            // The tests of the class or the module are what it failed.
+            failure.message = format!("{} failed\n{}", section.what, failure.message);
+            What::Fixture {
+                failure,
+                setup: section.what.starts_with("setUp"),
+            }
+        } else {
+            What::Failure(failure)
+        };
+        events.push(Event {
+            scope: None,
+            name: section.id,
+            what,
+        });
     }
 }
 
@@ -492,6 +531,101 @@ AssertionError: 8 != 9
             .collect();
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].message, "AssertionError: 6 != 7");
+    }
+
+    /// What Python 3.15 printed for a class whose `setUpClass` fails, one
+    /// whose `tearDownClass` does and a module whose `setUpModule` does.
+    const FIXTURES_OUTPUT: &str = "setUpClass (tests.test_cls.B) ... ERROR
+test_c (tests.test_cls.C.test_c) ... ok
+tearDownClass (tests.test_cls.C) ... ERROR
+setUpModule (tests.test_mod) ... ERROR
+
+======================================================================
+ERROR: setUpClass (tests.test_cls.B)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File \"/work/ut/tests/test_cls.py\", line 6, in setUpClass
+    raise RuntimeError(\"class boom\")
+RuntimeError: class boom
+
+======================================================================
+ERROR: tearDownClass (tests.test_cls.C)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File \"/work/ut/tests/test_cls.py\", line 13, in tearDownClass
+    raise RuntimeError(\"tear boom\")
+RuntimeError: tear boom
+
+======================================================================
+ERROR: setUpModule (tests.test_mod)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File \"/work/ut/tests/test_mod.py\", line 4, in setUpModule
+    raise RuntimeError(\"module boom\")
+RuntimeError: module boom
+
+----------------------------------------------------------------------
+Ran 1 test in 0.002s
+
+FAILED (errors=3)
+";
+
+    #[test]
+    fn a_failing_fixture_is_told_for_the_class_or_the_module_it_is_of() {
+        let mut report = Report {
+            dir: "/work/ut".into(),
+            ..Report::default()
+        };
+
+        let mut events: Vec<Event> = FIXTURES_OUTPUT
+            .lines()
+            .flat_map(|line| report.feed(line))
+            .collect();
+        events.extend(report.finish());
+
+        // The test that passed is the only one told as ended: a fixture's
+        // line is not a test's.
+        let finished: Vec<&str> = events
+            .iter()
+            .filter(|event| matches!(event.what, What::Finished(_)))
+            .map(|event| event.name.as_str())
+            .collect();
+        assert_eq!(finished, ["tests.test_cls.C.test_c"]);
+        let fixtures: Vec<(&str, bool, &str, Option<usize>)> = events
+            .iter()
+            .filter_map(|event| match &event.what {
+                What::Fixture { failure, setup } => Some((
+                    event.name.as_str(),
+                    *setup,
+                    failure.message.as_str(),
+                    failure.place.as_ref().map(|place| place.line as usize),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fixtures,
+            [
+                (
+                    "tests.test_cls.B",
+                    true,
+                    "setUpClass failed\nRuntimeError: class boom",
+                    Some(6)
+                ),
+                (
+                    "tests.test_cls.C",
+                    false,
+                    "tearDownClass failed\nRuntimeError: tear boom",
+                    Some(13)
+                ),
+                (
+                    "tests.test_mod",
+                    true,
+                    "setUpModule failed\nRuntimeError: module boom",
+                    Some(4)
+                ),
+            ]
+        );
     }
 
     #[test]
