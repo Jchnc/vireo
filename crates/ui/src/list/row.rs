@@ -522,8 +522,13 @@ impl RenderOnce for ListRow {
 }
 
 /// The trailing part of a row, which gives way to the row's buttons when they are shown.
-fn trailing_cell(trailing: AnyElement, covered: bool) -> Div {
+///
+/// It has an id, though nothing asks for it: an element without one has no state to keep whether
+/// the pointer is on its row, and so is never laid out as giving way, only drawn as such, which
+/// left the room of the part, with nothing in it, between the buttons and the end of the row.
+fn trailing_cell(trailing: AnyElement, covered: bool) -> Stateful<Div> {
     div()
+        .id("row-trailing")
         .flex_none()
         .whitespace_nowrap()
         .when(covered, |el| el.group_hover(GROUP, give_way))
