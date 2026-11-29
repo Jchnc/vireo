@@ -22,6 +22,13 @@ use super::view::{AuthKind, ChirpView, Section};
 /// Height of the row of sections.
 const SECTION_HEIGHT: f32 = 32.0;
 
+/// The least height of the editor of a body, which the lines of a short window may take from.
+const EDITOR_HEIGHT: f32 = 70.0;
+
+/// The least height of a typed body with the kinds above it and the line under it: with less
+/// room than this the request scrolls.
+const BODY_HEIGHT: f32 = 170.0;
+
 /// The headers that are added most.
 const COMMON_HEADERS: &[(&str, &str)] = &[
     ("Content-Type", "application/json"),
@@ -60,7 +67,7 @@ pub(super) const FORM: Spec = Spec {
     value_hint: "value",
     separator: Separator::Equals,
     suggestions: &[],
-    keepable: false,
+    keepable: true,
 };
 
 /// The parts of a multipart body.
@@ -82,7 +89,7 @@ pub(super) const VARIABLES: Spec = Spec {
     value_hint: "value",
     separator: Separator::Equals,
     suggestions: &[],
-    keepable: true,
+    keepable: false,
 };
 
 impl ChirpView {
@@ -129,7 +136,6 @@ impl ChirpView {
                 "Variables",
                 "chirp-section-variables",
             ));
-        let filling = self.section == Section::Body && self.draft.body_kind.is_text();
         let content = match self.section {
             Section::Params => self.params.clone().into_any_element(),
             Section::Headers => self.headers.clone().into_any_element(),
@@ -141,24 +147,20 @@ impl ChirpView {
             .size_full()
             .child(tabs)
             .child(div().h(vireo_ui::gpui::px(1.0)).w_full().bg(theme.border))
-            .child(if filling {
-                div().flex_1().min_h_0().child(content).into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(scrolled(
-                        div()
-                            .id("chirp-request-scroll")
-                            .size_full()
-                            .scroll_gutter()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(content),
-                        &self.scroll,
-                    ))
-                    .into_any_element()
-            })
+            // A body that is typed fills the room there is, and scrolls with the rest once the
+            // room is less than it needs: a short window, or a large zoom.
+            .child(
+                div().flex_1().min_h_0().child(scrolled(
+                    div()
+                        .id("chirp-request-scroll")
+                        .size_full()
+                        .scroll_gutter()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .child(content),
+                    &self.scroll,
+                )),
+            )
             .into_any_element()
     }
 
@@ -182,7 +184,7 @@ impl ChirpView {
             ),
             BodyKind::Json | BodyKind::Text | BodyKind::Xml => div()
                 .flex_1()
-                .min_h(zoomed(90.0))
+                .min_h(zoomed(EDITOR_HEIGHT))
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(theme.border)
@@ -204,7 +206,7 @@ impl ChirpView {
         let fills = self.draft.body_kind.is_text();
         let kept = self.secrets_line(cx);
         v_flex()
-            .when(fills, vireo_ui::gpui::Styled::h_full)
+            .when(fills, |body| body.h_full().min_h(zoomed(BODY_HEIGHT)))
             .px_2()
             .py_2()
             .gap_2()
@@ -274,11 +276,18 @@ impl ChirpView {
                 .text_size(zoomed(11.5))
                 .text_color(color)
                 .child(
+                    // The words wrap inside the room there is, beside their lock.
                     h_flex()
+                        .max_w_full()
                         .gap_1p5()
-                        .items_center()
-                        .child(Icon::new(icon).small().text_color(theme.muted_foreground))
-                        .child(text),
+                        .items_start()
+                        .child(
+                            Icon::new(icon)
+                                .small()
+                                .flex_none()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(div().min_w_0().child(text)),
                 )
                 .when(picks, |line| {
                     line.child(
