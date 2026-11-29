@@ -524,11 +524,8 @@ impl EditorElement {
             }
             if hitbox.is_hovered(window) {
                 view.update(cx, |view, cx| view.mouse_move(event, window, cx));
-            } else if view.read(cx).minimap.hover {
-                view.update(cx, |view, cx| {
-                    view.minimap.hover = false;
-                    cx.notify();
-                });
+            } else {
+                view.update(cx, EditorView::pointer_left);
             }
         });
 
