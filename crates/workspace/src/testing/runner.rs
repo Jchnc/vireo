@@ -95,7 +95,8 @@ pub(crate) enum Debugger {
     PythonModule(&'static str),
     /// The script of a Node package that the project installed, under js-debug. The tests
     /// run in the process of the debugger, so that a test is not left to a worker that
-    /// the debugger does not follow: `in_process` is what the tool is told for that.
+    /// the debugger does not follow, and does not time out while it waits at a breakpoint:
+    /// `in_process` is what the tool is told for that.
     NodePackage {
         package: &'static str,
         bin: &'static str,

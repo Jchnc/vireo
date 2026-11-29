@@ -132,14 +132,20 @@ pub(super) fn node(
     let script = js::package_script(dir, package, bin).map_err(|error| error.to_string())?;
     let mut args = command.to_vec();
     args.extend(in_process.iter().map(|arg| (*arg).to_owned()));
-    Ok(Launch::Config(Box::new(LaunchConfig {
+    let mut config = LaunchConfig {
         name,
         adapter: Some(AdapterKind::JsDebug.id().to_owned()),
         program: Some(script.display().to_string()),
         args,
         cwd: Some(dir.display().to_string()),
         ..LaunchConfig::default()
-    })))
+    };
+    // The tools report on the streams of the process, which js-debug leaves out unless it is
+    // told to read them: it reads what `console` prints otherwise.
+    config
+        .extra
+        .insert("outputCapture".to_owned(), json!("std"));
+    Ok(Launch::Config(Box::new(config)))
 }
 
 /// A test of a Python file that a run button stands for, by pytest, which names it by the file
@@ -362,6 +368,13 @@ mod tests {
                 .is_some_and(|program| program.replace('\\', "/").ends_with("vitest/vitest.mjs"))
         );
         assert_eq!(config.args[0], "run");
+        assert_eq!(config.extra["outputCapture"], "std");
+        assert!(
+            config
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("--testTimeout="))
+        );
         assert!(config.args.contains(&"--no-file-parallelism".to_owned()));
         assert!(config.args.contains(&"src/math.test.ts".to_owned()));
         // A tool that is not installed says how to get it.

@@ -107,9 +107,8 @@ impl TestRunner for Vitest {
         Some(Debugger::NodePackage {
             package: "vitest",
             bin: "vitest",
-            // Vitest hands the files to workers, one for each; one at a time, in the process
-            // that the debugger started, is what a breakpoint can be told to wait in.
-            in_process: &["--no-file-parallelism"],
+            // The files go one at a time, and a test that waits at a breakpoint is not timed out.
+            in_process: &["--no-file-parallelism", "--testTimeout=3600000"],
         })
     }
 }

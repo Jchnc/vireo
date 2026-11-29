@@ -103,8 +103,9 @@ impl TestRunner for Jest {
         Some(Debugger::NodePackage {
             package: "jest",
             bin: "jest",
-            // Jest runs the files of a run in worker processes unless it is told not to.
-            in_process: &["--runInBand"],
+            // Jest runs the files in worker processes unless it is told not to, and times a
+            // test out that waits at a breakpoint.
+            in_process: &["--runInBand", "--testTimeout=3600000"],
         })
     }
 }

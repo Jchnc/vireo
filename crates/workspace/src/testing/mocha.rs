@@ -95,11 +95,11 @@ impl TestRunner for Mocha {
     }
 
     fn debugger(&self) -> Option<Debugger> {
-        // Mocha runs its tests in its own process.
+        // Mocha runs its tests in its own process; a timeout of zero is none.
         Some(Debugger::NodePackage {
             package: "mocha",
             bin: "mocha",
-            in_process: &[],
+            in_process: &["--timeout=0"],
         })
     }
 }
