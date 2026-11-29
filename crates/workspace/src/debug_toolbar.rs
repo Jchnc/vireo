@@ -1,5 +1,7 @@
 //! The toolbar that floats over the editors while a program is debugged: what the program is
-//! doing, continue or pause, the three ways to step, restart and stop.
+//! doing, continue or pause, the three ways to step, restart and stop. Where the editors leave
+//! it too little room for all of them, the steps and restart go behind a "…" button and
+//! continue and stop stay in reach.
 
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
@@ -9,6 +11,7 @@ use vireo_ui::gpui::{
     Action, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Styled, div, px,
 };
+use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::surface::{Surface, popover};
 use vireo_ui::zoom::zoomed;
 
@@ -28,9 +31,13 @@ const WORD_WIDTH: f32 = 50.0;
 const GRIP_WIDTH: f32 = 18.0;
 const NAME_WIDTH: f32 = 164.0;
 
+/// How wide the toolbar is, at a zoom of one, with the dot, continue, stop and the "…" button
+/// that holds the other buttons.
+const COMPACT_WIDTH: f32 = 124.0;
+
 /// How much of itself the toolbar draws, as the room the editors leave it allows: it gives up
-/// the name of the program first, then the word beside its dot, then the grip, and goes on
-/// being a row of buttons after that.
+/// the name of the program first, then the word beside its dot, then the grip, then the buttons
+/// of the steps and of restart, which move into a menu, and then the dot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Look {
     /// Everything, with the name of the program of a session of several.
@@ -41,7 +48,10 @@ enum Look {
     Dot,
     /// The dot and the buttons.
     Bare,
-    /// The same, and still too wide: it starts where the editors do instead of in their middle.
+    /// The dot, continue and stop, and a "…" button with the rest.
+    Compact,
+    /// Continue, stop and the "…" button, which starts where the editors do instead of in
+    /// their middle: with the dot, even these are too wide.
     Cramped,
 }
 
@@ -55,6 +65,7 @@ impl Look {
             (Self::Full, FULL_WIDTH),
             (Self::Dot, FULL_WIDTH - WORD_WIDTH),
             (Self::Bare, FULL_WIDTH - WORD_WIDTH - GRIP_WIDTH),
+            (Self::Compact, COMPACT_WIDTH),
         ];
         tiers
             .into_iter()
@@ -72,6 +83,15 @@ impl Look {
 
     fn grip(self) -> bool {
         self <= Self::Dot
+    }
+
+    /// Whether the steps and restart are behind the "…" button.
+    fn folded(self) -> bool {
+        self >= Self::Compact
+    }
+
+    fn dot(self) -> bool {
+        self != Self::Cramped
     }
 }
 
@@ -171,41 +191,9 @@ fn divider(cx: &App) -> Div {
         .bg(cx.theme().border)
 }
 
-/// The toolbar for a session in `phase`, as a layer over the window that leaves everything
-/// beside the toolbar to the editors. `target` names the program the buttons act on, when
-/// the session has several. `left` is the width of what lies to the left of the editors, to
-/// center on them, and `top` how far down the window they begin; `room` is the width, at a
-/// zoom of one, from the left of the editors to the right of the window, which the toolbar
-/// shows less of when it is short.
-pub(crate) fn toolbar(
-    phase: Phase,
-    target: Option<&str>,
-    (left, top): (f32, f32),
-    room: f32,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let look = Look::within(room, target.is_some());
-    let theme = cx.theme();
-    let stopped = phase == Phase::Stopped;
-    let pill = popover(h_flex(), theme, Surface::Small)
-        .gap_0p5()
-        .items_center()
-        .p_0p5()
-        .rounded_full()
-        // A click on the toolbar is not a click on the code under it.
-        .occlude()
-        .when(look.grip(), |pill| {
-            pill.child(vireo_ui::occlusion::occluder(zoomed(16.0)))
-        })
-        .child(state(phase, look.word(), cx))
-        .children(
-            target
-                .filter(|_| look.name())
-                .map(|name| target_name(name, cx)),
-        )
-        .child(divider(cx))
-        .child(go_button(phase, cx))
-        .child(divider(cx))
+/// The three buttons that step, after a divider.
+fn steps(pill: Div, stopped: bool, cx: &App) -> Div {
+    pill.child(divider(cx))
         .child(button(
             "debug-step-over",
             IconName::RedoDot,
@@ -233,25 +221,103 @@ pub(crate) fn toolbar(
             stopped,
             cx,
         ))
-        .child(divider(cx))
-        .child(button(
-            "debug-restart",
-            IconName::RotateCcw,
-            "Restart",
-            &RestartDebugging,
-            None,
-            true,
-            cx,
-        ))
-        .child(button(
-            "debug-stop",
-            IconName::Square,
-            "Stop",
-            &StopDebugging,
-            Some(theme.danger),
-            true,
-            cx,
-        ));
+}
+
+/// The button that ends the session.
+fn stop_button(cx: &App) -> IconButton {
+    button(
+        "debug-stop",
+        IconName::Square,
+        "Stop",
+        &StopDebugging,
+        Some(cx.theme().danger),
+        true,
+        cx,
+    )
+}
+
+/// The "…" button of a toolbar too short for the rest: it opens the steps and restart as a menu.
+fn more_button(stopped: bool) -> impl IntoElement + use<> {
+    IconButton::new("debug-more", IconName::Ellipsis)
+        .size(FieldSize::Small)
+        .tooltip("More Actions")
+        .dropdown("debug-more-menu", move |_, _| {
+            Menu::new()
+                .item(
+                    MenuItem::action("Step Over", StepOver)
+                        .icon(IconName::RedoDot)
+                        .disabled(!stopped),
+                )
+                .item(
+                    MenuItem::action("Step Into", StepInto)
+                        .icon(IconName::ArrowDownToDot)
+                        .disabled(!stopped),
+                )
+                .item(
+                    MenuItem::action("Step Out", StepOut)
+                        .icon(IconName::ArrowUpFromDot)
+                        .disabled(!stopped),
+                )
+                .separator()
+                .item(MenuItem::action("Restart", RestartDebugging).icon(IconName::RotateCcw))
+        })
+}
+
+/// The toolbar for a session in `phase`, as a layer over the window that leaves everything
+/// beside the toolbar to the editors. `target` names the program the buttons act on, when
+/// the session has several. `left` is the width of what lies to the left of the editors, to
+/// center on them, and `top` how far down the window they begin; `room` is the width, at a
+/// zoom of one, from the left of the editors to the right of the window, which the toolbar
+/// shows less of when it is short.
+pub(crate) fn toolbar(
+    phase: Phase,
+    target: Option<&str>,
+    (left, top): (f32, f32),
+    room: f32,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let look = Look::within(room, target.is_some());
+    let theme = cx.theme();
+    let stopped = phase == Phase::Stopped;
+    let pill = popover(h_flex(), theme, Surface::Small)
+        .gap_0p5()
+        .items_center()
+        .p_0p5()
+        .rounded_full()
+        // A click on the toolbar is not a click on the code under it.
+        .occlude()
+        .when(look.grip(), |pill| {
+            pill.child(vireo_ui::occlusion::occluder(zoomed(16.0)))
+        })
+        .when(look.dot(), |pill| {
+            pill.child(state(phase, look.word(), cx))
+                .children(
+                    target
+                        .filter(|_| look.name())
+                        .map(|name| target_name(name, cx)),
+                )
+                .child(divider(cx))
+        })
+        .child(go_button(phase, cx))
+        .when(look.folded(), |pill| {
+            pill.child(stop_button(cx))
+                .child(divider(cx))
+                .child(more_button(stopped))
+        })
+        .when(!look.folded(), |pill| {
+            steps(pill, stopped, cx)
+                .child(divider(cx))
+                .child(button(
+                    "debug-restart",
+                    IconName::RotateCcw,
+                    "Restart",
+                    &RestartDebugging,
+                    None,
+                    true,
+                    cx,
+                ))
+                .child(stop_button(cx))
+        });
     div()
         .absolute()
         .top(zoomed(top))
@@ -289,8 +355,22 @@ mod tests {
     }
 
     #[test]
+    fn then_the_steps_and_restart_move_into_a_menu() {
+        let bare = FULL_WIDTH - WORD_WIDTH - GRIP_WIDTH + 2.0 * MARGIN;
+        assert_eq!(Look::within(bare, false), Look::Bare);
+        assert_eq!(Look::within(bare - 1.0, false), Look::Compact);
+        assert_eq!(
+            Look::within(COMPACT_WIDTH + 2.0 * MARGIN, true),
+            Look::Compact
+        );
+        // Under 200 pixels of editors, stop is still a button.
+        assert!(Look::within(190.0, true).folded());
+    }
+
+    #[test]
     fn a_row_of_buttons_that_is_still_too_wide_starts_at_the_left() {
         assert_eq!(Look::within(100.0, true), Look::Cramped);
+        assert!(Look::Cramped.folded() && !Look::Cramped.dot());
     }
 
     #[test]
@@ -305,5 +385,6 @@ mod tests {
         assert!(Look::Named.name() && Look::Named.word() && Look::Named.grip());
         assert!(!Look::Dot.word() && Look::Dot.grip());
         assert!(!Look::Bare.grip() && !Look::Cramped.grip());
+        assert!(!Look::Bare.folded() && Look::Compact.folded() && Look::Compact.dot());
     }
 }
