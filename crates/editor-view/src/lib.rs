@@ -69,7 +69,7 @@ pub use features::{
 };
 pub use inlays::{Chip, ChipLook, ChipTone, InlayHint, InlayKind};
 pub use lightbulb::LightbulbKind;
-pub use menu::MenuContext;
+pub use menu::{MenuContext, MenuExtra};
 pub use runs::{RunAction, RunState};
 pub use syntax::languages;
 pub use view::{EditorEvent, EditorView};

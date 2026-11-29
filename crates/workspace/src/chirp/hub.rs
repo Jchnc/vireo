@@ -261,6 +261,11 @@ impl Hub {
         cx.notify();
     }
 
+    /// Where the secrets are kept, for the tabs to keep a value in and to send with.
+    pub(crate) fn vault(&self) -> Arc<Vault> {
+        Arc::clone(&self.vault)
+    }
+
     /// Puts back the secrets of the history, which the file holds in the keychain, and moves to the
     /// keychain the ones that an older version left in the file. Runs off the thread that draws.
     pub(crate) fn reveal_history(&mut self, cx: &mut Context<Self>) {

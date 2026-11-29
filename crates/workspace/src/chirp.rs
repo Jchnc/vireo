@@ -19,6 +19,7 @@ mod bar;
 mod bulk;
 mod environments;
 mod hub;
+mod keep;
 mod layout;
 mod panel;
 mod pretty;
