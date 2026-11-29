@@ -166,6 +166,9 @@ fn a_vanished_folder_is_reported_and_new_targets_start_quietly() {
 /// stream of the watcher open, so that events can be sent at any time.
 struct Host {
     inotify: bool,
+    /// Whether every `inotifywait` ends as soon as it is made, as when the host's watch limit is
+    /// too low for the tree: its sender is dropped before the watcher can read from it.
+    ends_at_once: bool,
     senders: Mutex<Vec<Sender<ExecEvent>>>,
     commands: Mutex<Vec<String>>,
 }
@@ -174,6 +177,17 @@ impl Host {
     fn new(inotify: bool) -> Arc<Self> {
         Arc::new(Self {
             inotify,
+            ends_at_once: false,
+            senders: Mutex::new(Vec::new()),
+            commands: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A host that has `inotifywait`, which fails each time it is started.
+    fn failing() -> Arc<Self> {
+        Arc::new(Self {
+            inotify: true,
+            ends_at_once: true,
             senders: Mutex::new(Vec::new()),
             commands: Mutex::new(Vec::new()),
         })
@@ -196,7 +210,7 @@ impl CommandRunner for Host {
                 sender.send(ExecEvent::Stdout(b"yes\n".to_vec())).unwrap();
             }
             sender.send(ExecEvent::Exit(Some(0))).unwrap();
-        } else {
+        } else if !self.ends_at_once {
             self.senders.lock().unwrap().push(sender);
         }
         ExecStream::from_channel(receiver)
@@ -325,21 +339,16 @@ fn an_inotifywait_that_keeps_failing_is_replaced_by_polling() {
     std::fs::write(&file, "1").unwrap();
     let targets = WatchTargets::default();
     targets.set(vec![file.clone()], Vec::new());
-    let host = Host::new(true);
+    let host = Host::failing();
     let pace = PollPace {
         fastest: Duration::from_millis(30),
         slowest: Duration::from_millis(60),
     };
     let (watcher, seen) = start(Arc::clone(&host), vireo_fs::local(), targets, pace);
-    // Every `inotifywait` ends at once, as when the host's watch limit is
-    // too low for the tree: its sender is dropped as soon as it is made.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        host.senders.lock().unwrap().clear();
-        // The probe plus three starts.
-        if host.commands.lock().unwrap().len() > 3 {
-            break;
-        }
+    // The probe plus three starts, each ending as soon as it is made, with a pause of a second
+    // after each; the deadline is far beyond that so that a busy machine does not trip it.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while host.commands.lock().unwrap().len() <= 3 {
         assert!(Instant::now() < deadline, "never fell back");
         thread::sleep(Duration::from_millis(10));
     }
@@ -354,6 +363,11 @@ fn an_inotifywait_that_keeps_failing_is_replaced_by_polling() {
     }
     let changes = wait_for(&seen, 1);
     assert_eq!(changes[0].kind, ChangeKind::Modified);
+    assert_eq!(
+        host.commands.lock().unwrap().len(),
+        4,
+        "no `inotifywait` is started once polling took over"
+    );
     drop(watcher);
 }
 
