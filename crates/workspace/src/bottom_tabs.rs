@@ -64,13 +64,21 @@ pub(crate) fn header(
         .items_center()
         .border_t_1()
         .border_color(theme.border)
-        .child(tab("bottom-problems", problems_label, Tab::Problems))
-        .child(tab("bottom-terminal", "Terminal".to_owned(), Tab::Terminal))
-        .child(tab(
-            "bottom-debug-console",
-            "Debug Console".to_owned(),
-            Tab::DebugConsole,
-        ))
+        // In a panel too narrow for all of them the last tab is cut off, not the buttons.
+        .child(
+            h_flex()
+                .min_w_0()
+                .overflow_hidden()
+                .gap_1()
+                .items_center()
+                .child(tab("bottom-problems", problems_label, Tab::Problems))
+                .child(tab("bottom-terminal", "Terminal".to_owned(), Tab::Terminal))
+                .child(tab(
+                    "bottom-debug-console",
+                    "Debug Console".to_owned(),
+                    Tab::DebugConsole,
+                )),
+        )
         // What the panel adds shares the rest of the row and gives way before the buttons.
         .child(
             h_flex()
