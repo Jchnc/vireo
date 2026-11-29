@@ -6,7 +6,8 @@ use super::Adapter;
 use super::inspect::{Frame, Inspector};
 use crate::expr;
 use crate::jdwp::{
-    Event, EventKind, EventSet, Modifier, ObjectId, Step, Suspend, Value as JavaValue, kind,
+    Event, EventKind, EventSet, Location, Modifier, ObjectId, Step, Suspend, Value as JavaValue,
+    kind,
 };
 
 /// Where the program stopped.
@@ -35,6 +36,7 @@ const STEP_FILTERS: &[&str] = &[
     "sun.*",
     "com.sun.*",
     "kotlin.*",
+    "kotlinx.*",
 ];
 
 /// The threads the machine runs for itself, which nobody debugs.
@@ -62,6 +64,7 @@ fn thread_of(kind: &EventKind) -> Option<ObjectId> {
         | EventKind::Step { thread, .. }
         | EventKind::Exception { thread, .. }
         | EventKind::ClassPrepare { thread, .. }
+        | EventKind::MethodExit { thread, .. }
         | EventKind::VmStart { thread } => Some(*thread),
         _ => None,
     }
@@ -108,6 +111,15 @@ impl Adapter {
                         exception: None,
                     });
                 }
+                EventKind::Breakpoint { thread, .. } if self.is_resume(event.request) => {
+                    // A coroutine that was stepped over goes on: the step goes into its code.
+                    if self.coroutine_resumed(*thread) {
+                        hold = true;
+                    }
+                }
+                EventKind::MethodExit { thread, at, value } => {
+                    self.method_left(event.request, *thread, at, value);
+                }
                 EventKind::Breakpoint { thread, .. } => {
                     if let Some(id) = self.breakpoint_hit(event, *thread) {
                         let found = reason.get_or_insert(Reason {
@@ -120,7 +132,12 @@ impl Adapter {
                         found.breakpoints.push(id);
                     }
                 }
-                EventKind::Step { thread, .. } => {
+                EventKind::Step { thread, at } => {
+                    // The lines the compiler adds to a coroutine are no lines to stop at.
+                    if reason.is_none() && self.is_in_between(at) && self.step_on(*thread, at) {
+                        hold = true;
+                        continue;
+                    }
                     reason.get_or_insert(Reason {
                         name: "step",
                         text: None,
@@ -163,7 +180,7 @@ impl Adapter {
         };
     }
 
-    fn resume_machine(&mut self) {
+    pub(super) fn resume_machine(&mut self) {
         if let Some(vm) = &self.vm {
             let _ = vm.conn.resume_all();
         }
@@ -180,6 +197,7 @@ impl Adapter {
         self.suspensions = 1;
         self.handles.clear();
         self.clear_step();
+        self.end_watch();
         self.stopped = Some(Stop {
             thread: reason.thread,
             exception: reason.exception,
@@ -328,6 +346,7 @@ impl Adapter {
         self.handles.clear();
         self.stopped = None;
         self.clear_step();
+        self.end_watch();
         let times = std::mem::take(&mut self.suspensions).max(1);
         let vm = self.vm_ref()?;
         for _ in 0..times {
@@ -344,7 +363,22 @@ impl Adapter {
         self.handles.clear();
         self.stopped = None;
         self.clear_step();
+        self.end_watch();
+        if how == Step::Over {
+            self.begin_watch(thread);
+        }
         let times = std::mem::take(&mut self.suspensions).max(1);
+        let request = self.request_step(thread, how)?;
+        let vm = self.vm_ref()?;
+        for _ in 0..times {
+            vm.conn.resume_all().map_err(|error| error.to_string())?;
+        }
+        self.step_request = Some(request);
+        Ok(Value::Null)
+    }
+
+    /// Asks the machine for one step of `thread`, outside what belongs to the system.
+    pub(super) fn request_step(&mut self, thread: ObjectId, how: Step) -> Result<i32, String> {
         let mut modifiers = vec![Modifier::Step { thread, step: how }];
         modifiers.extend(
             STEP_FILTERS
@@ -353,16 +387,35 @@ impl Adapter {
         );
         // The count goes last, since a count takes the events that passed the filters before it.
         modifiers.push(Modifier::Count(1));
-        let vm = self.vm_ref()?;
-        let request = vm
+        self.vm_ref()?
             .conn
             .request_events(kind::STEP, Suspend::All, &modifiers)
-            .map_err(|error| error.to_string())?;
-        for _ in 0..times {
-            vm.conn.resume_all().map_err(|error| error.to_string())?;
-        }
+            .map_err(|error| error.to_string())
+    }
+
+    /// Goes on from where a step ended, to the next line, as that step went: the step did not end
+    /// where it should. Code without lines is stepped by its instructions, which has to go into
+    /// the calls it makes to get anywhere. Whether the program was let go.
+    pub(super) fn step_on(&mut self, thread: ObjectId, at: &Location) -> bool {
+        self.clear_step();
+        let how = if self.has_lines(at) {
+            Step::Over
+        } else {
+            Step::Into
+        };
+        let Ok(request) = self.request_step(thread, how) else {
+            return false;
+        };
         self.step_request = Some(request);
-        Ok(Value::Null)
+        self.resume_machine();
+        true
+    }
+
+    /// Whether the method at `at` has lines.
+    fn has_lines(&mut self, at: &Location) -> bool {
+        self.vm
+            .as_mut()
+            .is_some_and(|vm| !vm.lines(at.type_id, at.method).lines.is_empty())
     }
 
     pub(super) fn pause(&mut self, _arguments: &Value) -> Result<Value, String> {

@@ -44,6 +44,8 @@ pub(crate) enum TestEvent {
     Discover,
     /// Run some tests.
     Run(RunRequest),
+    /// Run some tests with a debugger.
+    Debug(RunRequest),
     /// End the run that is going on.
     Stop,
     /// Show a place in a file: lines and columns count from 1.

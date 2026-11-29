@@ -211,6 +211,58 @@ fn expressions_are_worked_out_in_the_program() {
 
 #[test]
 #[ignore = "needs a JDK"]
+fn expressions_test_types_and_make_objects_and_arrays_in_the_program() {
+    let Some(mut run) = start() else {
+        eprintln!("skipped: no JDK with a compiler");
+        return;
+    };
+    for (expression, result) in [
+        ("ann instanceof Person", "true"),
+        ("ann instanceof Demo.Person", "true"),
+        ("ann instanceof Object", "true"),
+        ("ann instanceof String", "false"),
+        ("list instanceof List", "true"),
+        ("list instanceof java.util.Collection", "true"),
+        ("map instanceof Map && !(list instanceof Map)", "true"),
+        ("numbers instanceof int[]", "true"),
+        ("numbers instanceof long[]", "false"),
+        ("text is CharSequence", "true"),
+        ("new Person(\"Zed\", 7).age", "7"),
+        ("new Person(\"Zed\", 7).name", "\"Zed\""),
+        (
+            "new StringBuilder(\"ab\").append(\"cd\").toString()",
+            "\"abcd\"",
+        ),
+        ("new ArrayList<Integer>(list).size()", "3"),
+        ("String(\"abc\")", "\"abc\""),
+        ("new int[4].length", "4"),
+        ("new int[] {7, 8, 9}[1]", "8"),
+        ("new String[2].length", "2"),
+        ("new String[] {\"x\", \"y\"}[1]", "\"y\""),
+    ] {
+        assert_eq!(run.eval(expression), result, "{expression}");
+    }
+    // An object that was made can be given to the program, as an argument.
+    assert_eq!(run.eval("list.add(new Integer(9))"), "true");
+    assert_eq!(run.eval("list.size()"), "4");
+
+    let failure = |run: &mut Stopped, expression: &str| {
+        run.session
+            .try_request(
+                "evaluate",
+                &json!({"expression": expression, "frameId": run.frame, "context": "repl"}),
+            )
+            .expect_err(expression)
+    };
+    assert!(failure(&mut run, "list.removeIf(x -> x > 1)").contains("Lambdas"));
+    assert!(failure(&mut run, "list.forEach(System.out::println)").contains("method references"));
+    assert!(failure(&mut run, "new Person(\"only a name\")").contains("no constructor"));
+    assert!(failure(&mut run, "new Nobody()").contains("Nobody"));
+    assert!(failure(&mut run, "new Person(null, 1).name.length()").contains("null"));
+}
+
+#[test]
+#[ignore = "needs a JDK"]
 fn the_program_steps_into_over_and_out_of_a_call() {
     let Some(mut run) = start() else {
         eprintln!("skipped: no JDK with a compiler");

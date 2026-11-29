@@ -134,6 +134,8 @@ pub enum Modifier {
     Count(i32),
     /// Only this thread's.
     Thread(ObjectId),
+    /// Only code of this class.
+    ClassOnly(TypeId),
     /// Only code of a class whose name matches the pattern, which may start or end with `*`.
     ClassMatch(String),
     /// Not code of a class whose name matches.
@@ -187,6 +189,7 @@ impl Default for InvokeOptions {
 const VM: u8 = 1;
 const REFERENCE_TYPE: u8 = 2;
 const CLASS_TYPE: u8 = 3;
+const ARRAY_TYPE: u8 = 4;
 const METHOD: u8 = 6;
 const OBJECT: u8 = 9;
 const STRING: u8 = 10;
@@ -682,6 +685,43 @@ impl Connection {
         Ok((reader.value()?, reader.value()?))
     }
 
+    /// Makes an object of a class in `thread`, which must be stopped by an event, with the
+    /// constructor `method`: the object, and the exception the constructor throws instead,
+    /// which is `null` when none.
+    pub fn new_instance(
+        &self,
+        class: TypeId,
+        thread: ObjectId,
+        method: MethodId,
+        arguments: &[Value],
+        options: InvokeOptions,
+    ) -> Result<(Value, Value), Error> {
+        let mut writer = self.writer();
+        writer
+            .type_id(class)
+            .object(thread)
+            .method(method)
+            .count(arguments.len());
+        for argument in arguments {
+            writer.value(argument);
+        }
+        writer.i32(options.bits());
+        self.set_invoking(true);
+        let data = self.send(CLASS_TYPE, 4, &writer.finish());
+        self.set_invoking(false);
+        let data = data?;
+        let mut reader = self.reader(&data);
+        Ok((reader.value()?, reader.value()?))
+    }
+
+    /// Makes an array of the array type `class`, with `length` elements that are zero.
+    pub fn new_array(&self, class: TypeId, length: usize) -> Result<Value, Error> {
+        let mut writer = self.writer();
+        writer.type_id(class).count(length);
+        let data = self.send(ARRAY_TYPE, 1, &writer.finish())?;
+        self.reader(&data).value()
+    }
+
     /// Asks the machine for events of `kind` (the numbers of the protocol) that meet the
     /// `modifiers`; answers the number of the request.
     pub fn request_events(
@@ -696,6 +736,7 @@ impl Connection {
             match modifier {
                 Modifier::Count(count) => writer.u8(1).i32(*count),
                 Modifier::Thread(thread) => writer.u8(3).object(*thread),
+                Modifier::ClassOnly(class) => writer.u8(4).type_id(*class),
                 Modifier::ClassMatch(pattern) => writer.u8(5).string(pattern),
                 Modifier::ClassExclude(pattern) => writer.u8(6).string(pattern),
                 Modifier::Location(at) => writer.u8(7).location(at),
@@ -739,4 +780,6 @@ pub mod kind {
     pub const EXCEPTION: u8 = 4;
     /// A class was loaded.
     pub const CLASS_PREPARE: u8 = 8;
+    /// A method returned, and what it gave back is told.
+    pub const METHOD_EXIT_WITH_VALUE: u8 = 42;
 }

@@ -86,6 +86,21 @@ pub use tasks::cargo_task::run as run_cargo_task;
 pub fn run_jvm_adapter(args: &[std::ffi::OsString]) -> Option<i32> {
     (args.first()? == vireo_dap::adapter::JVM_ADAPTER_FLAG).then(vireo_jvm::adapter::serve_stdio)
 }
+
+/// Runs this program as the launcher of a Java or Kotlin program, when `args` ask for it, which
+/// is how a terminal task starts one that no build tool runs by itself; the code it exits with, or
+/// `None` for any other start.
+pub fn run_jvm_program(args: &[std::ffi::OsString]) -> Option<i32> {
+    vireo_jvm::launcher::run(args, &jvm_cache_dir())
+}
+
+/// Where what is learned of a Java or Kotlin project and what is built without a build tool are
+/// kept.
+pub(crate) fn jvm_cache_dir() -> std::path::PathBuf {
+    vireo_platform::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("jvm")
+}
 pub use windows::{open_requested, open_startup_windows};
 pub use workspace::Workspace;
 

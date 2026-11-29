@@ -86,6 +86,9 @@ pub(crate) enum Setup {
         file: String,
         /// How the project's build tool runs it, when the project has one that can.
         build: Option<JavaBuild>,
+        /// Whether Vireo builds and runs it itself, which is what a program needs that its own
+        /// tool does not run: Kotlin that no build file knows, a module built with its siblings.
+        launcher: bool,
     },
 }
 
@@ -131,7 +134,11 @@ pub(crate) fn task_for(item: &Runnable, setup: &Setup, file_name: &str) -> Resul
         Setup::JavaScript { runner, cwd, file } => javascript(item, *runner, cwd, file)?,
         Setup::Python { file } => python(item, file),
         Setup::Go { cwd, package } => go(item, cwd, package)?,
-        Setup::Java { file, build } => java(item, file, build.as_ref())?,
+        Setup::Java {
+            file,
+            build,
+            launcher,
+        } => java(item, file, build.as_ref(), *launcher)?,
     };
     Ok(Task {
         source: Source::Run,
@@ -310,17 +317,26 @@ fn python(item: &Runnable, file: &str) -> Command {
 }
 
 /// A Java program is started by the project's build tool, which knows its
-/// classpath, and else from its source, as `java File.java` does; a Kotlin program
-/// is started by the build tool, since the compiler makes no program of a file. The tests
-/// are run by the Test Explorer, which knows the build tool too.
-fn java(item: &Runnable, file: &str, build: Option<&JavaBuild>) -> Result<Command, String> {
+/// classpath, and else from its source, as `java File.java` does; a program the tool does not
+/// run, and Kotlin that no tool builds, are started by Vireo, which builds them as the debugger
+/// does. The tests are run by the Test Explorer, which knows the build tool too.
+fn java(
+    item: &Runnable,
+    file: &str,
+    build: Option<&JavaBuild>,
+    launcher: bool,
+) -> Result<Command, String> {
     match item.kind {
         RunnableKind::Main => match build {
             Some(build) => Ok(build.command()),
-            None if vireo_jvm::build::is_kotlin(std::path::Path::new(file)) => Err(
-                "A Kotlin file outside a Gradle or Maven project cannot be run from here yet: debug it instead."
-                    .to_owned(),
-            ),
+            None if launcher => {
+                let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+                Ok(Command::new(
+                    &exe.to_string_lossy(),
+                    &[vireo_jvm::launcher::FLAG, file],
+                    MatcherKind::Generic,
+                ))
+            }
             None => Ok(Command::new("java", &[file], MatcherKind::Generic)),
         },
         RunnableKind::Test | RunnableKind::Group => {
@@ -498,6 +514,7 @@ mod tests {
         let setup = Setup::Java {
             file: "src/main/java/demo/App.java".to_owned(),
             build: None,
+            launcher: false,
         };
 
         assert_eq!(
@@ -506,6 +523,22 @@ mod tests {
         );
         assert!(task_for(&item(RunnableKind::Test, &["AppTest", "adds"]), &setup, "f").is_err());
         assert!(task_for(&item(RunnableKind::Group, &["AppTest"]), &setup, "f").is_err());
+    }
+
+    #[test]
+    fn a_program_that_no_tool_runs_is_started_by_vireo_which_builds_it() {
+        let setup = Setup::Java {
+            file: "src/Main.kt".to_owned(),
+            build: None,
+            launcher: true,
+        };
+
+        let line = line(&item(RunnableKind::Main, &["main"]), &setup);
+
+        assert!(
+            line.ends_with(&format!("{} src/Main.kt", vireo_jvm::launcher::FLAG)),
+            "{line}"
+        );
     }
 
     #[test]
@@ -518,6 +551,7 @@ mod tests {
                 dir: PathBuf::from("/p"),
                 class: "demo.App".to_owned(),
             }),
+            launcher: false,
         };
         let main = item(RunnableKind::Main, &["main"]);
 

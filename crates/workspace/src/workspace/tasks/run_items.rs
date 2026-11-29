@@ -166,7 +166,7 @@ impl Workspace {
             Self::copy_listed_command(&waiting.root, &cases, whole, window, cx);
         } else if waiting.action == RunAction::Debug {
             let whole = waiting.runnable.kind == RunnableKind::Group;
-            self.debug_listed_tests(&waiting.root, &cases, whole, language, window, cx);
+            self.debug_listed_tests(&waiting.root, &cases, whole, false, language, window, cx);
         } else {
             self.run_tests(&waiting.root, &RunRequest::Chosen(indices), window, cx);
         }
@@ -175,11 +175,16 @@ impl Workspace {
     /// Debugs `cases`, which are all of one tool and project: the tests of the tools that a
     /// debugger can follow, which are run by the tool as the Test Explorer runs them, with the
     /// debugger joining the program that runs them.
-    fn debug_listed_tests(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what the selection and the window say"
+    )]
+    pub(in crate::workspace) fn debug_listed_tests(
         &mut self,
         root: &Path,
         cases: &[TestCase],
         whole: bool,
+        everything: bool,
         language: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -205,7 +210,7 @@ impl Workspace {
             &Selection {
                 cases: cases.iter().collect(),
                 whole,
-                everything: false,
+                everything,
             },
         );
         let name = match cases {

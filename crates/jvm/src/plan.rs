@@ -198,16 +198,20 @@ pub fn prepare_with(request: &Request<'_>, finders: &Finders<'_>) -> Result<Plan
     if let Some(module) = build::find_module(request.file, request.root) {
         let program =
             (finders.tool)(module.tool, &module.dir).ok_or(Problem::NoTool(module.tool))?;
-        let args: Vec<String> = match module.tool {
-            Tool::Maven => ["-q", "-B", "test-compile"].map(str::to_owned).to_vec(),
-            Tool::Gradle => ["-q", "--console=plain", "classes", "testClasses"]
-                .map(str::to_owned)
-                .to_vec(),
+        let (cwd, select) = module.build_place();
+        let mut args: Vec<String> = match module.tool {
+            Tool::Maven => ["-q", "-B"].map(str::to_owned).to_vec(),
+            Tool::Gradle => ["-q", "--console=plain"].map(str::to_owned).to_vec(),
         };
+        args.extend(select);
+        args.extend(match module.tool {
+            Tool::Maven => vec!["test-compile".to_owned()],
+            Tool::Gradle => vec!["classes".to_owned(), "testClasses".to_owned()],
+        });
         let command = Command {
             program: program.clone(),
             args,
-            cwd: module.dir.clone(),
+            cwd,
             output: None,
         };
         return Ok(common(Some(command), Source::Module { module, program }));
@@ -408,6 +412,27 @@ mod tests {
                 .args
                 .contains(&"classes".to_owned())
         );
+    }
+
+    #[test]
+    fn a_module_of_a_maven_project_with_siblings_is_built_from_the_parent_with_what_it_needs() {
+        let fixture = fixture();
+        fixture.write(
+            "pom.xml",
+            "<project><modules><module>core</module><module>app</module></modules></project>",
+        );
+        fixture.write("core/pom.xml", "<project/>");
+        fixture.write("app/pom.xml", "<project/>");
+        let file = fixture.write("app/src/main/java/app/Main.java", MAIN);
+        let plan = fixture.prepare(&file, Some("mvn"), false).expect("a plan");
+        let build = plan.build.clone().expect("a build");
+        assert_eq!(build.cwd, fixture.root());
+        assert_eq!(
+            build.args,
+            ["-q", "-B", "-pl", "app", "-am", "test-compile"]
+        );
+        // The program still runs in the folder of its own module.
+        assert_eq!(plan.working_dir(), fixture.root().join("app"));
     }
 
     #[test]

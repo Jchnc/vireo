@@ -2,7 +2,7 @@
 //! and end.
 
 use super::Error;
-use super::wire::{Location, ObjectId, Reader, Sizes, TypeId};
+use super::wire::{Location, ObjectId, Reader, Sizes, TypeId, Value};
 
 /// How many threads an event stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +80,15 @@ pub enum EventKind {
         /// Its signature: `Lapp/Main;`.
         signature: String,
     },
+    /// A method returned, with what it returned.
+    MethodExit {
+        /// The thread.
+        thread: ObjectId,
+        /// Where the method was left.
+        at: Location,
+        /// What it gave back.
+        value: Value,
+    },
     /// A thread began.
     ThreadStart(ObjectId),
     /// A thread ended.
@@ -117,6 +126,7 @@ impl EventKind {
             | Self::Breakpoint { thread, .. }
             | Self::Step { thread, .. }
             | Self::Exception { thread, .. }
+            | Self::MethodExit { thread, .. }
             | Self::ClassPrepare { thread, .. }
             | Self::ThreadStart(thread)
             | Self::ThreadDeath(thread) => Some(*thread),
@@ -174,6 +184,11 @@ pub fn parse(data: &[u8], sizes: Sizes) -> Result<EventSet, Error> {
                     signature,
                 }
             }
+            42 => EventKind::MethodExit {
+                thread: reader.object()?,
+                at: reader.location()?,
+                value: reader.value()?,
+            },
             6 => EventKind::ThreadStart(reader.object()?),
             7 => EventKind::ThreadDeath(reader.object()?),
             other => {
@@ -232,6 +247,31 @@ mod tests {
             &set.events[1].kind,
             EventKind::ClassPrepare { type_id: 55, signature, .. } if signature == "Lapp/Main;"
         ));
+    }
+
+    #[test]
+    fn a_method_that_returned_tells_what_it_gave_back() {
+        let at = Location {
+            type_tag: 1,
+            type_id: 4,
+            method: 6,
+            index: 9,
+        };
+        let mut writer = Writer::new(Sizes::default());
+        writer.u8(1).count(1);
+        writer.u8(42).i32(8).object(900).location(&at);
+        writer.u8(b'L').object(31);
+        let set = parse(&writer.finish(), Sizes::default()).expect("events");
+        assert_eq!(set.events[0].request, 8);
+        assert_eq!(
+            set.events[0].kind,
+            EventKind::MethodExit {
+                thread: 900,
+                at,
+                value: Value::Object(b'L', 31)
+            }
+        );
+        assert_eq!(set.events[0].kind.thread(), Some(900));
     }
 
     #[test]

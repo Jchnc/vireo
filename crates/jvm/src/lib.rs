@@ -12,6 +12,7 @@ pub mod dap;
 pub mod expr;
 pub mod jdk;
 pub mod jdwp;
+pub mod launcher;
 pub mod mains;
 pub mod plan;
 pub mod signature;

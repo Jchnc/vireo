@@ -4,7 +4,7 @@
 use crate::adapter::inspect::{Inspector, java_double, java_float};
 use crate::expr::Target;
 use crate::jdwp::{Error, Method, ObjectId, TAG_ARRAY, TAG_OBJECT, TypeId, Value};
-use crate::signature::{class_signature, package_of, tag_of};
+use crate::signature::{class_signature, java_name, outermost, package_of, tag_of};
 
 /// The packages whose classes may be written without theirs.
 const IMPLICIT_PACKAGES: &[&str] = &[
@@ -178,14 +178,16 @@ impl Inspector<'_> {
     }
 
     /// Picks, among the methods named `name` that `class` has, the one whose parameters fit
-    /// `arguments` best, and calls it.
-    fn call_method(
+    /// `arguments` best. Without a `receiver` only the static ones are asked, and a
+    /// constructor is one of the class itself, which no other class passes on.
+    fn best_method(
         &mut self,
         receiver: Option<ObjectId>,
         class: TypeId,
         name: &str,
         arguments: &[Value],
-    ) -> Result<Value, String> {
+    ) -> Result<(TypeId, Method), String> {
+        let constructor = name == "<init>";
         let mut best: Option<(u32, TypeId, Method)> = None;
         let mut queue = vec![class];
         let mut seen = Vec::new();
@@ -200,7 +202,9 @@ impl Inspector<'_> {
                 .map_err(|error| failed(&error))?
                 .iter()
             {
-                if method.name != name || (receiver.is_none() && !method.is_static()) {
+                if method.name != name
+                    || (receiver.is_none() && !constructor && !method.is_static())
+                {
                     continue;
                 }
                 let wanted = parameters(&method.signature);
@@ -218,20 +222,45 @@ impl Inspector<'_> {
                     best = Some((score, current, method.clone()));
                 }
             }
-            queue.push(self.vm.superclass(current));
-            queue.extend(self.vm.interfaces(current).iter().copied());
+            if !constructor {
+                queue.push(self.vm.superclass(current));
+                queue.extend(self.vm.interfaces(current).iter().copied());
+            }
         }
-        let (_, owner, method) = best.ok_or_else(|| {
-            format!(
-                "There is no method {name} that takes {} argument(s) like these.",
-                arguments.len()
-            )
-        })?;
-        let converted = arguments
+        best.map(|(_, owner, method)| (owner, method))
+            .ok_or_else(|| {
+                let what = if constructor {
+                    "constructor".to_owned()
+                } else {
+                    format!("method {name}")
+                };
+                format!(
+                    "There is no {what} that takes {} argument(s) like these.",
+                    arguments.len()
+                )
+            })
+    }
+
+    /// `arguments` as the parameters of `method` take them.
+    fn converted(&mut self, method: &Method, arguments: &[Value]) -> Result<Vec<Value>, String> {
+        arguments
             .iter()
             .zip(parameters(&method.signature))
             .map(|(argument, parameter)| self.coerced(argument, &parameter))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect()
+    }
+
+    /// Picks, among the methods named `name` that `class` has, the one whose parameters fit
+    /// `arguments` best, and calls it.
+    fn call_method(
+        &mut self,
+        receiver: Option<ObjectId>,
+        class: TypeId,
+        name: &str,
+        arguments: &[Value],
+    ) -> Result<Value, String> {
+        let (owner, method) = self.best_method(receiver, class, name, arguments)?;
+        let converted = self.converted(&method, arguments)?;
         let (value, thrown) = match receiver {
             Some(object) => self.vm.conn.invoke(
                 object,
@@ -252,6 +281,45 @@ impl Inspector<'_> {
         .map_err(|error| failed(&error))?;
         self.thrown(&thrown)?;
         Ok(value)
+    }
+
+    /// Makes an object of `class` with the constructor that fits `arguments` best.
+    fn make_object(&mut self, class: TypeId, arguments: &[Value]) -> Result<Value, String> {
+        let (owner, method) = self.best_method(None, class, "<init>", arguments)?;
+        let converted = self.converted(&method, arguments)?;
+        let (object, thrown) = self
+            .vm
+            .conn
+            .new_instance(
+                owner,
+                self.thread,
+                method.id,
+                &converted,
+                crate::jdwp::InvokeOptions::default(),
+            )
+            .map_err(|error| failed(&error))?;
+        self.thrown(&thrown)?;
+        Ok(object)
+    }
+
+    /// The signature of the type `name` writes, which is a primitive, a class by its name
+    /// or by what it is called short, or any of them as an array.
+    fn type_signature(&mut self, name: &str) -> Result<String, String> {
+        let mut base = name;
+        let mut dimensions = 0;
+        while let Some(inner) = base.strip_suffix("[]") {
+            base = inner;
+            dimensions += 1;
+        }
+        let element = if let Some(signature) = primitive_signature(base) {
+            signature.to_owned()
+        } else {
+            let full = self
+                .class(base)
+                .ok_or_else(|| format!("There is no class \"{base}\" in the program."))?;
+            class_signature(&full)
+        };
+        Ok(format!("{}{element}", "[".repeat(dimensions)))
     }
 
     /// The local variable called `name` that is in scope: its slot and signature.
@@ -300,6 +368,36 @@ impl Inspector<'_> {
             .map_err(|error| failed(&error))?
             .ok_or_else(|| format!("The class {name} is not loaded."))
     }
+}
+
+/// The names the machine may know the class `name` by when it is inside another class, which
+/// it writes with `$` where Java writes a dot: `java.util.Map.Entry` is `java.util.Map$Entry`.
+fn nested_spellings(name: &str) -> Vec<String> {
+    let dots: Vec<usize> = name.match_indices('.').map(|(at, _)| at).collect();
+    (1..=dots.len().min(2))
+        .map(|count| {
+            let mut spelled = name.to_owned();
+            for at in dots.iter().rev().take(count) {
+                spelled.replace_range(*at..=*at, "$");
+            }
+            spelled
+        })
+        .collect()
+}
+
+/// The signature of the primitive type `name`.
+fn primitive_signature(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "boolean" => "Z",
+        "byte" => "B",
+        "char" => "C",
+        "short" => "S",
+        "int" => "I",
+        "long" => "J",
+        "float" => "F",
+        "double" => "D",
+        _ => return None,
+    })
 }
 
 /// The tag of the primitive a box class of that signature holds, or zero.
@@ -388,6 +486,7 @@ impl Target for Inspector<'_> {
 
     fn class(&mut self, name: &str) -> Option<String> {
         let mut candidates = vec![name.to_owned()];
+        candidates.extend(nested_spellings(name));
         if !name.contains('.') {
             candidates.extend(
                 IMPLICIT_PACKAGES
@@ -395,13 +494,22 @@ impl Target for Inspector<'_> {
                     .map(|package| format!("{package}.{name}")),
             );
             if let Some(frame) = self.current() {
-                let package = self
+                let own = self
                     .vm
                     .signature(frame.at.type_id)
-                    .map(|signature| package_of(&signature))
+                    .map(|signature| java_name(&signature))
                     .unwrap_or_default();
+                let package = package_of(&class_signature(&own));
                 if !package.is_empty() {
                     candidates.push(format!("{package}.{name}"));
+                }
+                // The classes inside the one the frame is in, and inside the one around it.
+                if !own.is_empty() {
+                    candidates.push(format!("{own}${name}"));
+                    let outer = outermost(&own);
+                    if outer != own {
+                        candidates.push(format!("{outer}${name}"));
+                    }
                 }
             }
         }
@@ -593,6 +701,63 @@ impl Target for Inspector<'_> {
             }
         })
     }
+
+    fn instance_of(&mut self, object: &Value, kind: &str) -> Result<bool, String> {
+        let Value::Object(_, id) = *object else {
+            return Err("Only an object can be tested for its type.".to_owned());
+        };
+        let (_, class) = self
+            .vm
+            .conn
+            .object_type(id)
+            .map_err(|error| failed(&error))?;
+        if kind.ends_with("[]") {
+            let wanted = self.type_signature(kind)?;
+            return Ok(*self.vm.signature(class).map_err(|error| failed(&error))? == *wanted);
+        }
+        let wanted = self.class_named(kind)?;
+        let mut queue = vec![class];
+        let mut seen = Vec::new();
+        while let Some(current) = queue.pop() {
+            if current == wanted {
+                return Ok(true);
+            }
+            if current == 0 || seen.contains(&current) {
+                continue;
+            }
+            seen.push(current);
+            queue.push(self.vm.superclass(current));
+            queue.extend(self.vm.interfaces(current).iter().copied());
+        }
+        Ok(false)
+    }
+
+    fn construct(&mut self, class: &str, arguments: &[Value]) -> Result<Value, String> {
+        let id = self.class_named(class)?;
+        self.make_object(id, arguments)
+    }
+
+    fn new_array(&mut self, element: &str, length: i32) -> Result<Value, String> {
+        let signature = format!("[{}", self.type_signature(element)?);
+        let class = self
+            .vm
+            .conn
+            .classes_by_signature(&signature)
+            .map_err(|error| failed(&error))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                format!(
+                    "The program has not used arrays of {element} yet, so the debugger cannot make one."
+                )
+            })?;
+        let length =
+            usize::try_from(length).map_err(|_| "The length cannot be negative.".to_owned())?;
+        self.vm
+            .conn
+            .new_array(class.id, length)
+            .map_err(|error| failed(&error))
+    }
 }
 
 #[cfg(test)]
@@ -622,6 +787,16 @@ mod tests {
         // A number is boxed to be given as an object.
         assert!(fit(&Value::Int(1), "Ljava/lang/Object;").is_some());
         assert_eq!(fit(&Value::Object(b'L', 4), "I"), None);
+    }
+
+    #[test]
+    fn a_class_inside_another_is_known_by_the_name_with_a_dollar() {
+        assert_eq!(
+            nested_spellings("java.util.Map.Entry"),
+            ["java.util.Map$Entry", "java.util$Map$Entry"]
+        );
+        assert_eq!(nested_spellings("Demo.Person"), ["Demo$Person"]);
+        assert_eq!(nested_spellings("Person"), Vec::<String>::new());
     }
 
     #[test]

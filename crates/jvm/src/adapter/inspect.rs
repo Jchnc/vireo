@@ -174,6 +174,12 @@ const BOXES: &[&str] = &[
     "java.lang.Double",
 ];
 
+/// Whether a variable is one that Kotlin adds to go on with a coroutine, or to mark where the
+/// body of an inline function was put, which nobody wrote and nobody looks for.
+fn is_compiler_variable(name: &str) -> bool {
+    matches!(name, "$continuation" | "$completion" | "$result") || name.starts_with("$i$")
+}
+
 impl Inspector<'_> {
     /// The frame that is looked at, with the number the machine knows it by now.
     pub fn current(&mut self) -> Option<Frame> {
@@ -578,9 +584,15 @@ impl Inspector<'_> {
         let Some(slots) = self.vm.slots(frame.at.type_id, frame.at.method)? else {
             return Ok(None);
         };
+        // The compiler's table lists `this` too, which is listed already.
+        let has_this = !listed.is_empty();
         let mut visible: Vec<_> = slots
             .iter()
-            .filter(|slot| slot.covers(frame.at.index))
+            .filter(|slot| {
+                slot.covers(frame.at.index)
+                    && !(has_this && slot.name == "this")
+                    && !is_compiler_variable(&slot.name)
+            })
             .collect();
         visible.sort_by_key(|slot| (slot.first, slot.slot));
         if visible.is_empty() {
@@ -604,6 +616,21 @@ impl Inspector<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_variables_kotlin_adds_for_coroutines_and_inline_calls_are_not_listed() {
+        for name in [
+            "$continuation",
+            "$completion",
+            "$result",
+            "$i$a$-run-MainKt$main$1",
+        ] {
+            assert!(is_compiler_variable(name), "{name}");
+        }
+        for name in ["$this$apply", "result", "continuation", "i"] {
+            assert!(!is_compiler_variable(name), "{name}");
+        }
+    }
 
     #[test]
     fn decimals_are_written_as_java_writes_them() {

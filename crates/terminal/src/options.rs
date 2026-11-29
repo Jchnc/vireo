@@ -83,7 +83,11 @@ impl ShellKind {
                 || matches!(c, '_' | '+' | '-' | '.' | '/' | ':' | '=')
                 || (c == '\\' && self != Self::Posix)
         };
-        if !argument.is_empty() && argument.chars().all(plain) {
+        // PowerShell splits an option such as `-Dmaven.test=1` at its dot when it hands it to a
+        // program, so Maven and the like get `-Dmaven` and `.test=1`.
+        let splits =
+            self == Self::PowerShell && argument.starts_with('-') && argument.contains('.');
+        if !argument.is_empty() && !splits && argument.chars().all(plain) {
             return argument.to_owned();
         }
         match self {
@@ -305,6 +309,15 @@ mod tests {
         assert_eq!(ShellKind::PowerShell.quote("two words"), "'two words'");
         assert_eq!(ShellKind::PowerShell.quote("it's"), "'it''s'");
         assert_eq!(ShellKind::PowerShell.quote("a,b"), "'a,b'");
+        // An option with a dot is split by PowerShell unless it is quoted, which the other
+        // shells and the words without a leading dash do not need.
+        assert_eq!(
+            ShellKind::PowerShell.quote("-Dsurefire.failIfNoSpecifiedTests=false"),
+            "'-Dsurefire.failIfNoSpecifiedTests=false'"
+        );
+        assert_eq!(ShellKind::PowerShell.quote("a.rs"), "a.rs");
+        assert_eq!(ShellKind::PowerShell.quote("-q"), "-q");
+        assert_eq!(ShellKind::Posix.quote("-Da.b=c"), "-Da.b=c");
         assert_eq!(ShellKind::PowerShell.quote("@list"), "'@list'");
         assert_eq!(ShellKind::Cmd.quote("two words"), r#""two words""#);
         assert_eq!(ShellKind::Cmd.quote(r#"say "hi""#), r#""say ""hi""""#);
