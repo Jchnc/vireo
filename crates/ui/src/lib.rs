@@ -17,7 +17,7 @@ mod keys;
 pub mod link;
 pub mod list;
 pub mod loading;
-mod measure;
+pub mod measure;
 pub mod menu;
 pub mod motion;
 pub mod overlay;

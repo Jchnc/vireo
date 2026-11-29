@@ -47,6 +47,10 @@ use metrics::{Metrics, cell_pixels};
 use vireo_ui::zoom::{crisp, zoomed};
 
 const KEY_CONTEXT: &str = "Terminal";
+
+/// How much room the header keeps for the three buttons beside the chips, at a zoom of one: the
+/// tabs never take it.
+const TERMINAL_BUTTONS: f32 = 90.0;
 const PADDING: f32 = 8.0;
 
 /// Workspace shortcuts on Ctrl that shells use for line editing; inside
@@ -849,13 +853,9 @@ impl TerminalPanel {
                     ),
             )
             .into_any_element();
-        bottom_tabs::header(
-            bottom_tabs::Tab::Terminal,
-            self.problem_count,
-            Some(extra),
-            self.maximized,
-            cx,
-        )
+        bottom_tabs::header(bottom_tabs::Tab::Terminal, self.problem_count)
+            .extra(extra, TERMINAL_BUTTONS)
+            .maximized(self.maximized)
     }
 
     /// Whether the panel fills the body, which the header's button shows.
