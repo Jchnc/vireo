@@ -337,7 +337,13 @@ impl Client {
     pub fn open_session(&self, log: Option<LogSink>) -> Result<(Self, Events), DapError> {
         let opener = lock(&self.shared.opener).clone();
         match opener {
-            Some(open) => open(log),
+            Some(open) => {
+                let (client, events) = open(log)?;
+                // A session may ask for sessions in turn: the program that a test runner
+                // starts starts workers of its own, and each is another connection.
+                client.set_opener(open);
+                Ok((client, events))
+            }
             None => Err(DapError::Spawn(
                 "this adapter cannot take another session".to_owned(),
             )),
