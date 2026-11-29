@@ -551,6 +551,15 @@ pub(crate) struct Layout {
     pub folders: Vec<FolderLayout>,
 }
 
+/// Whether `layout` keeps something other than `open` as the folders of the explorer of `root`
+/// that are open, as paths from the root. A layout that was never recorded keeps none.
+pub(crate) fn open_differs(layout: Option<&Layout>, root: &Path, open: &[PathBuf]) -> bool {
+    let kept = layout
+        .and_then(|layout| layout.folders.iter().find(|record| record.root == root))
+        .map_or(&[][..], |record| record.open.as_slice());
+    kept != open
+}
+
 /// How many folders a layout keeps something of: the latest of those it has seen.
 pub(crate) const FOLDER_RECORDS: usize = 24;
 
@@ -1511,6 +1520,37 @@ mod tests {
             changes: changes.iter().map(|name| (*name).to_owned()).collect(),
             collapsed: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_open_folders_of_an_explorer_are_told_from_what_the_layout_kept() {
+        let layout = Layout {
+            folders: vec![record("/srv/app", &["src", "src/ui"], &[])],
+            ..Layout::default()
+        };
+        let root = Path::new("/srv/app");
+        let open = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert!(!open_differs(
+            Some(&layout),
+            root,
+            &open(&["src", "src/ui"])
+        ));
+        assert!(open_differs(Some(&layout), root, &open(&["src"])));
+        assert!(open_differs(
+            Some(&layout),
+            root,
+            &open(&["src", "src/ui", "docs"])
+        ));
+        // A folder the layout knows nothing of keeps nothing open, and an explorer with nothing
+        // open is no change.
+        assert!(open_differs(
+            Some(&layout),
+            Path::new("/srv/other"),
+            &open(&["a"])
+        ));
+        assert!(!open_differs(Some(&layout), Path::new("/srv/other"), &[]));
+        assert!(!open_differs(None, root, &[]));
+        assert!(open_differs(None, root, &open(&["src"])));
     }
 
     #[test]

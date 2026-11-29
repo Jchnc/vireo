@@ -286,6 +286,29 @@ impl Workspace {
         self.roots_changed(RootsChange::Replaced, window, cx);
     }
 
+    /// Follows what the file tree of the folder `root` asks of the window, and, for a folder on
+    /// another machine, which folders it has open, to keep them as they change.
+    fn watch_panel(
+        root: &Path,
+        panel: &Entity<ProjectPanel>,
+        remote: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let events = cx.subscribe_in(panel, window, {
+            let root = root.to_path_buf();
+            move |this, _, event, window, cx| this.project_panel_event(&root, event, window, cx)
+        });
+        if !remote {
+            return events;
+        }
+        let root = root.to_path_buf();
+        Subscription::join(
+            events,
+            cx.observe(panel, move |this, _, cx| this.explorer_changed(&root, cx)),
+        )
+    }
+
     /// Starts listing, indexing and watching the folder `root` and puts it
     /// after the others, without touching the rest of the window: the
     /// caller brings that in line with [`Self::roots_changed`].
@@ -309,10 +332,7 @@ impl Workspace {
                 cx,
             )
         });
-        let panel_events = cx.subscribe_in(&panel, window, {
-            let root = root.clone();
-            move |this, _, event, window, cx| this.project_panel_event(&root, event, window, cx)
-        });
+        let panel_events = Self::watch_panel(&root, &panel, remote_fs.is_some(), window, cx);
 
         let scan = cx.spawn({
             let root = root.clone();
