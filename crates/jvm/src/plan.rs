@@ -422,14 +422,18 @@ mod tests {
             "<project><modules><module>core</module><module>app</module></modules></project>",
         );
         fixture.write("core/pom.xml", "<project/>");
-        fixture.write("app/pom.xml", "<project/>");
+        fixture.write(
+            "app/pom.xml",
+            "<project><artifactId>demo-app</artifactId></project>",
+        );
         let file = fixture.write("app/src/main/java/app/Main.java", MAIN);
         let plan = fixture.prepare(&file, Some("mvn"), false).expect("a plan");
         let build = plan.build.clone().expect("a build");
         assert_eq!(build.cwd, fixture.root());
+        // The module is named by its artifact, so the spelling of the folder does not matter.
         assert_eq!(
             build.args,
-            ["-q", "-B", "-pl", "app", "-am", "test-compile"]
+            ["-q", "-B", "-pl", ":demo-app", "-am", "test-compile"]
         );
         // The program still runs in the folder of its own module.
         assert_eq!(plan.working_dir(), fixture.root().join("app"));

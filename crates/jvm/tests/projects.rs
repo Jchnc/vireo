@@ -374,9 +374,9 @@ fn a_maven_module_that_needs_a_sibling_is_built_from_its_parent_and_debugged_in_
         return;
     };
     let folder = tempfile::tempdir().expect("a folder");
-    // Maven matches `-pl app` with the project's folder by name, so the folder must not be
-    // spelled the 8.3 way that the temporary folder of a Windows account may be.
-    let root = long_name(folder.path());
+    // The folder is left as the system gives it, which may be the 8.3 spelling of a Windows
+    // account's temporary folder: the module is selected by its artifact, not by its path.
+    let root = folder.path().to_path_buf();
     copy(&fixtures("maven-multi"), &root);
     let main = root.join("app/src/main/java/demo/Main.java");
     let (plan, ready) = prepared(&main, &root, &jdk, &|_| Some(mvn.clone()));

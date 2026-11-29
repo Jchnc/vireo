@@ -96,6 +96,9 @@ pub struct Module {
     /// a module that depends on one of them has to be built from; `None` for a module that stands
     /// alone and for Gradle, whose projects find each other themselves.
     pub reactor: Option<PathBuf>,
+    /// The `artifactId` of a Maven module that is built with its siblings, which selects it
+    /// whatever way its folder is spelled.
+    pub artifact: Option<String>,
 }
 
 impl Module {
@@ -105,12 +108,16 @@ impl Module {
             dir,
             tool,
             reactor: None,
+            artifact: None,
         }
     }
 
     /// The folder the tool runs in to build the module, and the arguments that select it there:
     /// the module's own for a project that stands alone, else the top of the project it is part
-    /// of, asked for with the modules it depends on (`-pl <module> -am`).
+    /// of, asked for with the modules it depends on (`-pl <module> -am`). The module is named by
+    /// its artifact, which Maven finds by what the poms say; a folder is matched against the
+    /// path the project was opened by, which fails when that is spelled another way, as the
+    /// short names of Windows are.
     pub fn build_place(&self) -> (PathBuf, Vec<String>) {
         let Some(top) = &self.reactor else {
             return (self.dir.clone(), Vec::new());
@@ -128,10 +135,29 @@ impl Module {
             .unwrap_or_default();
         let mut args = Vec::new();
         if !inside.is_empty() {
-            args.extend(["-pl".to_owned(), inside, "-am".to_owned()]);
+            let selected = self
+                .artifact
+                .as_ref()
+                .map_or(inside, |artifact| format!(":{artifact}"));
+            args.extend(["-pl".to_owned(), selected, "-am".to_owned()]);
         }
         (top.clone(), args)
     }
+}
+
+/// The `artifactId` that a `pom.xml` gives its project: the project's own, not its parent's, a
+/// dependency's or a plugin's. `None` when the text is no pom, or the id is a property that is
+/// not spelled out.
+pub fn maven_artifact(pom: &str) -> Option<String> {
+    let document = roxmltree::Document::parse(pom).ok()?;
+    let id = document
+        .root_element()
+        .children()
+        .find(|child| child.has_tag_name("artifactId"))?
+        .text()?
+        .trim()
+        .to_owned();
+    (!id.is_empty() && !id.contains("${")).then_some(id)
 }
 
 /// The module of the closest build file around `file`, looked for upwards as far as `root`.
@@ -139,13 +165,18 @@ pub fn find_module(file: &Path, root: &Path) -> Option<Module> {
     let mut dir = file.parent();
     while let Some(current) = dir {
         if let Some(tool) = Tool::in_files(|name| current.join(name).is_file()) {
+            let read = |pom: &Path| std::fs::read_to_string(pom).ok();
             let reactor = (tool == Tool::Maven)
-                .then(|| maven_reactor(current, root, &|pom| std::fs::read_to_string(pom).ok()))
+                .then(|| maven_reactor(current, root, &read))
                 .flatten();
+            let artifact = reactor
+                .as_ref()
+                .and_then(|_| maven_artifact(&read(&current.join("pom.xml"))?));
             return Some(Module {
                 dir: current.to_path_buf(),
                 tool,
                 reactor,
+                artifact,
             });
         }
         if current == root || current.parent().is_none() {
@@ -493,6 +524,48 @@ mod tests {
     }
 
     #[test]
+    fn the_artifact_is_the_projects_own_and_not_its_parents_or_dependencies() {
+        let pom = "<project><parent><groupId>g</groupId><artifactId>parent</artifactId></parent>
+<!-- <artifactId>old</artifactId> -->
+<artifactId> app-core </artifactId>
+<dependencies><dependency><artifactId>guava</artifactId></dependency></dependencies></project>";
+        assert_eq!(maven_artifact(pom), Some("app-core".to_owned()));
+        // A pom that declares its namespace, as they all do.
+        assert_eq!(
+            maven_artifact(
+                "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><artifactId>app</artifactId></project>"
+            ),
+            Some("app".to_owned())
+        );
+        assert_eq!(maven_artifact("<project/>"), None);
+        assert_eq!(maven_artifact("not xml"), None);
+        assert_eq!(
+            maven_artifact("<project><artifactId>${name}</artifactId></project>"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_module_found_in_a_project_knows_its_artifact() {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path();
+        std::fs::create_dir_all(root.join("app/src")).expect("folders");
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><modules><module>app</module></modules></project>",
+        )
+        .expect("root pom");
+        std::fs::write(
+            root.join("app/pom.xml"),
+            "<project><artifactId>demo-app</artifactId></project>",
+        )
+        .expect("module pom");
+        let module = find_module(&root.join("app/src/App.java"), root).expect("a module");
+        assert_eq!(module.artifact.as_deref(), Some("demo-app"));
+        assert_eq!(module.build_place().1, ["-pl", ":demo-app", "-am"]);
+    }
+
+    #[test]
     fn modules_are_listed_by_folder_even_when_they_name_a_pom_or_a_sibling() {
         let pom = "<modules><module>a/pom.xml</module><module>../shared</module></modules>";
         assert_eq!(modules_of_pom(pom), ["a", "../shared"]);
@@ -510,6 +583,7 @@ mod tests {
             dir: PathBuf::from("/p/services/api"),
             tool: Tool::Maven,
             reactor: Some(PathBuf::from("/p")),
+            artifact: None,
         };
         assert_eq!(
             part.build_place(),
@@ -518,10 +592,21 @@ mod tests {
                 ["-pl", "services/api", "-am"].map(str::to_owned).to_vec()
             )
         );
+        // With its artifact the module is found by what the poms say, not by how its folder is
+        // spelled.
+        let named = Module {
+            artifact: Some("api".to_owned()),
+            ..part
+        };
+        assert_eq!(
+            named.build_place().1,
+            ["-pl", ":api", "-am"].map(str::to_owned).to_vec()
+        );
         let top = Module {
             dir: PathBuf::from("/p"),
             tool: Tool::Maven,
             reactor: Some(PathBuf::from("/p")),
+            artifact: None,
         };
         assert_eq!(top.build_place(), (PathBuf::from("/p"), Vec::new()));
     }
