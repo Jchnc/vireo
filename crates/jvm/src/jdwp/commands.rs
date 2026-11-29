@@ -134,6 +134,8 @@ pub enum Modifier {
     Count(i32),
     /// Only this thread's.
     Thread(ObjectId),
+    /// Only code of this class.
+    ClassOnly(TypeId),
     /// Only code of a class whose name matches the pattern, which may start or end with `*`.
     ClassMatch(String),
     /// Not code of a class whose name matches.
@@ -734,6 +736,7 @@ impl Connection {
             match modifier {
                 Modifier::Count(count) => writer.u8(1).i32(*count),
                 Modifier::Thread(thread) => writer.u8(3).object(*thread),
+                Modifier::ClassOnly(class) => writer.u8(4).type_id(*class),
                 Modifier::ClassMatch(pattern) => writer.u8(5).string(pattern),
                 Modifier::ClassExclude(pattern) => writer.u8(6).string(pattern),
                 Modifier::Location(at) => writer.u8(7).location(at),
@@ -777,4 +780,6 @@ pub mod kind {
     pub const EXCEPTION: u8 = 4;
     /// A class was loaded.
     pub const CLASS_PREPARE: u8 = 8;
+    /// A method returned, and what it gave back is told.
+    pub const METHOD_EXIT_WITH_VALUE: u8 = 42;
 }

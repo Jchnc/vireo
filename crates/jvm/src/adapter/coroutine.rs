@@ -1,0 +1,428 @@
+//! Stepping through the code of Kotlin coroutines.
+//!
+//! The compiler turns a suspend function, and the body of a suspend lambda, into a state
+//! machine: a method that is left when it suspends, and entered again, at the line after the call,
+//! when the coroutine goes on, maybe on another thread and long after. A step over such a call
+//! would end in what the compiler wrote around it, and then in the code of the library that
+//! schedules coroutines. So a step over in the body of a coroutine is followed:
+//!
+//! - when the method is left because it suspended, the step is not over: the program goes on
+//!   until the coroutine is started again, which is told by a breakpoint where its object's
+//!   `invokeSuspend` begins and the object being the one that suspended;
+//! - when the method is left because it is done, and it had been suspended on the way, so that
+//!   what it returns to is the library's code that goes on with the coroutine that called it, the
+//!   same wait is made for that coroutine.
+//!
+//! Where a coroutine goes on, the step goes into its code, and does not end on the lines the
+//! program has no statement on: the one where the state machine dispatches, which is before the
+//! first line of the method, and the one of its declaration, which the compiler gives to what it
+//! adds around each call. Nor does it end on the line of the call that suspended, which runs
+//! once more to take the result.
+
+use super::Adapter;
+use super::inspect::Inspector;
+use super::target::parameters;
+use crate::expr::Target;
+use crate::jdwp::{Location, MethodId, Modifier, ObjectId, Step, Suspend, TypeId, Value, kind};
+
+/// The type of what a suspend function takes in last: the coroutine that goes on after it.
+const CONTINUATION: &str = "Lkotlin/coroutines/Continuation;";
+
+/// The class of the marker a suspend function returns when it suspends.
+const MARKERS: &str = "Lkotlin/coroutines/intrinsics/CoroutineSingletons;";
+
+/// The name of that marker.
+const SUSPENDED: &str = "COROUTINE_SUSPENDED";
+
+/// The local variable of a suspend function that holds its coroutine.
+const CONTINUATION_LOCAL: &str = "$continuation";
+
+/// The signature of the method that goes on with a coroutine.
+const RESUME_SIGNATURE: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+
+/// Whether a method with this name and signature is the body of a suspend function or lambda.
+pub fn is_coroutine_body(name: &str, signature: &str) -> bool {
+    if !signature.ends_with(")Ljava/lang/Object;") {
+        return false;
+    }
+    (name == "invokeSuspend" && signature == RESUME_SIGNATURE)
+        || parameters(signature)
+            .last()
+            .is_some_and(|last| last == CONTINUATION)
+}
+
+/// Where a coroutine that was stepped over goes on: the object, and the breakpoint that tells.
+#[derive(Debug)]
+struct Wait {
+    request: i32,
+    coroutine: ObjectId,
+}
+
+/// The line of the call that suspended, which is passed on the way back.
+#[derive(Debug)]
+struct Origin {
+    class: TypeId,
+    method: MethodId,
+    line: i32,
+    passed: bool,
+}
+
+/// A step over that follows the coroutine it began in.
+#[derive(Debug)]
+pub struct Watch {
+    /// The thread the step began in.
+    thread: ObjectId,
+    /// The method that was stepped in.
+    method: MethodId,
+    /// How many frames the thread had.
+    depth: usize,
+    /// The object of the coroutine, which is the same each time the method is entered again.
+    coroutine: ObjectId,
+    /// The line the step began at.
+    origin: Origin,
+    /// The request that tells when the method is left.
+    exit: Option<i32>,
+    /// What the program goes on until, once the method was left.
+    wait: Option<Wait>,
+    /// Whether the coroutine went on, and the step goes to the next line of its code.
+    landed: bool,
+}
+
+impl Adapter {
+    /// Begins to follow the step over that is about to be made in `thread`, when it is made in
+    /// the body of a coroutine whose object can be told.
+    pub(super) fn begin_watch(&mut self, thread: ObjectId) {
+        self.watch = self.new_watch(thread);
+    }
+
+    fn new_watch(&mut self, thread: ObjectId) -> Option<Watch> {
+        let frame = self.top_frame(thread)?;
+        let vm = self.vm.as_mut()?;
+        let class = frame.at.type_id;
+        let methods = vm.methods(class).ok()?;
+        let method = methods.iter().find(|method| method.id == frame.at.method)?;
+        if !is_coroutine_body(&method.name, &method.signature) {
+            return None;
+        }
+        let lines = vm.lines(class, method.id);
+        let line = lines.line_at(frame.at.index)?;
+        let depth = vm.conn.frame_count(thread).ok()?;
+        let (method_id, lambda) = (method.id, method.name == "invokeSuspend");
+        let coroutine = coroutine_of(
+            &mut Inspector {
+                vm,
+                thread,
+                frame: Some(frame),
+            },
+            lambda,
+        )?;
+        let exit = vm
+            .conn
+            .request_events(
+                kind::METHOD_EXIT_WITH_VALUE,
+                Suspend::Thread,
+                &[Modifier::Thread(thread), Modifier::ClassOnly(class)],
+            )
+            .ok()?;
+        Some(Watch {
+            thread,
+            method: method_id,
+            depth,
+            coroutine,
+            origin: Origin {
+                class,
+                method: method_id,
+                line,
+                passed: false,
+            },
+            exit: Some(exit),
+            wait: None,
+            landed: false,
+        })
+    }
+
+    /// Stops following the step over, and takes back what it asked of the machine.
+    pub(super) fn end_watch(&mut self) {
+        let (Some(watch), Some(vm)) = (self.watch.take(), &self.vm) else {
+            return;
+        };
+        if let Some(exit) = watch.exit {
+            let _ = vm.conn.clear_event(kind::METHOD_EXIT_WITH_VALUE, exit);
+        }
+        if let Some(wait) = watch.wait {
+            let _ = vm.conn.clear_event(kind::BREAKPOINT, wait.request);
+        }
+    }
+
+    /// Whether the request is the one that waits for a coroutine to go on.
+    pub(super) fn is_resume(&self, request: i32) -> bool {
+        self.watch
+            .as_ref()
+            .and_then(|watch| watch.wait.as_ref())
+            .is_some_and(|wait| wait.request == request)
+    }
+
+    /// A method that is followed was left, with `value`. When it suspended, the step waits for
+    /// its coroutine to go on; when it is done, and returns to what goes on with the coroutine
+    /// that called it, for that one.
+    pub(super) fn method_left(
+        &mut self,
+        request: i32,
+        thread: ObjectId,
+        at: &Location,
+        value: &Value,
+    ) {
+        let Some(watch) = self.watch.as_ref() else {
+            return;
+        };
+        if watch.exit != Some(request) || watch.thread != thread || watch.method != at.method {
+            return;
+        }
+        let (depth, coroutine) = (watch.depth, watch.coroutine);
+        let here = self
+            .vm
+            .as_ref()
+            .and_then(|vm| vm.conn.frame_count(thread).ok());
+        if here != Some(depth) {
+            // A call of the method from itself, further down.
+            return;
+        }
+        if self.is_suspension(thread, value) {
+            self.wait_for(coroutine);
+        } else if self.returns_to_machinery(thread) {
+            match self.caller_of(thread, coroutine) {
+                Some(caller) => self.wait_for(caller),
+                None => self.end_watch(),
+            }
+        }
+    }
+
+    /// Replaces the step, which would end in the code that schedules coroutines, with a wait for
+    /// `coroutine` to be started again.
+    fn wait_for(&mut self, coroutine: ObjectId) {
+        self.clear_step();
+        let Some(vm) = self.vm.as_mut() else {
+            return;
+        };
+        let Some(watch) = self.watch.as_mut() else {
+            return;
+        };
+        if let Some(exit) = watch.exit.take() {
+            let _ = vm.conn.clear_event(kind::METHOD_EXIT_WITH_VALUE, exit);
+        }
+        let Some(at) = resume_point(vm, coroutine) else {
+            self.end_watch();
+            return;
+        };
+        match vm
+            .conn
+            .request_events(kind::BREAKPOINT, Suspend::All, &[Modifier::Location(at)])
+        {
+            Ok(request) => watch.wait = Some(Wait { request, coroutine }),
+            Err(_) => self.end_watch(),
+        }
+    }
+
+    /// Whether the frame that called the method on top of `thread` is code that only goes on
+    /// with coroutines: the library's, or what the compiler made without lines.
+    fn returns_to_machinery(&mut self, thread: ObjectId) -> bool {
+        let Some(vm) = self.vm.as_mut() else {
+            return false;
+        };
+        let Some((_, caller)) = vm
+            .conn
+            .frames(thread, 1, Some(1))
+            .ok()
+            .and_then(|frames| frames.into_iter().next())
+        else {
+            return false;
+        };
+        let library = vm.signature(caller.type_id).is_ok_and(|signature| {
+            signature.starts_with("Lkotlin") || signature.starts_with("Ljava")
+        });
+        library || vm.lines(caller.type_id, caller.method).lines.is_empty()
+    }
+
+    /// The coroutine that `coroutine` goes on with when it is done: the one that called it,
+    /// when it is code of the program.
+    fn caller_of(&mut self, thread: ObjectId, coroutine: ObjectId) -> Option<ObjectId> {
+        let mut inspector = self.inspector_for(thread, None).ok()?;
+        match inspector
+            .field(&Value::Object(b'L', coroutine), "completion")
+            .ok()?
+        {
+            Value::Object(_, id) if id != 0 => resume_point(inspector.vm, id).map(|_| id),
+            _ => None,
+        }
+    }
+
+    /// Whether `value`, returned by a method of `thread`, is the mark of a suspension.
+    fn is_suspension(&mut self, thread: ObjectId, value: &Value) -> bool {
+        let Value::Object(_, id) = *value else {
+            return false;
+        };
+        if id == 0 {
+            return false;
+        }
+        let Ok(mut inspector) = self.inspector_for(thread, None) else {
+            return false;
+        };
+        let is_marker = inspector
+            .vm
+            .conn
+            .object_type(id)
+            .and_then(|(_, class)| inspector.vm.signature(class))
+            .is_ok_and(|signature| &*signature == MARKERS);
+        is_marker
+            && inspector
+                .field(value, "name")
+                .ok()
+                .and_then(|name| inspector.string_of(&name))
+                .is_some_and(|name| name == SUSPENDED)
+    }
+
+    /// A coroutine is started again, or another one is: when it is the one that is waited for,
+    /// the step goes into its code, which is said by `true`.
+    pub(super) fn coroutine_resumed(&mut self, thread: ObjectId) -> bool {
+        let Some(wait) = self
+            .watch
+            .as_ref()
+            .and_then(|watch| watch.wait.as_ref())
+            .map(|wait| (wait.request, wait.coroutine))
+        else {
+            return false;
+        };
+        let Some(frame) = self.top_frame(thread) else {
+            return false;
+        };
+        let Ok(mut inspector) = self.inspector_for(thread, Some(frame)) else {
+            return false;
+        };
+        if coroutine_of(&mut inspector, true) != Some(wait.1) {
+            return false;
+        }
+        let _ = inspector.vm.conn.clear_event(kind::BREAKPOINT, wait.0);
+        if let Some(watch) = self.watch.as_mut() {
+            watch.wait = None;
+            watch.landed = true;
+        }
+        self.clear_step();
+        match self.request_step(thread, Step::Into) {
+            Ok(request) => {
+                self.step_request = Some(request);
+                self.resume_machine();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Whether a step ended where the program has no statement: on the line where the state
+    /// machine of a coroutine dispatches, or on the line of the call that was suspended, which
+    /// is run again to take the result. The step then goes on.
+    pub(super) fn is_in_between(&mut self, at: &Location) -> bool {
+        let Some(vm) = self.vm.as_mut() else {
+            return false;
+        };
+        let Ok(methods) = vm.methods(at.type_id) else {
+            return false;
+        };
+        let Some(method) = methods.iter().find(|method| method.id == at.method) else {
+            return false;
+        };
+        if !is_coroutine_body(&method.name, &method.signature) {
+            return false;
+        }
+        let lines = vm.lines(at.type_id, at.method);
+        let Some(first) = lines
+            .lines
+            .iter()
+            .min_by_key(|(index, _)| *index)
+            .map(|(_, line)| *line)
+        else {
+            // What the compiler made to go on with a function has no lines at all.
+            return true;
+        };
+        let line = lines.line_at(at.index);
+        // Before the first line there is code that has none, and the first line is the one of
+        // the declaration, which both are the compiler's.
+        let has_body = lines.lines.iter().any(|(_, line)| *line != first);
+        if has_body && (line.is_none() || line == Some(first)) {
+            return true;
+        }
+        // The call that suspended, after the coroutine went on.
+        match self.watch.as_mut() {
+            Some(watch)
+                if watch.landed
+                    && !watch.origin.passed
+                    && watch.origin.class == at.type_id
+                    && watch.origin.method == at.method
+                    && line == Some(watch.origin.line) =>
+            {
+                watch.origin.passed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Where a coroutine is started again: the first instruction of the `invokeSuspend` of its
+/// class, which is where the library goes on with it. `None` when its class has none, as the
+/// library's coroutines have not, that nothing of the program is waiting for.
+fn resume_point(vm: &mut super::vm::Vm, coroutine: ObjectId) -> Option<Location> {
+    let (_, class) = vm.conn.object_type(coroutine).ok()?;
+    let methods = vm.methods(class).ok()?;
+    let method = methods
+        .iter()
+        .find(|method| method.name == "invokeSuspend" && method.signature == RESUME_SIGNATURE)?;
+    Some(Location {
+        type_tag: 1,
+        type_id: class,
+        method: method.id,
+        index: 0,
+    })
+}
+
+/// The object of the coroutine a frame is in: the `this` of the body of a lambda, and of the
+/// method that goes on with a coroutine, and the local variable the compiler keeps it in for a
+/// function.
+fn coroutine_of(inspector: &mut Inspector<'_>, lambda: bool) -> Option<ObjectId> {
+    let value = if lambda {
+        inspector.this().ok()?
+    } else {
+        inspector.variable(CONTINUATION_LOCAL).ok()??
+    };
+    match value {
+        Value::Object(_, id) if id != 0 => Some(id),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_body_of_a_suspend_function_or_lambda_is_told_by_its_signature() {
+        assert!(is_coroutine_body(
+            "fetch",
+            "(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+        ));
+        assert!(is_coroutine_body(
+            "invokeSuspend",
+            "(Ljava/lang/Object;)Ljava/lang/Object;"
+        ));
+        // Neither takes a coroutine that goes on, nor gives an object back.
+        assert!(!is_coroutine_body("main", "([Ljava/lang/String;)V"));
+        assert!(!is_coroutine_body(
+            "later",
+            "(Lkotlin/coroutines/Continuation;)V"
+        ));
+        assert!(!is_coroutine_body("get", "(I)Ljava/lang/Object;"));
+        assert!(!is_coroutine_body(
+            "run",
+            "(Ljava/lang/Object;)Ljava/lang/Object;"
+        ));
+    }
+}

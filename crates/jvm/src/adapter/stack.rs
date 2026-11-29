@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 
 use super::Adapter;
+use super::coroutine::is_coroutine_body;
 use super::inspect::{Children, ELEMENT_LIMIT, Frame, Shown};
 use super::run::SYSTEM_THREADS;
 use crate::expr::{self, Target};
@@ -65,6 +66,27 @@ fn number(arguments: &Value, name: &str) -> Option<u64> {
     arguments.get(name).and_then(Value::as_u64)
 }
 
+/// How a frame is called: the class and the method, and for the body of a lambda, which the
+/// compiler makes a class of, named by the function around it and a number, the function and what
+/// it is: a lambda, or the coroutine of a function, which has no code of the program's.
+fn frame_title(class: &str, method: &str, generated: bool) -> String {
+    let parts: Vec<&str> = class
+        .rsplit('.')
+        .next()
+        .unwrap_or(class)
+        .split('$')
+        .collect();
+    if let [outer, function, number] = parts[..]
+        && !number.is_empty()
+        && number.chars().all(|ch| ch.is_ascii_digit())
+        && matches!(method, "invoke" | "invokeSuspend")
+    {
+        let kind = if generated { "coroutine" } else { "lambda" };
+        return format!("{outer}.{function} ({kind})");
+    }
+    format!("{}.{method}", simple_name(class))
+}
+
 impl Adapter {
     pub(super) fn threads(&mut self) -> Result<Value, String> {
         let vm = self.vm_ref()?;
@@ -116,24 +138,31 @@ impl Adapter {
             return json!({"id": handle, "name": "?", "line": 0, "column": 0});
         };
         let class_name = vm.name(class).unwrap_or_default();
-        let method_name = vm
-            .methods(class)
-            .ok()
-            .and_then(|methods| {
-                methods
-                    .iter()
-                    .find(|candidate| candidate.id == method)
-                    .map(|found| found.name.clone())
-            })
+        let found = vm.methods(class).ok().and_then(|methods| {
+            methods
+                .iter()
+                .find(|candidate| candidate.id == method)
+                .cloned()
+        });
+        let method_name = found
+            .as_ref()
+            .map(|found| found.name.clone())
             .unwrap_or_default();
-        let line = vm.lines(class, method).line_at(index).unwrap_or(0);
+        let lines = vm.lines(class, method);
+        let line = lines.line_at(index).unwrap_or(0);
+        // What the compiler makes to go on with a coroutine has no lines, and is no code to
+        // look at.
+        let generated = lines.lines.is_empty()
+            && found
+                .as_ref()
+                .is_some_and(|found| is_coroutine_body(&found.name, &found.signature));
         let signature = vm.signature(class).unwrap_or_default();
         let source = vm.source_file(class).ok().flatten();
         let package = crate::signature::package_of(&signature);
         let path = source
             .as_ref()
             .and_then(|name| self.sources.find(&package, name));
-        let name = format!("{}.{method_name}", simple_name(&class_name));
+        let name = frame_title(&class_name, &method_name, generated);
         let mut json = json!({
             "id": handle,
             "name": name,
@@ -143,6 +172,9 @@ impl Adapter {
         match (source, path) {
             (Some(name), Some(path)) => {
                 json["source"] = json!({"name": &*name, "path": path.display().to_string()});
+                if generated {
+                    json["presentationHint"] = json!("subtle");
+                }
             }
             (Some(name), None) => {
                 json["source"] = json!({"name": &*name});
@@ -483,5 +515,25 @@ impl Adapter {
             let _ = writeln!(out, "at {class}.{method}({place})");
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lambda_is_called_by_the_function_around_it() {
+        assert_eq!(
+            frame_title("demo.MainKt$main$1", "invokeSuspend", false),
+            "MainKt.main (lambda)"
+        );
+        assert_eq!(
+            frame_title("demo.MainKt$work$1", "invokeSuspend", true),
+            "MainKt.work (coroutine)"
+        );
+        assert_eq!(frame_title("demo.Main", "run", false), "Main.run");
+        assert_eq!(frame_title("demo.Main$Inner", "run", false), "Inner.run");
+        assert_eq!(frame_title("Demo$1", "run", false), "1.run");
     }
 }

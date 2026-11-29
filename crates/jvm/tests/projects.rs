@@ -6,6 +6,7 @@
 //! - `VIREO_TEST_KOTLIN`: the folder a Kotlin compiler is unpacked to (it has `bin` and `lib`).
 //! - `VIREO_TEST_MAVEN`: the folder of a Maven (it has `bin/mvn`).
 //! - `VIREO_TEST_GRADLE`: the folder of a Gradle (it has `bin/gradle`).
+//! - `VIREO_TEST_COROUTINES`: the jar of `kotlinx-coroutines-core-jvm`, for stepping through coroutines.
 
 mod support;
 
@@ -612,4 +613,116 @@ fn a_gradle_test_is_debugged_through_a_script_that_makes_its_test_tasks_wait() {
     session.request("continue", &json!({"threadId": thread}));
     session.event("terminated");
     assert!(tool.wait().expect("gradle ends").success());
+}
+
+/// What a session that is stopped is looking at: the top frame's name and line.
+fn top_of(session: &mut Session, thread: u64) -> (String, i64) {
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    let frame = &trace["stackFrames"][0];
+    (
+        frame["name"].as_str().expect("a name").to_owned(),
+        frame["line"].as_i64().expect("a line"),
+    )
+}
+
+/// Steps with `command` and says where the program stopped.
+fn step_to(session: &mut Session, thread: u64, command: &str) -> (String, i64) {
+    session.request(command, &json!({"threadId": thread}));
+    let stopped = session.event("stopped");
+    assert_eq!(stopped["reason"], "step", "{command}");
+    top_of(session, stopped["threadId"].as_u64().expect("a thread"))
+}
+
+#[test]
+#[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
+fn a_step_over_a_suspension_goes_on_where_the_coroutine_does() {
+    let (Some(jdk), Some(_), Some(library)) =
+        (jdk(), kotlin(), std::env::var_os("VIREO_TEST_COROUTINES"))
+    else {
+        eprintln!("skipped: no JDK, VIREO_TEST_KOTLIN or VIREO_TEST_COROUTINES");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let root = long_name(folder.path());
+    copy(&fixtures("coroutines"), &root);
+    // The libraries of a folder with no build file are the jars of its `lib` folder.
+    std::fs::create_dir_all(root.join("lib")).expect("lib");
+    std::fs::copy(&library, root.join("lib/coroutines.jar")).expect("the library");
+    let main = root.join("src/demo/Main.kt");
+    let (_plan, ready) = prepared(&main, &root, &jdk, &|_| None);
+    let text = std::fs::read_to_string(&main).expect("the source");
+    let line = |needle: &str| i64::try_from(line_of(&text, needle)).expect("a line");
+
+    let (mut session, thread) = debug(
+        &ready.main_class,
+        &ready.class_path,
+        &main,
+        &[line_of(&text, "val first = fetch(1)")],
+        &root,
+    );
+    assert_eq!(
+        top_of(&mut session, thread),
+        ("MainKt.work".to_owned(), line("val first = fetch(1)"))
+    );
+
+    // Stepping into a suspend function does not stop where the compiler dispatches.
+    assert_eq!(
+        step_to(&mut session, thread, "stepIn"),
+        ("MainKt.fetch".to_owned(), line("delay(20)"))
+    );
+    // Over the call that suspends, and on to what runs when it is done.
+    assert_eq!(
+        step_to(&mut session, thread, "next"),
+        ("MainKt.fetch".to_owned(), line("val doubled"))
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "n"), "1");
+    assert_eq!(
+        step_to(&mut session, thread, "next"),
+        ("MainKt.fetch".to_owned(), line("return doubled"))
+    );
+    // Out of the function, which was suspended, to the line that called it, which takes the result.
+    assert_eq!(
+        step_to(&mut session, thread, "stepOut"),
+        ("MainKt.work".to_owned(), line("val first = fetch(1)"))
+    );
+
+    // Over the calls of `work`, each of which suspends: each next line, and no other.
+    assert_eq!(
+        step_to(&mut session, thread, "next"),
+        ("MainKt.work".to_owned(), line("val second = fetch(2)"))
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "first"), "2");
+    assert_eq!(
+        step_to(&mut session, thread, "next"),
+        ("MainKt.work".to_owned(), line("return first + second"))
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "second"), "4");
+
+    // Out of `work`, which is done, to the coroutine that called it, which goes on.
+    assert_eq!(
+        step_to(&mut session, thread, "next"),
+        (
+            "MainKt.main (lambda)".to_owned(),
+            line("val total = work()")
+        )
+    );
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "MainKt.main (lambda)");
+    assert_eq!(
+        step_to(&mut session, thread, "next"),
+        ("MainKt.main (lambda)".to_owned(), line("println(\"total"))
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "total"), "6");
+
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": main}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(session.output.contains("extra = 10"), "{}", session.output);
 }

@@ -7,6 +7,7 @@
 //! it stops, which is what most Java debuggers do.
 
 mod breakpoints;
+mod coroutine;
 mod entry;
 mod hot;
 mod inspect;
@@ -86,6 +87,8 @@ pub(crate) struct Adapter {
     exception_filters: Vec<String>,
     exception_request: Option<i32>,
     step_request: Option<i32>,
+    /// The step over that follows a coroutine, when one does.
+    watch: Option<coroutine::Watch>,
     /// Where the program waits for before it runs, when it was asked to stop at its start.
     entry: Option<entry::Entry>,
     /// What watches the classes of the program for code changes.
@@ -138,6 +141,7 @@ impl Adapter {
             exception_filters: vec!["uncaught".to_owned()],
             exception_request: None,
             step_request: None,
+            watch: None,
             entry: None,
             hot: None,
         }
