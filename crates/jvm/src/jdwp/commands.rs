@@ -142,6 +142,8 @@ pub enum Modifier {
     ClassExclude(String),
     /// Only at this place.
     Location(Location),
+    /// Only code that runs in this object, as its `this`.
+    InstanceOnly(ObjectId),
     /// Only exceptions of this class (zero is any), when caught and when not.
     Exception {
         /// The class.
@@ -755,6 +757,7 @@ impl Connection {
                         Step::Over => 1,
                         Step::Out => 2,
                     }),
+                Modifier::InstanceOnly(object) => writer.u8(11).object(*object),
                 Modifier::SourceName(pattern) => writer.u8(12).string(pattern),
             };
         }

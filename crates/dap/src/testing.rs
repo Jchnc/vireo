@@ -709,6 +709,10 @@ fn another_session_is_opened_the_way_the_adapter_was_connected() {
     let (second, _events) = client.open_session(None).expect("a second session");
 
     assert_eq!(*opened.lock().expect("lock"), 1);
+    // The session asks for one in turn, as a worker of a test runner's program does.
+    let (third, _events) = second.open_session(None).expect("a session of the second");
+    assert_eq!(*opened.lock().expect("lock"), 2);
+    third.close(true);
     second.close(true);
     client.close(true);
 }

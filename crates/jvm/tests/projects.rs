@@ -95,6 +95,18 @@ fn debug(
     lines: &[usize],
     root: &Path,
 ) -> (Session, u64) {
+    let breakpoints: Vec<_> = lines.iter().map(|line| json!({"line": line})).collect();
+    debug_at(class, class_path, source, &breakpoints, root)
+}
+
+/// As [`debug`], with the breakpoints written out, which may have conditions.
+fn debug_at(
+    class: &str,
+    class_path: &[String],
+    source: &Path,
+    breakpoints: &[serde_json::Value],
+    root: &Path,
+) -> (Session, u64) {
     let mut session = Session::start();
     session.request("initialize", &json!({"adapterID": "java"}));
     session.request(
@@ -102,7 +114,6 @@ fn debug(
         &json!({"mainClass": class, "classPaths": class_path, "cwd": root, "projectRoot": root}),
     );
     session.event("initialized");
-    let breakpoints: Vec<_> = lines.iter().map(|line| json!({"line": line})).collect();
     session.request(
         "setBreakpoints",
         &json!({"source": {"path": source}, "breakpoints": breakpoints}),
@@ -250,8 +261,9 @@ fn prepared(
         },
     )
     .expect("a plan");
-    let build = plan.build.clone().expect("a build");
-    run(&build.program, &build.args, &build.cwd, jdk);
+    for build in &plan.builds {
+        run(&build.program, &build.args, &build.cwd, jdk);
+    }
     let ready = plan.finish().expect("ready");
     (plan, ready)
 }
@@ -301,6 +313,60 @@ fn a_kotlin_folder_without_a_build_file_is_compiled_and_debugged_across_its_pack
         .expect("java runs");
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("scaled = [3, 6, 9]"));
+}
+
+#[test]
+#[ignore = "needs a JDK and the Kotlin compiler"]
+fn a_folder_of_kotlin_and_java_is_compiled_in_two_passes_and_debugged_across_both() {
+    let (Some(jdk), Some(_)) = (jdk(), kotlin()) else {
+        eprintln!("skipped: no JDK, or VIREO_TEST_KOTLIN is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    copy(&fixtures("mixed"), folder.path());
+    let main = folder.path().join("src/app/Main.kt");
+    let (plan, ready) = prepared(&main, folder.path(), &jdk, &|_| None);
+    // Kotlin first, which reads the Java it needs, and then the Java that needs the Kotlin.
+    assert_eq!(plan.builds.len(), 2);
+    assert_eq!(ready.main_class, "app.MainKt");
+
+    let shape = folder.path().join("src/app/Shape.kt");
+    let helper = folder.path().join("src/app/Helper.java");
+    let shape_text = std::fs::read_to_string(&shape).expect("the source");
+    let helper_text = std::fs::read_to_string(&helper).expect("the source");
+    let (mut session, thread) = debug(
+        &ready.main_class,
+        &ready.class_path,
+        &shape,
+        &[line_of(&shape_text, "val squared")],
+        folder.path(),
+    );
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": helper},
+                "breakpoints": [{"line": line_of(&helper_text, "String text")}]}),
+    );
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "Shape.area");
+    assert_eq!(trace["stackFrames"][1]["name"], "Helper.describe");
+    session.request("continue", &json!({"threadId": thread}));
+    let stopped = session.event("stopped");
+    let thread = stopped["threadId"].as_u64().expect("a thread");
+    let trace = session.request("stackTrace", &json!({"threadId": thread}));
+    assert_eq!(trace["stackFrames"][0]["name"], "Helper.describe");
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "area"), "16");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": helper}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("shape: square of 16"),
+        "{}",
+        session.output
+    );
 }
 
 #[test]
@@ -374,9 +440,9 @@ fn a_maven_module_that_needs_a_sibling_is_built_from_its_parent_and_debugged_in_
         return;
     };
     let folder = tempfile::tempdir().expect("a folder");
-    // Maven matches `-pl app` with the project's folder by name, so the folder must not be
-    // spelled the 8.3 way that the temporary folder of a Windows account may be.
-    let root = long_name(folder.path());
+    // The folder is left as the system gives it, which may be the 8.3 spelling of a Windows
+    // account's temporary folder: the module is selected by its artifact, not by its path.
+    let root = folder.path().to_path_buf();
     copy(&fixtures("maven-multi"), &root);
     let main = root.join("app/src/main/java/demo/Main.java");
     let (plan, ready) = prepared(&main, &root, &jdk, &|_| Some(mvn.clone()));
@@ -636,10 +702,19 @@ fn top_of(session: &mut Session, thread: u64) -> (String, i64) {
 
 /// Steps with `command` and says where the program stopped.
 fn step_to(session: &mut Session, thread: u64, command: &str) -> (String, i64) {
+    let (name, line, _) = step_on_thread(session, thread, command);
+    (name, line)
+}
+
+/// As [`step_to`], and says which thread stopped, which is another one when the coroutine went
+/// on elsewhere.
+fn step_on_thread(session: &mut Session, thread: u64, command: &str) -> (String, i64, u64) {
     session.request(command, &json!({"threadId": thread}));
     let stopped = session.event("stopped");
     assert_eq!(stopped["reason"], "step", "{command}");
-    top_of(session, stopped["threadId"].as_u64().expect("a thread"))
+    let thread = stopped["threadId"].as_u64().expect("a thread");
+    let (name, line) = top_of(session, thread);
+    (name, line, thread)
 }
 
 #[test]
@@ -734,4 +809,151 @@ fn a_step_over_a_suspension_goes_on_where_the_coroutine_does() {
     session.request("continue", &json!({"threadId": thread}));
     session.event("terminated");
     assert!(session.output.contains("extra = 10"), "{}", session.output);
+}
+
+/// What differs between the programs of two coroutines that run at once, each of which calls
+/// a suspend function twice in `work`.
+struct Pair {
+    fixture: &'static str,
+    /// The line of the first call, where the breakpoint is, and of the second.
+    first: &'static str,
+    second: &'static str,
+    /// What the second call gave the first coroutine, and what the program printed.
+    second_value: &'static str,
+    total: &'static str,
+}
+
+/// Steps over the suspending calls of the first of two coroutines that run at once on the
+/// threads of a dispatcher: each step must end in the code of that coroutine, with its
+/// variables, whatever the other one does meanwhile and on whichever thread this one goes on.
+fn follow_the_first_of_two(pair: &Pair) {
+    let (Some(jdk), Some(_), Some(library)) =
+        (jdk(), kotlin(), std::env::var_os("VIREO_TEST_COROUTINES"))
+    else {
+        eprintln!("skipped: no JDK, VIREO_TEST_KOTLIN or VIREO_TEST_COROUTINES");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let root = long_name(folder.path());
+    copy(&fixtures(pair.fixture), &root);
+    std::fs::create_dir_all(root.join("lib")).expect("lib");
+    std::fs::copy(&library, root.join("lib/coroutines.jar")).expect("the library");
+    let main = root.join("src/demo/Main.kt");
+    let (_plan, ready) = prepared(&main, &root, &jdk, &|_| None);
+    let text = std::fs::read_to_string(&main).expect("the source");
+    let line = |needle: &str| i64::try_from(line_of(&text, needle)).expect("a line");
+
+    // Both coroutines run `work`; the breakpoint is for the first.
+    let (mut session, thread) = debug_at(
+        &ready.main_class,
+        &ready.class_path,
+        &main,
+        &[json!({"line": line_of(&text, pair.first), "condition": "id == 1"})],
+        &root,
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "id"), "1");
+
+    let (name, at, thread) = step_on_thread(&mut session, thread, "next");
+    assert_eq!((name.as_str(), at), ("MainKt.work", line(pair.second)));
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "id"), "1");
+    assert_eq!(value_of(&variables, "first"), "2");
+
+    let (name, at, thread) = step_on_thread(&mut session, thread, "next");
+    assert_eq!(
+        (name.as_str(), at),
+        ("MainKt.work", line("return first + second"))
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "id"), "1");
+    assert_eq!(value_of(&variables, "second"), pair.second_value);
+
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": main}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(session.output.contains(pair.total), "{}", session.output);
+}
+
+#[test]
+#[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
+fn a_step_over_follows_its_own_coroutine_while_another_one_runs_on_another_thread() {
+    // The second coroutine is back in the same code, on its own thread, before the first goes on.
+    follow_the_first_of_two(&Pair {
+        fixture: "coroutines-parallel",
+        first: "val first = fetch(id, 1)",
+        second: "val second = fetch(id, 2)",
+        second_value: "4",
+        total: "total = 12",
+    });
+}
+
+#[test]
+#[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
+fn a_step_over_does_not_lose_a_coroutine_that_goes_on_before_its_thread_has_left() {
+    // The work is done in no time on another thread: the coroutine goes on there while the
+    // thread that suspended it is still at the end of the function, held by the debugger.
+    for _ in 0..8 {
+        follow_the_first_of_two(&Pair {
+            fixture: "coroutines-hop",
+            first: "val first = hop(id)",
+            second: "val second = hop(id + 10)",
+            second_value: "22",
+            total: "total = 52",
+        });
+    }
+}
+
+#[test]
+#[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
+fn a_step_out_of_a_suspend_lambda_that_ends_in_the_library_stops_in_the_code_that_goes_on() {
+    let (Some(jdk), Some(_), Some(library)) =
+        (jdk(), kotlin(), std::env::var_os("VIREO_TEST_COROUTINES"))
+    else {
+        eprintln!("skipped: no JDK, VIREO_TEST_KOTLIN or VIREO_TEST_COROUTINES");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let root = long_name(folder.path());
+    copy(&fixtures("coroutines-lambda"), &root);
+    std::fs::create_dir_all(root.join("lib")).expect("lib");
+    std::fs::copy(&library, root.join("lib/coroutines.jar")).expect("the library");
+    let main = root.join("src/demo/Main.kt");
+    let (_plan, ready) = prepared(&main, &root, &jdk, &|_| None);
+    let text = std::fs::read_to_string(&main).expect("the source");
+    let line = |needle: &str| i64::try_from(line_of(&text, needle)).expect("a line");
+
+    // In the lambda of `withContext`, which has been suspended and is back on a thread of the
+    // other dispatcher.
+    let (mut session, thread) = debug(
+        &ready.main_class,
+        &ready.class_path,
+        &main,
+        &[line_of(&text, "raw.uppercase()")],
+        &root,
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "raw"), "\"item-1\"");
+
+    // Out of the lambda, which ends in the library that goes on with `load`: the stop is in
+    // `load`, which has the result, and not nowhere.
+    let (name, at, thread) = step_on_thread(&mut session, thread, "stepOut");
+    assert_eq!((name.as_str(), at), ("MainKt.load", line("return text")));
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "text"), "\"ITEM-1\"");
+
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": main}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("loaded = ITEM-1"),
+        "{}",
+        session.output
+    );
 }

@@ -17,9 +17,10 @@ use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{AppContext as _, Context, Window};
 use vireo_ui::toast::Toast;
 
+use super::explorer;
 use super::jvm::{self, Jvm};
 use crate::actions::{RestartDebugging, StartDebugging, StopDebugging};
-use crate::debug::cargo_build::Build;
+use crate::debug::cargo_build::{Build, Executable};
 use crate::debug::model::Phase;
 use crate::debug_console::Tone;
 use crate::tasks::Task;
@@ -48,6 +49,9 @@ pub(in crate::workspace) struct Cargo {
     pub name: String,
     /// Words passed to the program.
     pub args: Vec<String>,
+    /// The folder of the Cargo project, when it is not the one that is open: a package of a
+    /// folder of projects, as the Test Explorer lists them.
+    pub dir: Option<PathBuf>,
 }
 
 impl Launch {
@@ -107,6 +111,7 @@ fn cargo_programs(root: &Path) -> Vec<Launch> {
                 },
                 name: format!("Debug {}", target.name),
                 args: Vec::new(),
+                dir: None,
             }))
         })
         .collect()
@@ -153,6 +158,7 @@ pub(in crate::workspace) fn launch_for(
                     name
                 },
                 args,
+                dir: None,
             })))
         }
         Setup::Python { file: script } if runnable.kind == RunnableKind::Main => {
@@ -164,13 +170,9 @@ pub(in crate::workspace) fn launch_for(
             };
             Ok(Launch::Config(Box::new(config)))
         }
-        Setup::Python { .. } => Err("Python tests cannot be debugged yet.".to_owned()),
-        Setup::JavaScript { .. } => Err(
-            "JavaScript tests cannot be debugged yet. A Node program can be, with a \
-             configuration of the launch file."
-                .to_owned(),
-        ),
-        Setup::Go { .. } => Err("Go cannot be debugged yet.".to_owned()),
+        Setup::Python { file: script } => Ok(explorer::python_test(runnable, script, &name, root)),
+        Setup::JavaScript { .. } => explorer::javascript(runnable, setup, &name),
+        Setup::Go { .. } => Err("There is no debugger for Go.".to_owned()),
         Setup::Java { file: source, .. } if runnable.kind == RunnableKind::Main => {
             Ok(Jvm::program(name, root.join(source)))
         }
@@ -307,7 +309,8 @@ impl Workspace {
             Launch::Cargo(cargo) => {
                 let mut task = cargo.build.task(&cargo.name);
                 // The build runs in the folder the program is of.
-                task.cwd.get_or_insert_with(|| root.to_path_buf());
+                let project = cargo.dir.as_deref().unwrap_or(root);
+                task.cwd.get_or_insert_with(|| project.to_path_buf());
                 pending.task = Some(task.key());
                 self.debug.pending = Some(pending);
                 self.start_task(task, window, cx);
@@ -403,12 +406,12 @@ impl Workspace {
         self.debug.pending = Some(pending);
         match launch {
             Launch::Jvm(jvm) => match plan {
-                Some(plan) => Self::jvm_finish(id, &jvm, plan, window, cx),
+                Some(plan) => self.jvm_build_next(id, &jvm, plan, window, cx),
                 None => self.debug_failed(id, "The build did not say what to run.", window, cx),
             },
             Launch::Config(config) => self.connect_adapter(config.resolved(&root), id, window, cx),
             Launch::Cargo(cargo) => {
-                let at = root.clone();
+                let at = cargo.dir.clone().unwrap_or_else(|| root.clone());
                 cx.spawn_in(window, async move |this, cx| {
                     let build = cargo.build.clone();
                     let found = cx
@@ -624,15 +627,24 @@ impl Workspace {
     }
 }
 
-/// The configuration that runs the executable `program`, built from `cargo`.
-fn cargo_config(cargo: &Cargo, program: &Path, root: &Path) -> LaunchConfig {
+/// The configuration that runs the executable `built`, built from `cargo`. Tests run in their
+/// package's folder, which they are told of as Cargo tells them, and a program in the folder
+/// that is open.
+fn cargo_config(cargo: &Cargo, built: &Executable, root: &Path) -> LaunchConfig {
     let mut config = LaunchConfig {
         name: cargo.name.clone(),
-        program: Some(program.display().to_string()),
+        program: Some(built.path.display().to_string()),
         args: cargo.args.clone(),
         cwd: Some(root.display().to_string()),
         ..LaunchConfig::default()
     };
+    if let Some(package) = built.package_dir.as_ref().filter(|_| cargo.build.tests) {
+        config.cwd = Some(package.display().to_string());
+        config.env.insert(
+            "CARGO_MANIFEST_DIR".to_owned(),
+            package.display().to_string(),
+        );
+    }
     // Lets LLDB show Rust values as Rust does.
     config
         .extra
@@ -785,6 +797,7 @@ fn adapter_message(error: &DapError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::runnable::JsRunner;
 
     fn runnable(kind: RunnableKind, path: &[&str]) -> Runnable {
         Runnable {
@@ -931,13 +944,99 @@ mod tests {
             },
             name: "main.rs".to_owned(),
             args: vec!["--flag".to_owned()],
+            dir: None,
+        };
+        let built = Executable {
+            path: PathBuf::from("/p/target/debug/demo"),
+            package_dir: Some(PathBuf::from("/p/demo")),
         };
 
-        let config = cargo_config(&cargo, Path::new("/p/target/debug/demo"), Path::new("/p"));
+        let config = cargo_config(&cargo, &built, Path::new("/p"));
 
         assert_eq!(config.args, ["--flag"]);
+        // A program runs in the folder that is open.
         assert_eq!(config.cwd.as_deref(), Some("/p"));
+        assert!(config.env.is_empty());
         assert_eq!(config.extra["sourceLanguages"], serde_json::json!(["rust"]));
+    }
+
+    #[test]
+    fn tests_run_in_the_folder_of_their_package_as_cargo_runs_them() {
+        let cargo = Cargo {
+            build: Build {
+                package: "demo".to_owned(),
+                select: Select::Crate("src/lib.rs".to_owned()),
+                tests: true,
+            },
+            name: "adds".to_owned(),
+            args: vec!["--nocapture".to_owned()],
+            dir: None,
+        };
+        let built = Executable {
+            path: PathBuf::from("/p/target/debug/deps/demo-1"),
+            package_dir: Some(PathBuf::from("/p/demo")),
+        };
+
+        let config = cargo_config(&cargo, &built, Path::new("/p"));
+
+        assert_eq!(config.cwd.as_deref(), Some("/p/demo"));
+        assert_eq!(config.env["CARGO_MANIFEST_DIR"], "/p/demo");
+    }
+
+    #[test]
+    fn a_python_test_is_debugged_through_pytest_with_its_node_id() {
+        let setup = Setup::Python {
+            file: "tests/test_math.py".to_owned(),
+        };
+
+        let launch = launch_for(
+            &runnable(RunnableKind::Test, &["TestMath", "test_adds"]),
+            &setup,
+            Path::new("/p/tests/test_math.py"),
+            Path::new("/p"),
+        );
+
+        let Ok(Launch::Config(config)) = launch else {
+            panic!("a configuration");
+        };
+        assert_eq!(config.adapter.as_deref(), Some("debugpy"));
+        assert_eq!(config.extra["module"], "pytest");
+        assert_eq!(
+            config.args.last().map(String::as_str),
+            Some("tests/test_math.py::TestMath::test_adds")
+        );
+        assert_eq!(config.cwd.as_deref(), Some("/p"));
+    }
+
+    #[test]
+    fn only_the_tools_a_debug_adapter_follows_have_their_javascript_tests_debugged() {
+        let setup = |runner| Setup::JavaScript {
+            runner,
+            cwd: PathBuf::from("/nonexistent/app"),
+            file: "src/math.test.ts".to_owned(),
+        };
+        let test = runnable(RunnableKind::Test, &["math", "adds"]);
+        let file = Path::new("/nonexistent/app/src/math.test.ts");
+        let root = Path::new("/nonexistent/app");
+
+        // The tool is not installed here, which is what is said, and not that the tool is
+        // not followed.
+        let missing = launch_for(&test, &setup(Some(JsRunner::Vitest)), file, root);
+        assert!(matches!(missing, Err(message) if message.contains("vitest is not installed")));
+        for runner in [Some(JsRunner::Bun), Some(JsRunner::Playwright), None] {
+            assert!(launch_for(&test, &setup(runner), file, root).is_err());
+        }
+        // A program is a script that the adapter starts.
+        let main = runnable(RunnableKind::Main, &["main"]);
+        let Ok(Launch::Config(config)) = launch_for(&main, &setup(None), file, root) else {
+            panic!("a configuration");
+        };
+        assert_eq!(config.adapter.as_deref(), Some("js-debug"));
+        assert!(
+            config
+                .program
+                .is_some_and(|program| program.ends_with("math.test.ts"))
+        );
     }
 
     #[test]

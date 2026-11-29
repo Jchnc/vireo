@@ -10912,6 +10912,7 @@ name = "vireo-jvm"
 version = "0.0.0"
 dependencies = [
  "regex",
+ "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "tempfile",

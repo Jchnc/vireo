@@ -85,6 +85,58 @@ impl fmt::Display for Error {
     }
 }
 
+/// How the tests of a tool are debugged: by which of Vireo's debug adapters, and what the
+/// debugger starts. A tool with none has no Debug button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Debugger {
+    /// The test executables Cargo builds, under LLDB.
+    Cargo,
+    /// Python run as `python -m <module>`, under debugpy.
+    PythonModule(&'static str),
+    /// The script of a Node package that the project installed, under js-debug. The tests
+    /// run in the process of the debugger, so that a test is not left to a worker that
+    /// the debugger does not follow, and does not time out while it waits at a breakpoint:
+    /// `in_process` is what the tool is told for that.
+    NodePackage {
+        package: &'static str,
+        bin: &'static str,
+        in_process: &'static [&'static str],
+    },
+    /// The build tool's test task, which Vireo's debugger of the Java machine joins.
+    Jvm,
+}
+
+impl Debugger {
+    /// Whether one debug session follows `cases`, which are of one tool: a Rust session runs
+    /// one test executable, which holds the tests of one crate of one package.
+    pub(crate) fn follows(self, cases: &[TestCase]) -> bool {
+        let Some(first) = cases.first() else {
+            return false;
+        };
+        let same_place = cases
+            .iter()
+            .all(|case| case.runner == first.runner && case.project == first.project);
+        match self {
+            Self::Cargo => {
+                same_place
+                    && cases
+                        .iter()
+                        .all(|case| case.unit == first.unit && crate_of(case) == crate_of(first))
+            }
+            _ => same_place,
+        }
+    }
+}
+
+/// The file the crate of a Rust test starts in, as the tree names it: the label of its file
+/// group.
+pub(crate) fn crate_of(case: &TestCase) -> Option<&str> {
+    case.groups
+        .iter()
+        .find(|group| group.kind == GroupKind::File)
+        .map(|group| group.label.as_str())
+}
+
 /// A test tool.
 pub(crate) trait TestRunner: Sync {
     /// What names the tool in [`TestCase::runner`] and in settings.
@@ -112,6 +164,11 @@ pub(crate) trait TestRunner: Sync {
     /// A reader for the output of one run of that command in `dir`, which
     /// reads the files the tool wrote there when the run ends.
     fn parser(&self, dir: &Path) -> Box<dyn OutputParser>;
+
+    /// How the tests are debugged, when one of the debug adapters follows them.
+    fn debugger(&self) -> Option<Debugger> {
+        None
+    }
 }
 
 /// Reads a run's output line by line.
@@ -361,6 +418,50 @@ mod tests {
         assert_eq!(batches[1].project, "packages/b");
         assert_eq!(batches[1].cases, [1, 2]);
         assert!(batches.iter().all(|batch| batch.everything));
+    }
+
+    #[test]
+    fn only_the_tools_that_a_debug_adapter_follows_have_a_debugger() {
+        let mut debugged: Vec<&str> = all()
+            .iter()
+            .filter(|runner| runner.debugger().is_some())
+            .map(|runner| runner.id())
+            .collect();
+        debugged.sort_unstable();
+
+        assert_eq!(
+            debugged,
+            [
+                "cargo", "java", "jest", "mocha", "pytest", "unittest", "vitest"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_session_follows_the_tests_of_one_crate_and_the_others_those_of_one_project() {
+        let in_file = |unit: &str, file: &str| {
+            let mut test = case("cargo", "", unit, "t");
+            test.groups = vec![
+                Group::new(GroupKind::Package, unit),
+                Group::new(GroupKind::File, file),
+            ];
+            test
+        };
+        let lib = [in_file("a", "src/lib.rs"), in_file("a", "src/lib.rs")];
+        let mixed = [in_file("a", "src/lib.rs"), in_file("a", "tests/api.rs")];
+        let other = [in_file("a", "src/lib.rs"), in_file("b", "src/lib.rs")];
+
+        assert!(Debugger::Cargo.follows(&lib));
+        assert!(!Debugger::Cargo.follows(&mixed));
+        assert!(!Debugger::Cargo.follows(&other));
+        assert!(!Debugger::Cargo.follows(&[]));
+        // The tools that are run in the one process do not care for the files.
+        assert!(Debugger::PythonModule("pytest").follows(&mixed));
+        let elsewhere = [
+            case("pytest", "", "pytest", "a"),
+            case("pytest", "x", "pytest", "b"),
+        ];
+        assert!(!Debugger::PythonModule("pytest").follows(&elsewhere));
     }
 
     #[test]

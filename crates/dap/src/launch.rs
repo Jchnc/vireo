@@ -280,10 +280,13 @@ impl LaunchConfig {
         set("name", json!(self.name));
         match (adapter, self.request) {
             (_, RequestKind::Launch) => {
-                let Some(program) = &self.program else {
-                    return missing("program");
-                };
-                set("program", json!(program));
+                // A Python program may be a module, which is run as `python -m`.
+                let module = adapter == AdapterKind::DebugPy && self.extra.contains_key("module");
+                match &self.program {
+                    Some(program) => set("program", json!(program)),
+                    None if module => {}
+                    None => return missing("program"),
+                }
                 set("args", json!(self.args));
                 set("cwd", json!(self.cwd));
                 set("stopOnEntry", json!(self.stop_on_entry));
@@ -419,6 +422,22 @@ mod tests {
         assert_eq!(dap["stopOnEntry"], true);
         let python = config.arguments(AdapterKind::DebugPy).expect("arguments");
         assert_eq!(python["console"], "internalConsole");
+    }
+
+    #[test]
+    fn a_python_module_is_launched_without_a_program() {
+        let module = config(
+            r#"{"name": "tests", "adapter": "debugpy", "module": "pytest", "args": ["-v", "t.py"]}"#,
+        );
+        let arguments = module.arguments(AdapterKind::DebugPy).expect("arguments");
+        assert_eq!(arguments["module"], "pytest");
+        assert_eq!(arguments["args"], json!(["-v", "t.py"]));
+        assert!(arguments.get("program").is_none());
+        // Only for Python: another adapter has no module to run.
+        let lldb = module.arguments(AdapterKind::CodeLldb);
+        assert!(lldb.is_err());
+        let neither = config(r#"{"name": "none", "adapter": "debugpy"}"#);
+        assert!(neither.arguments(AdapterKind::DebugPy).is_err());
     }
 
     #[test]

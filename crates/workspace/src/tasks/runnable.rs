@@ -26,6 +26,10 @@ pub(crate) enum Select {
     Bin(String),
     Example(String),
     Test(String),
+    /// The crate that starts in this file, relative to its package, as the Test Explorer
+    /// names it: no flag chooses it, so the tests of the package are all built, and the
+    /// executable of the one whose source this is is taken.
+    Crate(String),
 }
 
 impl Select {
@@ -33,7 +37,7 @@ impl Select {
     pub(crate) fn flags(&self) -> Vec<String> {
         let flag = |name: &str, target: &str| vec![name.to_owned(), target.to_owned()];
         match self {
-            Self::Any => Vec::new(),
+            Self::Any | Self::Crate(_) => Vec::new(),
             Self::Lib => vec!["--lib".to_owned()],
             Self::Bin(name) => flag("--bin", name),
             Self::Example(name) => flag("--example", name),

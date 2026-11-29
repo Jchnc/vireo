@@ -5,6 +5,7 @@
 //! succeeded, cargo is asked again, with JSON messages: everything is built already, so it
 //! answers at once, and the `compiler-artifact` messages name the executables.
 
+use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -62,7 +63,7 @@ impl Build {
 
     /// Finds the executable of a build that has succeeded, by asking cargo again. Waits for
     /// cargo, so it belongs in the background.
-    pub(crate) fn executable(&self, root: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn executable(&self, root: &Path) -> Result<Executable, String> {
         let mut command = Command::new("cargo");
         command
             .args(self.args(Some("json")))
@@ -91,30 +92,31 @@ impl Build {
     }
 
     /// The executable `output`, the JSON messages of the build, names for this build.
-    pub(crate) fn pick(&self, output: &str) -> Result<PathBuf, String> {
+    pub(crate) fn pick(&self, output: &str) -> Result<Executable, String> {
         let mut found: Vec<Artifact> = output.lines().filter_map(Artifact::read).collect();
         found.retain(|artifact| self.wants(artifact));
+        // The same executable is reported again for each of its outputs.
+        let mut seen = HashSet::new();
+        found.retain(|artifact| seen.insert(artifact.executable.clone()));
         match found.as_slice() {
             [] => Err(self.nothing()),
-            [only] => Ok(only.executable.clone()),
+            [only] => Ok(only.built()),
             several => {
                 // A library and a binary of one package both have unit tests; the file is
                 // most likely the library's.
                 let library = several
                     .iter()
                     .find(|artifact| artifact.kinds.iter().any(|kind| kind == "lib"));
-                library
-                    .map(|artifact| artifact.executable.clone())
-                    .ok_or_else(|| {
-                        let names: Vec<&str> = several
-                            .iter()
-                            .map(|artifact| artifact.name.as_str())
-                            .collect();
-                        format!(
-                            "Several executables match ({}); name the one to debug in launch.json.",
-                            names.join(", ")
-                        )
-                    })
+                library.map(Artifact::built).ok_or_else(|| {
+                    let names: Vec<&str> = several
+                        .iter()
+                        .map(|artifact| artifact.name.as_str())
+                        .collect();
+                    format!(
+                        "Several executables match ({}); name the one to debug in launch.json.",
+                        names.join(", ")
+                    )
+                })
             }
         }
     }
@@ -130,6 +132,10 @@ impl Build {
             Select::Bin(name) => kind("bin") && artifact.name == *name,
             Select::Example(name) => kind("example") && artifact.name == *name,
             Select::Test(name) => kind("test") && artifact.name == *name,
+            Select::Crate(file) => {
+                let slashed = |path: &str| path.replace('\\', "/").to_lowercase();
+                slashed(&artifact.source).ends_with(&format!("/{}", slashed(file)))
+            }
         };
         // Whatever else cargo built along, such as build scripts, is not a program of the
         // package.
@@ -145,15 +151,34 @@ impl Build {
     }
 }
 
+/// What a build made that can be debugged: the executable, and where the package it is of
+/// is, which is where its tests run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Executable {
+    pub path: PathBuf,
+    /// The folder of the package's `Cargo.toml`.
+    pub package_dir: Option<PathBuf>,
+}
+
 /// One `compiler-artifact` message that made an executable.
 struct Artifact {
     name: String,
+    /// The file the crate starts in.
+    source: String,
     kinds: Vec<String>,
     test: bool,
     executable: PathBuf,
+    package_dir: Option<PathBuf>,
 }
 
 impl Artifact {
+    fn built(&self) -> Executable {
+        Executable {
+            path: self.executable.clone(),
+            package_dir: self.package_dir.clone(),
+        }
+    }
+
     fn read(line: &str) -> Option<Self> {
         if !line.starts_with("{\"reason\":\"compiler-artifact\"") {
             return None;
@@ -163,6 +188,16 @@ impl Artifact {
         let target = message.get("target")?;
         Some(Self {
             name: target.get("name")?.as_str()?.to_owned(),
+            source: target
+                .get("src_path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            package_dir: message
+                .get("manifest_path")
+                .and_then(Value::as_str)
+                .and_then(|manifest| Path::new(manifest).parent())
+                .map(Path::to_path_buf),
             kinds: target
                 .get("kind")?
                 .as_array()?
@@ -190,6 +225,11 @@ mod tests {
              \"target\":{{\"kind\":[\"{kind}\"],\"name\":\"{name}\"}},\
              \"profile\":{{\"test\":{test}}},\"executable\":{executable}}}"
         )
+    }
+
+    /// The path of the executable a pick found.
+    fn path(found: Result<Executable, String>) -> Result<PathBuf, String> {
+        found.map(|found| found.path)
     }
 
     fn output(lines: &[String]) -> String {
@@ -245,7 +285,7 @@ mod tests {
             artifact("tool", "bin", false, Some("/t/tool")),
         ]);
 
-        assert_eq!(bin("tool").pick(&text), Ok(PathBuf::from("/t/tool")));
+        assert_eq!(path(bin("tool").pick(&text)), Ok(PathBuf::from("/t/tool")));
         assert!(bin("missing").pick(&text).is_err());
     }
 
@@ -263,17 +303,57 @@ mod tests {
         };
 
         assert_eq!(
-            tests(Select::Test("api".to_owned())).pick(&text),
+            path(tests(Select::Test("api".to_owned())).pick(&text)),
             Ok(PathBuf::from("/t/api-abc"))
         );
         assert_eq!(
-            tests(Select::Bin("demo".to_owned())).pick(&text),
+            path(tests(Select::Bin("demo".to_owned())).pick(&text)),
             Ok(PathBuf::from("/t/demo-bin-abc"))
         );
         // Not knowing which target holds the test, the library is the likely one.
         assert_eq!(
-            tests(Select::Any).pick(&text),
+            path(tests(Select::Any).pick(&text)),
             Ok(PathBuf::from("/t/demo-lib-abc"))
+        );
+    }
+
+    #[test]
+    fn the_tests_of_a_crate_are_told_by_the_file_it_starts_in() {
+        // A library and a binary that are both called `demo`, and a test.
+        let at = |kind: &str, exe: &str, source: &str| {
+            format!(
+                "{{\"reason\":\"compiler-artifact\",\"package_id\":\"demo 0.1.0\",\
+                 \"manifest_path\":\"/p/demo/Cargo.toml\",\
+                 \"target\":{{\"kind\":[\"{kind}\"],\"name\":\"demo\",\"src_path\":\"{source}\"}},\
+                 \"profile\":{{\"test\":true}},\"executable\":\"{exe}\"}}"
+            )
+        };
+        let text = output(&[
+            at("lib", "/t/demo-1", "/p/demo/src/lib.rs"),
+            at("bin", "/t/demo-2", "/p/demo/src/main.rs"),
+            at("bin", "/t/demo-2", "/p/demo/src/main.rs"),
+            at("test", "/t/api-3", "/p/demo/tests/api.rs"),
+        ]);
+        let tests = |file: &str| Build {
+            package: "demo".to_owned(),
+            select: Select::Crate(file.to_owned()),
+            tests: true,
+        };
+
+        let found = tests("src/main.rs")
+            .pick(&text)
+            .expect("the binary's tests");
+        assert_eq!(found.path, PathBuf::from("/t/demo-2"));
+        // The tests run where the package is, as cargo runs them.
+        assert_eq!(found.package_dir, Some(PathBuf::from("/p/demo")));
+        assert_eq!(
+            path(tests("tests/api.rs").pick(&text)),
+            Ok(PathBuf::from("/t/api-3"))
+        );
+        assert!(tests("src/other.rs").pick(&text).is_err());
+        assert_eq!(
+            tests("src/main.rs").args(None),
+            ["test", "-p", "demo", "--no-run"]
         );
     }
 

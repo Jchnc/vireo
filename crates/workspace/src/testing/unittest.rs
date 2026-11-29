@@ -16,7 +16,7 @@ use super::exec::{Options, capture_with};
 use super::locate::Finder;
 use super::model::{Event, Failure, Group, GroupKind, Place, Status, TestCase, What};
 use super::pytest::Pytest;
-use super::runner::{self, Error, OutputParser, Selection, TestRunner};
+use super::runner::{self, Debugger, Error, OutputParser, Selection, TestRunner};
 use crate::tasks::{Task, ansi};
 
 const ID: &str = "unittest";
@@ -109,6 +109,10 @@ impl TestRunner for Unittest {
             dir: dir.to_path_buf(),
             ..Report::default()
         })
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::PythonModule("unittest"))
     }
 }
 

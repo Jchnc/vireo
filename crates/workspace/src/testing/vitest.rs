@@ -17,7 +17,7 @@ use super::exec::{Options, capture_with};
 use super::js::{self, Package};
 use super::model::{Event, Location, Status, TestCase};
 use super::report::{self, FileReport};
-use super::runner::{self, Error, OutputParser, Selection, TestRunner};
+use super::runner::{self, Debugger, Error, OutputParser, Selection, TestRunner};
 use super::walk;
 use crate::tasks::{Task, ansi};
 
@@ -101,6 +101,15 @@ impl TestRunner for Vitest {
             |line, _| ended(line).into_iter().flatten().collect(),
             events,
         )
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::NodePackage {
+            package: "vitest",
+            bin: "vitest",
+            // The files go one at a time, and a test that waits at a breakpoint is not timed out.
+            in_process: &["--no-file-parallelism", "--testTimeout=3600000"],
+        })
     }
 }
 

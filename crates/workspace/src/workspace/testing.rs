@@ -350,7 +350,7 @@ impl Workspace {
                 .collect();
             (cases, batch.whole, batch.everything)
         };
-        self.debug_listed_tests(root, &cases, whole, everything, "these", window, cx);
+        self.debug_listed_tests(root, &cases, whole, everything, window, cx);
     }
 
     /// Runs the cases at `indices` of the suite of the folder `root`.

@@ -115,11 +115,16 @@ pub(in crate::workspace) fn from_config(config: &LaunchConfig, root: &Path) -> O
     })
 }
 
-/// The task that builds `command`, as the user sees it run.
+/// The task that builds `command`, as the user sees it run: named after the program that
+/// builds, for the commands of one build, Kotlin's and then Java's, must not share a name.
 fn build_task(label: &str, command: &Command, jdk: &Jdk) -> Task {
+    let tool = command
+        .program
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
     Task {
         source: Source::Run,
-        name: format!("build ({label})"),
+        name: format!("build ({label} · {tool})"),
         command: command.program.display().to_string(),
         args: command.args.clone(),
         cwd: Some(command.cwd.clone()),
@@ -279,7 +284,20 @@ impl Workspace {
                 return;
             }
         };
-        let Some(build) = plan.build.clone() else {
+        self.jvm_build_next(id, jvm, plan, window, cx);
+    }
+
+    /// Runs the next command of the build of `plan` as a task, or starts the debugger when the
+    /// build is done.
+    pub(super) fn jvm_build_next(
+        &mut self,
+        id: u64,
+        jvm: &Jvm,
+        mut plan: Plan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(build) = plan.next_build() else {
             Self::jvm_finish(id, jvm, plan, window, cx);
             return;
         };

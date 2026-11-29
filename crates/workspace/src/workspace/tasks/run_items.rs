@@ -8,7 +8,7 @@ use vireo_editor_view::{EditorView, RunAction, RunState as ItemState, Runnable, 
 use vireo_language::scan;
 use vireo_ui::gpui::{AppContext as _, ClipboardItem, Context, Entity, Window};
 
-use super::super::debug::{Jvm, JvmTarget, Launch};
+use super::super::debug::launch_for_cases;
 use super::{Origin, RunState, notify, shell_of_tasks};
 use crate::tasks::runnable::resolve::{Resolved, resolve};
 use crate::tasks::runnable::results;
@@ -82,7 +82,7 @@ impl Workspace {
                 runnable,
                 action,
             };
-            self.run_listed_item(waiting, &language, window, cx);
+            self.run_listed_item(waiting, window, cx);
             return;
         }
         let known = self.tasks.cargo.get(&root).cloned();
@@ -110,13 +110,7 @@ impl Workspace {
 
     /// A run button of a test the Test Explorer lists was used: the test is
     /// run as the explorer runs it, once the tests are listed.
-    fn run_listed_item(
-        &mut self,
-        waiting: Waiting,
-        language: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_listed_item(&mut self, waiting: Waiting, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.test_panel_of(&waiting.root) else {
             notify(window, cx, "The tests of this folder cannot be run here.");
             return;
@@ -166,62 +160,31 @@ impl Workspace {
             Self::copy_listed_command(&waiting.root, &cases, whole, window, cx);
         } else if waiting.action == RunAction::Debug {
             let whole = waiting.runnable.kind == RunnableKind::Group;
-            self.debug_listed_tests(&waiting.root, &cases, whole, false, language, window, cx);
+            self.debug_listed_tests(&waiting.root, &cases, whole, false, window, cx);
         } else {
             self.run_tests(&waiting.root, &RunRequest::Chosen(indices), window, cx);
         }
     }
 
     /// Debugs `cases`, which are all of one tool and project: the tests of the tools that a
-    /// debugger can follow, which are run by the tool as the Test Explorer runs them, with the
+    /// debug adapter follows, which the tool runs as the Test Explorer runs them, with the
     /// debugger joining the program that runs them.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "what the selection and the window say"
-    )]
     pub(in crate::workspace) fn debug_listed_tests(
         &mut self,
         root: &Path,
         cases: &[TestCase],
         whole: bool,
         everything: bool,
-        language: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(case) = cases.first() else {
+        let Some(runner) = cases.first().and_then(|case| runner::by_id(case.runner)) else {
             return;
         };
-        let Some(runner) = runner::by_id(case.runner).filter(|runner| runner.id() == "java") else {
-            notify(
-                window,
-                cx,
-                &format!("Debugging {language} tests is not available yet. Run the test instead."),
-            );
-            return;
-        };
-        let dir = if case.project.is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(&case.project)
-        };
-        let task = runner.command(
-            &dir,
-            &Selection {
-                cases: cases.iter().collect(),
-                whole,
-                everything,
-            },
-        );
-        let name = match cases {
-            [only] => only.name.clone(),
-            many => format!("{} tests", many.len()),
-        };
-        let launch = Launch::Jvm(Box::new(Jvm {
-            name: format!("Debug {name}"),
-            target: JvmTarget::Tests { task, dir },
-        }));
-        self.begin_debug(&launch, root, window, cx);
+        match launch_for_cases(runner, root, cases, whole, everything) {
+            Ok(launch) => self.begin_debug(&launch, root, window, cx),
+            Err(message) => notify(window, cx, &message),
+        }
     }
 
     /// Puts on the clipboard the command that runs `cases`, which are all of
@@ -274,8 +237,7 @@ impl Workspace {
             return;
         }
         if let Some(waiting) = self.testing.waiting.take() {
-            let language = scan::language_of(&waiting.file).unwrap_or("these");
-            self.run_listed_item(waiting, language, window, cx);
+            self.run_listed_item(waiting, window, cx);
         }
     }
 
