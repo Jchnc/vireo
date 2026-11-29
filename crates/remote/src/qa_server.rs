@@ -11,7 +11,9 @@
 //! the only account), and `keys/`, with the key to sign in with (`id_ed25519`) and the key of the
 //! host. Both stay where they are between runs, so that a server that is started again is the
 //! same machine to the client. Create a file `stop` in the folder, or end the process, to stop it.
-//! `VIREO_QA_SHELL=1` lets the host run commands with this machine's `sh`.
+//! `VIREO_QA_SHELL=1` lets the host run commands with this machine's `sh`. `VIREO_QA_PASSWORD`
+//! lets the account sign in with that password as well, which a connection needs to have a secret
+//! of its own to keep.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -50,6 +52,7 @@ fn serve_a_host_until_stopped() {
         client_keys: vec![client_key.public_key().clone()],
         host_keys: vec![host_key],
         run_shell: std::env::var_os("VIREO_QA_SHELL").is_some(),
+        password: std::env::var("VIREO_QA_PASSWORD").ok(),
         sandbox: Some(folder.join("root")),
         port,
         ..ServerOptions::default()

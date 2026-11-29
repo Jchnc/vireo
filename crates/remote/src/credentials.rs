@@ -24,9 +24,24 @@ pub trait CredentialStore: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KeyringStore;
 
+/// The variable that gives the entries of a profile a keychain service of their own, so that a
+/// copy of Vireo that is tried with `VIREO_CONFIG_DIR` set keeps its secrets apart from the
+/// ones of the copy that is used.
+pub const KEYCHAIN_SUFFIX_VARIABLE: &str = "VIREO_KEYCHAIN_SUFFIX";
+
+/// `service`, followed by `.` and `suffix` when there is one.
+fn suffixed(service: &str, suffix: Option<&str>) -> String {
+    match suffix.filter(|suffix| !suffix.is_empty()) {
+        Some(suffix) => format!("{service}.{suffix}"),
+        None => service.to_owned(),
+    }
+}
+
 impl KeyringStore {
     fn entry(service: &str, account: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(service, account).map_err(|error| error.to_string())
+        let suffix = std::env::var(KEYCHAIN_SUFFIX_VARIABLE).ok();
+        keyring::Entry::new(&suffixed(service, suffix.as_deref()), account)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -128,6 +143,13 @@ mod tests {
                 let _ = KeyringStore.delete(&self.0, account);
             }
         }
+    }
+
+    #[test]
+    fn a_profile_with_a_suffix_has_a_keychain_service_of_its_own() {
+        assert_eq!(suffixed("vireo-chirp", None), "vireo-chirp");
+        assert_eq!(suffixed("vireo-chirp", Some("")), "vireo-chirp");
+        assert_eq!(suffixed("vireo-chirp", Some("qa")), "vireo-chirp.qa");
     }
 
     /// Run on purpose, against the machine's real credential vault (Windows Credential Manager,
