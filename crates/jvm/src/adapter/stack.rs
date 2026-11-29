@@ -76,7 +76,9 @@ fn frame_title(class: &str, method: &str, generated: bool) -> String {
         .unwrap_or(class)
         .split('$')
         .collect();
-    if let [outer, function, number] = parts[..]
+    // `Main$work$1`, or `Main$work$text$1` for a lambda that a variable or a call of the
+    // function names: the function around it is the second.
+    if let [outer, function, .., number] = parts[..]
         && !number.is_empty()
         && number.chars().all(|ch| ch.is_ascii_digit())
         && matches!(method, "invoke" | "invokeSuspend")
@@ -533,6 +535,10 @@ mod tests {
         assert_eq!(
             frame_title("demo.MainKt$work$1", "invokeSuspend", true),
             "MainKt.work (coroutine)"
+        );
+        assert_eq!(
+            frame_title("demo.MainKt$load$text$1", "invokeSuspend", false),
+            "MainKt.load (lambda)"
         );
         assert_eq!(frame_title("demo.Main", "run", false), "Main.run");
         assert_eq!(frame_title("demo.Main$Inner", "run", false), "Inner.run");
