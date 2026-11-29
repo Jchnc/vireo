@@ -93,7 +93,7 @@ fn tray(group: &'static str, inset: Pixels) -> Stateful<Div> {
 /// of a section, in the Source Control view. At the end of the row it is only where the buttons
 /// go anyway, as far from it as the padding of the row keeps them in the flow: from the edge
 /// itself they would be painted a few pixels to the right of where the next frame lays them out.
-/// The offsets mean nothing once the buttons are in the flow again, which is [`take_room`].
+/// [`take_room`] takes the offsets back, which would move the buttons in the flow.
 fn park(style: StyleRefinement, inset: Pixels) -> StyleRefinement {
     style.absolute().top_0().bottom_0().right(inset)
 }
@@ -143,9 +143,10 @@ pub(super) fn give_way_at_end(style: StyleRefinement, inset: Pixels) -> StyleRef
     give_way(style).top_0().bottom_0().right(inset)
 }
 
-/// What a part of a row looks like once it is shown again: in the flow, taking its room.
+/// What a part of a row looks like once it is shown again: in the flow, taking its room, and not
+/// moved from there by the offset it waited at, which a part in the flow is moved by.
 pub(super) fn take_room(style: StyleRefinement) -> StyleRefinement {
-    style.relative().visible()
+    style.relative().visible().right_0()
 }
 
 #[cfg(test)]
@@ -191,6 +192,13 @@ mod tests {
         let style = take_room(give_way(StyleRefinement::default()));
         assert_eq!(style.position, Some(Position::Relative));
         assert_eq!(style.visibility, Some(Visibility::Visible));
+    }
+
+    /// An offset moves a part that is in the flow, so the one it waited at must not outlast it.
+    #[test]
+    fn what_takes_room_is_not_moved_by_the_offset_it_waited_at() {
+        let style = take_room(park(StyleRefinement::default(), px(8.0)));
+        assert_eq!(style.inset.right, Some(px(0.0).into()));
     }
 
     /// A hover that changes `display` is painted without being prepared when the pointer
