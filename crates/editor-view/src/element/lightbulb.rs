@@ -4,9 +4,10 @@
 //! the slot of the breakpoints, which is free unless the line has a breakpoint or a run button;
 //! the bookmark keeps the strip, and both are seen. Where the edge is not free either, the bulb
 //! sits after the text of the line, and what is written there, the diagnostic or the blame, steps
-//! past it, so that the bookmark, the mark of the edge and the bulb are all in view. Only a line
-//! too long for that gives the strip to the bulb, and the tip of the bulb then says the line is
-//! bookmarked.
+//! past it, so that the bookmark, the mark of the edge and the bulb are all in view. A line too
+//! long for that, as every line is in a narrow window, has the bulb at the end of the view, on a
+//! patch of the color of the editor that covers the text under it: the line the cursor is on is
+//! the one whose fix is offered, and the bulb is the one thing that is not left out.
 
 use std::rc::Rc;
 
@@ -36,8 +37,10 @@ const HOVER_RADIUS: f32 = 4.0;
 const INLINE_GAP_COLUMNS: f32 = 1.5;
 /// Space a bulb written after the text leaves before what follows it, in digit widths.
 const CLEARANCE_COLUMNS: f32 = 1.5;
-/// Space kept free at the view edge by a bulb written after the text.
+/// Space kept free at the view edge by a bulb written after the text, or at the end of the view.
 const EDGE: f32 = 8.0;
+/// How far the patch behind a bulb at the end of the view reaches past the bulb, on every side.
+const PATCH: f32 = 2.0;
 
 /// Where the bulb of a line is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,17 +52,22 @@ pub(super) enum BulbPlace {
     /// After the text of the line, which leaves the strip to the bookmark and the edge to what
     /// has it.
     Inline,
+    /// At the end of the view, over the text, for a line the text of which leaves no room after
+    /// it: the strip and the edge are taken, and so is every place the bulb could go beside the
+    /// text.
+    Tail,
 }
 
 /// Where the bulb of a line goes, knowing whether the line is `bookmarked`, whether the slot at
 /// the left edge is `edge_free`, and whether there is `room` after the text: it keeps to the strip
-/// unless a bookmark is there, and then it moves to the edge when it can, and after the text when
-/// it cannot, so that both are seen.
+/// unless a bookmark is there, and then it moves to the edge when it can, after the text when it
+/// cannot, and at the end of the view when there is no room there either, so that both are seen.
 pub(super) fn bulb_place(bookmarked: bool, edge_free: bool, room: bool) -> BulbPlace {
     match (bookmarked, edge_free, room) {
-        (false, _, _) | (true, false, false) => BulbPlace::Strip,
+        (false, _, _) => BulbPlace::Strip,
         (true, true, _) => BulbPlace::Edge,
         (true, false, true) => BulbPlace::Inline,
+        (true, false, false) => BulbPlace::Tail,
     }
 }
 
@@ -73,6 +81,9 @@ pub(super) struct BulbMark {
     /// The line that has the bulb after its text, and where the bulb ends.
     inline: Option<(usize, Pixels)>,
     icon: Option<(Bounds<Pixels>, Hsla)>,
+    /// The patch of the color of the editor under a bulb at the end of the view, which the text
+    /// it lies over does not show through.
+    patch: Option<(Bounds<Pixels>, Hsla)>,
     /// What lights the bulb while the pointer is on it.
     lit: Option<(Bounds<Pixels>, Hsla)>,
     /// Where a click opens the list of code actions.
@@ -108,6 +119,9 @@ impl BulbMark {
     }
 
     pub(super) fn paint(&self, window: &mut Window, cx: &App) {
+        if let Some((bounds, color)) = self.patch {
+            window.paint_quad(fill(bounds, color).corner_radii(zoomed(HOVER_RADIUS)));
+        }
         if let Some((bounds, tint)) = self.lit {
             window.paint_quad(fill(bounds, tint).corner_radii(zoomed(HOVER_RADIUS)));
         }
@@ -126,26 +140,46 @@ impl BulbMark {
     }
 }
 
-/// The box for a bulb after the last row of `line`, when the view has room for it there.
-fn after_text(
+/// Where the last row of `line` is: its top, and where its text ends.
+fn last_row(
     line: usize,
     (rows, shaped): (&Visible, &[Rc<ShapedRow>]),
     grid: &Grid,
-    style: &TextStyle,
-) -> Option<Bounds<Pixels>> {
+) -> Option<(Pixels, Pixels)> {
     let row = shaped.get(rows.index_of(line)?)?;
     let last = row.pieces().len().checked_sub(1)?;
-    let x = grid.origin_x + row.end_x(last) + px(INLINE_GAP_COLUMNS * style.digit_width);
+    let top = grid.row_top(line) + px(count_f32(last) * grid.line_height);
+    Some((top, grid.origin_x + row.end_x(last)))
+}
+
+/// The box for a bulb after the last row of `line`, when the view has room for it there.
+fn after_text(
+    line: usize,
+    rows: (&Visible, &[Rc<ShapedRow>]),
+    grid: &Grid,
+    style: &TextStyle,
+) -> Option<Bounds<Pixels>> {
+    let (top, end) = last_row(line, rows, grid)?;
+    let x = end + px(INLINE_GAP_COLUMNS * style.digit_width);
     let text_left = grid.bounds.left() + px(grid.gutter);
     let width = zoomed(ICON);
     if x < text_left || x + width > grid.bounds.right() - px(EDGE) {
         return None;
     }
-    let top = grid.row_top(line) + px(count_f32(last) * grid.line_height);
     Some(Bounds::new(
         point(x, top),
         size(width, px(grid.line_height)),
     ))
+}
+
+/// The box for a bulb at the end of the last row of `line`, as far right as the view goes, when
+/// that is clear of the gutter.
+fn at_end(line: usize, rows: (&Visible, &[Rc<ShapedRow>]), grid: &Grid) -> Option<Bounds<Pixels>> {
+    let (top, _) = last_row(line, rows, grid)?;
+    let width = zoomed(ICON);
+    let x = grid.bounds.right() - px(EDGE) - width;
+    (x >= grid.bounds.left() + px(grid.gutter))
+        .then(|| Bounds::new(point(x, top), size(width, px(grid.line_height))))
 }
 
 impl EditorView {
@@ -179,23 +213,29 @@ impl EditorView {
         );
         let edge_free = self.edge_is_free(line, edge);
         let after = after_text(line, (rows, shaped), grid, style);
+        let tail = at_end(line, (rows, shaped), grid);
         let place = bulb_place(bookmarked, edge_free, after.is_some());
-        let (slot, hit) = match (place, after) {
-            (BulbPlace::Edge, _) => {
+        let colors = &cx.vireo_theme().colors;
+        let hsla = |value| Hsla::from(color(value));
+        let (slot, hit) = match (place, after, tail) {
+            (BulbPlace::Edge, ..) => {
                 out.edge_line = Some(line);
                 (edge, edge)
             }
-            (BulbPlace::Inline, Some(slot)) => {
+            (BulbPlace::Inline, Some(slot), _) => {
                 out.inline = Some((line, slot.right()));
                 (slot, slot)
+            }
+            (BulbPlace::Tail, _, Some(slot)) => {
+                let patch = slot.dilate(zoomed(PATCH));
+                out.patch = Some((patch, hsla(colors.editor_background)));
+                (slot, patch)
             }
             _ => {
                 out.strip_line = Some(line);
                 strip::cell(grid, top)
             }
         };
-        let colors = &cx.vireo_theme().colors;
-        let hsla = |value| Hsla::from(color(value));
         // The pointer is not known to be over a bulb that moved, as when the editor shifted.
         if previous != Some(hit) {
             self.lightbulb.hovered = false;
@@ -253,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bookmarked_line_with_neither_edge_nor_room_keeps_the_bulb_in_the_strip() {
-        assert_eq!(bulb_place(true, false, false), BulbPlace::Strip);
+    fn a_bookmarked_line_with_neither_edge_nor_room_puts_the_bulb_at_the_end_of_the_view() {
+        assert_eq!(bulb_place(true, false, false), BulbPlace::Tail);
     }
 }
