@@ -221,6 +221,8 @@ pub(crate) struct DebugPanel {
     threads: Vec<ThreadInfo>,
     selected_thread: Option<i64>,
     selected_frame: Option<i64>,
+    /// The runs of frames of libraries that are open, by the id of their first frame.
+    open_runs: HashSet<i64>,
     watches: Vec<Watch>,
     /// The watch that was clicked last, or added, which the keys act on.
     selected_watch: Option<usize>,
@@ -293,6 +295,7 @@ impl DebugPanel {
             threads: Vec::new(),
             selected_thread: None,
             selected_frame: None,
+            open_runs: HashSet::new(),
             watches: Vec::new(),
             selected_watch: None,
             editing_watch: None,
@@ -400,6 +403,7 @@ impl DebugPanel {
         self.threads.clear();
         self.selected_thread = None;
         self.selected_frame = None;
+        self.open_runs.clear();
         self.variables.reset();
     }
 
@@ -757,6 +761,14 @@ impl DebugPanel {
             .into_iter()
             .filter(|section| names.iter().any(|name| name == section.name()))
             .collect();
+        cx.notify();
+    }
+
+    /// Opens or folds the run of frames of libraries `run`.
+    fn toggle_run(&mut self, run: i64, cx: &mut Context<Self>) {
+        if !self.open_runs.remove(&run) {
+            self.open_runs.insert(run);
+        }
         cx.notify();
     }
 

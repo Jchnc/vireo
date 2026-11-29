@@ -22,6 +22,7 @@ use super::{BreakpointRow, DebugEvent, DebugPanel, ExceptionRow, Section, note, 
 use crate::debug::model::{
     FrameInfo, Phase, Row, TargetRow, ThreadInfo, ValueKind, Watched, clamp_to_line, is_group,
 };
+use crate::debug::stack::{Entry, fold};
 use crate::tree_guides::{self, indent};
 
 fn row_button(id: &'static str, icon: IconName, tip: &'static str) -> IconButton {
@@ -82,6 +83,12 @@ enum Line<'a> {
         thread: i64,
         at: usize,
         frame: &'a FrameInfo,
+    },
+    /// A run of frames of libraries, folded into one row or the row they stand under.
+    Library {
+        run: i64,
+        len: usize,
+        open: bool,
     },
     /// Words that tell why there are no threads.
     Paused,
@@ -490,6 +497,9 @@ impl DebugPanel {
                     Line::Frame { thread, at, frame } => {
                         self.frame_row(thread, at, level, frame, &theme, cx)
                     }
+                    Line::Library { run, len, open } => {
+                        Self::library_row(run, at, len, open, level, &theme, cx)
+                    }
                     Line::Paused => note("Shown while the program is paused.").into_any_element(),
                 }
             })
@@ -543,16 +553,20 @@ impl DebugPanel {
                 // The frames are one level in from the row they belong to.
                 let frames = if alone { depth } else { depth + 1 };
                 lines.extend(
-                    thread
-                        .frames
-                        .iter()
-                        .enumerate()
-                        .map(|(at, frame)| StackLine {
-                            depth: frames,
-                            line: Line::Frame {
-                                thread: thread.id,
-                                at,
-                                frame,
+                    fold(&thread.frames, self.selected_frame, &self.open_runs)
+                        .into_iter()
+                        .map(|entry| match entry {
+                            Entry::Frame { at, in_run } => StackLine {
+                                depth: frames + usize::from(in_run),
+                                line: Line::Frame {
+                                    thread: thread.id,
+                                    at,
+                                    frame: &thread.frames[at],
+                                },
+                            },
+                            Entry::Library { run, len, open, .. } => StackLine {
+                                depth: frames,
+                                line: Line::Library { run, len, open },
                             },
                         }),
                 );
@@ -627,6 +641,35 @@ impl DebugPanel {
                     .child("paused"),
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugEvent::SelectThread(id))))
+            .into_any_element()
+    }
+
+    /// The row of a run of frames of libraries, quiet as they are, which a click folds or opens.
+    fn library_row(
+        run: i64,
+        at: usize,
+        len: usize,
+        open: bool,
+        level: Level,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        ListRow::new(("debug-library", at))
+            .w_full()
+            .indent(indent(level.depth))
+            .when_some(level.guides, ListRow::guides)
+            .focused(true)
+            .disclosure(if open {
+                Disclosure::Expanded
+            } else {
+                Disclosure::Collapsed
+            })
+            .label(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{len} library frames")),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(run, cx)))
             .into_any_element()
     }
 
