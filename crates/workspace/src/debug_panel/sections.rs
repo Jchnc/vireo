@@ -19,7 +19,7 @@ use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::zoom::zoomed;
 use vireo_ui::{ActiveVireoTheme as _, color};
 
-use super::fit::{Fit, VALUE_SHRINK};
+use super::fit::{Fit, NAME_SHRINK, Widths};
 use super::{BreakpointRow, DebugEvent, DebugPanel, ExceptionRow, Section, note, watch_field};
 use crate::debug::model::{
     FrameInfo, Phase, Row, TargetRow, ThreadInfo, ValueKind, Watched, clamp_to_line, is_group,
@@ -123,45 +123,62 @@ fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 
         .as_f32()
 }
 
-/// The tip of a name and value that may not be seen whole: the name, in the code font, over the
-/// value; for a name that is short, only the value.
-fn whole_tip(name: &str, value: &str, name_cut: bool) -> Tip {
-    if name_cut {
-        Tip::new(name.to_owned())
-            .monospace()
-            .detail(value.to_owned())
-            .copyable_as(value.to_owned())
-    } else {
-        Tip::new(value.to_owned()).monospace().copyable()
+/// How much smaller the type at the end of a row is drawn than the text of the row, which
+/// [`ListRow`] sets, as a share of it.
+const TYPE_SCALE: f32 = 11.5 / 12.5;
+
+/// What a row of variables or of watches says.
+struct Say<'a> {
+    name: &'a str,
+    value: &'a str,
+    type_name: Option<&'a str>,
+}
+
+/// The tip of a row that may not be seen whole: the name, in the code font, over the value and
+/// the type when the row leaves it out; for a name that is short, and a type that is shown, only
+/// the value.
+fn whole_tip(say: &Say<'_>, name_cut: bool, type_left_out: bool) -> Tip {
+    if !name_cut && !type_left_out {
+        return Tip::new(say.value.to_owned()).monospace().copyable();
     }
+    let detail = match say.type_name.filter(|_| type_left_out) {
+        Some(type_name) => format!("{}\n{type_name}", say.value),
+        None => say.value.to_owned(),
+    };
+    Tip::new(say.name.to_owned())
+        .monospace()
+        .detail(detail)
+        .copyable_as(say.value.to_owned())
 }
 
 /// The name of a variable and its value, which keeps the room: a short name stays whole, a long
 /// one shrinks with an ellipsis down to a floor ([`fit`]) once the two do not fit. A value of
 /// several lines shows its first, and all of it, with a name that is cut, when the pointer rests
-/// on the row's text.
+/// on the row's text. `view` is how wide the rows are and `indent` how far in this one is, in
+/// pixels at the zoom now. The answer tells whether the row has room for its type.
 fn name_and_value(
     id: ElementId,
-    name: &str,
-    value: &str,
+    say: &Say<'_>,
     inks: (Hsla, Hsla),
+    (view, indent): (f32, f32),
     window: &Window,
     cx: &App,
-) -> impl IntoElement + use<> {
+) -> (AnyElement, bool) {
     let (name_color, value_color) = inks;
-    let clamped = clamp_to_line(value);
-    let shown = clamped.as_deref().unwrap_or(value).to_owned();
-    let name_width = text_width(name, FontWeight::MEDIUM, window, cx);
-    let value_width = text_width(&shown, FontWeight::NORMAL, window, cx);
-    let fit = Fit::of(
-        name_width,
-        value_width,
-        zoomed(1.0).as_f32(),
-        clamped.is_some(),
-    );
+    let clamped = clamp_to_line(say.value);
+    let shown = clamped.as_deref().unwrap_or(say.value).to_owned();
+    let widths = Widths {
+        name: text_width(say.name, FontWeight::MEDIUM, window, cx),
+        value: text_width(&shown, FontWeight::NORMAL, window, cx),
+        type_name: say
+            .type_name
+            .map(|type_name| text_width(type_name, FontWeight::NORMAL, window, cx) * TYPE_SCALE),
+        view,
+        indent,
+    };
+    let fit = Fit::of(widths, zoomed(1.0).as_f32(), clamped.is_some());
     let value_text = div()
-        .min_w_0()
-        .flex_shrink(VALUE_SHRINK)
+        .min_w(px(fit.value_min))
         .overflow_hidden()
         .text_ellipsis()
         .whitespace_nowrap()
@@ -170,11 +187,11 @@ fn name_and_value(
     let name_text = div()
         .font_weight(FontWeight::MEDIUM)
         .text_color(name_color)
-        .child(name.to_owned());
-    let name_cut = name_width > fit.name_min;
+        .child(say.name.to_owned());
+    let name_cut = widths.name > fit.name_min;
     let name_text = if name_cut {
         name_text
-            .flex_shrink(1.0)
+            .flex_shrink(NAME_SHRINK)
             .min_w(px(fit.name_min))
             .overflow_hidden()
             .text_ellipsis()
@@ -188,11 +205,13 @@ fn name_and_value(
         .min_w_0()
         .child(name_text)
         .child(value_text);
-    if fit.tipped {
-        Tipped::new(id, whole_tip(name, value, name_cut), line).into_any_element()
+    let left_out = say.type_name.is_some() && !fit.type_shown;
+    let row = if fit.tipped {
+        Tipped::new(id, whole_tip(say, name_cut, left_out), line).into_any_element()
     } else {
         line.into_any_element()
-    }
+    };
+    (row, fit.type_shown)
 }
 
 /// A variable of the tree, and where it is in it.
@@ -347,10 +366,14 @@ impl DebugPanel {
             let field = self.value_field(&variable.name);
             return base.passive().field(field).into_any_element();
         }
-        let mut listed = base.label(name_and_value(
+        let say = Say {
+            name: &variable.name,
+            value: &variable.value,
+            type_name: variable.type_name.as_deref(),
+        };
+        let (label, type_shown) = name_and_value(
             ("debug-var-value", at).into(),
-            &variable.name,
-            &variable.value,
+            &say,
             (
                 if is_group(variable) {
                     theme.muted_foreground
@@ -359,10 +382,12 @@ impl DebugPanel {
                 },
                 value_color(&variable.value, theme, cx),
             ),
+            (self.view.get(), zoomed(indent(depth)).as_f32()),
             window,
             cx,
-        ));
-        if let Some(type_name) = &variable.type_name {
+        );
+        let mut listed = base.label(label);
+        if let Some(type_name) = variable.type_name.as_ref().filter(|_| type_shown) {
             listed = listed.detail(type_name.clone()).detail_end();
         }
         let expression = variable
@@ -514,30 +539,34 @@ impl DebugPanel {
                 .field(watch_field(&self.watch_input))
                 .into_any_element();
         }
-        let listed = base
-            .label(name_and_value(
-                ("debug-watch-value", at).into(),
-                &watch.expression,
-                &value,
-                (theme.foreground, value_ink),
-                window,
-                cx,
-            ))
+        let type_name = match &watch.value {
+            Watched::Value { type_name, .. } => type_name.as_deref(),
+            _ => None,
+        };
+        let say = Say {
+            name: &watch.expression,
+            value: &value,
+            type_name,
+        };
+        let (label, type_shown) = name_and_value(
+            ("debug-watch-value", at).into(),
+            &say,
+            (theme.foreground, value_ink),
+            (self.view.get(), 0.0),
+            window,
+            cx,
+        );
+        let mut listed = base
+            .label(label)
             .actions([row_button("debug-remove-watch", IconName::X, "Remove")
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(DebugEvent::RemoveWatch(at))))])
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.click_watch(at, event.click_count(), window, cx);
             }));
-        match &watch.value {
-            Watched::Value {
-                type_name: Some(type_name),
-                ..
-            } => listed
-                .detail(type_name.clone())
-                .detail_end()
-                .into_any_element(),
-            _ => listed.into_any_element(),
+        if let Some(type_name) = type_name.filter(|_| type_shown) {
+            listed = listed.detail(type_name.to_owned()).detail_end();
         }
+        listed.into_any_element()
     }
 
     pub(super) fn render_call_stack(&self, cx: &mut Context<Self>) -> AnyElement {
