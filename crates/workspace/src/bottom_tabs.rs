@@ -72,7 +72,14 @@ pub(crate) fn header(
             Tab::DebugConsole,
         ))
         // What the panel adds shares the rest of the row and gives way before the buttons.
-        .child(h_flex().flex_1().min_w_0().justify_end().children(extra))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .justify_end()
+                .children(extra),
+        )
         .child(
             h_flex()
                 .flex_none()
