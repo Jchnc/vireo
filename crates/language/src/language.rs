@@ -256,6 +256,9 @@ fn markdown_inline() -> tree_sitter::Language {
 fn lua() -> tree_sitter::Language {
     tree_sitter_lua::LANGUAGE.into()
 }
+fn luau() -> tree_sitter::Language {
+    tree_sitter_luau::LANGUAGE.into()
+}
 
 fn http() -> tree_sitter::Language {
     tree_sitter_http::LANGUAGE.into()
@@ -597,6 +600,19 @@ pub(crate) static DEFS: &[Def] = &[
         hidden: false,
     },
     Def {
+        name: "Luau",
+        aliases: &[],
+        extensions: &["luau"],
+        file_names: &[],
+        interpreters: &["luau"],
+        line_comment: Some("-- "),
+        block_comment: Some(("--[[", "]]")),
+        grammar: luau,
+        highlights: &[include_str!("../queries/luau.scm")],
+        injections: None,
+        hidden: false,
+    },
+    Def {
         name: "JSONC",
         aliases: &["jsonc", "json with comments"],
         extensions: &["jsonc", "code-workspace"],
@@ -607,6 +623,8 @@ pub(crate) static DEFS: &[Def] = &[
             ".babelrc",
             ".eslintrc",
             ".swcrc",
+            // The configuration of Luau projects.
+            ".luaurc",
             ".jshintrc",
             ".stylelintrc",
             ".hintrc",

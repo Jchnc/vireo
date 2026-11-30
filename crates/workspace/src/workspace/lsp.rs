@@ -28,6 +28,7 @@ use vireo_ui::gpui::{App, Context, Entity, EntityId, Task, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::luau;
 use super::project::ProjectSource;
 use super::tasks::shown_path;
 use crate::actions::RestartLanguageServers;
@@ -156,6 +157,8 @@ pub(super) struct Lsp {
     /// dropped.
     generation: u64,
     extensions_applied: bool,
+    /// Whether the user was told that there is no Luau language server.
+    luau_missing_told: bool,
 }
 
 /// The status bar's summary of the language servers.
@@ -281,7 +284,23 @@ impl Workspace {
             }
             return self.remote_server_for(key, &root, &host, window, cx);
         }
-        let config = self.lsp.registry.find(language)?;
+        let Some(mut config) = self.lsp.registry.find(language) else {
+            if language == luau::LANGUAGE
+                && !std::mem::replace(&mut self.lsp.luau_missing_told, true)
+            {
+                // A file that opens with the window is opened before the window
+                // can show a notification.
+                cx.defer_in(window, |_, window, cx| {
+                    window.push_notification(luau::missing_server(), cx);
+                });
+            }
+            return None;
+        };
+        if language == luau::LANGUAGE
+            && let Some(types) = luau::vireo_types(path)
+        {
+            config.args.push(luau::definitions_argument(&types));
+        }
         self.start_server(key, &config, &root, &LocalLauncher, window, cx)
     }
 

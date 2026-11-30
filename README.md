@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search and replace across local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Twenty-seven languages and kinds of file are highlighted with tree-sitter, project files such as `.env`, `.gitignore`, `Dockerfile` and `Makefile` among them, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
+Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search and replace across local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Twenty-eight languages and kinds of file are highlighted with tree-sitter, project files such as `.env`, `.gitignore`, `Dockerfile` and `Makefile` among them, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
 
 ## Requirements
 
@@ -580,6 +580,8 @@ The Extensions view (the blocks icon on the rail, or View: Extensions) lists wha
 To install, use "Extensions: Install from File…" for a `.vireoext` file (a zip with `extension.toml` at its root) or "Extensions: Install from Folder…" for an unpacked extension, both also in the view's header. Vireo unpacks it beside the extensions folder and checks it before anything changes; an extension that asks for permissions (the manifest's `permissions`) lists them in plain words and waits for your answer, and installing the same id again updates it.
 
 To write one, run "Extensions: New Extension…" (or `vireo ext new <name> [--template command|theme]`): it creates a manifest, a script or theme, a README and `vireo.d.luau`, the types of the `vireo` API for luau-lsp, and loads the folder for development. "Extensions: Develop Extension from Folder…" does the same for a folder you already have: the extension runs from where it is and reloads a moment after any of its files is saved, and a mistake is reported with its file and line in a notification and in the Problems panel. `vireo ext check` validates a folder, with `file:line` for each mistake, and `vireo ext pack` builds the `.vireoext`. The guide [Writing an extension](docs/extensions/writing-an-extension.md) walks through it.
+
+Luau files are highlighted, folded and outlined like any other language; with [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) on the `PATH` they also get completion, hover and diagnostics, and in an extension folder (one with an `extension.toml`) it is given the declarations of the `vireo` global from the `vireo.d.luau` beside the manifest, or in its `types` folder, so that the API completes and a misspelled call is reported. Without luau-lsp Vireo says so once and carries on.
 
 ## Themes
 

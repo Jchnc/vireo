@@ -267,6 +267,10 @@ class A<T>(val n: Int) { fun f(s: String) { val t = \"é😀\"; n + 2 } } // c
         "lua",
         "local function f(a) return a + 1 end\nprint(\"x😀\", f(2)) -- é\nlocal t = { a = 1 }\n",
     ),
+    (
+        "luau",
+        "--!strict\nlocal function f(a: number): string? return `é{a}😀` end\nlocal t: { n: number } = { n = 1 } -- é\n",
+    ),
 ];
 
 #[track_caller]
@@ -521,6 +525,54 @@ class MathTest(private val seed: Int) {
     assert_has(&found, "4.5", Highlight::Number);
     assert_has(&found, "// note", Highlight::Comment);
     assert_has(&found, "{", Highlight::Punctuation);
+}
+
+#[test]
+fn luau_types_members_calls_and_interpolation() {
+    let text = "--!strict
+export type Point<T> = { x: T, y: T? }
+local MAX = 10
+local function move(p: Point<number>, by: number): Point<number>
+    local greeting = `moved {p.x} by {by}!`
+    vireo.window.show_message(greeting)
+    return { x = p.x + by, y = nil }
+end -- note
+";
+    let found = highlighted("luau", text);
+    assert_has(&found, "--!strict", Highlight::Attribute);
+    assert_has(&found, "export", Highlight::Keyword);
+    assert_has(&found, "type", Highlight::Keyword);
+    assert_has(&found, "Point", Highlight::Type);
+    assert_has(&found, "number", Highlight::Type);
+    assert_has(&found, "x", Highlight::Property);
+    assert_has(&found, "MAX", Highlight::Constant);
+    assert_has(&found, "move", Highlight::Function);
+    assert_has(&found, "p", Highlight::Variable);
+    assert_has(&found, "vireo", Highlight::Type);
+    assert_has(&found, "show_message", Highlight::Function);
+    assert_has(&found, "10", Highlight::Number);
+    assert_has(&found, "nil", Highlight::Constant);
+    assert_has(&found, "-- note", Highlight::Comment);
+    // The text of a template string is a string, and what is in braces is not.
+    assert_has(&found, "`moved ", Highlight::String);
+    assert_has(&found, " by ", Highlight::String);
+    assert_has(&found, "!`", Highlight::String);
+    assert_has(&found, "{", Highlight::Punctuation);
+}
+
+#[test]
+fn luau_files_are_found_by_extension_and_configuration_is_jsonc() {
+    let registry = LanguageRegistry::new();
+    let name = |file| registry.for_path(Path::new(file), None);
+    assert_eq!(
+        name("init.luau").as_deref().map(Language::name),
+        Some("Luau")
+    );
+    assert_eq!(name("a.lua").as_deref().map(Language::name), Some("Lua"));
+    assert_eq!(
+        name(".luaurc").as_deref().map(Language::name),
+        Some("JSONC")
+    );
 }
 
 #[test]

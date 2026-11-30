@@ -94,6 +94,11 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
         )],
     ),
     (
+        "Luau",
+        "luau",
+        &[single("luau-lsp", "luau-lsp", &["lsp"], &["luau"])],
+    ),
+    (
         "Bash",
         "shellscript",
         &[single(
@@ -192,6 +197,7 @@ pub fn install_hint(name: &str) -> Option<&'static str> {
         "gopls" => "go install golang.org/x/tools/gopls@latest",
         "clangd" => "your package manager's clangd package, such as apt install clangd",
         "lua-language-server" => "the release for the host from luals.github.io",
+        "luau-lsp" => "the release for the host from github.com/JohnnyMorganz/luau-lsp",
         "bash-language-server" => "npm install -g bash-language-server",
         "vscode-json-language-server"
         | "vscode-css-language-server"
@@ -376,6 +382,7 @@ mod tests {
             ("C", "c"),
             ("C++", "cpp"),
             ("Lua", "lua"),
+            ("Luau", "luau"),
             ("Bash", "shellscript"),
             ("JSON", "json"),
             ("JSONC", "jsonc"),
@@ -415,6 +422,11 @@ mod tests {
         assert_eq!(python, ["basedpyright", "pyright", "pylsp"]);
         let toml = &registry.entry("TOML").expect("toml").servers[0];
         assert_eq!(toml.args, ["lsp", "stdio"]);
+        let luau = &registry.entry("Luau").expect("luau").servers[0];
+        assert_eq!(
+            (luau.name.as_str(), luau.args.as_slice()),
+            ("luau-lsp", ["lsp".to_owned()].as_slice())
+        );
     }
 
     #[test]
@@ -489,6 +501,6 @@ mod tests {
         let found = registry.find("Rust").expect("override");
         assert_eq!(found.name, "mine");
         assert_eq!(found.args, ["--flag"]);
-        assert_eq!(registry.entries().len(), 18);
+        assert_eq!(registry.entries().len(), 19);
     }
 }
