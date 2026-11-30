@@ -1,0 +1,80 @@
+//! Interfaces that extensions describe and Vireo draws.
+//!
+//! A script never draws. It registers a render function for a view declared
+//! in `extension.toml` and returns a tree of elements built with `vireo.ui`;
+//! the interface draws that tree with its own widgets, so an extension's view
+//! follows the theme and the zoom and looks like the views Vireo ships. All of
+//! it runs on the extension's thread. What crosses to the interface is an
+//! immutable [`ViewTree`], and only when it changed; what comes back is a
+//! [`ViewEvent`] naming the function to run.
+
+mod api;
+mod build;
+mod runtime;
+mod tree;
+
+use std::sync::Arc;
+
+pub(crate) use api::{ui_table, views_table};
+pub(crate) use runtime::ViewRuntime;
+pub use tree::{
+    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
+    MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
+    ViewTree, count_nodes,
+};
+
+/// What the interface tells an extension about one of its views.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewEvent {
+    /// The view came on screen. The first one makes the script draw it.
+    Show,
+    /// The person opened or closed a row whose children are read when needed.
+    Expand {
+        /// Id of the row.
+        row: String,
+        /// Whether it is open now.
+        open: bool,
+    },
+    /// The person used an element that has a function.
+    Run {
+        /// The id the function was registered under, from the tree.
+        handler: String,
+        /// What the function is called with.
+        value: ViewValue,
+    },
+}
+
+/// The argument of a function an element runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewValue {
+    /// None: a button was pressed.
+    None,
+    /// The text of a field, the value of a choice, or the key of a row.
+    Text(String),
+    /// The state of a switch.
+    Bool(bool),
+}
+
+/// What the interface has to show of a view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewState {
+    /// The tree to draw.
+    Ready(Arc<ViewTree>),
+    /// The render function failed; this says why.
+    Failed(String),
+}
+
+/// A view's new state, sent to the interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewUpdate {
+    /// Id of the extension.
+    pub extension: String,
+    /// Id of the view.
+    pub view: String,
+    /// The number of the latest event of the interface that is reflected
+    /// here. The interface does not overwrite a field it has sent text from
+    /// while an event of that field is still on its way.
+    pub handled: u64,
+    /// The state.
+    pub state: ViewState,
+}

@@ -1,10 +1,10 @@
 # Writing an extension
 
-An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. It can add commands to the command palette, key bindings, menu items, status bar items, settings, themes, icon themes, file associations and language servers, and its scripts can read and change the editor and draw marks in it. This guide takes you from nothing to a packaged extension. The reference for the manifest and the `vireo` API is [crates/extensions/README.md](../../crates/extensions/README.md); this page links to it instead of repeating it.
+An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. It can add commands to the command palette, key bindings, menu items, status bar items, settings, views in the sidebar, themes, icon themes, file associations and language servers, and its scripts can read and change the editor and draw marks in it. This guide takes you from nothing to a packaged extension. The reference for the manifest and the `vireo` API is [crates/extensions/README.md](../../crates/extensions/README.md); this page links to it instead of repeating it.
 
 ## Quick start
 
-Open the command palette and run **Extensions: New Extension…**. Type a name, pick the `command` template and choose the folder to create it in. Vireo writes the extension, adds its folder to the workspace, opens `init.luau` and starts developing it: the extension runs from where it is, and saving any of its files reloads it.
+Open the command palette and run **Extensions: New Extension…**. Type a name, pick a template (`command`, `theme` or `view`) and choose the folder to create it in. Vireo writes the extension, adds its folder to the workspace, opens `init.luau` and starts developing it: the extension runs from where it is, and saving any of its files reloads it.
 
 The same from a terminal:
 
@@ -67,11 +67,21 @@ In Vireo, `extension.toml` has completion, documentation on hover and validation
 luau-lsp lsp --definitions=vireo.d.luau
 ```
 
+## Views
+
+An extension can add a view to the sidebar, with a button on the view rail. A script does not draw it: it describes it, as a tree of sections, lists, fields and buttons, and Vireo draws that with its own widgets, so the view follows the theme and the zoom and never holds up the window. To start from a working one, create the extension with the `view` template:
+
+```sh
+vireo ext new acme.tasks --template view
+```
+
+It declares a `[[views]]` entry in the manifest and registers a render function in `init.luau`; pressing a row checks it, and the number left is the count on the rail button. Save, and the view redraws. The elements, the events, lazy rows for big trees, `vireo.storage` for what the extension remembers between runs and `view:set_badge` for the count are in [Views](../../crates/extensions/README.md#views) and [Storage](../../crates/extensions/README.md#storage). `examples/extensions/session-files` is a larger one. The extension's page lists its views.
+
 ## The development loop
 
 1. **Extensions: Develop Extension from Folder…** loads a folder in place. It appears under *In development* in the Extensions view and is remembered until you choose *Stop Developing* on it.
 2. Save a file. Vireo waits a moment for the saves to settle and reloads the extension: scripts start over, themes and file associations are read again.
-3. If something is wrong, a notification names the extension and says where, with a *Go to Line* button, and the Problems panel lists the same with the line. Fix it, save, and the entries go away.
+3. If something is wrong, a notification names the extension and says where, with a *Go to Line* button, and the Problems panel lists the same with the line. The line is also underlined in the open file, `extension.toml` or script, as a problem from "extension". Fix it, save, and the entries and the underlines go away.
 
 A folder under development runs as soon as it loads, so a mistake in `main` shows without having to run a command.
 
@@ -115,4 +125,4 @@ Each extension in the Extensions view has buttons to disable, reload and open it
 
 ## Examples
 
-[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
+[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.

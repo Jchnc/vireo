@@ -14,6 +14,7 @@ use crate::extension::Extension;
 use crate::manifest::Activation;
 use crate::profile::{Profile, Profiler};
 use crate::snapshot::{EditorSnapshot, Position, Shared};
+use crate::ui::{ViewEvent, ViewUpdate};
 use crate::worker::{self, Job, WorkerSpec};
 
 /// Largest document sent to a command as `ctx.text`; bigger ones are omitted.
@@ -132,6 +133,17 @@ pub enum Request {
     },
     /// Open a file in the workspace.
     OpenFile(String),
+    /// A view's tree changed, or its render function failed.
+    ViewUpdate(ViewUpdate),
+    /// Set or clear (`count: None`) the count on a view's icon.
+    ViewBadge {
+        /// Extension id.
+        extension: String,
+        /// Id of the view.
+        view: String,
+        /// The count to show.
+        count: Option<u32>,
+    },
     /// Replace the marks this extension draws in `file`; none removes them.
     Decorate {
         /// Extension id.
@@ -401,6 +413,8 @@ struct State {
     registered: Vec<Extension>,
     /// Command id → id of the extension that declares it.
     commands: HashMap<String, String>,
+    /// View id → id of the extension that declares it.
+    views: HashMap<String, String>,
     workers: HashMap<String, Worker>,
 }
 
@@ -443,7 +457,14 @@ impl Host {
         let mut state = self.lock();
         state.registered = extensions.to_vec();
         state.commands.clear();
+        state.views.clear();
         for extension in extensions {
+            for view in &extension.manifest.views {
+                state
+                    .views
+                    .entry(view.id.clone())
+                    .or_insert_with(|| extension.manifest.id.clone());
+            }
             for command in &extension.manifest.commands {
                 state
                     .commands
@@ -520,6 +541,60 @@ impl Host {
         }
     }
 
+    /// Delivers an event of the interface to a view, first starting its
+    /// extension when it is [`ViewEvent::Show`] and the extension's activation
+    /// includes `onView:<id>`. `seq` numbers the events of the interface; the
+    /// update that reflects it carries it back. Events for a view whose
+    /// extension is not running are dropped.
+    pub fn view_event(
+        &self,
+        view_id: &str,
+        event: ViewEvent,
+        seq: u64,
+    ) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let owner = state
+            .views
+            .get(view_id)
+            .cloned()
+            .ok_or_else(|| ExtensionError::UnknownView(view_id.to_owned()))?;
+        if !state.workers.contains_key(&owner) {
+            if !matches!(event, ViewEvent::Show) {
+                return Ok(());
+            }
+            let extension = state
+                .registered
+                .iter()
+                .find(|extension| extension.manifest.id == owner)
+                .cloned()
+                .ok_or_else(|| ExtensionError::UnknownView(view_id.to_owned()))?;
+            let lazy =
+                extension.manifest.activation.iter().any(
+                    |activation| matches!(activation, Activation::OnView(id) if id == view_id),
+                );
+            if !lazy {
+                return Err(ExtensionError::ViewNotActivated {
+                    extension: owner,
+                    view: view_id.to_owned(),
+                });
+            }
+            self.activate_locked(&mut state, &extension)?;
+        }
+        let job = Job::View {
+            view: view_id.to_owned(),
+            event,
+            seq,
+        };
+        if Self::send(&mut state, &owner, job) {
+            Ok(())
+        } else {
+            Err(ExtensionError::Start {
+                extension: owner,
+                message: "the extension thread has stopped".to_owned(),
+            })
+        }
+    }
+
     /// Delivers an editor event to the running extensions that subscribed to
     /// it, and first starts the ones whose activation matches it (`onSave`,
     /// `onLanguage:<name>`). Failures are reported as [`Request::ScriptError`].
@@ -549,6 +624,12 @@ impl Host {
     /// project root.
     pub fn set_folders(&self, folders: Vec<PathBuf>) {
         self.shared.set_folders(folders);
+    }
+
+    /// Keeps what extensions store (`vireo.storage`) in `dir`, one folder for each. Without
+    /// it nothing is kept between runs.
+    pub fn set_storage_dir(&self, dir: PathBuf) {
+        self.shared.storage.set_dir(dir);
     }
 
     /// Gives an extension the values people set for its settings, by key. The
@@ -614,7 +695,7 @@ impl Host {
     /// dropped and its thread is joined. Does nothing when it is not running.
     pub fn deactivate(&self, extension_id: &str) {
         let worker = self.lock().workers.remove(extension_id);
-        Self::stop(worker);
+        self.stop(worker);
     }
 
     /// Stops every extension: running scripts are interrupted, queued work is
@@ -630,11 +711,11 @@ impl Host {
         for worker in &workers {
             worker.cancel.store(true, Ordering::Relaxed);
         }
-        Self::stop(workers);
+        self.stop(workers);
     }
 
     /// Interrupts the workers and waits for their threads to end.
-    fn stop(workers: impl IntoIterator<Item = Worker>) {
+    fn stop(&self, workers: impl IntoIterator<Item = Worker>) {
         for worker in workers {
             worker.cancel.store(true, Ordering::Relaxed);
             // The thread's own handle keeps the queue open, so say stop.
@@ -643,6 +724,8 @@ impl Host {
                 tracing::warn!("an extension thread panicked");
             }
         }
+        // What the scripts stored is on disk before whatever starts next reads it.
+        self.shared.storage.flush();
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

@@ -9,6 +9,7 @@ mod callbacks;
 mod convert;
 mod editor;
 mod net;
+mod storage;
 mod window;
 mod workspace;
 
@@ -28,6 +29,7 @@ use crate::contributions::Permission;
 use crate::host::{EventKind, Interest, Request, RequestSink, Token};
 use crate::manifest::Manifest;
 use crate::snapshot::Shared;
+use crate::ui::{self, ViewRuntime};
 use crate::worker::{Job, WorkerSpec};
 
 /// Largest script or module file a VM will compile.
@@ -70,6 +72,7 @@ pub(crate) struct ApiContext {
     pub name: String,
     pub version: String,
     pub declared_commands: HashSet<String>,
+    pub declared_views: HashSet<String>,
     pub dir: PathBuf,
     pub sink: RequestSink,
     pub manifest: Manifest,
@@ -87,6 +90,7 @@ impl ApiContext {
             name: manifest.name.clone(),
             version: manifest.version.clone(),
             declared_commands: manifest.commands.iter().map(|c| c.id.clone()).collect(),
+            declared_views: manifest.views.iter().map(|v| v.id.clone()).collect(),
             dir: spec.extension.dir.clone(),
             sink: Arc::clone(&spec.sink),
             manifest: manifest.clone(),
@@ -118,6 +122,8 @@ pub(crate) struct Registry {
     pub commands: Table,
     /// Event name → list of handlers.
     pub handlers: Table,
+    /// The views the script registered.
+    pub views: ViewRuntime,
     /// Question id → callback waiting for its answer.
     pub pending: Table,
 }
@@ -172,6 +178,11 @@ pub(crate) fn install(
     let registry = Registry {
         commands: lua.create_table()?,
         handlers: lua.create_table()?,
+        views: ViewRuntime::new(
+            &context.id,
+            context.declared_views.clone(),
+            Arc::clone(&context.sink),
+        ),
         pending: lua.create_table()?,
     };
     for kind in EventKind::ALL {
@@ -196,6 +207,9 @@ pub(crate) fn install(
     vireo.set("decorations", editor::decorations_table(lua, &env)?)?;
     vireo.set("workspace", workspace::workspace_table(lua, &env)?)?;
     vireo.set("settings", settings_table(lua, context)?)?;
+    vireo.set("storage", storage::storage_table(lua, &env)?)?;
+    vireo.set("ui", ui::ui_table(lua)?)?;
+    vireo.set("views", ui::views_table(lua, &registry.views)?)?;
     vireo.set("on", on_function(lua, &registry.handlers, interest)?)?;
     if context.permitted(Permission::Network) {
         vireo.set("http", net::http_table(lua, &env)?)?;

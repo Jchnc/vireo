@@ -88,7 +88,7 @@ impl Workspace {
     fn compact_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let accent = cx.theme().primary;
         let views: Vec<_> = self
-            .shown_switches()
+            .shown_switches(cx)
             .into_iter()
             .map(|switch| {
                 let shows = self.sidebar.view == switch.target;
@@ -113,6 +113,7 @@ impl Workspace {
                                 .bg(accent),
                         )
                     });
+                let cell = switch.with_badge(cell, cx);
                 switch.arrangeable(cell, cx)
             })
             .collect();

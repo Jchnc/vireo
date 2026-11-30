@@ -177,6 +177,43 @@ mod tests {
     }
 
     #[test]
+    fn the_schema_accepts_every_activation_event() {
+        use crate::Activation;
+
+        let events = [
+            Activation::OnStartup,
+            Activation::OnSave,
+            Activation::OnCommand("acme.run".to_owned()),
+            Activation::OnLanguage("Rust".to_owned()),
+            Activation::OnView("acme.notes".to_owned()),
+        ];
+        let schema = schema();
+        let alternatives = schema["$defs"]["Activation"]["anyOf"]
+            .as_array()
+            .expect("alternatives");
+        for event in &events {
+            // A variant added to the enum stops this from compiling until it is listed above.
+            match event {
+                Activation::OnStartup
+                | Activation::OnSave
+                | Activation::OnCommand(_)
+                | Activation::OnLanguage(_)
+                | Activation::OnView(_) => {}
+            }
+            let text = event.to_string();
+            let accepted = alternatives.iter().any(|alternative| {
+                alternative["const"] == text.as_str()
+                    || alternative["pattern"].as_str().is_some_and(|pattern| {
+                        let prefix = pattern.trim_start_matches('^').split_inclusive(':').next();
+                        prefix.is_some_and(|prefix| text.starts_with(prefix))
+                    })
+            });
+            assert!(accepted, "the schema does not accept `{text}`");
+        }
+        assert_eq!(alternatives.len(), events.len());
+    }
+
+    #[test]
     fn the_schema_lists_the_values_of_closed_sets() {
         let schema = schema();
         let permissions = &schema["$defs"]["Permission"]["oneOf"];

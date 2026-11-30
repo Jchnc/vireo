@@ -85,6 +85,16 @@ pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
         lines: commands,
     }];
     groups.retain(|group| !group.lines.is_empty());
+    if !manifest.views.is_empty() {
+        groups.push(Group {
+            title: "Views",
+            lines: manifest
+                .views
+                .iter()
+                .map(|view| view.title.clone())
+                .collect(),
+        });
+    }
     groups.extend(bound_groups(manifest));
     let mut add = |title: &'static str, lines: Vec<String>| {
         if !lines.is_empty() {

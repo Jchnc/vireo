@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::extension_views::ViewId;
 use crate::view_state::SidebarPane;
 
 /// Every view, in the order the rail offers them until the user arranges them.
@@ -32,6 +33,10 @@ pub(crate) struct ViewPrefs {
     /// The order the user gave: the views in it first, any that it lacks after them in the
     /// default order.
     order: Vec<SidebarPane>,
+    /// The views extensions contribute at the moment, which follow the built-in ones. Not
+    /// remembered: the extensions installed say.
+    #[serde(skip)]
+    extensions: Vec<SidebarPane>,
 }
 
 impl ViewPrefs {
@@ -40,11 +45,29 @@ impl ViewPrefs {
         self.hidden.is_empty() && self.order.is_empty()
     }
 
+    /// Sets the views extensions contribute. One an extension no longer contributes drops out
+    /// of the rail, and comes back in the place the user gave it if the extension does.
+    pub(crate) fn set_extension_views(&mut self, views: impl IntoIterator<Item = ViewId>) {
+        self.extensions = views.into_iter().map(SidebarPane::ExtensionView).collect();
+    }
+
+    /// Whether `view` is one the rail can offer: every built-in one, and the extensions'
+    /// that are there.
+    fn is_offered(&self, view: SidebarPane) -> bool {
+        !matches!(view, SidebarPane::ExtensionView(_)) || self.extensions.contains(&view)
+    }
+
     /// Every view in the order shown, the hidden ones among them.
     pub(crate) fn arranged(&self) -> Vec<SidebarPane> {
-        let mut views: Vec<SidebarPane> = Vec::with_capacity(DEFAULT_ORDER.len());
-        for view in self.order.iter().chain(&DEFAULT_ORDER) {
-            if !views.contains(view) {
+        let mut views: Vec<SidebarPane> =
+            Vec::with_capacity(DEFAULT_ORDER.len() + self.extensions.len());
+        for view in self
+            .order
+            .iter()
+            .chain(&DEFAULT_ORDER)
+            .chain(&self.extensions)
+        {
+            if self.is_offered(*view) && !views.contains(view) {
                 views.push(*view);
             }
         }
@@ -105,7 +128,7 @@ impl ViewPrefs {
         }
         views.remove(from);
         views.insert(to, view);
-        self.order = if views == DEFAULT_ORDER {
+        self.order = if views == self.defaults() {
             Vec::new()
         } else {
             views
@@ -113,9 +136,21 @@ impl ViewPrefs {
         true
     }
 
+    /// The views in the order they come in until the user arranges them.
+    fn defaults(&self) -> Vec<SidebarPane> {
+        DEFAULT_ORDER
+            .iter()
+            .chain(&self.extensions)
+            .copied()
+            .collect()
+    }
+
     /// Back to every view shown in the default order.
     pub(crate) fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            extensions: std::mem::take(&mut self.extensions),
+            ..Self::default()
+        };
     }
 
     /// The preferences with what a hand-edited file can get wrong put right: repeats go, and
@@ -219,6 +254,7 @@ mod tests {
         let prefs = ViewPrefs {
             hidden: Vec::new(),
             order: vec![Scratchpad, Explorer],
+            extensions: Vec::new(),
         };
         let arranged = prefs.arranged();
         assert_eq!(&arranged[..2], [Scratchpad, Explorer]);
@@ -239,6 +275,30 @@ mod tests {
     }
 
     #[test]
+    fn views_of_extensions_follow_the_built_in_ones_while_they_are_there() {
+        let id = ViewId::new("acme.notes.main");
+        let view = SidebarPane::ExtensionView(id);
+        let mut prefs = ViewPrefs::default();
+        prefs.set_extension_views([id]);
+        assert!(prefs.is_default());
+        assert_eq!(prefs.shown().last(), Some(&view));
+        assert_eq!(prefs.shown().len(), DEFAULT_ORDER.len() + 1);
+
+        // Arranged like any other view.
+        assert!(prefs.move_onto(view, Explorer));
+        assert_eq!(prefs.shown()[0], view);
+
+        // Without its extension the view leaves the rail; the user's choice waits for it.
+        prefs.set_extension_views([]);
+        assert_eq!(prefs.shown(), DEFAULT_ORDER);
+        prefs.set_extension_views([id]);
+        assert_eq!(prefs.shown()[0], view);
+        prefs.reset();
+        assert!(prefs.is_default());
+        assert_eq!(prefs.shown().last(), Some(&view));
+    }
+
+    #[test]
     fn reset_restores_every_view_in_the_default_order() {
         let mut prefs = ViewPrefs::default();
         prefs.toggle(Debug);
@@ -252,6 +312,7 @@ mod tests {
         let all_hidden = ViewPrefs {
             hidden: DEFAULT_ORDER.to_vec(),
             order: vec![Search, Search],
+            extensions: Vec::new(),
         }
         .sanitized();
         assert_eq!(all_hidden.hidden, Vec::<SidebarPane>::new());
@@ -259,6 +320,7 @@ mod tests {
         let repeated = ViewPrefs {
             hidden: vec![Debug, Debug],
             order: Vec::new(),
+            extensions: Vec::new(),
         }
         .sanitized();
         assert_eq!(repeated.hidden, [Debug]);

@@ -21,17 +21,20 @@ pub enum Template {
     Command,
     /// A color theme.
     Theme,
+    /// A view in the sidebar.
+    View,
 }
 
 impl Template {
     /// Every template, in the order they are offered.
-    pub const ALL: [Self; 2] = [Self::Command, Self::Theme];
+    pub const ALL: [Self; 3] = [Self::Command, Self::Theme, Self::View];
 
     /// The name used on the command line.
     pub fn name(self) -> &'static str {
         match self {
             Self::Command => "command",
             Self::Theme => "theme",
+            Self::View => "view",
         }
     }
 
@@ -40,6 +43,7 @@ impl Template {
         match self {
             Self::Command => "A script with one command in the palette",
             Self::Theme => "A color theme that extends Vireo Dark",
+            Self::View => "A view in the sidebar, drawn from a Luau description",
         }
     }
 }
@@ -165,6 +169,11 @@ pub fn scaffold(
             "init.luau",
             &[("init.luau", COMMAND_SCRIPT), ("README.md", COMMAND_README)],
         ),
+        Template::View => (
+            VIEW_MANIFEST,
+            "init.luau",
+            &[("init.luau", VIEW_SCRIPT), ("README.md", VIEW_README)],
+        ),
         Template::Theme => (
             THEME_MANIFEST,
             "themes/{folder}.toml",
@@ -184,10 +193,7 @@ pub fn scaffold(
     };
     write(
         MANIFEST_FILE,
-        &format!(
-            "#:schema ./{SCHEMA_FILE}
-{manifest}"
-        ),
+        &format!("#:schema ./{SCHEMA_FILE}\n{manifest}"),
     )?;
     for (relative, text) in files {
         write(relative, text)?;
@@ -247,6 +253,102 @@ vireo ext pack     # builds {id}-0.1.0.vireoext
 
 `vireo.d.luau` describes the `vireo` API. Point luau-lsp at it with
 `--definitions=vireo.d.luau` for completion and type checking.
+"#;
+
+const VIEW_MANIFEST: &str = r#"id = "{id}"
+name = "{title}"
+version = "0.1.0"
+api = "1"
+description = "Describe what {title} shows."
+main = "init.luau"
+
+[[views]]
+id = "{id}.main"
+title = "{title}"
+icon = "list-checks"
+"#;
+
+const VIEW_SCRIPT: &str = r#"--!strict
+-- A view describes what it shows; Vireo draws it with its own widgets, so it
+-- follows the theme and the zoom. The function runs when the view is shown and
+-- again after anything done in it.
+
+local ui = vireo.ui
+
+local tasks: { { id: string, title: string, done: boolean } } = {
+	{ id = "1", title = "Read the README", done = true },
+	{ id = "2", title = "Change this list", done = false },
+	{ id = "3", title = "Press a row", done = false },
+}
+
+local function toggle(id: string)
+	for _, task in tasks do
+		if task.id == id then
+			task.done = not task.done
+		end
+	end
+end
+
+local function remaining(): number
+	local count = 0
+	for _, task in tasks do
+		if not task.done then
+			count += 1
+		end
+	end
+	return count
+end
+
+vireo.views.register("{id}.main", function(view)
+	view:set_badge(remaining())
+	local rows = {}
+	for _, task in tasks do
+		table.insert(rows, ui.row({
+			key = task.id,
+			label = task.title,
+			icon = if task.done then "circle-check" else "circle",
+			tone = if task.done then "muted" else nil,
+			on_click = toggle,
+		}))
+	end
+	return {
+		ui.section({
+			title = "Tasks",
+			count = #tasks,
+			children = { ui.list({ key = "tasks", rows = rows }) },
+		}),
+	}
+end)
+"#;
+
+const VIEW_README: &str = r#"# {title}
+
+Describe what {title} shows. This page is shown on the extension's details
+page in Vireo.
+
+## The view
+
+**{title}** adds a button to the view rail. It lists a few tasks; pressing a
+row checks it, and the number of tasks left is the count on the button.
+
+A script never draws: it returns a tree of elements (`vireo.ui.section`,
+`list`, `row`, `text`, `button`, `input`, `toggle`, `select`, `progress`,
+`empty`, `divider`) and Vireo draws it. Every element and field is described in
+the "Views" section of the API reference, `crates/extensions/README.md` in the
+Vireo repository.
+
+## Developing
+
+Open the command palette and run "Extensions: Develop Extension from Folder...",
+then choose this folder. Saving any file of the extension reloads it, and a
+mistake in a script is shown with its file and line.
+
+From a terminal:
+
+```sh
+vireo ext check    # validates the manifest and every script
+vireo ext pack     # builds {id}-0.1.0.vireoext
+```
 "#;
 
 const THEME_MANIFEST: &str = r#"id = "{id}"
@@ -317,10 +419,7 @@ mod tests {
             assert!(made.dir.join(TYPES_FILE).is_file());
             let manifest_text = fs::read_to_string(made.dir.join(MANIFEST_FILE)).expect("manifest");
             assert!(
-                manifest_text.starts_with(
-                    "#:schema ./extension.schema.json
-"
-                ),
+                manifest_text.starts_with("#:schema ./extension.schema.json\n"),
                 "{template}"
             );
             let schema = fs::read_to_string(made.dir.join(SCHEMA_FILE)).expect("schema");
@@ -346,6 +445,7 @@ mod tests {
     #[test]
     fn templates_are_named_on_the_command_line() {
         assert_eq!("theme".parse::<Template>(), Ok(Template::Theme));
-        assert!("view".parse::<Template>().is_err());
+        assert_eq!("view".parse::<Template>(), Ok(Template::View));
+        assert!("panel".parse::<Template>().is_err());
     }
 }

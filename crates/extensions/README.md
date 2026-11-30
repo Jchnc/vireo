@@ -2,7 +2,7 @@
 
 Extension manifests and the Luau host. An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. This crate is headless: it parses manifests, runs scripts, checks, packs and installs extension folders, and hands the interface a stream of `Request`s. Nothing here depends on the UI. For a walk through writing one, see [Writing an extension](../../docs/extensions/writing-an-extension.md); this page is the reference.
 
-This file is the reference for **extension API version 1**. Start from `examples/extensions/margin-notes`: it uses key bindings, a menu item, a status bar item, settings and decorations in about 120 lines.
+This file is the reference for **extension API version 1**. Start from `examples/extensions/margin-notes`: it uses key bindings, a menu item, a status bar item, settings and decorations in about 120 lines. For a view of your own, start from `examples/extensions/session-files`: a sidebar view with a tree, a search field, a switch, a context menu, a count on its icon and pins that survive a restart.
 
 ## Manifest
 
@@ -38,6 +38,11 @@ args = ["server"]
 [[commands]]
 id = "acme.word-count.count"   # must start with the extension id and a dot
 title = "Count Words"          # palette label: "<extension name>: <title>"
+
+[[views]]
+id = "acme.word-count.stats"   # must start with the extension id and a dot
+title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
+icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when missing
 ```
 
 `permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders) and `process` (run programs). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
@@ -46,7 +51,7 @@ Unknown keys are errors. Errors name the file and, when it can be found, the lin
 
 **`api`** is the major version of this reference. Vireo refuses an extension that names another one (`the extension needs api 2, but this Vireo supports api 1; update Vireo`). A minor part (`"1.2"`) is accepted and ignored; new functions are added to a version without breaking it.
 
-**`activation`** lists the events that start the script. When it is missing or empty, every declared command is an `onCommand` event. An extension starts at most once and stays running until `deactivate_all`.
+**`activation`** lists the events that start the script. When it is missing or empty, every declared command is an `onCommand` event and every declared view an `onView` event. An extension starts at most once and stays running until `deactivate_all`.
 
 | Event | Starts the extension when |
 | --- | --- |
@@ -54,6 +59,7 @@ Unknown keys are errors. Errors name the file and, when it can be found, the lin
 | `onCommand:<id>` | the command runs: from the palette, a key, a menu or the status bar |
 | `onLanguage:<name>` | a file in that language (case-insensitive) is opened or saved |
 | `onSave` | any file is saved |
+| `onView:<id>` | the view is shown for the first time |
 
 What the manifest declares below is known without running the script, so key bindings, menus and status bar items exist before the extension starts. Running one starts it.
 
@@ -111,6 +117,17 @@ options = ["words", "characters"]  # required for enum
 
 Settings appear in Vireo's Settings under *Extensions*, in a group named after the extension, and are kept in `settings.json` as `"extensions": { "acme_word-count": { "goal": 500 } }` (the id's dots written as underscores). A number is whole when its default, `min` and `max` are written without a fraction. Read them with `vireo.settings.get`; a value that does not fit the declaration reads as the default.
 
+### Views
+
+```toml
+[[views]]
+id = "acme.word-count.stats"   # must start with the extension id and a dot
+title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
+icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when missing
+```
+
+A view is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. The script registers what the view shows with `vireo.views.register`, see [Views](#views). The extension starts the first time the view is shown.
+
 ### Permissions
 
 `permissions` lists what the extension asks to be allowed to do. The API behind a permission does not exist without it: `vireo.http` is `nil` unless `"network"` is listed.
@@ -131,7 +148,7 @@ vireo ext check [<folder>]
 vireo ext pack [<folder>] [--out <file>]
 ```
 
-`new` writes an extension: its manifest, a script or theme, a README and `vireo.d.luau`, the Luau types of the API below. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
+`new` writes an extension: its manifest, a script or theme, a README, `vireo.d.luau`, the Luau types of the API below, and `extension.schema.json`, the JSON Schema of the manifest, which the manifest names on its first line (`#:schema ./extension.schema.json`) so that editors complete, document and check it. Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. The schema is generated from the manifest types (`vireo_extensions::json_schema`), and a unit test fails when the committed `extension.schema.json` is stale. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
 
 `types/vireo.d.luau` follows the API below one member per line; a unit test fails when the two list different functions.
 
@@ -156,8 +173,12 @@ The interface tells the host what scripts may read, and answers their questions:
 | `set_folders(Vec<PathBuf>)` | the open folders, the first being the project |
 | `set_settings(id, values)` | what people set for an extension's settings; changed keys reach the script as `setting` events |
 | `answer(&Token, Result<Value, String>)` | the answer to a `Request` that carries a `Token` (a notification with actions, `Pick`, `Input`, `ReadClipboard`, `Edit` with a callback) |
+| `set_storage_dir(PathBuf)` | where `vireo.storage` keeps its files, one folder per extension; without it nothing is kept between runs |
+| `view_event(view_id, ViewEvent, seq)` | what people do with a view: `Show` when it comes on screen (which starts the extension if need be), `Run` with a handler id from the tree when they use an element, `Expand` when a lazy row opens or closes. `seq` numbers the events; the update that reflects one carries it back |
 | `emit(Event)` | `Opened`, `Saved`, `Changed`, `ActiveEditorChanged`, `SelectionChanged` |
 | `profile(id)`, `profiles()` | what a running extension has cost: activation time, calls, total and longest call time, memory |
+
+Views arrive as `Request::ViewUpdate`: an `Arc<ViewTree>` (the same `Arc` while nothing changed) or the message of a failure. `Request::ViewBadge` sets or clears the count on a view's icon.
 
 `Changed` and `SelectionChanged` fire often: the sender should wait for a pause or a beat, and the host queues at most one of each per extension. An extension that did not subscribe to an event is never woken for it.
 
@@ -363,6 +384,25 @@ vireo.settings.get(key)   -- the value people set, or the default; an error for 
 
 React to changes with `vireo.on("setting", ...)`.
 
+### Storage
+
+```lua
+vireo.storage.get(key, scope?)          -- the value, or nil
+vireo.storage.set(key, value, scope?)   -- nil removes the key
+```
+
+What an extension remembers between runs. `scope` is `"global"` (the default: kept for the person, whatever folder is open) or `"workspace"` (kept for the first open folder only). Values are anything JSON can hold: text, numbers, booleans, and tables that are lists or have text keys. Functions, tables that hold themselves and keys that are neither numbers from 1 nor text are errors, in the script's words.
+
+Neither call waits for the disk: a store is read once, the first time it is used, and `set` changes it in memory and has a thread of its own write the file a moment after the last change, whole and in a way a crash cannot half do. Each scope of an extension holds at most 1 MiB, and a key is at most 128 bytes; a `set` that would go over is refused and the old value stays. `"workspace"` without an open folder is an error on `set` and nil on `get`.
+
+```lua
+local pins = vireo.storage.get("pinned", "workspace") or {}
+table.insert(pins, "src/main.rs")
+vireo.storage.set("pinned", pins, "workspace")
+```
+
+The files are in `extension-data/<extension id>/` in Vireo's configuration folder.
+
 ### Callbacks and `await`
 
 Every function that has to wait for the interface, the disk or the network takes a **callback as its last argument** and calls it later, on the extension's thread, with `(value, err)`: `value` is nil when the person dismissed a question, and `err` is a message when something failed.
@@ -409,11 +449,207 @@ end)
 
 ### Icons
 
-An `icon` is the name of a Lucide icon in kebab case, such as `list-todo`, `bug` or `triangle-alert`: any icon Vireo itself draws (they are listed in `crates/ui/src/assets.rs`). A name Vireo does not have draws nothing.
+An `icon` is the name of a Lucide icon in kebab case, such as `list-todo`, `bug` or `triangle-alert`: any icon of the [Lucide](https://lucide.dev/icons) catalog. A name that is not one draws nothing.
 
 ### Sandbox
 
 Scripts run in Luau's sandbox: the standard libraries are read-only, `io`, `debug`, `package`, `loadstring` and the file `require` of stock Luau are absent, and `os` only offers `time`, `clock`, `date` and `difftime`. Globals a script defines are private to its extension. The `vireo` table is read-only. An error raised by an API function reaches `pcall` as an error object: use `tostring(err)` to read it.
+
+## Views
+
+An extension can add its own views to the sidebar, each with a button on the view rail. It does not draw them: it describes them, in Luau, as a tree of a few elements, and Vireo draws that tree with the widgets of its own views. A view therefore follows the theme and the zoom, scrolls, folds, takes the keyboard and opens its menus exactly like the ones Vireo ships, and a script can never hold up the window: the script runs on its own thread, Vireo draws what it last described, and a view whose script is slow shows a quiet placeholder until it has something to show.
+
+A view needs three things: a `[[views]]` entry in `extension.toml`, a render function registered for it, and the elements the function returns.
+
+```lua
+local ui = vireo.ui
+local clicks = 0
+
+vireo.views.register("acme.clicker.main", function(view)
+	return {
+		ui.section{ title = "Clicks", count = clicks,
+			ui.button{ label = "Click me", style = "primary", on_click = function()
+				clicks += 1
+			end },
+		},
+	}
+end)
+```
+
+`vireo.views.register(id, render)` names a view declared in the manifest; an id that is not declared, or that is registered twice, is an error. The extension starts the first time the view is shown (`onView:<id>`, which is the default activation), and Vireo calls `render(view)` then.
+
+**Describing is not drawing.** `render` returns the tree and Vireo compares it with the one it has. If nothing differs it does nothing; if a few rows differ only those are measured and drawn again, and the scroll position stays. Rows are matched by their `key`, so give rows a stable key (a path, an id), never their position.
+
+**When `render` runs again.** After any function of the view has run (a click, a typed letter, a switch), and when the script calls `view:refresh()`, for instance from an editor event:
+
+```lua
+vireo.on("save", function() view:refresh() end)
+```
+
+`view` is the table `render` is called with. It has `view.id`, `view:refresh()`, `view:set_badge(count)` and `view:render(tree)`, which hands over a tree directly instead of returning it, for a script that has one ready outside `render`:
+
+```lua
+vireo.on("save", function(event)
+	view:render(ui.text("Last saved: " .. event.file))
+end)
+```
+
+`view:set_badge(n)` puts a count on the view's icon on the rail, and `view:set_badge(nil)` takes it away. It is shown even while the view is not, for an extension that is already running:
+
+```lua
+view:set_badge(#unread)
+```
+
+### Elements
+
+Every element is made by a helper of `vireo.ui`, which takes one table and returns it. Fields a script leaves out take their default. What an element holds goes in its array part, or in the field named below, whichever reads better. A string among the elements is a paragraph, and `false` leaves a place empty, so `show_hint and ui.text("...")` works. An element without a `key` is keyed by its position; give a `key` to every element that can come and go.
+
+| Helper | Is for |
+| --- | --- |
+| `ui.section` | a titled group that can fold away |
+| `ui.list` and `ui.row` | rows, flat or nested as a tree |
+| `ui.text` | a paragraph |
+| `ui.button` | something to press |
+| `ui.input` | a text field, or a search field |
+| `ui.toggle` | an on/off switch |
+| `ui.select` | a choice of one among a few values |
+| `ui.progress` | a bar that fills |
+| `ui.empty` | what to say when there is nothing to show |
+| `ui.divider` | a thin line between two groups |
+
+```lua
+vireo.ui.section(props)   vireo.ui.list(props)     vireo.ui.row(props)
+vireo.ui.text(props)      vireo.ui.button(props)   vireo.ui.input(props)
+vireo.ui.toggle(props)    vireo.ui.select(props)   vireo.ui.progress(props)
+vireo.ui.empty(props)     vireo.ui.divider()
+```
+
+A view returns one element or a table of them, top to bottom. Icons are Lucide names such as `"file"` or `"folder-open"`, any icon of [lucide.dev](https://lucide.dev/icons); a name that is not one draws nothing.
+
+#### ui.section
+
+```lua
+ui.section{
+	key = "pinned", title = "Pinned", icon = "pin", count = 3,
+	collapsed = false,   -- starts folded; what the person did wins afterwards
+	foldable = true,     -- false: a plain heading
+	actions = { { icon = "list-x", tooltip = "Forget all", on_click = forget_all } },
+	children = { ui.list{ ... } },   -- or the array part
+}
+```
+
+The header shows the title, the count at its end, and the `actions` as buttons while the pointer is on it. Clicking the header folds the section.
+
+#### ui.list and ui.row
+
+```lua
+ui.list{
+	key = "files",
+	selected = "src/main.rs",            -- the key of the row that starts selected
+	on_select = function(key) end,       -- the selection moved onto the row with this key
+	rows = {                             -- or the array part: ui.list{ row_a, row_b }
+		ui.row{
+			key = "src/main.rs",             -- unique in the list, at any depth
+			label = "main.rs",
+			description = "src",             -- smaller, muted, cut off first
+			icon = "file",
+			badge = "2",                     -- a short word or number in a pill
+			tone = "warning",                -- "plain" "accent" "info" "success" "warning" "error" "muted"
+			on_click = function(key) end,    -- clicked, or Enter pressed on it
+			actions = { { icon = "pin", tooltip = "Pin", on_click = function(key) end } },
+			menu = {                         -- a right click; "-" is a separator
+				{ label = "Open", icon = "file", on_click = function(key) end },
+				"-",
+				{ label = "Forget", icon = "x", danger = true, on_click = function(key) end },
+			},
+			children = { ui.row{ ... } },    -- makes the row a branch
+			open = true,                     -- a branch starts open
+		},
+	},
+}
+```
+
+A list is virtualized: ten thousand rows cost what the rows in sight cost. Every function of a row receives the row's `key`, so one function can serve every row. Selecting, opening and closing are done by Vireo with the keys of its other trees: Up and Down move, Right opens a branch or steps into it, Left closes it or steps out, Enter and Space do what a click does.
+
+`children` is a table of rows, or a function that returns one. A function is called **only when the row is opened**, and the row shows a spinner until its rows arrive, so a huge tree can be read as it is explored:
+
+```lua
+ui.row{ key = path, label = name, children = function() return rows_of(path) end }
+```
+
+An open lazy row is read again each time the view is drawn, so what `children` returns follows the data; a row that is closed forgets its children.
+
+#### ui.text
+
+```lua
+ui.text("Plain words.")
+ui.text{ content = "Saved **3** files to `out/`.", markdown = true, tone = "muted" }
+```
+
+With `markdown = true` the text may use `**bold**`, `_italic_` and `` `code` ``, and nothing else; a marker with no partner stays as written. Text wraps.
+
+#### ui.button
+
+```lua
+ui.button{ label = "Scan", icon = "refresh-cw", style = "primary", disabled = scanning, on_click = scan }
+```
+
+`style` is `"primary"` (the one thing to do), `"secondary"` (the default) or `"ghost"`.
+
+#### ui.input
+
+```lua
+ui.input{
+	key = "filter", search = true, placeholder = "Filter files",
+	value = filter,                              -- optional
+	on_change = function(text) filter = text end,
+	on_submit = function(text) run(text) end,    -- Enter
+}
+```
+
+Without `value` the field keeps what the person types and the script only hears about it. With `value` the script owns the text: set it and the field shows it. Vireo never overwrites a field while the person's latest typing is still on its way to the script, so a field does not jump back while it is typed in.
+
+#### ui.toggle
+
+```lua
+ui.toggle{ key = "grouped", label = "Group by language", value = grouped, on_change = function(on) grouped = on end }
+```
+
+#### ui.select
+
+```lua
+ui.select{
+	key = "mode", placeholder = "Mode", value = mode,
+	options = { "fast", "careful", { value = "x", label = "Experimental" } },
+	on_change = function(value) mode = value end,
+}
+```
+
+#### ui.progress
+
+```lua
+ui.progress{ value = 0.4, label = "Indexing" }    -- 0 to 1
+ui.progress{ label = "Waiting for the server" }    -- no value: a quiet loading note
+```
+
+#### ui.empty
+
+```lua
+ui.empty{
+	icon = "inbox", title = "Nothing here yet", hint = "Open a file to start.",
+	action = { label = "Open file", icon = "file", on_click = open },
+}
+```
+
+#### ui.divider
+
+```lua
+ui.divider()
+```
+
+### What a script cannot do
+
+An element is a plain table: no styles, colors, sizes or custom drawing, so every view has Vireo's own look. A render may hold at most 200,000 elements nested at most 32 deep, and text is cut at 64 KiB; give rows lazy `children` instead of building a whole tree. A mistake in a tree (an element that is not from `vireo.ui`, two rows with one key, a `label` that is not a string) does not raise a notification: the view says what is wrong, in the script's own words, with a button to try again.
 
 ## Limits
 
@@ -421,6 +657,7 @@ Scripts run in Luau's sandbox: the standard libraries are read-only, `io`, `debu
 | --- | --- |
 | Time per entry into Lua (main chunk, one command, one event handler, one callback) | 2 s, wall clock |
 | Memory per VM | 64 MiB |
+| `vireo.storage` | 1 MiB per scope, keys up to 128 bytes |
 | `ctx.text` | omitted above 1 MiB |
 | Script or module file | 4 MiB |
 | Requests in flight (files, network, programs), all extensions together | 16 |
