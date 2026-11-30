@@ -28,6 +28,7 @@ fn examples_load_without_errors() {
             "vireo.kanban",
             "vireo.margin-notes",
             "vireo.project-pulse",
+            "vireo.release-helper",
             "vireo.session-files",
             "vireo.word-count"
         ]
@@ -194,6 +195,64 @@ fn examples_pass_the_checks() {
         let report = vireo_extensions::check(&examples().join(example));
         assert_eq!(report.findings, [], "{example}");
     }
+}
+
+#[test]
+fn release_helper_previews_a_bump_across_the_files_that_have_a_version() {
+    let project = tempfile::tempdir().expect("a folder");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"1.4.9\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        project.path().join("package.json"),
+        "{\n  \"name\": \"x\",\n  \"version\": \"1.4.9\"\n}\n",
+    )
+    .expect("package");
+    let (extensions, _) = load_dir(&examples());
+    let (sender, received) = mpsc::channel();
+    let host = Host::new(move |request| {
+        let _ = sender.send(request);
+    });
+    host.register(&extensions);
+    host.set_folders(vec![vireo_extensions::Folder::local(project.path())]);
+    host.run_command("vireo.release-helper.bump", CommandContext::default())
+        .expect("declared command");
+
+    let mut edit = None;
+    while edit.is_none() {
+        match received
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a request")
+        {
+            Request::Pick { items, token, .. } => {
+                let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
+                assert_eq!(labels, ["patch", "minor", "major"]);
+                assert_eq!(items[1].detail.as_deref(), Some("1.4.9 \u{2192} 1.5.0"));
+                host.answer(&token, Ok(serde_json::json!(1)));
+            }
+            Request::ApplyEdits {
+                title,
+                preview,
+                files,
+                ..
+            } => edit = Some((title, preview, files)),
+            // The view's data is read first, and git has nothing to say here.
+            _ => {}
+        }
+    }
+    let (title, preview, files) = edit.unwrap();
+    assert_eq!(title.as_deref(), Some("Bump the version to 1.5.0"));
+    assert!(preview);
+    assert_eq!(files.len(), 2);
+    let cargo = &files[0].edits[0];
+    assert_eq!((cargo.start.line, cargo.start.column), (2, 11));
+    assert_eq!((cargo.end.line, cargo.end.column), (2, 16));
+    assert_eq!(cargo.text, "1.5.0");
+    let package = &files[1].edits[0];
+    assert_eq!((package.start.line, package.start.column), (2, 14));
+    host.deactivate_all();
 }
 
 #[test]

@@ -29,6 +29,7 @@ pub(crate) mod node_test;
 pub(crate) mod php;
 pub(crate) mod place;
 pub(crate) mod playwright;
+pub(crate) mod provider;
 pub(crate) mod pytest;
 #[cfg(test)]
 mod real;

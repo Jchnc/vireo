@@ -210,6 +210,7 @@ mod tests {
         let events = [
             Activation::OnStartup,
             Activation::OnSave,
+            Activation::OnTests,
             Activation::OnCommand("acme.run".to_owned()),
             Activation::OnLanguage("Rust".to_owned()),
             Activation::OnView("acme.notes".to_owned()),
@@ -224,6 +225,7 @@ mod tests {
             match event {
                 Activation::OnStartup
                 | Activation::OnSave
+                | Activation::OnTests
                 | Activation::OnCommand(_)
                 | Activation::OnLanguage(_)
                 | Activation::OnView(_)

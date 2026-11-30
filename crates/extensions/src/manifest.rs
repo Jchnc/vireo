@@ -6,6 +6,7 @@ use std::path::Path;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
+use crate::automation::{PROBLEM_MATCHERS, TaskContribution, TestProviderContribution};
 use crate::builtin::builtin_command;
 use crate::contributions::{
     API_VERSION, KeybindingContribution, MenuContribution, Permission, SettingContribution,
@@ -79,14 +80,25 @@ pub struct Manifest {
     /// Typed settings shown under the extension in Vireo's settings.
     #[serde(default)]
     pub settings: Vec<SettingContribution>,
+    /// Tasks added to `Tasks: Run Task…`. They run programs, so the extension must list the
+    /// `process` permission.
+    #[serde(default)]
+    pub tasks: Vec<TaskContribution>,
+    /// Sources of tests for the Testing view that the script may register.
+    #[serde(default)]
+    pub test_providers: Vec<TestProviderContribution>,
+    /// Ids of extensions this one calls through `vireo.extensions.get`. They start before this
+    /// one does and are the only ones it can call.
+    #[serde(default)]
+    pub dependencies: Vec<String>,
     /// What the extension asks to be allowed to do; the APIs behind a
     /// permission do not exist without it.
     #[serde(default)]
     pub permissions: Vec<Permission>,
     /// Events that start the script. Unset or empty, the script starts when
-    /// one of the declared commands runs or one of the declared views or pages is
-    /// opened. After parsing it is never empty when the extension declares
-    /// commands, views or pages.
+    /// one of the declared commands runs, one of the declared views or pages is
+    /// opened or the Testing view lists tests. After parsing it is never empty
+    /// when the extension declares commands, views, pages or test providers.
     #[serde(default)]
     pub activation: Vec<Activation>,
 }
@@ -260,6 +272,8 @@ pub enum Activation {
     OnSave,
     /// When the view with this id is shown for the first time.
     OnView(String),
+    /// When the Testing view first lists tests.
+    OnTests,
     /// When the page with this id is opened for the first time.
     OnPage(String),
 }
@@ -271,6 +285,7 @@ impl TryFrom<String> for Activation {
         match value.as_str() {
             "onStartup" => Ok(Self::OnStartup),
             "onSave" => Ok(Self::OnSave),
+            "onTests" => Ok(Self::OnTests),
             other => match other.split_once(':') {
                 Some(("onCommand", id)) if !id.is_empty() => Ok(Self::OnCommand(id.to_owned())),
                 Some(("onLanguage", name)) if !name.is_empty() => {
@@ -305,6 +320,10 @@ impl JsonSchema for Activation {
                     "description": "When any file is saved."
                 },
                 {
+                    "const": "onTests",
+                    "description": "When the Testing view first lists tests."
+                },
+                {
                     "type": "string",
                     "pattern": "^onCommand:.+$",
                     "description": "`onCommand:<id>`: When the command with this id runs."
@@ -334,6 +353,7 @@ impl fmt::Display for Activation {
         match self {
             Self::OnStartup => f.write_str("onStartup"),
             Self::OnSave => f.write_str("onSave"),
+            Self::OnTests => f.write_str("onTests"),
             Self::OnCommand(id) => write!(f, "onCommand:{id}"),
             Self::OnLanguage(name) => write!(f, "onLanguage:{name}"),
             Self::OnView(id) => write!(f, "onView:{id}"),
@@ -433,6 +453,7 @@ impl Manifest {
         self.validate_views(&fail)?;
         self.validate_pages(&fail)?;
         self.validate_contributions(&fail)?;
+        self.validate_automation(&fail)?;
         self.validate_activation(&fail)
     }
 
@@ -464,7 +485,7 @@ impl Manifest {
             runnable(&binding.command, "a key binding")?;
         }
         for menu in &self.menus {
-            declared(&menu.command, "a menu item")?;
+            runnable(&menu.command, "a menu item")?;
         }
         let mut ids = HashSet::new();
         for item in &self.status_items {
@@ -494,6 +515,87 @@ impl Manifest {
                 return Err(fail(
                     permission.name(),
                     format!("permission `{permission}` is listed twice"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Tasks, test providers and dependencies.
+    fn validate_automation(
+        &self,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        let mut names = HashSet::new();
+        for task in &self.tasks {
+            let name = task.name.as_str();
+            if name.trim().is_empty() || task.command.trim().is_empty() {
+                return Err(fail(
+                    name,
+                    "a task needs a non-empty `name` and `command`".to_owned(),
+                ));
+            }
+            if !names.insert(name) {
+                return Err(fail(name, format!("task `{name}` is declared twice")));
+            }
+            if let Some(cwd) = &task.cwd {
+                check_relative(cwd, "task folder").map_err(|message| fail(cwd, message))?;
+            }
+            if let Some(matcher) = &task.problem_matcher
+                && !PROBLEM_MATCHERS.contains(&matcher.trim().to_ascii_lowercase().as_str())
+            {
+                return Err(fail(
+                    matcher,
+                    format!(
+                        "task `{name}` reads its output with `{matcher}`; expected one of `{}`",
+                        PROBLEM_MATCHERS.join("`, `")
+                    ),
+                ));
+            }
+        }
+        if !self.tasks.is_empty() && !self.has_permission(Permission::Process) {
+            return Err(fail(
+                &self.tasks[0].name,
+                "tasks run programs, so the extension must list the `process` permission"
+                    .to_owned(),
+            ));
+        }
+        let prefix = format!("{}.", self.id);
+        let mut providers = HashSet::new();
+        for provider in &self.test_providers {
+            let id = provider.id.as_str();
+            if id.strip_prefix(&prefix).unwrap_or_default().is_empty() {
+                return Err(fail(
+                    id,
+                    format!(
+                        "test provider id `{id}` must start with `{prefix}` and continue after it"
+                    ),
+                ));
+            }
+            check_id(id, "test provider id").map_err(|message| fail(id, message))?;
+            if provider.name.trim().is_empty() {
+                return Err(fail(
+                    id,
+                    format!("test provider `{id}` needs a non-empty `name`"),
+                ));
+            }
+            if !providers.insert(id) {
+                return Err(fail(id, format!("test provider `{id}` is declared twice")));
+            }
+        }
+        let mut required = HashSet::new();
+        for dependency in &self.dependencies {
+            check_id(dependency, "dependency").map_err(|message| fail(dependency, message))?;
+            if *dependency == self.id {
+                return Err(fail(
+                    dependency,
+                    "an extension cannot depend on itself".to_owned(),
+                ));
+            }
+            if !required.insert(dependency.as_str()) {
+                return Err(fail(
+                    dependency,
+                    format!("dependency `{dependency}` is listed twice"),
                 ));
             }
         }
@@ -744,6 +846,7 @@ impl Manifest {
                         .iter()
                         .map(|page| Activation::OnPage(page.id.clone())),
                 )
+                .chain((!self.test_providers.is_empty()).then_some(Activation::OnTests))
                 .collect();
         }
         Ok(())

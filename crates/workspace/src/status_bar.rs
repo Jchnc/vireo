@@ -282,6 +282,10 @@ pub(crate) struct ExtraStatus {
     pub tooltip: Option<String>,
     /// The command a click runs.
     pub command: Option<String>,
+    /// Work that goes on, which a spinner stands for.
+    pub busy: bool,
+    /// The progress notice a click cancels, by its number.
+    pub cancel: Option<u64>,
 }
 
 fn extra_item(item: &ExtraStatus) -> StatusItem {
@@ -296,7 +300,21 @@ fn extra_item(item: &ExtraStatus) -> StatusItem {
         .when_some(item.command.clone(), |entry, command| {
             entry.on_click(move |_, _, cx| crate::extensions::run_in_window(command.clone(), cx))
         })
-        .child(item.text.clone())
+        .when_some(item.cancel, |entry, id| {
+            let extension = item.key.0.clone();
+            entry.on_click(move |_, _, cx| {
+                crate::extensions::system::cancel_progress(&extension, id, cx);
+            })
+        })
+        .child(
+            h_flex()
+                .gap_1p5()
+                .min_w_0()
+                .when(item.busy, |row| {
+                    row.child(div().flex_none().child(Spinner::new().size(12.0)))
+                })
+                .child(div().min_w_0().truncate().child(item.text.clone())),
+        )
         .truncate()
 }
 

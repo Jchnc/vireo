@@ -96,6 +96,7 @@ actions!(
         ImportSettings,
         ResetSettings,
         ClearCommandHistory,
+        ResetDismissedNotices,
         ToggleProblems,
         CloseBottomPanel,
         ToggleMaximizedPanel,
@@ -318,7 +319,8 @@ pub(crate) fn init(cx: &mut App) {
     bind_zoom(cx, context);
 }
 
-/// Starting and stopping the debugger, stepping, and the breakpoint and console commands.
+/// Starting and stopping the debugger, stepping, the breakpoint and console commands, and the
+/// Alt keys that show a view.
 fn bind_debugging(cx: &mut App, context: Option<&str>) {
     cx.bind_keys([
         KeyBinding::new("f5", StartDebugging, context),
@@ -329,6 +331,7 @@ fn bind_debugging(cx: &mut App, context: Option<&str>) {
         KeyBinding::new("shift-f11", StepOut, context),
         KeyBinding::new("f9", ToggleBreakpoint, context),
         KeyBinding::new(secondary!("alt-d"), ShowDebug, context),
+        KeyBinding::new(secondary!("alt-x"), ShowExtensions, context),
         KeyBinding::new(secondary!("alt-s"), ShowScratchpad, context),
         KeyBinding::new(secondary!("alt-q"), ShowRequests, context),
         KeyBinding::new(secondary!("alt-h"), NewRequestTab, context),

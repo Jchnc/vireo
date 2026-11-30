@@ -103,6 +103,15 @@ impl Workspace {
             self.clear_extension_marks(id, cx);
             self.extensions.drop_status_of(id);
         }
+        // Every script started over: what the old ones put on screen goes with them.
+        if changes.fresh {
+            self.clear_all_extension_marks(cx);
+            self.extensions.drop_all_status();
+        }
+        if changes.fresh || !changes.restarted.is_empty() {
+            self.forget_found_tasks();
+        }
+        self.refresh_providers(cx);
         // Scripts that start now read which folders are open without waiting for an event.
         self.publish_to_extensions(cx);
         self.extension_views_changed(changes, cx);
@@ -164,6 +173,9 @@ impl Workspace {
                 Self::extension_action(Action::OpenFolder(key.clone()), window, cx);
             }
             ExtensionsEvent::InstallFile => Self::choose_extension_to_install(true, window, cx),
+            ExtensionsEvent::InstallPackage(path) => {
+                Self::install_extension(path.clone(), window, cx);
+            }
             ExtensionsEvent::InstallFolder => Self::choose_extension_to_install(false, window, cx),
             ExtensionsEvent::New => self.start_new_extension(window, cx),
             ExtensionsEvent::Develop => Self::choose_extension_to_develop(window, cx),

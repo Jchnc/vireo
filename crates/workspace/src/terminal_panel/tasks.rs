@@ -115,10 +115,13 @@ impl TerminalPanel {
         options.working_dir = Some(cwd.to_path_buf());
         options.env.clone_from(&task.env);
         // The shell of a host is POSIX, whatever the one of this machine is.
-        options.command = Some(if self.host_for(&options).is_some() {
-            task.command_line(ShellKind::Posix)
-        } else {
-            task.launch_line(shell_kind(&options), cwd)
+        // A task without a command is the shell itself, which a script types into.
+        options.command = (!task.command.is_empty()).then(|| {
+            if self.host_for(&options).is_some() {
+                task.command_line(ShellKind::Posix)
+            } else {
+                task.launch_line(shell_kind(&options), cwd)
+            }
         });
         options
     }
@@ -205,6 +208,37 @@ impl TerminalPanel {
         for index in tasks.into_iter().rev() {
             self.close_session(index, cx);
         }
+    }
+
+    /// Types `text` into the session of the task `key`, a line break pressing Enter; whether
+    /// there is one still running.
+    pub(crate) fn type_in_task(&self, key: &str, text: &str) -> bool {
+        let session = self.sessions.iter().find(|session| {
+            session
+                .task
+                .as_ref()
+                .is_some_and(|run| run.task.key() == key)
+        });
+        match session.and_then(|session| session.terminal.as_ref().filter(|_| !session.exited)) {
+            Some(terminal) => {
+                terminal.write(text.replace("\r\n", "\n").replace('\n', "\r").as_bytes());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Closes the session of the task `key`, ending its process.
+    pub(crate) fn close_task_session(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.sessions.iter().position(|session| {
+            session
+                .task
+                .as_ref()
+                .is_some_and(|run| run.task.key() == key)
+        }) else {
+            return;
+        };
+        self.close_session(index, cx);
     }
 
     /// Ends the process of the task `key`; whether one was running.

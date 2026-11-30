@@ -10873,6 +10873,7 @@ dependencies = [
  "tracing",
  "vireo-chirp",
  "vireo-fs",
+ "vireo-git",
  "zip",
 ]
 

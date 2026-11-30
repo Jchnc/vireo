@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod api;
+mod automation;
 mod builtin;
 mod check;
 pub mod cli;
@@ -24,10 +25,12 @@ mod schema;
 mod site;
 mod snapshot;
 mod storage;
+mod system;
 mod types;
 mod ui;
 mod worker;
 
+pub use automation::{PROBLEM_MATCHERS, TaskContribution, TaskGroup, TestProviderContribution};
 pub use builtin::{BUILTIN_COMMANDS, BuiltinCommand, builtin_command};
 pub use check::{Finding, README_FILE, Report, Severity, check};
 pub use contributions::{
@@ -56,6 +59,10 @@ pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
 pub use schema::{SCHEMA_FILE, json_schema};
 pub use site::{ScriptSite, script_site};
 pub use snapshot::{DocumentSnapshot, EditorSnapshot, Folder, Position, Selection};
+pub use system::{
+    FileEdits, FileMark, TerminalEvent, TerminalSpec, TestItem, TestJob, TestOutcome, TestRequest,
+    TestRunRequest, TestStatus,
+};
 pub use types::{API_TYPES, TYPES_FILE};
 pub use ui::{
     Action, Align, Badge, Button, ButtonKind, Cell, Chart, ChartKind, Children, Code, Column,

@@ -146,6 +146,12 @@ impl TestPanel {
         let Some(chosen) = self.suite.cases().get(cases.clone()) else {
             return false;
         };
+        if chosen
+            .first()
+            .is_some_and(|case| crate::testing::provider::debuggable(case.runner))
+        {
+            return chosen.iter().all(|case| case.runner == chosen[0].runner);
+        }
         chosen
             .first()
             .and_then(|case| runner::by_id(case.runner))

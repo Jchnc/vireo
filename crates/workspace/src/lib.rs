@@ -25,6 +25,8 @@ mod debug_panel;
 mod debug_toolbar;
 mod diff_view;
 mod drag;
+mod edit_plan;
+mod edit_preview;
 mod explain_panel;
 mod extension_keys;
 mod extension_page;

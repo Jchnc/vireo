@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
+use vireo_fs::PathChange;
 
 use crate::decoration::Decoration;
 use crate::error::ExtensionError;
@@ -14,6 +15,9 @@ use crate::extension::Extension;
 use crate::manifest::Activation;
 use crate::profile::{Profile, Profiler};
 use crate::snapshot::{DocumentSnapshot, EditorSnapshot, Folder, Position, Shared};
+use crate::system::{
+    FileEdits, FileMark, TerminalEvent, TerminalSpec, TestItem, TestJob, TestOutcome, TestRequest,
+};
 use crate::ui::{ViewEvent, ViewTool, ViewUpdate, base_of};
 use crate::worker::{self, Job, WorkerSpec};
 
@@ -281,6 +285,112 @@ pub enum Request {
         /// What it did.
         change: DocumentChange,
     },
+    /// Apply edits to several files as one change. With `preview` the person sees the changes
+    /// first and may decline. Answer with `{ "applied": <files>, "skipped": [{ "path", "reason" }] }`,
+    /// or `null` when the person declined.
+    ApplyEdits {
+        /// Extension id.
+        extension: String,
+        /// What the change is, as the preview titles it.
+        title: Option<String>,
+        /// Whether the person confirms before anything changes.
+        preview: bool,
+        /// The files and their edits.
+        files: Vec<FileEdits>,
+        /// The question.
+        token: Token,
+    },
+    /// Start a terminal. Its lines and its end come back through [`Host::terminal_event`].
+    OpenTerminal {
+        /// Extension id.
+        extension: String,
+        /// Number the extension names the terminal by.
+        id: u64,
+        /// How it starts.
+        spec: TerminalSpec,
+    },
+    /// Type into a terminal an extension started.
+    TerminalInput {
+        /// Extension id.
+        extension: String,
+        /// The terminal.
+        id: u64,
+        /// What to type; a line break presses Enter.
+        text: String,
+    },
+    /// Close a terminal an extension started, ending its program.
+    CloseTerminal {
+        /// Extension id.
+        extension: String,
+        /// The terminal.
+        id: u64,
+    },
+    /// Run one of the extension's own tasks, or any task of the project. Answer with
+    /// `{ "outcome": "succeeded" | "failed" | "stopped", "code": <exit code or null> }`, or an
+    /// error when no task has that name.
+    RunTask {
+        /// Extension id.
+        extension: String,
+        /// The name of a task: the extension's own, or `source: name` as the list shows it.
+        name: String,
+        /// Set when the script wants to know how it ended.
+        token: Option<Token>,
+    },
+    /// Show, update or end a progress notice.
+    Progress {
+        /// Extension id.
+        extension: String,
+        /// Number the extension names the notice by.
+        id: u64,
+        /// What is going on.
+        title: String,
+        /// What it is on now.
+        detail: Option<String>,
+        /// How far it is, in percent; `None` while that is not known.
+        percent: Option<u8>,
+        /// Whether the person may cancel it; [`Host::cancel_progress`] tells the script.
+        cancellable: bool,
+        /// Whether it is over.
+        done: bool,
+    },
+    /// Replace the marks this extension draws on files and folders in the explorer.
+    DecorateFiles {
+        /// Extension id.
+        extension: String,
+        /// The marks; none removes them.
+        marks: Arc<[FileMark]>,
+    },
+    /// A provider lists its tests, replacing what it listed before.
+    TestsListed {
+        /// Extension id.
+        extension: String,
+        /// The provider id.
+        provider: String,
+        /// The tests.
+        tests: Vec<TestItem>,
+    },
+    /// A run reports how some tests went.
+    TestResults {
+        /// Extension id.
+        extension: String,
+        /// The provider id.
+        provider: String,
+        /// The run, as [`TestRunRequest::run`](crate::TestRunRequest).
+        run: u64,
+        /// What happened.
+        results: Vec<TestOutcome>,
+    },
+    /// A listing or a run of a provider ended; `error` says why when it failed.
+    TestJobEnded {
+        /// Extension id.
+        extension: String,
+        /// The provider id.
+        provider: String,
+        /// Which job.
+        job: TestJob,
+        /// What went wrong, when something did.
+        error: Option<String>,
+    },
     /// A script failed or ran out of time or memory; the extension stays usable.
     ScriptError {
         /// Extension id.
@@ -350,6 +460,8 @@ pub(crate) struct Interest {
     started: AtomicBool,
     subscribed: AtomicU8,
     queued: AtomicU8,
+    /// Whether the script watches files, which is what it asks to hear file changes for.
+    watching: AtomicBool,
 }
 
 impl Interest {
@@ -359,6 +471,15 @@ impl Interest {
 
     pub(crate) fn start(&self) {
         self.started.store(true, Ordering::Release);
+    }
+
+    /// The script watches files from now on.
+    pub(crate) fn watch(&self) {
+        self.watching.store(true, Ordering::Relaxed);
+    }
+
+    fn is_watching(&self) -> bool {
+        self.watching.load(Ordering::Relaxed)
     }
 
     /// An extension whose main script has not finished may still subscribe.
@@ -499,7 +620,11 @@ struct State {
     views: HashMap<String, String>,
     /// Page id → id of the extension that declares it.
     pages: HashMap<String, String>,
+    /// Test provider id → id of the extension that declares it.
+    providers: HashMap<String, String>,
     workers: HashMap<String, Worker>,
+    /// Extensions being started, so that two that depend on each other do not wait for ever.
+    starting: Vec<String>,
 }
 
 /// Runs extension scripts, one Luau VM per extension, each on its own thread.
@@ -543,7 +668,14 @@ impl Host {
         state.commands.clear();
         state.views.clear();
         state.pages.clear();
+        state.providers.clear();
         for extension in extensions {
+            for provider in &extension.manifest.test_providers {
+                state
+                    .providers
+                    .entry(provider.id.clone())
+                    .or_insert_with(|| extension.manifest.id.clone());
+            }
             for page in &extension.manifest.pages {
                 state
                     .pages
@@ -763,6 +895,74 @@ impl Host {
         }
     }
 
+    /// Tells the extensions that watch files what changed in the open folders: one batch of net
+    /// changes, as [`ProjectWatcher`](vireo_fs::ChangeBatch) folds them. An extension that does
+    /// not watch is not woken, and each one that does matches the paths against its own globs on
+    /// its own thread, so this costs the caller one queue push per watcher.
+    pub fn files_changed(&self, changes: Vec<PathChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        let changes = Arc::new(changes);
+        let mut state = self.lock();
+        let ids: Vec<String> = state
+            .workers
+            .iter()
+            .filter(|(_, worker)| worker.interest.is_watching())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            Self::send(&mut state, &id, Job::Files(Arc::clone(&changes)));
+        }
+    }
+
+    /// Delivers what happened in a terminal an extension started with
+    /// [`Request::OpenTerminal`]. Dropped when the extension no longer runs.
+    pub fn terminal_event(&self, extension: &str, id: u64, event: TerminalEvent) {
+        let mut state = self.lock();
+        Self::send(&mut state, extension, Job::Terminal { id, event });
+    }
+
+    /// Tells an extension that the person cancelled the progress notice `id`.
+    pub fn cancel_progress(&self, extension: &str, id: u64) {
+        let mut state = self.lock();
+        Self::send(&mut state, extension, Job::Cancel(id));
+    }
+
+    /// Asks the test provider `provider` to list its tests, run some of them or stop a run,
+    /// first starting its extension when that lists `onTests` and is not running. The provider
+    /// answers with [`Request::TestsListed`], [`Request::TestResults`] and
+    /// [`Request::TestJobEnded`].
+    pub fn test_request(&self, provider: &str, request: TestRequest) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let owner = state
+            .providers
+            .get(provider)
+            .cloned()
+            .ok_or_else(|| ExtensionError::UnknownProvider(provider.to_owned()))?;
+        if !state.workers.contains_key(&owner) {
+            let extension = state
+                .registered
+                .iter()
+                .find(|extension| extension.manifest.id == owner)
+                .cloned()
+                .ok_or_else(|| ExtensionError::UnknownProvider(provider.to_owned()))?;
+            self.activate_locked(&mut state, &extension)?;
+        }
+        let job = Job::Test {
+            provider: provider.to_owned(),
+            request,
+        };
+        if Self::send(&mut state, &owner, job) {
+            Ok(())
+        } else {
+            Err(ExtensionError::Start {
+                extension: owner,
+                message: "the extension thread has stopped".to_owned(),
+            })
+        }
+    }
+
     /// Tells extensions what the active editor holds. Call before emitting
     /// the event that reports the change, so handlers read the new state.
     pub fn set_editor(&self, editor: Option<EditorSnapshot>) {
@@ -852,6 +1052,7 @@ impl Host {
     /// dropped and its thread is joined. Does nothing when it is not running.
     pub fn deactivate(&self, extension_id: &str) {
         let worker = self.lock().workers.remove(extension_id);
+        self.shared.remove_mailbox(extension_id);
         self.stop(worker);
     }
 
@@ -864,6 +1065,7 @@ impl Host {
             .drain()
             .map(|(_, worker)| worker)
             .collect();
+        self.shared.clear_mailboxes();
         // All are told before any is waited for, so they stop side by side.
         for worker in &workers {
             worker.cancel.store(true, Ordering::Relaxed);
@@ -915,15 +1117,40 @@ impl Host {
         }
     }
 
+    /// Starts the extensions `extension` depends on, so that they are there when its script
+    /// asks for them. One that is missing, switched off or fails to start is left out: the script
+    /// finds `vireo.extensions.get` returning nothing for it.
+    fn activate_dependencies(&self, state: &mut State, extension: &Extension) {
+        state.starting.push(extension.manifest.id.clone());
+        for dependency in &extension.manifest.dependencies {
+            let Some(found) = state
+                .registered
+                .iter()
+                .find(|registered| &registered.manifest.id == dependency)
+                .cloned()
+            else {
+                continue;
+            };
+            if let Err(error) = self.activate_locked(state, &found) {
+                tracing::warn!(
+                    "cannot start `{dependency}`, which `{}` needs: {error}",
+                    extension.manifest.id
+                );
+            }
+        }
+        state.starting.retain(|id| id != &extension.manifest.id);
+    }
+
     fn activate_locked(
         &self,
         state: &mut State,
         extension: &Extension,
     ) -> Result<(), ExtensionError> {
         let id = extension.manifest.id.clone();
-        if state.workers.contains_key(&id) {
+        if state.workers.contains_key(&id) || state.starting.contains(&id) {
             return Ok(());
         }
+        self.activate_dependencies(state, extension);
         let start_error = |message: String| ExtensionError::Start {
             extension: id.clone(),
             message,
@@ -952,6 +1179,7 @@ impl Host {
 
         match ready_rx.recv() {
             Ok(Ok(())) => {
+                self.shared.add_mailbox(&id, jobs.clone());
                 state.workers.insert(
                     id.clone(),
                     Worker {

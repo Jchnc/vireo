@@ -8,7 +8,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::FutureExt as _;
 use futures::future::{BoxFuture, ready};
@@ -207,4 +207,164 @@ fn files_are_found_by_their_path_in_the_folder_without_hidden_or_ignored_ones() 
         })
         .collect();
     assert_eq!(found, ["src/deep/mod.rs", "src/lib.rs", "src/main.rs"]);
+}
+
+/// A machine that remembers what it was asked to list and read.
+struct Watched {
+    machine: Machine,
+    listed: Arc<Mutex<Vec<PathBuf>>>,
+    read: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl Fs for Watched {
+    fn read(&self, path: &Path) -> BoxFuture<'static, io::Result<Vec<u8>>> {
+        self.read.lock().unwrap().push(path.to_owned());
+        self.machine.read(path)
+    }
+
+    fn write(&self, path: &Path, contents: Vec<u8>) -> BoxFuture<'static, io::Result<()>> {
+        self.machine.write(path, contents)
+    }
+
+    fn read_dir(&self, path: &Path) -> BoxFuture<'static, io::Result<Vec<DirEntry>>> {
+        self.listed.lock().unwrap().push(path.to_owned());
+        self.machine.read_dir(path)
+    }
+
+    fn metadata(&self, path: &Path) -> BoxFuture<'static, io::Result<Metadata>> {
+        self.machine.metadata(path)
+    }
+
+    fn create_dir(&self, path: &Path) -> BoxFuture<'static, io::Result<()>> {
+        self.machine.create_dir(path)
+    }
+
+    fn remove(&self, path: &Path) -> BoxFuture<'static, io::Result<()>> {
+        self.machine.remove(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> BoxFuture<'static, io::Result<()>> {
+        self.machine.rename(from, to)
+    }
+
+    fn is_local(&self) -> bool {
+        false
+    }
+}
+
+fn found_in(fs: Arc<dyn Fs>) -> Vec<String> {
+    let dir = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    host.set_folders(vec![Folder { root: root(), fs }]);
+    let extension = make(
+        dir.path(),
+        ID,
+        &command_manifest(ID, "run"),
+        "vireo.commands.register('acme.remote.run', function() vireo.workspace.find_files('**/*.rs', function(paths) table.sort(paths); vireo.window.show_message(table.concat(paths, ';')) end) end)",
+    );
+    host.register(std::slice::from_ref(&extension));
+    host.run_command("acme.remote.run", CommandContext::default())
+        .unwrap();
+    let shown = collector.wait_messages(1);
+    host.deactivate_all();
+    let prefix = root().display().to_string();
+    shown[0]
+        .split(';')
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            path.strip_prefix(&prefix)
+                .unwrap_or(path)
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_gitignore_in_a_folder_below_the_top_applies_there_and_the_nearest_wins() {
+    let machine = Machine::new(&[
+        (
+            ".gitignore",
+            "target/
+*.log.rs
+",
+        ),
+        ("src/main.rs", ""),
+        ("src/x.log.rs", ""),
+        (
+            "crates/a/.gitignore",
+            "*.gen.rs
+!keep.log.rs
+/private/
+",
+        ),
+        ("crates/a/lib.rs", ""),
+        ("crates/a/out.gen.rs", ""),
+        ("crates/a/keep.log.rs", ""),
+        ("crates/a/private/secret.rs", ""),
+        ("crates/b/out.gen.rs", ""),
+        ("crates/b/private/open.rs", ""),
+        ("target/out.rs", ""),
+    ]);
+    let found = found_in(Arc::new(machine));
+    assert_eq!(
+        found,
+        [
+            "crates/a/keep.log.rs",
+            "crates/a/lib.rs",
+            "crates/b/out.gen.rs",
+            "crates/b/private/open.rs",
+            "src/main.rs",
+        ]
+    );
+}
+
+#[test]
+fn each_folder_is_listed_once_and_only_the_gitignore_files_that_exist_are_read() {
+    let machine = Machine::new(&[
+        (
+            ".gitignore",
+            "target/
+",
+        ),
+        ("src/main.rs", ""),
+        ("src/deep/mod.rs", ""),
+        (
+            "crates/a/.gitignore",
+            "*.gen.rs
+",
+        ),
+        ("crates/a/lib.rs", ""),
+        ("target/out.rs", ""),
+    ]);
+    let (listed, read) = (Arc::default(), Arc::default());
+    let watched = Watched {
+        machine,
+        listed: Arc::clone(&listed),
+        read: Arc::clone(&read),
+    };
+    found_in(Arc::new(watched));
+    let relative = |paths: &Arc<Mutex<Vec<PathBuf>>>| {
+        let mut shown: Vec<String> = paths
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|path| {
+                path.strip_prefix(root())
+                    .unwrap()
+                    .display()
+                    .to_string()
+                    .replace('\\', "/")
+            })
+            .collect();
+        shown.sort();
+        shown
+    };
+    // `target` is ignored, so it is not even listed.
+    assert_eq!(
+        relative(&listed),
+        ["", "crates", "crates/a", "src", "src/deep"]
+    );
+    assert_eq!(relative(&read), [".gitignore", "crates/a/.gitignore"]);
 }

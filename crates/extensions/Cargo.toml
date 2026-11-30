@@ -22,6 +22,7 @@ toml.workspace = true
 tracing.workspace = true
 vireo-chirp.workspace = true
 vireo-fs.workspace = true
+vireo-git.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

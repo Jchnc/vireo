@@ -83,8 +83,11 @@ impl Workspace {
                 };
                 self.open_path(path, window, cx);
             }
-            // Updates of views reach every window, through `apply_view_update`.
-            Request::ViewUpdate(_) | Request::ViewBadge { .. } | Request::ViewTools { .. } => {}
+            // Reach every window, through `apply_view_update` and `carry_out`.
+            Request::ViewUpdate(_)
+            | Request::ViewBadge { .. }
+            | Request::ViewTools { .. }
+            | Request::DecorateFiles { .. } => {}
             Request::Decorate {
                 extension,
                 file,
@@ -119,17 +122,100 @@ impl Workspace {
                     window.push_notification(note.title(name), cx);
                 }
             }
-            Request::OpenPage { .. }
-            | Request::PageMeta { .. }
-            | Request::ClosePage { .. }
-            | Request::WebviewPost { .. }
-            | Request::Document { .. } => self.page_request(request, window, cx),
             Request::ScriptError { extension, message } => {
                 tracing::warn!(extension, "{message}");
                 let name = extension_name(&extension, cx);
                 extensions::record_failure(&extension, &message, cx);
                 Self::script_failed(&extension, &name, &message, window, cx);
             }
+            request => self.system_request(request, window, cx),
+        }
+    }
+
+    /// What scripts ask of the workspace beyond the editor: edits across files, terminals, tasks,
+    /// progress, tests and pages.
+    fn system_request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        match request {
+            Request::ApplyEdits {
+                title,
+                preview,
+                files,
+                token,
+                ..
+            } => self.apply_extension_edits(
+                super::extension_edits::EditRequest {
+                    title,
+                    preview,
+                    files,
+                    token,
+                },
+                window,
+                cx,
+            ),
+            Request::OpenTerminal {
+                extension,
+                id,
+                spec,
+            } => self.open_extension_terminal(&extension, id, spec, window, cx),
+            Request::TerminalInput {
+                extension,
+                id,
+                text,
+            } => self.type_in_extension_terminal(&extension, id, &text, cx),
+            Request::CloseTerminal { extension, id } => {
+                self.close_extension_terminal(&extension, id, cx);
+            }
+            Request::RunTask {
+                extension,
+                name,
+                token,
+            } => self.run_extension_task(&extension, name, token, window, cx),
+            Request::Progress {
+                extension,
+                id,
+                title,
+                detail,
+                percent,
+                cancellable,
+                done,
+            } => {
+                let notice = (!done).then_some(super::extension_sync::Progress {
+                    title,
+                    detail,
+                    percent,
+                    cancellable,
+                });
+                self.extensions.set_progress(extension, id, notice);
+                cx.notify();
+            }
+            Request::TestsListed {
+                provider, tests, ..
+            } => self.provider_listed(&provider, &tests, cx),
+            Request::TestResults {
+                provider,
+                run,
+                results,
+                ..
+            } => self.provider_results(&provider, run, &results, cx),
+            Request::TestJobEnded {
+                provider,
+                job,
+                error,
+                ..
+            } => self.provider_job_ended(&provider, job, error, window, cx),
+            Request::OpenPage { .. }
+            | Request::PageMeta { .. }
+            | Request::ClosePage { .. }
+            | Request::WebviewPost { .. }
+            | Request::Document { .. } => self.page_request(request, window, cx),
+            _ => {}
+        }
+    }
+
+    /// Marks extensions put on files changed: the explorers draw their rows again.
+    pub(crate) fn explorer_marks_changed(&mut self, cx: &mut Context<Self>) {
+        for project in &self.projects {
+            project.panel.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -345,8 +431,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match &action.path {
-            Some(path) => Self::run_extension_command_on(&action.id, path, window, cx),
-            None => self.run_extension_command(&action.id, window, cx),
+            // A command of Vireo's runs on the editor in front, whatever the menu is about.
+            Some(path) if vireo_extensions::builtin_command(&action.id).is_none() => {
+                Self::run_extension_command_on(&action.id, path, window, cx);
+            }
+            _ => self.run_extension_command(&action.id, window, cx),
         }
     }
 
@@ -484,7 +573,7 @@ impl Workspace {
     }
 }
 
-fn extension_name(id: &str, cx: &Context<Workspace>) -> String {
+pub(super) fn extension_name(id: &str, cx: &Context<Workspace>) -> String {
     cx.try_global::<extensions::Extensions>()
         .and_then(|extensions| {
             extensions

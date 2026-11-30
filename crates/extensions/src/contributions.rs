@@ -19,18 +19,21 @@ pub enum Permission {
     Network,
     /// Reading files outside the open folders with `vireo.workspace`.
     FilesOutsideProject,
-    /// `vireo.process`: starting programs.
+    /// `vireo.process`: starting programs; also terminals, which run them, and tasks.
     Process,
+    /// Creating, changing, moving and deleting files in the open folders.
+    FilesWrite,
     /// `vireo.webview`: showing web content of the extension's own in a tab.
     Webview,
 }
 
 impl Permission {
     /// Every permission, in the order they are listed to people.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Network,
         Self::FilesOutsideProject,
         Self::Process,
+        Self::FilesWrite,
         Self::Webview,
     ];
 
@@ -40,6 +43,7 @@ impl Permission {
             Self::Network => "network",
             Self::FilesOutsideProject => "files:outside-project",
             Self::Process => "process",
+            Self::FilesWrite => "files:write",
             Self::Webview => "webview",
         }
     }
@@ -48,8 +52,11 @@ impl Permission {
     pub fn describe(self) -> &'static str {
         match self {
             Self::Network => "Send and receive data over the network.",
-            Self::FilesOutsideProject => "Read files outside the folders you have open.",
-            Self::Process => "Run programs on this computer.",
+            Self::FilesOutsideProject => "Read and change files outside the folders you have open.",
+            Self::Process => "Run programs on this computer, in terminals and tasks.",
+            Self::FilesWrite => {
+                "Create, change, move and delete files in the folders you have open."
+            }
             Self::Webview => "Show web pages of its own in a tab.",
         }
     }
@@ -198,7 +205,7 @@ pub enum MenuPlace {
 pub struct MenuContribution {
     /// The menu the item joins.
     pub place: MenuPlace,
-    /// Id of a command the extension declares.
+    /// Id of a command the extension declares, or of one of Vireo's, such as `vireo.file.save`.
     pub command: String,
     /// Limits when the item is listed; the language is the one of the file
     /// the menu is about.
