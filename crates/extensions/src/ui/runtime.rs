@@ -72,6 +72,11 @@ impl ViewRuntime {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// How many views the script registered.
+    pub(crate) fn count(&self) -> usize {
+        self.lock().slots.len()
+    }
+
     /// `vireo.views.register(id, render)`.
     pub(crate) fn register(&self, lua: &Lua, id: &str, render: Function) -> Result<()> {
         if !self.declared.contains(id) {

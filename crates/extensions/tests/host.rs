@@ -973,3 +973,76 @@ fn a_missing_main_file_is_reported_not_fatal() {
     host.activate(&ext).unwrap();
     assert!(collector.wait_error().contains("main script failed"));
 }
+
+const SPIN: &str = "
+local function spin(seconds)
+    local start = os.clock()
+    while os.clock() - start < seconds do end
+end
+vireo.commands.register('acme.slow.go', function() spin(0.05) end)
+vireo.commands.register('acme.slow.fail', function() error('nope') end)
+";
+
+#[test]
+fn the_monitor_sees_why_it_started_what_took_long_and_what_failed() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits {
+        slow_call: Duration::from_millis(20),
+        slow_limit: 2,
+        ..Limits::default()
+    });
+    let manifest = format!(
+        "{}{}",
+        command_manifest("acme.slow", "go"),
+        command_manifest("acme.slow", "fail")
+    );
+    let ext = make(root.path(), "acme.slow", &manifest, SPIN);
+    host.register(std::slice::from_ref(&ext));
+    assert!(host.activity("acme.slow").is_none());
+
+    host.run_command("acme.slow.go", CommandContext::default())
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while host
+        .activity("acme.slow")
+        .is_none_or(|a| a.profile.calls < 1)
+    {
+        assert!(Instant::now() < deadline, "the call was not counted");
+        thread::sleep(Duration::from_millis(5));
+    }
+    host.begin_capture("acme.slow");
+    host.run_command("acme.slow.fail", CommandContext::default())
+        .unwrap();
+    collector.wait_error();
+    host.run_command("acme.slow.go", CommandContext::default())
+        .unwrap();
+    // One warning for two slow calls within the minute.
+    let warned = collector.wait_for(1, |request| {
+        matches!(request, Request::SlowExtension { .. })
+    });
+    assert_eq!(
+        warned,
+        [Request::SlowExtension {
+            extension: "acme.slow".to_owned(),
+            calls: 2
+        }]
+    );
+
+    let activity = host.activity("acme.slow").unwrap();
+    assert_eq!(activity.reason, "onCommand:acme.slow.go");
+    assert_eq!((activity.slow_calls, activity.recent_slow), (2, 2));
+    assert_eq!(activity.profile.calls, 3);
+    assert_eq!(activity.errors.len(), 1);
+    assert!(activity.errors[0].message.contains("nope"));
+    assert!(activity.history.iter().any(|second| !second.is_zero()));
+    assert_eq!(host.activities().len(), 1);
+
+    let costs = host.end_capture("acme.slow");
+    let names: Vec<&str> = costs.iter().map(|cost| cost.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["command `acme.slow.go`", "command `acme.slow.fail`"]
+    );
+    assert_eq!((costs[0].calls, costs[1].calls), (1, 1));
+    assert_eq!(host.end_capture("acme.slow").len(), 0);
+}

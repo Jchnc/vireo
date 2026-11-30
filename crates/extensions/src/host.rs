@@ -10,7 +10,8 @@ use ropey::Rope;
 use serde_json::{Map, Value};
 use vireo_fs::PathChange;
 
-use crate::api::ProvideJob;
+use crate::api::{ConfigJob, ProvideJob, Resolution};
+use crate::debuggers::DebugEvent;
 use crate::decoration::Decoration;
 use crate::error::ExtensionError;
 use crate::extension::Extension;
@@ -18,7 +19,7 @@ use crate::languages::{
     ExtensionDiagnostic, ProviderInfo, ProviderKind, ProviderRequest, Provision,
 };
 use crate::manifest::Activation;
-use crate::profile::{Profile, Profiler};
+use crate::profile::{Activity, FunctionCost, Profile, Profiler};
 use crate::snapshot::{EditorSnapshot, Folder, Position, Shared};
 use crate::system::{
     FileEdits, FileMark, TerminalEvent, TerminalSpec, TestItem, TestJob, TestOutcome, TestRequest,
@@ -324,12 +325,44 @@ pub enum Request {
         /// What went wrong, when something did.
         error: Option<String>,
     },
+    /// An extension keeps taking long: [`Limits::slow_limit`] of its calls took
+    /// [`Limits::slow_call`] or more within the last minute. Sent once, until its calls calm
+    /// down and it happens again.
+    SlowExtension {
+        /// Extension id.
+        extension: String,
+        /// How many slow calls the last minute held.
+        calls: u32,
+    },
     /// A script failed or ran out of time or memory; the extension stays usable.
     ScriptError {
         /// Extension id.
         extension: String,
         /// Short description without a stack trace.
         message: String,
+    },
+    /// The script sends the adapter of the running debugging session a request of its own.
+    /// Answer with the adapter's answer, or an error when no session of the extension's
+    /// debuggers runs.
+    DebugRequest {
+        /// Extension id.
+        extension: String,
+        /// The command, as the adapter names it.
+        command: String,
+        /// What it carries.
+        arguments: Value,
+        /// Set when the script wants the answer.
+        token: Option<Token>,
+    },
+    /// The script starts a debugging session with a configuration of one of its debuggers.
+    /// Answer with `true` once it started, or an error that says why it did not.
+    StartDebugging {
+        /// Extension id.
+        extension: String,
+        /// The configuration, as launch.json writes one.
+        config: Value,
+        /// Set when the script wants to know.
+        token: Option<Token>,
     },
     /// A script registered a language provider, so what the interface asked before may now be
     /// answered.
@@ -556,6 +589,12 @@ pub struct Limits {
     pub time_budget: Duration,
     /// Memory one VM may allocate, in bytes.
     pub memory_bytes: usize,
+    /// How long an entry into the script may take before it counts as slow. Slow calls are
+    /// not stopped, only counted: the monitor shows them and [`Request::SlowExtension`] warns
+    /// about them.
+    pub slow_call: Duration,
+    /// How many slow calls within a minute make an extension one that is warned about.
+    pub slow_limit: u32,
 }
 
 impl Default for Limits {
@@ -563,6 +602,8 @@ impl Default for Limits {
         Self {
             time_budget: Duration::from_secs(2),
             memory_bytes: 64 * 1024 * 1024,
+            slow_call: Duration::from_millis(200),
+            slow_limit: 3,
         }
     }
 }
@@ -584,6 +625,8 @@ struct State {
     views: HashMap<String, String>,
     /// Test provider id → id of the extension that declares it.
     providers: HashMap<String, String>,
+    /// Debugger type → id of the extension that declares it.
+    debuggers: HashMap<String, String>,
     workers: HashMap<String, Worker>,
     /// Extensions being started, so that two that depend on each other do not wait for ever.
     starting: Vec<String>,
@@ -630,7 +673,14 @@ impl Host {
         state.commands.clear();
         state.views.clear();
         state.providers.clear();
+        state.debuggers.clear();
         for extension in extensions {
+            for debugger in &extension.manifest.debuggers {
+                state
+                    .debuggers
+                    .entry(debugger.kind.clone())
+                    .or_insert_with(|| extension.manifest.id.clone());
+            }
             for provider in &extension.manifest.test_providers {
                 state
                     .providers
@@ -658,7 +708,17 @@ impl Host {
     /// background and reports failures as [`Request::ScriptError`]. Activating
     /// a running extension does nothing.
     pub fn activate(&self, extension: &Extension) -> Result<(), ExtensionError> {
-        self.activate_locked(&mut self.lock(), extension)
+        self.activate_because(extension, "Started by Vireo")
+    }
+
+    /// [`activate`](Self::activate), saying why: the monitor shows `reason` as what started
+    /// the extension.
+    pub fn activate_because(
+        &self,
+        extension: &Extension,
+        reason: &str,
+    ) -> Result<(), ExtensionError> {
+        self.activate_locked(&mut self.lock(), extension, reason)
     }
 
     /// Activates every registered extension that lists `onStartup`.
@@ -703,7 +763,7 @@ impl Host {
                     command: command_id.to_owned(),
                 });
             }
-            self.activate_locked(&mut state, &extension)?;
+            self.activate_locked(&mut state, &extension, &format!("onCommand:{command_id}"))?;
         }
         let job = Job::Command {
             id: command_id.to_owned(),
@@ -756,7 +816,7 @@ impl Host {
                     view: view_id.to_owned(),
                 });
             }
-            self.activate_locked(&mut state, &extension)?;
+            self.activate_locked(&mut state, &extension, &format!("onView:{view_id}"))?;
         }
         let job = Job::View {
             view: view_id.to_owned(),
@@ -844,7 +904,7 @@ impl Host {
                 .find(|extension| extension.manifest.id == owner)
                 .cloned()
                 .ok_or_else(|| ExtensionError::UnknownProvider(provider.to_owned()))?;
-            self.activate_locked(&mut state, &extension)?;
+            self.activate_locked(&mut state, &extension, "onTests")?;
         }
         let job = Job::Test {
             provider: provider.to_owned(),
@@ -858,6 +918,64 @@ impl Host {
                 message: "the extension thread has stopped".to_owned(),
             })
         }
+    }
+
+    /// Lets the script of the extension that declares the debugger `kind` fill in `config`, the
+    /// configuration of a session about to start, starting the extension first when it is not
+    /// running. The answer is the configuration to start with, or nothing when the script gave
+    /// the session up; an extension without a provider answers with `config` as it is.
+    pub fn resolve_debug_config(
+        &self,
+        kind: &str,
+        config: Value,
+    ) -> Result<futures::channel::oneshot::Receiver<Resolution>, ExtensionError> {
+        let mut state = self.lock();
+        let owner = state
+            .debuggers
+            .get(kind)
+            .cloned()
+            .ok_or_else(|| ExtensionError::UnknownDebugger(kind.to_owned()))?;
+        if !state.workers.contains_key(&owner) {
+            let extension = state
+                .registered
+                .iter()
+                .find(|extension| extension.manifest.id == owner)
+                .cloned()
+                .ok_or_else(|| ExtensionError::UnknownDebugger(kind.to_owned()))?;
+            self.activate_locked(&mut state, &extension, &format!("onDebug:{kind}"))?;
+        }
+        let (reply, answer) = futures::channel::oneshot::channel();
+        let folder = self
+            .shared
+            .folders()
+            .first()
+            .map(|path| path.display().to_string());
+        let job = Job::DebugConfig(Box::new(ConfigJob {
+            kind: kind.to_owned(),
+            config,
+            folder,
+            reply,
+        }));
+        if Self::send(&mut state, &owner, job) {
+            Ok(answer)
+        } else {
+            Err(ExtensionError::Start {
+                extension: owner,
+                message: "the extension thread has stopped".to_owned(),
+            })
+        }
+    }
+
+    /// Tells the extension what happened in a session of one of its debuggers. Dropped when the
+    /// extension is not running, or has nothing listening.
+    pub fn debug_event(&self, extension: &str, event: DebugEvent) {
+        let mut state = self.lock();
+        Self::send(&mut state, extension, Job::Debug(event));
+    }
+
+    /// The extension that declares the debugger `kind`, whether it runs or not.
+    pub fn debugger_owner(&self, kind: &str) -> Option<String> {
+        self.lock().debuggers.get(kind).cloned()
     }
 
     /// Tells extensions what the active editor holds. Call before emitting
@@ -989,6 +1107,55 @@ impl Host {
         all
     }
 
+    /// Everything the monitor shows of the running extension: its cost, why it started, what it
+    /// holds, its last minute and its errors. `None` when it is not running.
+    pub fn activity(&self, extension_id: &str) -> Option<Activity> {
+        let profiler = Arc::clone(&self.lock().workers.get(extension_id)?.profiler);
+        Some(self.read_activity(extension_id, &profiler))
+    }
+
+    /// [`activity`](Self::activity) of every running extension, by id.
+    pub fn activities(&self) -> Vec<(String, Activity)> {
+        let profilers: Vec<(String, Arc<Profiler>)> = self
+            .lock()
+            .workers
+            .iter()
+            .map(|(id, worker)| (id.clone(), Arc::clone(&worker.profiler)))
+            .collect();
+        let mut all: Vec<(String, Activity)> = profilers
+            .into_iter()
+            .map(|(id, profiler)| {
+                let activity = self.read_activity(&id, &profiler);
+                (id, activity)
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
+    fn read_activity(&self, id: &str, profiler: &Profiler) -> Activity {
+        let providers = u32::try_from(self.shared.providers.of(id).len()).unwrap_or(u32::MAX);
+        profiler.activity(providers)
+    }
+
+    /// Starts counting the calls of a running extension by the function that was entered,
+    /// from nothing. [`end_capture`](Self::end_capture) says what it counted.
+    pub fn begin_capture(&self, extension_id: &str) {
+        if let Some(worker) = self.lock().workers.get(extension_id) {
+            worker.profiler.begin_capture();
+        }
+    }
+
+    /// Stops the capture and returns the calls it counted, the one that took longest in all
+    /// first. Empty when none was running or the extension has stopped.
+    pub fn end_capture(&self, extension_id: &str) -> Vec<FunctionCost> {
+        self.lock()
+            .workers
+            .get(extension_id)
+            .map(|worker| worker.profiler.end_capture())
+            .unwrap_or_default()
+    }
+
     /// Stops one extension: its running script is interrupted, queued work is
     /// dropped and its thread is joined. Does nothing when it is not running.
     pub fn deactivate(&self, extension_id: &str) {
@@ -1039,15 +1206,17 @@ impl Host {
         let mut failures = Vec::new();
         {
             let mut state = self.lock();
-            let due: Vec<Extension> = state
+            let due: Vec<(Extension, String)> = state
                 .registered
                 .iter()
                 .filter(|extension| !state.workers.contains_key(&extension.manifest.id))
-                .filter(|extension| extension.manifest.activation.iter().any(&matches))
-                .cloned()
+                .filter_map(|extension| {
+                    let event = extension.manifest.activation.iter().find(|a| matches(a))?;
+                    Some((extension.clone(), event.to_string()))
+                })
                 .collect();
-            for extension in due {
-                if let Err(error) = self.activate_locked(&mut state, &extension) {
+            for (extension, reason) in due {
+                if let Err(error) = self.activate_locked(&mut state, &extension, &reason) {
                     failures.push((extension.manifest.id.clone(), error));
                 }
             }
@@ -1075,7 +1244,8 @@ impl Host {
             else {
                 continue;
             };
-            if let Err(error) = self.activate_locked(state, &found) {
+            let reason = format!("Needed by {}", extension.manifest.name);
+            if let Err(error) = self.activate_locked(state, &found, &reason) {
                 tracing::warn!(
                     "cannot start `{dependency}`, which `{}` needs: {error}",
                     extension.manifest.id
@@ -1089,6 +1259,7 @@ impl Host {
         &self,
         state: &mut State,
         extension: &Extension,
+        reason: &str,
     ) -> Result<(), ExtensionError> {
         let id = extension.manifest.id.clone();
         if state.workers.contains_key(&id) || state.starting.contains(&id) {
@@ -1106,7 +1277,7 @@ impl Host {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
         let interest = Arc::new(Interest::default());
-        let profiler = Arc::new(Profiler::default());
+        let profiler = Arc::new(Profiler::starting(reason));
         let spec = WorkerSpec {
             extension: extension.clone(),
             sink: Arc::clone(&self.sink),

@@ -28,9 +28,59 @@
           "description": "`onView:<id>`: When the view with this id is shown for the first time.",
           "pattern": "^onView:.+$",
           "type": "string"
+        },
+        {
+          "description": "`onDebug:<type>`: When a debugging session of this debugger type starts.",
+          "pattern": "^onDebug:.+$",
+          "type": "string"
         }
       ],
       "description": "An event that starts the script."
+    },
+    "AttributeKind": {
+      "description": "What an attribute holds.",
+      "oneOf": [
+        {
+          "const": "string",
+          "description": "`string`: Text.",
+          "type": "string"
+        },
+        {
+          "const": "number",
+          "description": "`number`: A number, whole or not.",
+          "type": "string"
+        },
+        {
+          "const": "boolean",
+          "description": "`boolean`: `true` or `false`.",
+          "type": "string"
+        },
+        {
+          "const": "array",
+          "description": "`array`: A list of texts.",
+          "type": "string"
+        },
+        {
+          "const": "object",
+          "description": "`object`: A table of values.",
+          "type": "string"
+        }
+      ]
+    },
+    "AttributeRequest": {
+      "description": "Which request an attribute belongs to.",
+      "oneOf": [
+        {
+          "const": "launch",
+          "description": "`launch`: Only when a configuration starts the program.",
+          "type": "string"
+        },
+        {
+          "const": "attach",
+          "description": "`attach`: Only when it joins a program that runs already.",
+          "type": "string"
+        }
+      ]
     },
     "CommandContribution": {
       "additionalProperties": false,
@@ -49,6 +99,200 @@
         "id",
         "title"
       ],
+      "type": "object"
+    },
+    "DebuggerAttribute": {
+      "additionalProperties": false,
+      "description": "An attribute launch.json takes for this debugger: what completion offers and validation\nchecks, and what the person reads when pointing at it.",
+      "properties": {
+        "choices": {
+          "default": [],
+          "description": "The values it may have, for a text that is one of a few.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "default": {
+          "description": "The value used when it is left out, which completion inserts. Of the type above."
+        },
+        "description": {
+          "description": "What it is for, as one or two sentences.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The key in launch.json, such as `program`.",
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/AttributeRequest",
+          "description": "The request it applies to; both when left out."
+        },
+        "required": {
+          "default": false,
+          "description": "Whether a configuration must have it.",
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/AttributeKind",
+          "description": "What it holds; text when left out."
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
+    "DebuggerConfiguration": {
+      "additionalProperties": false,
+      "description": "A configuration to start from, which \"Add Launch Configuration\" offers and launch.json\ncompletes as a snippet.",
+      "properties": {
+        "body": {
+          "additionalProperties": true,
+          "description": "The entry as launch.json writes it: a table with a `name`, the `type` of the debugger and\nits attributes. `${workspaceFolder}` stands for the folder that is open.",
+          "type": "object"
+        },
+        "description": {
+          "description": "What it is for, under the label.",
+          "type": "string"
+        },
+        "label": {
+          "description": "What the list shows, such as `Dart: launch a program`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "body"
+      ],
+      "type": "object"
+    },
+    "DebuggerConnection": {
+      "description": "How Vireo reaches the adapter once it is running.",
+      "oneOf": [
+        {
+          "const": "stdio",
+          "description": "`stdio`: Over the adapter's standard input and output.",
+          "type": "string"
+        },
+        {
+          "const": "tcp",
+          "description": "`tcp`: Over a local port: Vireo picks a free one and writes it where `{port}` stands in the\narguments. What the program prints goes to the terminal that Vireo opens for it.",
+          "type": "string"
+        },
+        {
+          "const": "server",
+          "description": "`server`: Like `tcp`, for an adapter that reports the output of the program itself; what the\nprocess prints is its own, and goes to the log.",
+          "type": "string"
+        }
+      ]
+    },
+    "DebuggerContribution": {
+      "additionalProperties": false,
+      "description": "A debug adapter the extension adds. Configurations name it by its `type`, as the `adapter`\nof an entry of launch.json.",
+      "properties": {
+        "address": {
+          "description": "Where an adapter that runs already listens, as `host:port`. Nothing is started.",
+          "type": "string"
+        },
+        "args": {
+          "default": [],
+          "description": "Its arguments. `{port}` is replaced with the port to listen on, `${extensionFolder}` with\nthe folder of the extension.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attributes": {
+          "description": "The attributes of its configurations beyond those every debugger takes (`name`, `type`,\n`request`, `program`, `args`, `cwd`, `env`, `stopOnEntry`, `preLaunchTask`).",
+          "items": {
+            "$ref": "#/$defs/DebuggerAttribute"
+          },
+          "type": "array"
+        },
+        "configurations": {
+          "description": "Configurations to start from.",
+          "items": {
+            "$ref": "#/$defs/DebuggerConfiguration"
+          },
+          "type": "array"
+        },
+        "connection": {
+          "$ref": "#/$defs/DebuggerConnection",
+          "description": "How Vireo talks to it; over standard input and output when left out."
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Environment variables for the adapter.",
+          "type": "object"
+        },
+        "label": {
+          "description": "The name shown to people.",
+          "type": "string"
+        },
+        "languages": {
+          "default": [],
+          "description": "The languages whose programs it debugs, as Vireo names them, such as `Dart`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "linux": {
+          "$ref": "#/$defs/DebuggerVariant",
+          "description": "What differs on Linux."
+        },
+        "macos": {
+          "$ref": "#/$defs/DebuggerVariant",
+          "description": "What differs on macOS."
+        },
+        "program": {
+          "description": "The executable that is the adapter. A path that starts inside the extension's folder is\nrun from there; a name is looked for on the `PATH`. Running one needs the `process`\npermission. Without it, `address` says where an adapter that runs already listens.",
+          "type": "string"
+        },
+        "type": {
+          "description": "What launch.json names it by: lowercase letters, digits and `-`. Must not be one of\nVireo's own adapters (`codelldb`, `lldb-dap`, `debugpy`, `js-debug`, `java`).",
+          "type": "string"
+        },
+        "windows": {
+          "$ref": "#/$defs/DebuggerVariant",
+          "description": "What differs on Windows."
+        }
+      },
+      "required": [
+        "type",
+        "label"
+      ],
+      "type": "object"
+    },
+    "DebuggerVariant": {
+      "additionalProperties": false,
+      "description": "What a debugger takes a different value of on one platform.",
+      "properties": {
+        "args": {
+          "description": "The arguments on this platform; they replace the debugger's own.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Environment variables added to the debugger's own on this platform.",
+          "type": "object"
+        },
+        "program": {
+          "description": "The executable on this platform.",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "IconThemeContribution": {
@@ -183,7 +427,7 @@
         },
         {
           "const": "process",
-          "description": "`process`: Run programs on this computer, in terminals and tasks."
+          "description": "`process`: Run programs on this computer: in terminals, in tasks and as debug adapters."
         },
         {
           "const": "files:write",
@@ -561,6 +805,13 @@
       "description": "Commands the script may register.",
       "items": {
         "$ref": "#/$defs/CommandContribution"
+      },
+      "type": "array"
+    },
+    "debuggers": {
+      "description": "Debug adapters that launch.json can name, and the script hooks that fill their\nconfigurations in. Running an adapter's program needs the `process` permission.",
+      "items": {
+        "$ref": "#/$defs/DebuggerContribution"
       },
       "type": "array"
     },
