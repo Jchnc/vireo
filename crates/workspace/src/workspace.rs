@@ -26,6 +26,7 @@ mod explain;
 mod extension_develop;
 mod extension_manager;
 mod extension_requests;
+mod extension_schema;
 mod extension_sync;
 mod focus;
 mod folders;

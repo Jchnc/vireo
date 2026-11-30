@@ -19,8 +19,8 @@ use ropey::Rope;
 use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
 use vireo_lsp::{
-    LanguageServer, Launcher, LocalLauncher, PositionEncoding, ServerEvent, ServerRegistry,
-    hover_markdown, install_hint, offset_from_lsp, path_from_uri,
+    LanguageServer, Launcher, LocalLauncher, PositionEncoding, ServerEvent, ServerOptions,
+    ServerRegistry, hover_markdown, install_hint, offset_from_lsp, path_from_uri,
 };
 use vireo_remote::{RemoteFs, RemoteLauncher};
 use vireo_ui::gpui::component::WindowExt as _;
@@ -28,9 +28,9 @@ use vireo_ui::gpui::{App, Context, Entity, EntityId, Task, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
-use super::luau;
 use super::project::ProjectSource;
 use super::tasks::shown_path;
+use super::{extension_schema, luau};
 use crate::actions::RestartLanguageServers;
 use crate::tasks::matcher;
 use crate::tasks::merge::{self, notes};
@@ -322,7 +322,10 @@ impl Workspace {
             launcher,
             config,
             root,
-            java_debug_options(&key.language, root),
+            ServerOptions {
+                initialization_options: java_debug_options(&key.language, root),
+                settings: extension_schema::server_settings(&key.language, root),
+            },
             move |event| {
                 let _ = sender.unbounded_send((name.clone(), generation, event));
             },
