@@ -55,6 +55,7 @@ mod navigate;
 mod onboarding;
 mod operations;
 mod outline;
+mod pages;
 mod panel;
 mod parts;
 mod perf;
@@ -84,6 +85,7 @@ mod sidebar;
 mod snippets;
 mod stash;
 mod state;
+mod surface_documents;
 mod symbols;
 mod sync;
 mod tab_drag;
@@ -800,6 +802,14 @@ impl Workspace {
     }
 
     fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_with_default_editor(&path, window, cx) {
+            return;
+        }
+        self.open_path_as_text(path, window, cx);
+    }
+
+    /// Opens `path` in the text editor, whatever editors extensions offer for its type.
+    fn open_path_as_text(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.open_editor(&path, cx) {
             self.activate_editor(&editor, window, cx);
             return;
@@ -1011,6 +1021,10 @@ impl Workspace {
             return;
         }
         if let Some(handle) = self.active_request_focus(cx) {
+            window.focus(&handle, cx);
+            return;
+        }
+        if let Some(handle) = self.active_surface_focus(cx) {
             window.focus(&handle, cx);
             return;
         }
@@ -1288,6 +1302,9 @@ impl Workspace {
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save_active_surface(window, cx) {
+            return;
+        }
         if let Some(editor) = self.active_editor().cloned() {
             self.save_then(&editor, window, cx, Box::new(|_, _, _| {}));
         }
@@ -1318,6 +1335,8 @@ impl Workspace {
             self.close_browser(id, window, cx);
         } else if let Some(id) = self.active_request().map(|view| view.entity_id()) {
             self.close_request_asking(id, window, cx);
+        } else if let Some(id) = self.active_surface_id() {
+            self.close_surface_asking(id, window, cx);
         } else if let Some(editor) = self.active_editor().cloned() {
             self.close_item(&editor, window, cx);
         }
@@ -1767,6 +1786,10 @@ impl Workspace {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::new_browser_tab))
             .on_action(cx.listener(Self::open_in_browser))
+            .on_action(cx.listener(Self::open_with))
+            .on_action(cx.listener(Self::undo_document))
+            .on_action(cx.listener(Self::redo_document))
+            .on_action(cx.listener(Self::open_web_panel_devtools))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
@@ -1815,6 +1838,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
             .on_action(cx.listener(Self::run_extension_action))
+            .on_action(cx.listener(Self::open_extension_file))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_settings_json))
             .on_action(cx.listener(Self::open_folder_settings_json))
@@ -1853,6 +1877,7 @@ impl Render for Workspace {
         self.sync_bookmarks_visibility(cx);
         self.sync_ref_roots(cx);
         self.hide_unseen_browsers(cx);
+        self.hide_unseen_panels(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
         let (title, rail, sidebar, status) = self.parts.chrome(

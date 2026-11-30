@@ -59,6 +59,10 @@ pub struct Holdings {
     pub providers: u32,
     /// Views it draws.
     pub views: u32,
+    /// Pages it fills in tabs of the editor area.
+    pub pages: u32,
+    /// Web pages of its own, in tabs or as the editor of a kind of file.
+    pub web_pages: u32,
     /// Timers that are set.
     pub timers: u32,
     /// Terminals it started that have not ended.
@@ -389,11 +393,14 @@ impl Profiler {
     fn holdings(&self, providers: u32) -> Holdings {
         let sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
         let count = |length: usize| u32::try_from(length).unwrap_or(u32::MAX);
+        let (views, pages, web_pages) = sources
+            .as_ref()
+            .map_or((0, 0, 0), |sources| sources.views.counts());
         Holdings {
             providers,
-            views: sources
-                .as_ref()
-                .map_or(0, |sources| count(sources.views.count())),
+            views: count(views),
+            pages: count(pages),
+            web_pages: count(web_pages),
             timers: sources
                 .as_ref()
                 .map_or(0, |sources| count(sources.timers.count())),

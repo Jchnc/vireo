@@ -14,6 +14,7 @@ mod explorer;
 mod extensions;
 mod files;
 mod git;
+mod json;
 mod languages;
 mod net;
 mod storage;
@@ -34,7 +35,7 @@ use mlua::{Error, Function, Lua, Result, Table, Value, Variadic};
 use serde_json::Value as Json;
 
 pub(crate) use self::callbacks::{Env, listener, take_callback};
-pub(crate) use self::convert::json_to_lua;
+pub(crate) use self::convert::{json_to_lua, lua_to_json};
 pub(crate) use self::debug::{
     ConfigJob, Resolution, event_name as debug_event_name, event_table as debug_event_table,
     resolve as resolve_debug_config,
@@ -126,6 +127,7 @@ pub(crate) struct ApiContext {
     pub version: String,
     pub declared_commands: HashSet<String>,
     pub declared_views: HashSet<String>,
+    pub declared_pages: HashSet<String>,
     pub dir: PathBuf,
     pub sink: RequestSink,
     pub manifest: Manifest,
@@ -146,6 +148,7 @@ impl ApiContext {
             version: manifest.version.clone(),
             declared_commands: manifest.commands.iter().map(|c| c.id.clone()).collect(),
             declared_views: manifest.views.iter().map(|v| v.id.clone()).collect(),
+            declared_pages: manifest.pages.iter().map(|p| p.id.clone()).collect(),
             dir: spec.extension.dir.clone(),
             sink: Arc::clone(&spec.sink),
             manifest: manifest.clone(),
@@ -244,20 +247,7 @@ pub(crate) fn install(
     globals.set("loadstring", Value::Nil)?;
     globals.set("debug", Value::Nil)?;
 
-    let log = {
-        let id = context.id.clone();
-        lua.create_function(move |_, args: Variadic<Value>| {
-            let mut line = String::new();
-            for (index, value) in args.into_iter().enumerate() {
-                if index > 0 {
-                    line.push(' ');
-                }
-                line.push_str(&tostring.call::<String>(value)?);
-            }
-            tracing::info!("[{id}] {line}");
-            Ok(())
-        })?
-    };
+    let log = print_function(lua, context.id.clone(), tostring)?;
     globals.set("print", log.clone())?;
 
     let (run_async, run_await, runner, run_provider): (Function, Function, Function, Function) =
@@ -267,7 +257,11 @@ pub(crate) fn install(
         handlers: lua.create_table()?,
         views: ViewRuntime::new(
             &context.id,
-            context.declared_views.clone(),
+            (
+                context.declared_views.clone(),
+                context.declared_pages.clone(),
+            ),
+            Arc::clone(&context.shared),
             Arc::clone(&context.sink),
         ),
         pending: lua.create_table()?,
@@ -322,8 +316,13 @@ pub(crate) fn install(
     timers::install(lua, &env, &registry.timers, &vireo)?;
     vireo.set("settings", settings_table(lua, context)?)?;
     vireo.set("storage", storage::storage_table(lua, &env)?)?;
+    vireo.set("json", json::json_table(lua)?)?;
     vireo.set("ui", ui::ui_table(lua)?)?;
     vireo.set("views", ui::views_table(lua, &registry.views)?)?;
+    vireo.set("pages", ui::pages_table(lua, &registry.views)?)?;
+    if context.permitted(Permission::Webview) {
+        vireo.set("webview", ui::webview_table(lua, &registry.views)?)?;
+    }
     vireo.set("on", on_function(lua, &registry.handlers, interest)?)?;
     if context.permitted(Permission::Network) {
         vireo.set("http", net::http_table(lua, &env)?)?;
@@ -338,6 +337,21 @@ pub(crate) fn install(
 
     globals.set("require", require_function(lua, context)?)?;
     Ok(registry)
+}
+
+/// `print` and `vireo.log`: the arguments as one line of the log, under the extension's id.
+fn print_function(lua: &Lua, id: String, tostring: Function) -> Result<Function> {
+    lua.create_function(move |_, args: Variadic<Value>| {
+        let mut line = String::new();
+        for (index, value) in args.into_iter().enumerate() {
+            if index > 0 {
+                line.push(' ');
+            }
+            line.push_str(&tostring.call::<String>(value)?);
+        }
+        tracing::info!("[{id}] {line}");
+        Ok(())
+    })
 }
 
 fn extension_table(lua: &Lua, context: &ApiContext) -> Result<Table> {

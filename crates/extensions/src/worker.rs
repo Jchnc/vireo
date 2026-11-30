@@ -31,6 +31,15 @@ pub(crate) enum Job {
         event: ViewEvent,
         seq: u64,
     },
+    /// What a web page posted.
+    Web {
+        key: String,
+        message: Value,
+    },
+    /// The document of a page was changed by something other than the script.
+    Document {
+        key: String,
+    },
     /// A question for a language provider.
     Provide(Box<ProvideJob>),
     /// A setting changed to this value.
@@ -115,6 +124,8 @@ pub(crate) fn run(
             Job::Command { id, context } => vm.run_command(&id, &context),
             Job::Event(event) => vm.dispatch_event(&event),
             Job::View { view, event, seq } => vm.run_view_event(&view, event, seq),
+            Job::Web { key, message } => vm.run_web_message(&key, &message),
+            Job::Document { key } => vm.run_document_changed(&key),
             Job::Provide(job) => vm.run_provider(*job),
             Job::Setting { key, value } => vm.dispatch_setting(&key, &value),
             Job::Answer { id, answer } => vm.deliver(id, answer),
@@ -278,7 +289,19 @@ impl Vm {
 
     fn run_view_event(&self, view: &str, event: ViewEvent, seq: u64) {
         self.call(&format!("view `{view}`"), || {
-            self.registry.views.event(view, event, seq)
+            self.registry.views.event(&self.lua, view, event, seq)
+        });
+    }
+
+    fn run_web_message(&self, key: &str, message: &Value) {
+        self.call(&format!("web page `{key}`"), || {
+            self.registry.views.web_message(&self.lua, key, message)
+        });
+    }
+
+    fn run_document_changed(&self, key: &str) {
+        self.call(&format!("page `{key}`"), || {
+            self.registry.views.document_changed(&self.lua, key)
         });
     }
 

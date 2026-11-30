@@ -194,6 +194,7 @@ impl Workspace {
         for tab in &self.browsers {
             tab.view.read(cx).set_chords(chords.clone());
         }
+        self.refresh_panel_chords(cx);
     }
 
     /// Reloads the pages of the tabs that follow the files, after files of

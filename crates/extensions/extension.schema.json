@@ -30,6 +30,11 @@
           "type": "string"
         },
         {
+          "description": "`onPage:<id>`: When the page with this id is opened for the first time.",
+          "pattern": "^onPage:.+$",
+          "type": "string"
+        },
+        {
           "description": "`onDebug:<type>`: When a debugging session of this debugger type starts.",
           "pattern": "^onDebug:.+$",
           "type": "string"
@@ -295,6 +300,43 @@
       },
       "type": "object"
     },
+    "EditorContribution": {
+      "additionalProperties": false,
+      "description": "A file type the extension opens in one of its pages: the page reads and writes the\ndocument through the API, and the tab shows when it has unsaved changes.",
+      "properties": {
+        "default": {
+          "default": false,
+          "description": "Whether opening a file of the type shows it in this editor. Otherwise the text editor\nopens it, and Open With offers this one.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Editor id; starts with the extension id followed by `.`.",
+          "type": "string"
+        },
+        "page": {
+          "description": "The page that shows the document, declared in `pages`.",
+          "type": "string"
+        },
+        "patterns": {
+          "description": "Patterns for the file names it opens, such as `*.board.json`; they match the name of the\nfile, not its path.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "What the editor is called in the Open With menu.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "patterns",
+        "page"
+      ],
+      "type": "object"
+    },
     "IconThemeContribution": {
       "additionalProperties": false,
       "description": "An icon theme file shipped by an extension.",
@@ -414,6 +456,33 @@
         }
       ]
     },
+    "PageContribution": {
+      "additionalProperties": false,
+      "description": "A page the extension opens in a tab of the editor area. The script describes it like a\nview, or the page is a web page of the extension's own.",
+      "properties": {
+        "icon": {
+          "description": "Lucide icon name of the tab; a puzzle piece when missing.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Page id; starts with the extension id followed by `.`.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The title of the tab.",
+          "type": "string"
+        },
+        "webview": {
+          "description": "An HTML file of the extension folder that is the page, shown in a web view; the\n`webview` permission is needed. Without it the script describes the page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
     "Permission": {
       "description": "Something the extension must ask for before the API behind it exists.",
       "oneOf": [
@@ -432,6 +501,10 @@
         {
           "const": "files:write",
           "description": "`files:write`: Create, change, move and delete files in the folders you have open."
+        },
+        {
+          "const": "webview",
+          "description": "`webview`: Show web pages of its own in a tab."
         }
       ]
     },
@@ -783,7 +856,7 @@
   "description": "The manifest of a Vireo extension: what it is and everything it contributes.",
   "properties": {
     "activation": {
-      "description": "Events that start the script. Unset or empty, the script starts when\none of the declared commands runs, one of the declared views is\nopened or the Testing view lists tests. After parsing it is never empty\nwhen the extension declares commands, views or test providers.",
+      "description": "Events that start the script. Unset or empty, the script starts when\none of the declared commands runs, one of the declared views or pages is\nopened or the Testing view lists tests. After parsing it is never empty\nwhen the extension declares commands, views, pages or test providers.",
       "items": {
         "$ref": "#/$defs/Activation"
       },
@@ -826,6 +899,13 @@
     "description": {
       "description": "One-line description.",
       "type": "string"
+    },
+    "editors": {
+      "description": "File types the extension opens in one of its pages.",
+      "items": {
+        "$ref": "#/$defs/EditorContribution"
+      },
+      "type": "array"
     },
     "icon_themes": {
       "description": "Contributed icon theme files.",
@@ -873,6 +953,13 @@
     "name": {
       "description": "Display name.",
       "type": "string"
+    },
+    "pages": {
+      "description": "Pages the script may open in the editor area.",
+      "items": {
+        "$ref": "#/$defs/PageContribution"
+      },
+      "type": "array"
     },
     "permissions": {
       "description": "What the extension asks to be allowed to do; the APIs behind a\npermission do not exist without it.",

@@ -34,6 +34,10 @@ pub(super) struct ExtensionsState {
     pages: Vec<PageTab>,
     /// The page that lists what the running extensions do, when it is open.
     monitor: Option<MonitorTab>,
+    /// The tabs of the pages extensions fill.
+    pub(super) surfaces: Vec<super::pages::SurfaceTab>,
+    /// What follows the web pages of those tabs.
+    pub(super) web_events: Vec<Subscription>,
     /// What is wrong in the extensions under development, as the Problems panel lists it.
     pub(super) problems: BTreeMap<PathBuf, Vec<crate::problems_panel::Problem>>,
     pub(super) raw_problems: Vec<(PathBuf, Vec<extensions::Problem>)>,
@@ -70,6 +74,8 @@ impl Workspace {
             panel,
             pages: Vec::new(),
             monitor: None,
+            surfaces: Vec::new(),
+            web_events: Vec::new(),
             raw_problems: Vec::new(),
             problems: BTreeMap::new(),
             _events: events,

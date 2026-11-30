@@ -730,6 +730,7 @@ impl Workspace {
                 .update(cx, crate::scratchpad::RefTracker::files_changed);
         }
         self.browsers_files_changed(changes, cx);
+        self.surfaces_files_changed(changes, window, cx);
         self.refresh_git_of(root, cx);
         let Some(project) = self.project_at(root) else {
             return;

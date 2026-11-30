@@ -214,6 +214,7 @@ mod tests {
             Activation::OnCommand("acme.run".to_owned()),
             Activation::OnLanguage("Rust".to_owned()),
             Activation::OnView("acme.notes".to_owned()),
+            Activation::OnPage("acme.notes.board".to_owned()),
             Activation::OnDebug("acme".to_owned()),
         ];
         let schema = schema();
@@ -229,6 +230,7 @@ mod tests {
                 | Activation::OnCommand(_)
                 | Activation::OnLanguage(_)
                 | Activation::OnView(_)
+                | Activation::OnPage(_)
                 | Activation::OnDebug(_) => {}
             }
             let text = event.to_string();
