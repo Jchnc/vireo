@@ -12,7 +12,7 @@ const USAGE: &str = "\
 Usage: vireo ext <command>
 
 Commands:
-  new <name> [--template command|theme|view] [--dir <folder>]
+  new <name> [--template command|theme|view|language] [--dir <folder>]
         Create an extension in a new folder (default: the current folder).
   check [<folder>]
         Validate the manifest and the syntax of every script, with file and line.

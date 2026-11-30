@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::manifest::MANIFEST_FILE;
+use crate::scaffold_language as language;
 use crate::schema::{SCHEMA_FILE, json_schema};
 use crate::types::{API_TYPES, TYPES_FILE};
 
@@ -23,11 +24,13 @@ pub enum Template {
     Theme,
     /// A view in the sidebar.
     View,
+    /// A language: file types, comments and brackets, and room for a grammar.
+    Language,
 }
 
 impl Template {
     /// Every template, in the order they are offered.
-    pub const ALL: [Self; 3] = [Self::Command, Self::Theme, Self::View];
+    pub const ALL: [Self; 4] = [Self::Command, Self::Theme, Self::View, Self::Language];
 
     /// The name used on the command line.
     pub fn name(self) -> &'static str {
@@ -35,6 +38,7 @@ impl Template {
             Self::Command => "command",
             Self::Theme => "theme",
             Self::View => "view",
+            Self::Language => "language",
         }
     }
 
@@ -44,6 +48,7 @@ impl Template {
             Self::Command => "A script with one command in the palette",
             Self::Theme => "A color theme that extends Vireo Dark",
             Self::View => "A view in the sidebar, drawn from a Luau description",
+            Self::Language => "A language with a tree-sitter grammar built to WebAssembly",
         }
     }
 }
@@ -173,6 +178,16 @@ pub fn scaffold(
             VIEW_MANIFEST,
             "init.luau",
             &[("init.luau", VIEW_SCRIPT), ("README.md", VIEW_README)],
+        ),
+        Template::Language => (
+            language::MANIFEST,
+            MANIFEST_FILE,
+            &[
+                ("README.md", language::README),
+                ("queries/highlights.scm", language::HIGHLIGHTS),
+                ("queries/folds.scm", language::FOLDS),
+                ("queries/outline.scm", language::OUTLINE),
+            ],
         ),
         Template::Theme => (
             THEME_MANIFEST,
@@ -446,6 +461,7 @@ mod tests {
     fn templates_are_named_on_the_command_line() {
         assert_eq!("theme".parse::<Template>(), Ok(Template::Theme));
         assert_eq!("view".parse::<Template>(), Ok(Template::View));
+        assert_eq!("language".parse::<Template>(), Ok(Template::Language));
         assert!("panel".parse::<Template>().is_err());
     }
 }

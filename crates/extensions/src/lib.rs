@@ -22,6 +22,7 @@ mod package;
 mod preferences;
 mod profile;
 mod scaffold;
+mod scaffold_language;
 mod schema;
 mod site;
 mod snapshot;
