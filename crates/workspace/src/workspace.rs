@@ -709,7 +709,7 @@ impl Workspace {
         self.docs.open(view.entity_id());
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
-        self.refresh_ext_features_of(&view, window, cx);
+        self.refresh_ext_features_on_open(&view, window, cx);
         self.load_git_base(&view, cx);
         self.apply_editor_settings(&view, window, cx);
         self.setup_note_editor(&view, cx);

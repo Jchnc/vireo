@@ -106,6 +106,11 @@ impl Workspace {
                 && providers_for(ProviderKind::InlayHints, editor, cx).is_empty())
         {
             self.inlay_tasks.remove(&id);
+            // What providers showed goes with them.
+            if self.ext_language.note_hints(id, false) {
+                let version = editor.read(cx).editor().buffer().version();
+                editor.update(cx, |view, cx| view.set_inlay_hints(version, Vec::new(), cx));
+            }
             return;
         }
         let editor = editor.clone();
@@ -164,7 +169,10 @@ impl Workspace {
             };
             let collected = Round::gather(round, grace, cx.background_executor()).await;
             let _ = this.update_in(cx, |this, _, cx| {
-                hints.extend(provided_hints(collected.into_answers(cx), &rope));
+                let provided = provided_hints(collected.into_answers(cx), &rope);
+                this.ext_language
+                    .note_hints(this.doc_id(&editor), !provided.is_empty());
+                hints.extend(provided);
                 this.inlay_tasks.remove(&this.doc_id(&editor));
                 editor.update(cx, |view, cx| view.set_inlay_hints(version, hints, cx));
             });

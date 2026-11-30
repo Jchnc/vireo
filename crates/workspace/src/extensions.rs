@@ -573,6 +573,16 @@ pub(crate) fn set_enabled(key: &str, enabled: bool, cx: &mut App) {
         cx.global::<Extensions>().host.deactivate(&id);
     }
     apply(false, cx);
+    // What the extension showed, such as hints and diagnostics, goes when it is switched off.
+    if !enabled {
+        announce(
+            Changes {
+                restarted: vec![id],
+                ..Changes::default()
+            },
+            cx,
+        );
+    }
 }
 
 /// Reads one extension's folder again and starts it over.
@@ -650,6 +660,15 @@ pub(crate) fn remove(key: &str, cx: &mut App) {
         let entry = state.entries.remove(at);
         state.host.deactivate(&entry.id());
         state.failures.remove(&entry.id());
+        apply(false, cx);
+        announce(
+            Changes {
+                restarted: vec![entry.id()],
+                ..Changes::default()
+            },
+            cx,
+        );
+        return;
     }
     apply(false, cx);
 }

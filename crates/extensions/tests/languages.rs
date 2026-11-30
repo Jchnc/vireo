@@ -515,3 +515,61 @@ fn what_an_extension_provides_is_listed_with_what_it_is_for() {
     );
     assert_eq!(host.provided_by("acme.other"), []);
 }
+
+/// What providers cost, for the commit that adds them: the lookup that runs before every
+/// question, and the whole way of one question through the extension's thread and back.
+#[test]
+#[ignore = "timing"]
+fn timing_the_lookup_and_a_question() {
+    let (host, _, _root) = start(
+        r#"
+        vireo.languages.register_hover("markdown", function(ctx) return "x" end)
+        vireo.languages.register_hover("toml", function(ctx) return "x" end)
+        vireo.languages.register_hover({ patterns = { ".env*", "*.ini" } }, function(ctx) return "x" end)
+        "#,
+        "",
+    );
+    let hover = provider(&host, ProviderKind::Hover);
+    while host
+        .providers(ProviderKind::Hover, Some("TOML"), None)
+        .is_empty()
+        || host
+            .providers(ProviderKind::Hover, None, Some(".env"))
+            .is_empty()
+    {
+        thread::sleep(Duration::from_millis(2));
+    }
+    let rounds: u32 = 200_000;
+    let started = Instant::now();
+    for _ in 0..rounds {
+        std::hint::black_box(host.providers(ProviderKind::Hover, Some("Rust"), Some("a.rs")));
+    }
+    eprintln!("lookup, no match:  {:?} each", started.elapsed() / rounds);
+    let started = Instant::now();
+    for _ in 0..rounds {
+        std::hint::black_box(host.providers(ProviderKind::Hover, Some("Markdown"), Some("a.md")));
+    }
+    eprintln!("lookup, one match: {:?} each", started.elapsed() / rounds);
+    let started = Instant::now();
+    for _ in 0..rounds {
+        std::hint::black_box(host.providers(ProviderKind::Completion, Some("Rust"), None));
+    }
+    eprintln!(
+        "lookup, no provider of the kind: {:?} each",
+        started.elapsed() / rounds
+    );
+
+    let text = "word ".repeat(20_000);
+    let mut times = Vec::new();
+    for _ in 0..500 {
+        let asked = Instant::now();
+        let provision = host.provide(&hover, request(&text, at(0, 3)));
+        block_on(provision.answer).unwrap().unwrap();
+        times.push(asked.elapsed());
+    }
+    times.sort();
+    eprintln!(
+        "a question on a 100 KB document: median {:?}, p95 {:?}",
+        times[250], times[475]
+    );
+}

@@ -38,9 +38,34 @@ pub(super) struct ExtLanguage {
     incomplete: HashSet<EntityId>,
     /// The wait before such a list is asked for again.
     retry: HashMap<EntityId, Task<()>>,
+    /// The documents that show inlay hints or folding ranges of providers, which are taken
+    /// away when there is no provider left.
+    hinted: HashSet<EntityId>,
+    folded: HashSet<EntityId>,
 }
 
 impl ExtLanguage {
+    /// Notes whether the hints shown for the document `id` include those of providers. Whether
+    /// they did, and now do not: then they are to be taken away.
+    pub(super) fn note_hints(&mut self, id: EntityId, provided: bool) -> bool {
+        if provided {
+            self.hinted.insert(id);
+            false
+        } else {
+            self.hinted.remove(&id)
+        }
+    }
+
+    /// The same for folding ranges.
+    pub(super) fn note_folds(&mut self, id: EntityId, provided: bool) -> bool {
+        if provided {
+            self.folded.insert(id);
+            false
+        } else {
+            self.folded.remove(&id)
+        }
+    }
+
     /// Notes whether the list shown for the document `id` asks to be asked for again as typing
     /// goes on.
     pub(super) fn set_incomplete(&mut self, id: EntityId, incomplete: bool) {
@@ -91,6 +116,22 @@ impl Workspace {
         }
     }
 
+    /// [`Self::refresh_ext_features_of`] for a document that was just opened, which asks nothing
+    /// when no extension provides anything.
+    pub(super) fn refresh_ext_features_on_open(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ProviderKind::ALL
+            .into_iter()
+            .any(|kind| extensions::has_providers(kind, cx))
+        {
+            self.refresh_ext_features_of(editor, window, cx);
+        }
+    }
+
     /// [`Self::refresh_ext_features`] for one document, as when it is opened.
     pub(super) fn refresh_ext_features_of(
         &mut self,
@@ -98,12 +139,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !ProviderKind::ALL
-            .into_iter()
-            .any(|kind| extensions::has_providers(kind, cx))
-        {
-            return;
-        }
         self.schedule_outline(editor, window, cx);
         self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);
         self.schedule_fold_ranges(editor, Duration::ZERO, window, cx);

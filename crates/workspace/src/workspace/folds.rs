@@ -68,6 +68,10 @@ impl Workspace {
                 && providers_for(ProviderKind::Folding, editor, cx).is_empty())
         {
             self.fold_tasks.remove(&id);
+            // What providers folded goes with them.
+            if self.ext_language.note_folds(id, false) {
+                editor.update(cx, EditorView::clear_fold_ranges);
+            }
             return;
         }
         let editor = editor.clone();
@@ -99,7 +103,10 @@ impl Workspace {
             };
             let collected = Round::gather(round, grace, cx.background_executor()).await;
             let _ = this.update_in(cx, |this, _, cx| {
-                ranges.extend(provided_ranges(collected.into_answers(cx)));
+                let provided = provided_ranges(collected.into_answers(cx));
+                this.ext_language
+                    .note_folds(this.doc_id(&editor), !provided.is_empty());
+                ranges.extend(provided);
                 this.fold_tasks.remove(&this.doc_id(&editor));
                 editor.update(cx, |view, cx| view.set_fold_ranges(version, ranges, cx));
             });
