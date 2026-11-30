@@ -1025,6 +1025,8 @@ end } }
 
 **The context menu** of a row opens with a right click, and with Shift+F10 or the Menu key on the row the cursor is on, under that row, with its first entry selected.
 
+**The keyboard** means the same in every list and table of a view: in the view's own list, in a list inside a column, a split or a tab, in a branch that opens, and in a table. Up and Down move the cursor, Home and End go to the first and last row, Right and Left open and close a branch, or step into its first child and out to its parent, Enter and Space run what a click does, Shift with Up or Down extends the selection of a list that has `multiple`, and Ctrl+A selects all of it. The cursor moves within the list or table it is in; a view whose first thing is a table or a list in a column starts it on the first row of that.
+
 **Moving rows.** A list with an `on_move` function can be reordered by dragging: rows, and all the rows selected with the one picked up, are dropped on a row of the list, and a line in the accent color shows where they would land, above that row or below it. The function is called with their keys, the key of the row they were dropped on, `"before"` or `"after"` as the line said, and the key of the list they came from. It is the script that reorders its data and describes the list again; nothing moves until it does.
 
 ```lua
@@ -1399,6 +1401,24 @@ window.addEventListener("vireotheme", () => {}); // the theme changed
 
 and the theme as CSS variables on `:root`, which follow the interface when it changes theme: `--vireo-background`, `--vireo-surface`, `--vireo-elevated`, `--vireo-border`, `--vireo-border-focused`, `--vireo-text`, `--vireo-text-muted`, `--vireo-text-disabled`, `--vireo-accent`, `--vireo-accent-text`, `--vireo-hover`, `--vireo-active`, `--vireo-selection`, `--vireo-error`, `--vireo-warning`, `--vireo-success`, `--vireo-info`, `--vireo-editor-background`, `--vireo-editor-text`, `--vireo-font`, `--vireo-mono-font` and `--vireo-radius`. The page is given a background, a text color and a font from them, with the least weight in the cascade, so a page that styles itself wins. Messages are JSON: whatever `vireo.json` can encode, and whatever `JSON.stringify` can.
 
+**Developer tools.** For an extension that is loaded as under development (Extensions: Develop Extension from Folder), the command Extensions: Open Developer Tools of the Web Page opens the tools of the web view for the page that shows: its DOM, console and network. An installed extension has none: the command says so instead.
+
+**After a restart.** A tab of a declared page (`webview = "..."` in the manifest) comes back as it was, with the extension's file. A tab of a page that a script opened with `html` has no file to come back with: Vireo keeps the tab, its place and its title, and leaves it empty. The extension gives it its page by opening the same `id` (and `instance`) again when it starts, which fills that tab instead of making a new one, and does not take the keys from the tab the person was in. An extension that wants its panel back keeps in `vireo.storage` that it was open, and opens it again on activation:
+
+```lua
+local function open_preview()
+	vireo.storage.set("preview", true, "workspace")
+	vireo.webview.open{ id = "acme.graph.preview", title = "Preview", html = render(),
+		on_message = on_preview_message }
+end
+
+vireo.commands.register("acme.graph.preview", open_preview)
+
+if vireo.storage.get("preview", "workspace") then open_preview() end   -- on activation
+```
+
+A tab that nothing fills stays empty and can be closed. Vireo does not tell a script that the person closed a tab, so a script that wants a closed panel to stay closed clears the flag when the page closes itself (`panel:close()`).
+
 **What a page may load.** Files are served from the extension's folder at `https://<extension id with dashes>.vireo-ext.invalid/`, and from nowhere else: `..`, absolute paths and links that leave the folder are not found. The page runs under a strict content security policy: its own files, `data:` and `blob:`, inline styles and scripts, and no frames, plugins or forms. The network is not reachable unless the extension also asked for `network`; then the page may load from, and be taken to, web addresses. Links that open a new window open in the system browser, and only with `network`. The page gets no camera, microphone, location or other permission, and cannot start programs.
 
 ## Custom editors
@@ -1445,7 +1465,13 @@ end)
 | `document:save()` | writes the file; the page is drawn again |
 | `document:revert()` | throws the changes away and reads the file again |
 
-Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file. A file changed by another program is not noticed while its tab is open; `revert` reads it again. A page that is a [web page](#web-pages) edits a document the same way: its `panel.document` has the same members, and `on_document` hears of a revert.
+Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file. 
+
+**History.** Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z) in a tab of elements step back and forward through what `set_text` changed, up to 200 steps. Changes that follow each other within half a second, as typing does, are one step, a change after stepping back ends the steps forward, and a field that takes the keys itself, such as a text field, keeps its own undo. A step sets the text and draws the page again, as `revert` does; a web page hears `on_document`. A web page has the keys itself: it keeps its own history, and calls `set_text` with the result.
+
+**Files changed by others.** A file of the folder that another program changes, a checkout or a formatter, is noticed. A tab without unsaved changes follows it silently: the text is read again, the history starts over and the page is drawn again. A tab with unsaved changes asks, in a toast that blocks nothing, whether to Reload, which takes the file's text and drops the changes, or Keep Mine, which leaves the page's text as it is, so that saving writes it. Vireo asks once for each text the file has. Writing the file from the tab itself is not a change by another program. Only files in the folders of the window are watched; a file outside them is read again by `revert`.
+
+**Restoring tabs.** The files of the tabs that were open when Vireo closed are read on a thread of their own, so a large file or a slow disk does not hold up the window: the tabs are there at once and their pages start when the text has been read. A file that cannot be read any more closes its tab, and says why. A page that is a [web page](#web-pages) edits a document the same way: its `panel.document` has the same members, and `on_document` hears of a revert.
 
 ## Limits
 

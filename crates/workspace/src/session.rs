@@ -41,6 +41,9 @@ pub(crate) struct SurfaceSnapshot {
     pub title: String,
     /// Whether the instance is a file the page edits.
     pub document: bool,
+    /// Whether the tab shows a web page, which a script may have written.
+    #[serde(default)]
+    pub web: bool,
 }
 
 /// What starts the name a page has among the files of the groups.
@@ -352,11 +355,21 @@ mod tests {
             instance: Some("C:/work/a.board.json".to_owned()),
             title: "a".to_owned(),
             document: true,
+            web: true,
         });
         let text = serde_json::to_string(&page).expect("serializes");
         // One `page` key: the tag. A field of the same name would be written twice.
         assert_eq!(text.matches("\"page\"").count(), 1, "{text}");
         assert_eq!(serde_json::from_str::<Page>(&text).expect("reads"), page);
+    }
+
+    #[test]
+    fn a_page_saved_before_web_pages_were_kept_reads_as_not_web() {
+        let old = r#"{"page":"surface","extension":"a","id":"a.b","instance":null,"title":"t","document":false}"#;
+        let Ok(Page::Surface(surface)) = serde_json::from_str::<Page>(old) else {
+            panic!("reads");
+        };
+        assert!(!surface.web);
     }
 
     fn parse_one(text: &str) -> Option<Session> {

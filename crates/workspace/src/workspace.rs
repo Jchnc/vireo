@@ -81,6 +81,7 @@ mod sidebar;
 mod snippets;
 mod stash;
 mod state;
+mod surface_documents;
 mod symbols;
 mod sync;
 mod tab_drag;
@@ -1766,6 +1767,9 @@ impl Workspace {
             .on_action(cx.listener(Self::new_browser_tab))
             .on_action(cx.listener(Self::open_in_browser))
             .on_action(cx.listener(Self::open_with))
+            .on_action(cx.listener(Self::undo_document))
+            .on_action(cx.listener(Self::redo_document))
+            .on_action(cx.listener(Self::open_web_panel_devtools))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_sidebar))

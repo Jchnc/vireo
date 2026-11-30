@@ -298,7 +298,15 @@ impl Workspace {
             if !(changes.fresh || changes.restarted.contains(&tab.extension)) {
                 continue;
             }
+            // The extensions load after the windows open, so the document of a tab restored at
+            // the start was not given to them yet.
+            if let Some(document) = &tab.document {
+                extensions::set_document(&tab.key, Some(document.snapshot()), cx);
+            }
             match &tab.body {
+                // A page that reads its file starts when the file is read; one a script wrote
+                // starts when the script writes it again.
+                _ if tab.waiting.is_some() => {}
                 super::pages::Body::Tree(view) => view.update(cx, ExtensionView::show),
                 // The new script hears that its web page is there, to answer it.
                 super::pages::Body::Web(_) => {
@@ -475,8 +483,7 @@ impl Workspace {
                 None,
                 None,
                 None,
-                None,
-                None,
+                super::pages::Contents::default(),
                 window,
                 cx,
             );

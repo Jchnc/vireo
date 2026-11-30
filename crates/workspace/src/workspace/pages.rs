@@ -8,11 +8,8 @@
 //! changes, and writes the file when asked to save.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use vireo_extensions::{
-    DocumentChange, DocumentSnapshot, Request, ViewEvent, ViewUpdate, WebSource,
-};
+use vireo_extensions::{Request, ViewEvent, ViewUpdate, WebSource};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
@@ -21,41 +18,15 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::toast::Toast;
 
+use super::surface_documents::SurfaceDocument;
 use super::{TabKey, Workspace};
-use crate::actions::OpenWith;
+use crate::actions::{OpenWebPanelDevTools, OpenWith};
 use crate::extension_views::{ExtensionView, Surface, ViewId};
 use crate::extensions::{self, EditorDecl};
 use crate::group::Batch;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::session::SurfaceSnapshot;
 use crate::web_panel::{Source, WebPanel, WebPanelEvent};
-use crate::workspace::Then;
-
-/// The biggest file an extension's editor is given, in bytes.
-const MAX_DOCUMENT: u64 = 8 * 1024 * 1024;
-
-/// What a tab holds of the file it edits.
-pub(in crate::workspace) struct SurfaceDocument {
-    pub(in crate::workspace) path: PathBuf,
-    /// What the page last set, which is what the file holds after a save.
-    pub(in crate::workspace) text: Arc<str>,
-    /// What the file held when it was read or written last.
-    pub(in crate::workspace) saved: Arc<str>,
-}
-
-impl SurfaceDocument {
-    fn snapshot(&self) -> DocumentSnapshot {
-        DocumentSnapshot {
-            path: self.path.display().to_string(),
-            text: Arc::clone(&self.text),
-            saved: Arc::clone(&self.saved),
-        }
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.text != self.saved
-    }
-}
 
 /// What a tab of a page shows.
 pub(in crate::workspace) enum Body {
@@ -73,6 +44,11 @@ impl Body {
         }
     }
 
+    /// Whether this is the web page of a tab.
+    pub(in crate::workspace) fn is_web(&self) -> bool {
+        matches!(self, Self::Web(_))
+    }
+
     fn element(&self) -> AnyElement {
         match self {
             Self::Tree(view) => view.clone().into_any_element(),
@@ -88,6 +64,24 @@ impl Body {
     }
 }
 
+/// What a tab that is not drawn yet waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::workspace) enum Waiting {
+    /// The file it edits, which is being read.
+    Document,
+    /// Its extension, to give it the web page it had: one a script wrote.
+    Script,
+}
+
+/// What a tab is opened with, besides the page.
+#[derive(Default)]
+pub(in crate::workspace) struct Contents {
+    pub(in crate::workspace) document: Option<SurfaceDocument>,
+    pub(in crate::workspace) web: Option<WebSource>,
+    /// The tab is there, but its page starts later.
+    pub(in crate::workspace) waiting: Option<Waiting>,
+}
+
 /// An open tab of a page.
 pub(in crate::workspace) struct SurfaceTab {
     /// The id of the page, and its instance after a `#`.
@@ -99,7 +93,10 @@ pub(in crate::workspace) struct SurfaceTab {
     pub(in crate::workspace) title: SharedString,
     pub(in crate::workspace) icon: IconName,
     pub(in crate::workspace) document: Option<SurfaceDocument>,
-    _redraw: Subscription,
+    pub(in crate::workspace) waiting: Option<Waiting>,
+    /// Keeps the window drawing again when the body changes.
+    #[allow(dead_code, reason = "held for as long as the tab is")]
+    redraw: Subscription,
 }
 
 /// The id the pretend server of an extension's pages is named after.
@@ -121,14 +118,14 @@ fn plain_title(page: &str) -> String {
 }
 
 impl Workspace {
-    fn surface_at(&self, key: &str) -> Option<usize> {
+    pub(super) fn surface_at(&self, key: &str) -> Option<usize> {
         self.extensions_ui
             .surfaces
             .iter()
             .position(|tab| tab.key == key)
     }
 
-    fn surface_of(&self, id: EntityId) -> Option<&SurfaceTab> {
+    pub(super) fn surface_of(&self, id: EntityId) -> Option<&SurfaceTab> {
         self.extensions_ui
             .surfaces
             .iter()
@@ -201,7 +198,8 @@ impl Workspace {
             id: tab.page.clone(),
             instance: tab.instance.clone(),
             title: tab.title.to_string(),
-            document: tab.document.is_some(),
+            document: tab.document.is_some() || tab.waiting == Some(Waiting::Document),
+            web: tab.body.is_web() || tab.waiting == Some(Waiting::Script),
         })
     }
 
@@ -213,28 +211,36 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EntityId {
-        let document = snapshot
+        let path = snapshot
             .document
             .then(|| snapshot.instance.as_deref().map(PathBuf::from))
-            .flatten()
-            .and_then(|path| {
-                let text: Arc<str> = read_document(&path).ok()?.into();
-                Some(SurfaceDocument {
-                    path,
-                    text: Arc::clone(&text),
-                    saved: text,
-                })
-            });
-        self.open_surface_unshown(
+            .flatten();
+        // A page of web elements that a script wrote has nothing to show until it writes them
+        // again; a file is read before its page starts, without stopping the window.
+        let declared =
+            extensions::page_decl(&snapshot.id, cx).is_some_and(|decl| decl.webview.is_some());
+        let waiting = if path.is_some() {
+            Some(Waiting::Document)
+        } else {
+            (snapshot.web && !declared).then_some(Waiting::Script)
+        };
+        let contents = Contents {
+            waiting,
+            ..Contents::default()
+        };
+        let id = self.open_surface_unshown(
             &snapshot.extension,
             &snapshot.id,
             snapshot.instance.as_deref(),
             Some(snapshot.title.clone()),
-            document,
-            None,
+            contents,
             window,
             cx,
-        )
+        );
+        if let Some(path) = path {
+            Self::restore_document(id, path, window, cx);
+        }
+        id
     }
 
     /// Where the keys go when the tab showing is a page.
@@ -258,19 +264,22 @@ impl Workspace {
         instance: Option<&str>,
         title: Option<String>,
         icon: Option<&str>,
-        document: Option<SurfaceDocument>,
-        web: Option<WebSource>,
+        contents: Contents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EntityId {
-        let id =
-            self.open_surface_unshown(extension, page, instance, title, document, web, window, cx);
+        let restoring = self
+            .surface_at(&surface_key(page, instance))
+            .is_some_and(|at| self.extensions_ui.surfaces[at].waiting == Some(Waiting::Script));
+        let id = self.open_surface_unshown(extension, page, instance, title, contents, window, cx);
         if let Some(tab) = self.surface_of_mut(id)
             && let Some(icon) = icon.and_then(vireo_ui::lucide)
         {
             tab.icon = icon;
         }
-        self.show_surface_tab(id, window, cx);
+        if !restoring {
+            self.show_surface_tab(id, window, cx);
+        }
         id
     }
 
@@ -286,8 +295,7 @@ impl Workspace {
         page: &str,
         instance: Option<&str>,
         title: Option<String>,
-        document: Option<SurfaceDocument>,
-        web: Option<WebSource>,
+        contents: Contents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EntityId {
@@ -297,8 +305,19 @@ impl Workspace {
             if let Some(title) = title {
                 tab.title = title.into();
             }
-            return tab.body.entity_id();
+            let (id, waiting) = (tab.body.entity_id(), tab.waiting);
+            // A tab that waits for its script starts with what the script gives it. One that
+            // reads its file starts when the file is read.
+            if waiting == Some(Waiting::Script) {
+                return self.start_surface(id, contents, window, cx);
+            }
+            return id;
         }
+        let Contents {
+            document,
+            web,
+            waiting,
+        } = contents;
         let decl = extensions::page_decl(page, cx).cloned();
         let title = title
             .or_else(|| decl.as_ref().map(|decl| decl.title.clone()))
@@ -316,7 +335,7 @@ impl Workspace {
             let file = extensions::page_decl(page, cx)?.webview.clone()?;
             Some(WebSource::File(file))
         });
-        let body = if let Some(source) = web {
+        let body = if let Some(source) = web.filter(|_| waiting.is_none()) {
             self.make_web_body(extension, &key, &source, window, cx)
         } else {
             let view = cx.new(|cx| {
@@ -324,14 +343,13 @@ impl Workspace {
                 view.set_surface(Surface::Page, extension.to_owned(), project);
                 view
             });
-            view.update(cx, ExtensionView::show);
+            if waiting.is_none() {
+                view.update(cx, ExtensionView::show);
+            }
             Body::Tree(view)
         };
         let id = body.entity_id();
-        let redraw = match &body {
-            Body::Tree(view) => cx.observe(view, |_, _, cx| cx.notify()),
-            Body::Web(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
-        };
+        let redraw = Self::redraw_with(&body, cx);
         self.extensions_ui.surfaces.push(SurfaceTab {
             key,
             extension: extension.to_owned(),
@@ -341,13 +359,99 @@ impl Workspace {
             title: title.into(),
             icon,
             document,
-            _redraw: redraw,
+            waiting,
+            redraw,
         });
         self.area
             .groups
             .append(self.area.groups.focused(), TabKey::Page(id));
         self.groups_changed(window, cx);
         id
+    }
+
+    /// Has the window drawn again when the body of a tab changes.
+    fn redraw_with(body: &Body, cx: &mut Context<Self>) -> Subscription {
+        match body {
+            Body::Tree(view) => cx.observe(view, |_, _, cx| cx.notify()),
+            Body::Web(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
+        }
+    }
+
+    /// Starts the page of a tab that waited for its file or its script, with `contents`. The
+    /// tab keeps its place; its id changes when a web page takes the place of the elements.
+    pub(super) fn start_surface(
+        &mut self,
+        id: EntityId,
+        contents: Contents,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> EntityId {
+        let Some(at) = self
+            .extensions_ui
+            .surfaces
+            .iter()
+            .position(|tab| tab.body.entity_id() == id)
+        else {
+            return id;
+        };
+        let Contents { document, web, .. } = contents;
+        let tab = &mut self.extensions_ui.surfaces[at];
+        tab.waiting = None;
+        let (key, extension, page) = (tab.key.clone(), tab.extension.clone(), tab.page.clone());
+        if let Some(document) = document {
+            extensions::set_document(&key, Some(document.snapshot()), cx);
+            tab.document = Some(document);
+        }
+        let web = web.or_else(|| {
+            let file = extensions::page_decl(&page, cx)?.webview.clone()?;
+            Some(WebSource::File(file))
+        });
+        let Some(source) = web else {
+            if let Body::Tree(view) = &tab.body {
+                view.update(cx, ExtensionView::show);
+            }
+            cx.notify();
+            return id;
+        };
+        let body = self.make_web_body(&extension, &key, &source, window, cx);
+        let new = body.entity_id();
+        let redraw = Self::redraw_with(&body, cx);
+        let tab = &mut self.extensions_ui.surfaces[at];
+        tab.body = body;
+        tab.redraw = redraw;
+        self.area
+            .groups
+            .replace(&TabKey::Page(id), TabKey::Page(new));
+        self.groups_changed(window, cx);
+        self.save_session(cx);
+        new
+    }
+
+    /// Opens the developer tools of the web page showing. They are for the authors of
+    /// extensions, so only the pages of an extension loaded from a folder under development
+    /// have them.
+    pub(super) fn open_web_panel_devtools(
+        &mut self,
+        _: &OpenWebPanelDevTools,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self
+            .active_surface_id()
+            .and_then(|id| self.surface_of(id))
+            .map(|tab| (tab.extension.clone(), &tab.body));
+        let message = match panel {
+            Some((extension, Body::Web(panel))) if extensions::is_developing(&extension, cx) => {
+                panel.read(cx).webview().open_devtools();
+                return;
+            }
+            Some((_, Body::Web(_))) => {
+                "Developer tools are for extensions under development. Load the extension with \
+                 Extensions: Develop Extension from Folder."
+            }
+            _ => "Show a web page of an extension first.",
+        };
+        window.push_notification(Toast::info(message).title("Developer Tools"), cx);
     }
 
     /// Brings the tab of a page forward and gives it the keys.
@@ -463,8 +567,10 @@ impl Workspace {
                     instance.as_deref(),
                     title,
                     icon.as_deref(),
-                    None,
-                    web,
+                    Contents {
+                        web,
+                        ..Contents::default()
+                    },
                     window,
                     cx,
                 );
@@ -644,231 +750,6 @@ impl Workspace {
             |_, _, _| {},
         );
     }
-
-    // ---- Documents ---------------------------------------------------------------------------
-
-    /// Does what a page asked of the document it edits.
-    fn change_document(
-        &mut self,
-        key: &str,
-        change: DocumentChange,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(at) = self.surface_at(key) else {
-            return;
-        };
-        match change {
-            DocumentChange::Set(text) => {
-                if let Some(document) = &mut self.extensions_ui.surfaces[at].document {
-                    document.text = text.into();
-                    extensions::set_document(key, Some(document.snapshot()), cx);
-                }
-                cx.notify();
-            }
-            DocumentChange::Save => {
-                let id = self.extensions_ui.surfaces[at].body.entity_id();
-                self.save_surface_then(id, window, cx, Box::new(|_, _, _| {}));
-            }
-            DocumentChange::Revert => self.revert_surface(at, window, cx),
-        }
-    }
-
-    /// Throws the changes of a page's document away and reads the file again.
-    fn revert_surface(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = &self.extensions_ui.surfaces[at];
-        let (key, id) = (tab.key.clone(), tab.body.entity_id());
-        let Some(path) = tab.document.as_ref().map(|document| document.path.clone()) else {
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let read = cx
-                .background_executor()
-                .spawn(async move { read_document(&path) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| match read {
-                Ok(text) => {
-                    let text: Arc<str> = text.into();
-                    if let Some(tab) = this.surface_of_mut(id)
-                        && let Some(document) = &mut tab.document
-                    {
-                        document.text = Arc::clone(&text);
-                        document.saved = text;
-                        extensions::set_document(&key, Some(document.snapshot()), cx);
-                    }
-                    extensions::document_changed(&key, cx);
-                    cx.notify();
-                }
-                Err(message) => window.push_notification(Toast::error(message), cx),
-            });
-        })
-        .detach();
-    }
-
-    fn surface_of_mut(&mut self, id: EntityId) -> Option<&mut SurfaceTab> {
-        self.extensions_ui
-            .surfaces
-            .iter_mut()
-            .find(|tab| tab.body.entity_id() == id)
-    }
-
-    /// Writes the document of the tab `id`, then runs `then`; a failure says so and runs nothing.
-    pub(super) fn save_surface_then(
-        &mut self,
-        id: EntityId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        then: Then,
-    ) {
-        let Some(tab) = self.surface_of(id) else {
-            return;
-        };
-        let Some(document) = &tab.document else {
-            then(self, window, cx);
-            return;
-        };
-        let (key, path, text) = (
-            tab.key.clone(),
-            document.path.clone(),
-            Arc::clone(&document.text),
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let written = {
-                let (path, text) = (path.clone(), Arc::clone(&text));
-                cx.background_executor()
-                    .spawn(async move { std::fs::write(&path, text.as_bytes()) })
-                    .await
-            };
-            let _ = this.update_in(cx, |this, window, cx| match written {
-                Ok(()) => {
-                    if let Some(tab) = this.surface_of_mut(id)
-                        && let Some(document) = &mut tab.document
-                    {
-                        document.saved = text;
-                        extensions::set_document(&key, Some(document.snapshot()), cx);
-                    }
-                    cx.notify();
-                    then(this, window, cx);
-                }
-                Err(error) => {
-                    let note = Toast::error(format!("{}: {error}", path.display()))
-                        .title("The file could not be saved");
-                    window.push_notification(note, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Saves the document of the page showing, if it has one. Whether there was one.
-    pub(super) fn save_active_surface(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(key) = self.area.groups.focused_group().active_tab().copied() else {
-            return false;
-        };
-        let Some(tab) = self.surface_for(key).filter(|tab| tab.document.is_some()) else {
-            return false;
-        };
-        let id = tab.body.entity_id();
-        self.save_surface_then(id, window, cx, Box::new(|_, _, _| {}));
-        true
-    }
-
-    /// Opens the file `path` in the editor of an extension: the file is read, then shown in a
-    /// tab of the editor's page whose instance is the path.
-    pub(crate) fn open_in_extension_editor(
-        &mut self,
-        path: PathBuf,
-        editor: &EditorDecl,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (extension, page) = (editor.extension.clone(), editor.page.clone());
-        let instance = path.display().to_string();
-        let key = surface_key(&page, Some(&instance));
-        if let Some(id) = self
-            .surface_at(&key)
-            .map(|at| self.extensions_ui.surfaces[at].body.entity_id())
-        {
-            self.show_surface_tab(id, window, cx);
-            return;
-        }
-        cx.spawn_in(window, async move |this, cx| {
-            let reading = path.clone();
-            let read = cx
-                .background_executor()
-                .spawn(async move { read_document(&reading) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| match read {
-                Ok(text) => {
-                    let text: Arc<str> = text.into();
-                    let title = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned());
-                    let document = SurfaceDocument {
-                        path,
-                        text: Arc::clone(&text),
-                        saved: text,
-                    };
-                    this.open_surface(
-                        &extension,
-                        &page,
-                        Some(&instance),
-                        title,
-                        None,
-                        Some(document),
-                        None,
-                        window,
-                        cx,
-                    );
-                }
-                Err(message) => window.push_notification(Toast::error(message), cx),
-            });
-        })
-        .detach();
-    }
-
-    /// Opens `path` in the editor an extension declares for its type, when one is the default.
-    /// Whether it did.
-    pub(super) fn open_with_default_editor(
-        &mut self,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(name) = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-        else {
-            return false;
-        };
-        let Some(editor) = extensions::editors_for(&name, cx)
-            .into_iter()
-            .find(|editor| editor.default)
-            .cloned()
-        else {
-            return false;
-        };
-        self.open_in_extension_editor(path.to_path_buf(), &editor, window, cx);
-        true
-    }
-}
-
-/// The text of the file `path`, or what to tell the person when it cannot be given to a page.
-fn read_document(path: &Path) -> Result<String, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|error| format!("{}: {error}", path.display()))?
-        .len();
-    if size > MAX_DOCUMENT {
-        return Err(format!(
-            "{} is too large to open in an extension's editor.",
-            path.display()
-        ));
-    }
-    std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]
@@ -888,17 +769,5 @@ mod tests {
     fn a_tab_without_a_title_is_called_after_its_page() {
         assert_eq!(plain_title("acme.pulse.release-notes"), "release notes");
         assert_eq!(plain_title("dashboard"), "dashboard");
-    }
-
-    #[test]
-    fn a_document_is_dirty_when_its_text_is_not_what_was_saved() {
-        let document = |text: &str, saved: &str| SurfaceDocument {
-            path: PathBuf::from("a.json"),
-            text: text.into(),
-            saved: saved.into(),
-        };
-        assert!(!document("{}", "{}").is_dirty());
-        assert!(document("{ }", "{}").is_dirty());
-        assert_eq!(document("a", "b").snapshot().path, "a.json");
     }
 }

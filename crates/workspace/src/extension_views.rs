@@ -23,6 +23,8 @@ mod view;
 use vireo_ui::gpui;
 use vireo_ui::gpui::{App, KeyBinding, actions};
 
+use crate::actions::{RedoDocument, UndoDocument};
+
 pub(crate) use id::ViewId;
 pub(crate) use view::{ExtensionView, Surface, tools};
 
@@ -59,5 +61,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("shift-up", ExtendPrevious, context),
         KeyBinding::new("shift-down", ExtendNext, context),
         KeyBinding::new("ctrl-a", SelectAll, context),
+        KeyBinding::new("ctrl-z", UndoDocument, context),
+        KeyBinding::new("ctrl-y", RedoDocument, context),
+        KeyBinding::new("ctrl-shift-z", RedoDocument, context),
     ]);
 }

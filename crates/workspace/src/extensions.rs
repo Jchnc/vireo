@@ -775,6 +775,17 @@ pub(crate) fn develop_site(id: &str, message: &str, cx: &App) -> Option<(PathBuf
     Some((entry.dir.join(site.file), site.line))
 }
 
+/// Whether the extension `id` is one the person is developing, loaded from a folder they chose
+/// rather than installed.
+pub(crate) fn is_developing(id: &str, cx: &App) -> bool {
+    cx.try_global::<Extensions>().is_some_and(|extensions| {
+        extensions
+            .entries
+            .iter()
+            .any(|entry| entry.id() == id && entry.origin == Origin::Develop)
+    })
+}
+
 /// A script error as people read it: without the id that scripts are named under.
 pub(crate) fn tidy(message: &str, id: &str) -> String {
     message.replace(&format!("{id}/"), "")
