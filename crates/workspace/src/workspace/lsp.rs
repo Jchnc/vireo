@@ -286,6 +286,7 @@ impl Workspace {
         }
         let Some(mut config) = self.lsp.registry.find(language) else {
             if language == luau::LANGUAGE
+                && !self.hint_dismissed(luau::MISSING_SERVER_HINT)
                 && !std::mem::replace(&mut self.lsp.luau_missing_told, true)
             {
                 // A file that opens with the window is opened before the window

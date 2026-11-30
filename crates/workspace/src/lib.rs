@@ -35,6 +35,7 @@ mod ghost;
 mod go_to;
 mod group;
 mod group_actions;
+mod hints;
 mod json_tree;
 mod jsonc;
 mod keybindings;

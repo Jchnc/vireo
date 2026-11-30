@@ -83,6 +83,19 @@ impl Workspace {
         changed
     }
 
+    /// Whether the user turned the notice `name` off with "Don't Show Again".
+    pub(super) fn hint_dismissed(&self, name: &str) -> bool {
+        self.remembered_state().hints.is_dismissed(name)
+    }
+
+    /// Turns the notice `name` off in every window and every run, to be written soon.
+    pub(crate) fn dismiss_hint(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.remembered_state().hints.dismiss(name) {
+            self.remembered.unsaved = true;
+            self.remember_soon(cx);
+        }
+    }
+
     /// The keys of the tasks last run in `folder`, the latest first.
     pub(super) fn remembered_tasks(&mut self, folder: &Path) -> Vec<String> {
         self.remembered_state().tasks.get(folder).to_vec()
