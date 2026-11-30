@@ -61,6 +61,8 @@ impl Workspace {
                 };
                 self.open_path(path, window, cx);
             }
+            // Views take their updates once they can be shown.
+            Request::ViewUpdate(_) => {}
             Request::ScriptError { extension, message } => {
                 tracing::warn!(extension, "{message}");
                 let name = extension_name(&extension, cx);

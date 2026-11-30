@@ -8,6 +8,7 @@ use std::sync::Arc;
 use mlua::{Error, Function, Lua, Result, Table, Value, Variadic};
 
 use crate::host::{Level, Request, RequestSink};
+use crate::ui::{self, ViewRuntime};
 
 /// Largest script or module file a VM will compile.
 const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
@@ -18,6 +19,7 @@ pub(crate) struct ApiContext {
     pub name: String,
     pub version: String,
     pub declared_commands: HashSet<String>,
+    pub declared_views: HashSet<String>,
     pub dir: PathBuf,
     pub sink: RequestSink,
 }
@@ -28,6 +30,8 @@ pub(crate) struct Registry {
     pub commands: Table,
     /// `{ save = {fn...}, open = {fn...} }`.
     pub handlers: Table,
+    /// The views the script registered.
+    pub views: ViewRuntime,
 }
 
 /// Builds the global environment: `vireo`, `print`, `require`, and removes
@@ -61,6 +65,11 @@ pub(crate) fn install(lua: &Lua, context: &Arc<ApiContext>) -> Result<Registry> 
     let registry = Registry {
         commands: lua.create_table()?,
         handlers: lua.create_table()?,
+        views: ViewRuntime::new(
+            &context.id,
+            context.declared_views.clone(),
+            Arc::clone(&context.sink),
+        ),
     };
     registry.handlers.set("save", lua.create_table()?)?;
     registry.handlers.set("open", lua.create_table()?)?;
@@ -75,6 +84,8 @@ pub(crate) fn install(lua: &Lua, context: &Arc<ApiContext>) -> Result<Registry> 
     vireo.set("window", window_table(lua, context)?)?;
     vireo.set("editor", editor_table(lua, context)?)?;
     vireo.set("workspace", workspace_table(lua, context)?)?;
+    vireo.set("ui", ui::ui_table(lua)?)?;
+    vireo.set("views", ui::views_table(lua, &registry.views)?)?;
     vireo.set("on", on_function(lua, &registry.handlers)?)?;
     vireo.set_readonly(true);
     globals.set("vireo", vireo)?;

@@ -45,9 +45,13 @@ pub struct Manifest {
     /// Commands the script may register.
     #[serde(default)]
     pub commands: Vec<CommandContribution>,
+    /// Views the script may register.
+    #[serde(default)]
+    pub views: Vec<ViewContribution>,
     /// Events that start the script. After parsing it is never empty when the
-    /// extension declares commands: an unset or empty list means
-    /// [`Activation::OnCommand`] for every declared command.
+    /// extension declares commands or views: an unset or empty list means
+    /// [`Activation::OnCommand`] for every declared command and
+    /// [`Activation::OnView`] for every declared view.
     #[serde(default)]
     pub activation: Vec<Activation>,
 }
@@ -111,6 +115,33 @@ pub struct CommandContribution {
     pub title: String,
 }
 
+/// A view the extension draws, shown in the sidebar or the bottom panel.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewContribution {
+    /// View id; starts with the extension id followed by `.`.
+    pub id: String,
+    /// Title of the view.
+    pub title: String,
+    /// Lucide icon name of the view's button, such as `notebook-pen`.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Where the view is shown.
+    #[serde(default)]
+    pub location: ViewLocation,
+}
+
+/// Where a contributed view is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewLocation {
+    /// A view of the sidebar, with a button on the view rail.
+    #[default]
+    Sidebar,
+    /// A tab of the bottom panel.
+    Panel,
+}
+
 /// An event that starts an extension's script.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
@@ -123,6 +154,8 @@ pub enum Activation {
     OnLanguage(String),
     /// When any file is saved.
     OnSave,
+    /// When the view with this id is shown for the first time.
+    OnView(String),
 }
 
 impl TryFrom<String> for Activation {
@@ -137,9 +170,10 @@ impl TryFrom<String> for Activation {
                 Some(("onLanguage", name)) if !name.is_empty() => {
                     Ok(Self::OnLanguage(name.to_owned()))
                 }
+                Some(("onView", id)) if !id.is_empty() => Ok(Self::OnView(id.to_owned())),
                 _ => Err(format!(
                     "unknown activation event `{other}`; expected `onStartup`, `onSave`, \
-                     `onCommand:<id>` or `onLanguage:<name>`"
+                     `onCommand:<id>`, `onLanguage:<name>` or `onView:<id>`"
                 )),
             },
         }
@@ -153,6 +187,7 @@ impl fmt::Display for Activation {
             Self::OnSave => f.write_str("onSave"),
             Self::OnCommand(id) => write!(f, "onCommand:{id}"),
             Self::OnLanguage(name) => write!(f, "onLanguage:{name}"),
+            Self::OnView(id) => write!(f, "onView:{id}"),
         }
     }
 }
@@ -232,6 +267,7 @@ impl Manifest {
             }
         }
         self.validate_commands(&fail)?;
+        self.validate_views(&fail)?;
         self.validate_activation(&fail)
     }
 
@@ -264,6 +300,38 @@ impl Manifest {
         Ok(())
     }
 
+    fn validate_views(
+        &self,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        let prefix = format!("{}.", self.id);
+        let mut seen = HashSet::new();
+        for view in &self.views {
+            let id = view.id.as_str();
+            if id.strip_prefix(&prefix).unwrap_or_default().is_empty() {
+                return Err(fail(
+                    id,
+                    format!("view id `{id}` must start with `{prefix}` and continue after it"),
+                ));
+            }
+            check_id(id, "view id").map_err(|message| fail(id, message))?;
+            if view.title.trim().is_empty() {
+                return Err(fail(id, format!("view `{id}` needs a non-empty `title`")));
+            }
+            if view
+                .icon
+                .as_deref()
+                .is_some_and(|icon| icon.trim().is_empty())
+            {
+                return Err(fail(id, format!("`icon` of view `{id}` must not be empty")));
+            }
+            if !seen.insert(id) {
+                return Err(fail(id, format!("view `{id}` is declared twice")));
+            }
+        }
+        Ok(())
+    }
+
     fn validate_activation(
         &mut self,
         fail: &impl Fn(&str, String) -> ExtensionError,
@@ -277,12 +345,25 @@ impl Manifest {
                     format!("activation `{event}` refers to a command that is not declared"),
                 ));
             }
+            if let Activation::OnView(id) = event
+                && !self.views.iter().any(|view| &view.id == id)
+            {
+                return Err(fail(
+                    id,
+                    format!("activation `{event}` refers to a view that is not declared"),
+                ));
+            }
         }
         if self.activation.is_empty() {
             self.activation = self
                 .commands
                 .iter()
                 .map(|command| Activation::OnCommand(command.id.clone()))
+                .chain(
+                    self.views
+                        .iter()
+                        .map(|view| Activation::OnView(view.id.clone())),
+                )
                 .collect();
         }
         Ok(())

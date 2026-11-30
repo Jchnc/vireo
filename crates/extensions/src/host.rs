@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::error::ExtensionError;
 use crate::extension::Extension;
 use crate::manifest::Activation;
+use crate::ui::{ViewEvent, ViewUpdate};
 use crate::worker::{self, Job, WorkerSpec};
 
 /// Largest document sent to a command as `ctx.text`; bigger ones are omitted.
@@ -58,6 +59,8 @@ pub enum Request {
     ReplaceSelection(String),
     /// Open a file in the workspace.
     OpenFile(String),
+    /// A view's tree changed, or its render function failed.
+    ViewUpdate(ViewUpdate),
     /// A script failed or ran out of time or memory; the extension stays usable.
     ScriptError {
         /// Extension id.
@@ -147,6 +150,8 @@ struct State {
     registered: Vec<Extension>,
     /// Command id → id of the extension that declares it.
     commands: HashMap<String, String>,
+    /// View id → id of the extension that declares it.
+    views: HashMap<String, String>,
     workers: HashMap<String, Worker>,
 }
 
@@ -187,7 +192,14 @@ impl Host {
         let mut state = self.lock();
         state.registered = extensions.to_vec();
         state.commands.clear();
+        state.views.clear();
         for extension in extensions {
+            for view in &extension.manifest.views {
+                state
+                    .views
+                    .entry(view.id.clone())
+                    .or_insert_with(|| extension.manifest.id.clone());
+            }
             for command in &extension.manifest.commands {
                 state
                     .commands
@@ -253,6 +265,60 @@ impl Host {
         let job = Job::Command {
             id: command_id.to_owned(),
             context,
+        };
+        if Self::send(&mut state, &owner, job) {
+            Ok(())
+        } else {
+            Err(ExtensionError::Start {
+                extension: owner,
+                message: "the extension thread has stopped".to_owned(),
+            })
+        }
+    }
+
+    /// Delivers an event of the interface to a view, first starting its
+    /// extension when it is [`ViewEvent::Show`] and the extension's activation
+    /// includes `onView:<id>`. `seq` numbers the events of the interface; the
+    /// update that reflects it carries it back. Events for a view whose
+    /// extension is not running are dropped.
+    pub fn view_event(
+        &self,
+        view_id: &str,
+        event: ViewEvent,
+        seq: u64,
+    ) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let owner = state
+            .views
+            .get(view_id)
+            .cloned()
+            .ok_or_else(|| ExtensionError::UnknownView(view_id.to_owned()))?;
+        if !state.workers.contains_key(&owner) {
+            if !matches!(event, ViewEvent::Show) {
+                return Ok(());
+            }
+            let extension = state
+                .registered
+                .iter()
+                .find(|extension| extension.manifest.id == owner)
+                .cloned()
+                .ok_or_else(|| ExtensionError::UnknownView(view_id.to_owned()))?;
+            let lazy =
+                extension.manifest.activation.iter().any(
+                    |activation| matches!(activation, Activation::OnView(id) if id == view_id),
+                );
+            if !lazy {
+                return Err(ExtensionError::ViewNotActivated {
+                    extension: owner,
+                    view: view_id.to_owned(),
+                });
+            }
+            self.activate_locked(&mut state, &extension)?;
+        }
+        let job = Job::View {
+            view: view_id.to_owned(),
+            event,
+            seq,
         };
         if Self::send(&mut state, &owner, job) {
             Ok(())

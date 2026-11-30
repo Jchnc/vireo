@@ -11,11 +11,20 @@ use mlua::{Error, Function, Lua, LuaOptions, Result, StdLib, Table, VmState};
 use crate::api::{self, ApiContext, Registry};
 use crate::extension::Extension;
 use crate::host::{CommandContext, Event, Limits, Request, RequestSink};
+use crate::ui::ViewEvent;
 
 /// Work queued for an extension's thread.
 pub(crate) enum Job {
-    Command { id: String, context: CommandContext },
+    Command {
+        id: String,
+        context: CommandContext,
+    },
     Event(Arc<Event>),
+    View {
+        view: String,
+        event: ViewEvent,
+        seq: u64,
+    },
 }
 
 pub(crate) struct WorkerSpec {
@@ -43,6 +52,7 @@ pub(crate) fn run(
     let _ = ready.send(Ok(()));
 
     vm.run_main();
+    vm.flush_views();
     for job in jobs {
         if vm.budget.cancel.load(Ordering::Relaxed) {
             break;
@@ -50,7 +60,9 @@ pub(crate) fn run(
         match job {
             Job::Command { id, context } => vm.run_command(&id, &context),
             Job::Event(event) => vm.dispatch_event(&event),
+            Job::View { view, event, seq } => vm.run_view_event(&view, event, seq),
         }
+        vm.flush_views();
     }
 }
 
@@ -85,6 +97,7 @@ impl Vm {
             name: manifest.name.clone(),
             version: manifest.version.clone(),
             declared_commands: manifest.commands.iter().map(|c| c.id.clone()).collect(),
+            declared_views: manifest.views.iter().map(|v| v.id.clone()).collect(),
             dir: spec.extension.dir.clone(),
             sink: Arc::clone(&spec.sink),
         });
@@ -149,6 +162,23 @@ impl Vm {
                 table.set("file", file.as_str())?;
                 table.set("language", language.as_deref())?;
                 handler.call::<()>(table)
+            });
+        }
+    }
+
+    fn run_view_event(&self, view: &str, event: ViewEvent, seq: u64) {
+        self.guarded(&format!("view `{view}`"), || {
+            self.registry.views.event(view, event, seq)
+        });
+    }
+
+    /// Draws the views that changed and tells the interface. Each view gets
+    /// its own time budget, and a failure is shown by the view itself.
+    fn flush_views(&self) {
+        for id in self.registry.views.due() {
+            self.guarded(&format!("view `{id}`"), || {
+                self.registry.views.flush(&id);
+                Ok(())
             });
         }
     }
@@ -254,7 +284,7 @@ impl Budget {
 }
 
 /// The message of the innermost error, without Lua's stack traceback.
-fn describe(error: &Error) -> String {
+pub(crate) fn describe(error: &Error) -> String {
     match error {
         Error::CallbackError { cause, .. } | Error::WithContext { cause, .. } => describe(cause),
         Error::RuntimeError(message) => strip_traceback(message).to_owned(),
