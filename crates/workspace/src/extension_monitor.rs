@@ -710,6 +710,8 @@ fn holds_cell(
     let kinds = [
         (IconName::Lightbulb, holds.providers, "language providers"),
         (IconName::PanelLeft, holds.views, "views"),
+        (IconName::AppWindow, holds.pages, "pages"),
+        (IconName::Globe, holds.web_pages, "web pages"),
         (IconName::Timer, holds.timers, "timers"),
         (IconName::SquareTerminal, holds.terminals, "terminals"),
         (IconName::Eye, holds.watches, "file watches"),
@@ -941,6 +943,8 @@ fn holds_text(holds: &Holdings) -> Option<String> {
     let kinds = [
         (holds.providers, "language provider"),
         (holds.views, "view"),
+        (holds.pages, "page"),
+        (holds.web_pages, "web page"),
         (holds.timers, "timer"),
         (holds.terminals, "terminal"),
         (holds.watches, "file watch"),
@@ -1087,12 +1091,13 @@ mod tests {
         assert_eq!(holds_text(&Holdings::default()), None);
         let holds = Holdings {
             providers: 3,
+            pages: 2,
             timers: 1,
             ..Holdings::default()
         };
         assert_eq!(
             holds_text(&holds).as_deref(),
-            Some("Holds 3 language providers, 1 timer.")
+            Some("Holds 3 language providers, 2 pages, 1 timer.")
         );
     }
 

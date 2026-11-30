@@ -256,7 +256,7 @@ impl Workspace {
                 .find(|launches| launches.root == chosen.root)?;
             Some((chosen.root, launches.find(&chosen.name)?))
         });
-        let Some((root, launch)) = launch else {
+        let Some((root, launch)) = launch.or_else(|| self.extension_fallback(cx)) else {
             self.show_debug_view(window, cx);
             notify(
                 window,

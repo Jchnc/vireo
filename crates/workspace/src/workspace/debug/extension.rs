@@ -5,7 +5,7 @@
 //! where the adapter came from; only the few places that tell the extension what happens ask
 //! which extension the session belongs to.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::future::{Either, select};
@@ -85,7 +85,57 @@ fn failure_message(spec: &DebuggerSpec, error: &DapError) -> String {
     }
 }
 
+/// The debugger of an extension that debugs programs in `language`, compared ignoring case.
+fn debugger_for<'a>(specs: &'a [DebuggerSpec], language: &str) -> Option<&'a DebuggerSpec> {
+    specs.iter().find(|spec| {
+        spec.debugger
+            .languages
+            .iter()
+            .any(|debugged| debugged.eq_ignore_ascii_case(language))
+    })
+}
+
+/// What starts `spec` when nothing else is chosen: its first configuration that launches a
+/// program, in the folder `root`. A `program` that names a file that is not there is left out,
+/// so that the extension's configuration provider, which knows better, fills it in.
+fn first_launch(spec: &DebuggerSpec, root: &Path) -> Option<LaunchConfig> {
+    let configuration = spec.debugger.configurations.iter().find(|configuration| {
+        configuration.body.get("request").and_then(Value::as_str) != Some("attach")
+    })?;
+    let mut body = configuration.body.clone();
+    let folder = root.display().to_string();
+    let missing = body
+        .get("program")
+        .and_then(Value::as_str)
+        .is_some_and(|program| {
+            !Path::new(&program.replace("${workspaceFolder}", &folder)).exists()
+        });
+    if missing {
+        body.remove("program");
+    }
+    serde_json::from_value(Value::Object(body)).ok()
+}
+
 impl Workspace {
+    /// What F5 starts when no configuration is chosen and none could be: the debugger of an
+    /// extension for the language of the file that is open, with its first configuration.
+    pub(super) fn extension_fallback(&self, cx: &Context<Self>) -> Option<(PathBuf, Launch)> {
+        let editor = self.active_editor()?.read(cx);
+        let path = editor.path()?.to_path_buf();
+        let root = self.root_for(&path)?.to_path_buf();
+        let names = [
+            editor.language().map(|language| language.name().to_owned()),
+            vireo_language::scan::language_of(&path).map(str::to_owned),
+        ];
+        let specs = extensions::debuggers(cx);
+        let spec = names
+            .iter()
+            .flatten()
+            .find_map(|name| debugger_for(&specs, name))?;
+        let config = first_launch(spec, &root)?;
+        Some((root, Launch::Config(Box::new(config))))
+    }
+
     /// Starts a session with the adapter of `spec`: first the script of its extension may fill
     /// the configuration in, then the adapter is started or reached.
     pub(super) fn connect_extension_adapter(
@@ -349,6 +399,39 @@ mod tests {
             panic!("a program to start");
         };
         assert_eq!(command.program, Path::new("dart"));
+    }
+
+    #[test]
+    fn a_language_picks_the_first_debugger_that_names_it_ignoring_case() {
+        let dart =
+            spec(json!({ "type": "d", "label": "D", "program": "d", "languages": ["Dart"] }));
+        let specs = [dart];
+        assert!(debugger_for(&specs, "dart").is_some());
+        assert!(debugger_for(&specs, "Rust").is_none());
+    }
+
+    #[test]
+    fn the_first_launch_skips_attaching_and_a_program_that_is_not_there() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let dart = spec(json!({
+            "type": "d", "label": "D", "program": "d", "languages": ["Dart"],
+            "configurations": [
+                { "label": "Attach", "body": { "name": "Attach", "request": "attach" } },
+                { "label": "Run", "body": { "name": "Run", "program": "${workspaceFolder}/bin/main.dart", "args": ["x"] } }
+            ]
+        }));
+        let config = first_launch(&dart, folder.path()).expect("a configuration");
+        assert_eq!(config.name, "Run");
+        assert_eq!(config.program, None);
+        assert_eq!(config.args, ["x"]);
+
+        std::fs::create_dir_all(folder.path().join("bin")).expect("folders");
+        std::fs::write(folder.path().join("bin/main.dart"), "").expect("a program");
+        let config = first_launch(&dart, folder.path()).expect("a configuration");
+        assert_eq!(
+            config.program.as_deref(),
+            Some("${workspaceFolder}/bin/main.dart")
+        );
     }
 
     #[test]

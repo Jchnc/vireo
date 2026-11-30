@@ -1046,3 +1046,26 @@ fn the_monitor_sees_why_it_started_what_took_long_and_what_failed() {
     assert_eq!((costs[0].calls, costs[1].calls), (1, 1));
     assert_eq!(host.end_capture("acme.slow").len(), 0);
 }
+
+#[test]
+fn the_monitor_counts_the_views_and_pages_an_extension_registers() {
+    let root = TempDir::new().unwrap();
+    let (host, _collector) = host(Limits::default());
+    let manifest = "[[views]]\nid = \"acme.held.list\"\ntitle = \"List\"\n\n[[pages]]\nid = \"acme.held.board\"\ntitle = \"Board\"\n";
+    let script = "
+vireo.views.register('acme.held.list', function() return {} end)
+vireo.pages.register('acme.held.board', function() return {} end)
+";
+    let ext = make(root.path(), "acme.held", manifest, script);
+    host.activate(&ext).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let holds = host.activity("acme.held").unwrap().holds;
+        if holds.views == 1 && holds.pages == 1 {
+            assert_eq!(holds.web_pages, 0);
+            break;
+        }
+        assert!(Instant::now() < deadline, "{holds:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
