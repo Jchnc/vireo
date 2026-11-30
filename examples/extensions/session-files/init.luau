@@ -1,7 +1,8 @@
 -- Lists the files opened or saved in this session, grouped by language, with a
 -- pinned section on top. A small tour of `vireo.ui`: a section with actions, a
 -- search field, a switch, a tree whose rows carry icons, badges, buttons and a
--- context menu, and an empty state. The pins are kept for the folder that is
+-- context menu, and an empty state. Rows can be selected several at a time, and
+-- the pins reordered by dragging. The pins are kept for the workspace that is
 -- open with `vireo.storage`, and their number is the count on the view's icon.
 
 local ui = vireo.ui
@@ -81,6 +82,34 @@ local function forget(path: string)
 	end
 end
 
+-- A row's function hears its key and the keys of every row selected with it, so
+-- one function acts on them all.
+local function each(act: (string) -> ())
+	return function(_key: string, keys: { string })
+		for _, path in keys do
+			act(path)
+		end
+	end
+end
+
+-- Rows were dragged onto `target`: they leave the pins and come back before or
+-- after it.
+local function move_pins(keys: { string }, target: string, place: string)
+	local moved = {}
+	for _, path in keys do
+		local at = pin_index(path)
+		if at ~= nil then
+			table.remove(pinned, at)
+			table.insert(moved, path)
+		end
+	end
+	local at = (pin_index(target) or #pinned) + (if place == "after" then 1 else 0)
+	for offset, path in moved do
+		table.insert(pinned, at + offset - 1, path)
+	end
+	save_pins()
+end
+
 -- The row of one file. Every row gets its key, the path, when it is used.
 local function file_row(entry: Entry)
 	local is_pinned = pin_index(entry.path) ~= nil
@@ -95,14 +124,14 @@ local function file_row(entry: Entry)
 			{
 				icon = if is_pinned then "pin-off" else "pin",
 				tooltip = if is_pinned then "Unpin" else "Pin",
-				on_click = toggle_pin,
+				on_click = each(toggle_pin),
 			},
 		},
 		menu = {
-			{ label = "Open", icon = "file", on_click = vireo.workspace.open },
-			{ label = if is_pinned then "Unpin" else "Pin", icon = if is_pinned then "pin-off" else "pin", on_click = toggle_pin },
+			{ label = "Open", icon = "file", on_click = each(vireo.workspace.open) },
+			{ label = if is_pinned then "Unpin" else "Pin", icon = if is_pinned then "pin-off" else "pin", on_click = each(toggle_pin) },
 			"-",
-			{ label = "Forget", icon = "x", danger = true, on_click = forget },
+			{ label = "Forget", icon = "x", danger = true, on_click = each(forget) },
 		},
 	})
 end
@@ -181,7 +210,7 @@ local function render()
 		end
 	end
 	if #pins > 0 then
-		table.insert(nodes, ui.section({ key = "pinned", title = "Pinned", count = #pins, children = { ui.list({ key = "pins", rows = pins }) } }))
+		table.insert(nodes, ui.section({ key = "pinned", title = "Pinned", count = #pins, children = { ui.list({ key = "pins", multiple = true, on_move = move_pins, rows = pins }) } }))
 	end
 
 	if next(files) == nil then
@@ -215,7 +244,7 @@ local function render()
 				end,
 			},
 		},
-		children = { ui.list({ key = "files", rows = rows }) },
+		children = { ui.list({ key = "files", multiple = true, rows = rows }) },
 	}))
 	return nodes
 end
