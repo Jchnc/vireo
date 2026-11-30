@@ -10864,6 +10864,7 @@ dependencies = [
  "ignore",
  "mlua",
  "ropey 1.6.1",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",

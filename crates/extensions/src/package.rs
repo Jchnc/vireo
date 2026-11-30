@@ -17,6 +17,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::check::{Finding, Severity, check};
 use crate::extension::{Extension, load_dir};
 use crate::manifest::{MANIFEST_FILE, Manifest};
+use crate::schema::SCHEMA_FILE;
 
 /// File name extension of a packaged extension, without the dot.
 pub const PACKAGE_EXTENSION: &str = "vireoext";
@@ -81,8 +82,8 @@ pub fn is_package(path: &Path) -> bool {
 }
 
 /// The files of the extension in `dir` that are shipped, relative to it and
-/// sorted: everything but hidden entries, build folders, symbolic links and
-/// packages.
+/// sorted: everything but hidden entries, build folders, symbolic links,
+/// packages and the schema that editors read the manifest by.
 pub fn shipped_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     collect(dir, Path::new(""), &mut files)?;
@@ -104,7 +105,7 @@ fn collect(root: &Path, relative: &Path, files: &mut Vec<PathBuf>) -> io::Result
             if !SKIPPED_FOLDERS.contains(&&*name_text) {
                 collect(root, &path, files)?;
             }
-        } else if kind.is_file() && !is_package(&path) {
+        } else if kind.is_file() && !is_package(&path) && path != Path::new(SCHEMA_FILE) {
             files.push(path);
         }
     }
@@ -437,6 +438,8 @@ mod tests {
         sample(&source, "1.0.0");
         write(&source, ".git/config", "ignored");
         write(&source, "target/big.bin", "ignored");
+        write(&source, SCHEMA_FILE, "{}");
+        write(&source, "docs/extension.schema.json", "{}");
         let package = work.path().join("words.vireoext");
         let (packed, warnings) = pack(&source, &package).expect("packs");
         assert_eq!(packed.manifest.id, "acme.words");
@@ -452,6 +455,9 @@ mod tests {
         assert!(installed.dir.join("init.luau").is_file());
         assert!(!installed.dir.join(".git").exists());
         assert!(!installed.dir.join("target").exists());
+        // The schema beside the manifest is for editors; one deeper is a file of the extension.
+        assert!(!installed.dir.join(SCHEMA_FILE).exists());
+        assert!(installed.dir.join("docs").join(SCHEMA_FILE).is_file());
         assert!(!extensions.join(STAGING_DIR).exists());
 
         let newer = work.path().join("newer");

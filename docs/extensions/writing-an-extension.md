@@ -20,6 +20,7 @@ hello/
   init.luau        the script
   README.md        shown on the extension's page in Vireo
   vireo.d.luau     types of the vireo API, for autocomplete
+  extension.schema.json   the schema of the manifest, for completion
 ```
 
 Edit the message in `init.luau`, save, and run **Hello: Say Hello** from the palette. The new text appears at once. A mistake in the script is reported with its file and line in a notification and in the Problems panel.
@@ -55,6 +56,8 @@ title = "Say Hello"
 ```
 
 `api` is the extension API the extension is written for. Every key, the contributions that exist before the script starts (key bindings, menus, status bar items, settings) and the activation events that decide when the script starts are in [Manifest](../../crates/extensions/README.md#manifest). The script stays idle until one of its events happens, so an extension costs nothing before it is used. Errors in the manifest name the line.
+
+In Vireo, `extension.toml` has completion, documentation on hover and validation as you type, wherever the extension lives, once the [taplo](https://taplo.tamasfe.dev) language server is installed. The schema behind it is `extension.schema.json`, written beside the manifest of a new extension and named on its first line, `#:schema ./extension.schema.json`, so other editors that read that line can use it too. It is not part of a package.
 
 ## The API
 
