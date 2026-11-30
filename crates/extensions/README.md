@@ -30,6 +30,10 @@ extensions = ["rsx"]           # without the dot
 file_names = []                # exact names such as "Justfile"
 line_comment = "//"            # optional override
 
+[[snippets]]                   # a file of snippets for one language, see Language features
+language = "Markdown"
+path = "snippets/markdown.toml"  # relative, must exist, .toml
+
 [[language_servers]]
 language = "Python"
 name = "ruff"
@@ -826,6 +830,353 @@ An `icon` is the name of a Lucide icon in kebab case, such as `list-todo`, `bug`
 
 Scripts run in Luau's sandbox: the standard libraries are read-only, `io`, `debug`, `package`, `loadstring` and the file `require` of stock Luau are absent, and `os` only offers `time`, `clock`, `date` and `difftime`. Globals a script defines are private to its extension. The `vireo` table is read-only. An error raised by an API function reaches `pcall` as an error object: use `tostring(err)` to read it.
 
+## Language features
+
+An extension can be a language tool: a linter, a framework helper, a smart snippet engine, a source of inline suggestions. It registers **providers** with `vireo.languages.register_*`, each for the documents a **selector** names, and Vireo asks them while the document is edited. What they answer shows in the same places and the same way as what a language server answers, merged with it: completion items in one list, hover text in one popup, quick fixes in one lightbulb, diagnostics in one Problems panel.
+
+```lua
+vireo.languages.register_hover("markdown", function(ctx)
+	local word = ctx.doc.line(ctx.position.line):sub(ctx.position.col, ctx.position.col + 3)
+	if word == "TODO" then
+		return "**TODO** marks work that is not done."
+	end
+end)
+```
+
+The extension must be running to be asked: list `onLanguage:markdown` in `activation` for a provider of one language, or `onStartup` for providers of file patterns.
+
+### Selectors
+
+The first argument of every `register_*` says which documents the provider is for.
+
+```lua
+vireo.languages.register_hover("markdown", provider)                        -- one language
+vireo.languages.register_hover({ "toml", "yaml" }, provider)                -- several
+vireo.languages.register_hover({ patterns = { ".env*", "**/config/*.ini" } }, provider)
+vireo.languages.register_hover({ languages = { "json" }, patterns = { "tsconfig*.json" } }, provider)
+vireo.languages.register_hover("*", provider)                               -- every language
+```
+
+A language is a name as Vireo shows it, compared ignoring case. A pattern is a glob: without a `/` it is matched against the file name, with one against the whole path (written with `/` on every system). A document is selected when its language or one of the patterns matches.
+
+### What a provider is called with and may answer
+
+A provider is `function(ctx, reply)`. `ctx` always has `ctx.doc`, the document **as it was when the question was asked**: `doc.path`, `doc.language`, `doc.version`, `doc.text()`, `doc.line(n)` (from 1, no line break; nil past the end) and `doc.line_count()`. It also has what the kind needs: `ctx.position` (a `{ line, col }` from 1, `col` counting characters), `ctx.range` (`{ from, to }`), and for completion `ctx.trigger` and `ctx.word`. Positions the provider returns count the same way.
+
+A provider answers in one of three ways, whichever suits it:
+
+```lua
+-- 1. Return the answer. Returning nothing, with nothing started, is "nothing to offer".
+vireo.languages.register_hover("markdown", function(ctx) return "text" end)
+
+-- 2. Call reply later, as callbacks do everywhere in the API.
+vireo.languages.register_hover("markdown", function(ctx, reply)
+	vireo.clipboard.read(function(text) reply("clipboard: " .. text) end)
+end)
+
+-- 3. Wait with vireo.await: the provider runs as if inside vireo.async, and what it returns is
+--    the answer.
+vireo.languages.register_hover("markdown", function(ctx)
+	local text = vireo.await(vireo.clipboard.read)
+	return "clipboard: " .. text
+end)
+```
+
+What is returned is checked before Vireo uses it. A mistake names the entry and the field (`completion item 3: unknown kind "func"; expected "function", "method", ...`); it is recorded with the extension, where its row and its page show it, and the question is answered with nothing. It does not raise a notification: providers are asked all the time.
+
+### The performance contract
+
+Providers run on the extension's own thread, never on the interface's, under these rules:
+
+- **A deadline for every question**, counted from the moment it was asked, so a slow provider is never waited for. Completion 150 ms, hover and signature help 300 ms, code actions, inlay hints, code lenses and folding 500 ms, definitions, references and symbols 1 s, formatting 2 s, inline completion 3 s. A provider that does asynchronous work may ask for more with `{ timeout_ms = 2000 }` as its last argument, from 50 ms to 10 s. The script is stopped when its time runs out, and the extension keeps working.
+- **Stale questions are dropped.** A question is cancelled when the text changed or another replaced it. One that waited in the queue behind other work past its deadline, or after it was cancelled, is dropped without running.
+- **Language servers are never held back.** Once a language server has answered, providers get 30 ms more; what they say after is left out. Without a server, a provider has its own deadline.
+- **Nothing runs on every keystroke** unless the provider asked for it: completion is asked when a word starts and at its `triggers`; hover when the pointer rests; code actions when the cursor rests and when the list is opened; inlay hints, code lenses, symbols and folding when edits settle (250 ms); inline completion after a pause in typing (`delay_ms`, 250 ms by default), only for providers that registered for `typing`. A document no provider is registered for costs nothing.
+- **At most 5 000 entries** of any answer are used, and text is cut at 64 KiB.
+
+### Completion
+
+```lua
+vireo.languages.register_completion(selector, provider, { triggers = { "@" } })
+```
+
+Called while typing a word and after each of `triggers`. `ctx.word` is the word that ends at the cursor, `ctx.trigger` the character that asked, if one did. Returns a list of items, or `{ items = ..., incomplete = true }` when the list is only some of the matches (Vireo asks again as typing goes on). An item is a string, or:
+
+| Field | Meaning |
+| --- | --- |
+| `label` | what the list shows (required) |
+| `kind` | `"function"`, `"method"`, `"constructor"`, `"class"`, `"struct"`, `"enum"`, `"interface"`, `"type"`, `"module"`, `"namespace"`, `"field"`, `"property"`, `"variable"`, `"constant"`, `"enum_member"`, `"keyword"`, `"snippet"` or `"text"` |
+| `detail` | a short note after the label |
+| `docs` | Markdown for the panel beside the list |
+| `insert`, `snippet` | what is written, and whether it has placeholders (`$1`, `${1:default}`, `${1\|a,b\|}`, `$0`) |
+| `replace` | the range replaced; the word before the cursor when left out |
+| `edits` | edits elsewhere made along with it, such as an import |
+| `sort`, `filter` | what the list is ordered by and what typing is matched against; the label when left out |
+| `preselect` | select it first when it matches |
+
+```lua
+vireo.languages.register_completion("markdown", function(ctx)
+	return {
+		{ label = "callout", kind = "snippet", detail = "A highlighted note",
+		  insert = "> **${1|Note,Tip|}**: ${2:text}$0", snippet = true },
+	}
+end, { triggers = { ">" } })
+```
+
+### Hover
+
+```lua
+vireo.languages.register_hover(selector, provider)
+```
+
+Called when the pointer rests on a word. Returns Markdown: a string, or a list of strings. It follows what the language server says, under a divider.
+
+```lua
+vireo.languages.register_hover({ patterns = { ".env*" } }, function(ctx)
+	local name = ctx.doc.line(ctx.position.line):match("^([%w_]+)=")
+	if name then return "`" .. name .. "` is read by the app at startup." end
+end)
+```
+
+### Definition and references
+
+```lua
+vireo.languages.register_definition(selector, provider)
+vireo.languages.register_references(selector, provider)
+```
+
+Called by Go to Definition (F12) and Find References. Each returns a list of locations, `{ path = "...", from = pos, to = pos }`; `path` is the document itself when left out, and may be in another file, absolute or relative to the open folder. One definition is gone to at once, several are listed to pick from; what a language server says goes first.
+
+```lua
+vireo.languages.register_definition("markdown", function(ctx)
+	local target = ctx.doc.line(ctx.position.line):match("%[%[(.-)%]%]")
+	if target then
+		return { { path = target .. ".md", from = { line = 1, col = 1 } } }
+	end
+end)
+```
+
+### Document symbols
+
+```lua
+vireo.languages.register_symbols(selector, provider)
+```
+
+Returns the outline of the document, which breadcrumbs, Go to Symbol in Editor and the outline list: `{ name, kind, from, to, name_range, children }`, where `from` and `to` span the whole symbol and `name_range` is where going to it lands. `kind` is `"file"`, `"module"`, `"namespace"`, `"package"`, `"class"`, `"method"`, `"property"`, `"field"`, `"constructor"`, `"enum"`, `"interface"`, `"function"`, `"variable"`, `"constant"`, `"string"`, `"number"`, `"boolean"`, `"array"`, `"object"`, `"key"`, `"null"`, `"enum_member"`, `"struct"`, `"event"`, `"operator"` or `"type_parameter"`.
+
+```lua
+vireo.languages.register_symbols("markdown", function(ctx)
+	local symbols = {}
+	for number = 1, ctx.doc.line_count() do
+		local title = ctx.doc.line(number):match("^#+%s+(.*)")
+		if title then
+			table.insert(symbols, { name = title, kind = "string", from = { line = number, col = 1 } })
+		end
+	end
+	return symbols
+end)
+```
+
+### Code actions
+
+```lua
+vireo.languages.register_code_actions(selector, provider)
+```
+
+Called when the cursor rests (it lights the lightbulb) and when Ctrl+. or the bulb opens the list. `ctx.range` is the selection. Returns actions: `{ title, kind, edits, files, command, args, preferred }`. `kind` is `"quickfix"` (the default), `"refactor"` or `"source"`. `edits` are made together as one undo step, in the text the question was asked about; if it changed meanwhile, nothing is made. `files` changes other files, `{ path, edits }` for each, with the edits in the positions of the file as it is on disk: it needs the `files:write` permission, the person sees every change in a preview before anything is made, an open file with unsaved changes is left out and said so, and the document the action was asked for is changed with `edits`, not here. Open files change in their editors, one undo step each. `command` is a command of the extension that runs after the edits and gets `args` as `ctx.args`. An action needs `edits`, `files` or a `command`.
+
+```lua
+vireo.languages.register_code_actions("markdown", function(ctx)
+	local line = ctx.doc.line(ctx.range.from.line)
+	if line:find("%s+$") then
+		return { { title = "Remove trailing spaces", preferred = true,
+			edits = { { from = { line = ctx.range.from.line, col = #line:gsub("%s+$", "") + 1 },
+				to = { line = ctx.range.from.line, col = #line + 1 }, text = "" } } } }
+	end
+end)
+```
+
+### Diagnostics
+
+```lua
+local lint = vireo.diagnostics.create("markdown-lint")
+lint.set(path, items)    -- replaces what the collection reports for the file
+lint.clear(path_or_nil)  -- nil: every file
+```
+
+A collection is a named set of problems. They are underlined in the editors that have the file open, listed in the Problems panel with those of language servers and tasks, and counted in the status bar. An item is `{ from, to, message, severity, source, code, fixes }`: `severity` is `"error"` (the default), `"warning"`, `"info"` or `"hint"`; `source` names the check (the collection's name when left out); `fixes` are `{ title, edits }` and appear in the lightbulb and Ctrl+. for the lines they are on. Positions are of the text the script read: when `path` is the active editor, Vireo knows which version that was and moves the diagnostics through the edits made since.
+
+Lint when the text settles, not on every keystroke. `change` fires 300 ms after typing pauses, with at most one waiting:
+
+```lua
+local lint = vireo.diagnostics.create("markdown-lint")
+
+local function check()
+	local path = vireo.editor.path()
+	if not path or vireo.editor.language() ~= "Markdown" then return end
+	local items = {}
+	for number = 1, vireo.editor.line_count() do
+		local line = vireo.editor.line(number)
+		local at = line:find("%s+$")
+		if at then
+			table.insert(items, {
+				from = { line = number, col = at }, to = { line = number, col = #line + 1 },
+				message = "Trailing spaces", severity = "warning",
+				fixes = { { title = "Remove them", edits = { { from = { line = number, col = at },
+					to = { line = number, col = #line + 1 }, text = "" } } } },
+			})
+		end
+	end
+	lint.set(path, items)
+end
+
+vireo.on("open", check)
+vireo.on("change", check)
+vireo.on("save", check)
+```
+
+What an extension reports is removed when it is switched off or reloaded.
+
+### Formatting
+
+```lua
+vireo.languages.register_formatter(selector, provider)
+vireo.languages.register_range_formatter(selector, provider)
+```
+
+Used by Format Document, format on save and, with a range formatter, Format Selection and format on paste. `ctx.options` is `{ tab_size, insert_spaces }`. Return the edits to make, or the whole document as it should be: Vireo works out the smallest edits from it, so cursors and marks stay where they were. Everything is applied as one undo step. `ctx.range` is the range to format for a range formatter; without one, a document formatter's answer is used for the lines of the selection that it changes.
+
+Which formatter formats a file follows the setting `format.formatter`: `auto` picks Vireo's own formatter where there is one, then the language server, then an extension's; `extension` picks the extension's over the others. Set it for one language in a `"[language]"` block.
+
+```lua
+vireo.languages.register_formatter("toml", function(ctx)
+	local lines = {}
+	for number = 1, ctx.doc.line_count() do
+		lines[number] = ctx.doc.line(number):gsub("%s*=%s*", " = ")
+	end
+	return table.concat(lines, "\n")
+end)
+```
+
+### Inlay hints
+
+```lua
+vireo.languages.register_inlay_hints(selector, provider)
+```
+
+Text shown inside the code, for the lines in `ctx.range`. Returns `{ at = pos, label, kind, pad_left, pad_right }`; `kind` is `"type"`, `"parameter"` or `"other"`. They follow the hints of the language server and the setting `editor.inlay_hints`.
+
+```lua
+vireo.languages.register_inlay_hints({ patterns = { "*.css" } }, function(ctx)
+	local hints = {}
+	for number = ctx.range.from.line, ctx.range.to.line do
+		local line = ctx.doc.line(number) or ""
+		for column, hex in line:gmatch("()#(%x%x%x%x%x%x)") do
+			table.insert(hints, { at = { line = number, col = column }, label = "rgb", kind = "other", pad_right = true })
+		end
+	end
+	return hints
+end)
+```
+
+### Code lenses
+
+```lua
+vireo.languages.register_code_lens(selector, provider)
+```
+
+Clickable text after the line of a declaration. Returns `{ line, title, command, args }`; several titles on one line are written side by side. A click runs `command`, a command of the extension, with `args` as `ctx.args`. A title without a command is only text.
+
+```lua
+vireo.commands.register("acme.lens.run", function(ctx)
+	vireo.window.show_message("Run " .. ctx.args.name)
+end)
+
+vireo.languages.register_code_lens("markdown", function(ctx)
+	local lenses = {}
+	for number = 1, ctx.doc.line_count() do
+		local name = ctx.doc.line(number):match("^## (.*)")
+		if name then
+			table.insert(lenses, { line = number, title = "Run", command = "acme.lens.run", args = { name = name } })
+		end
+	end
+	return lenses
+end)
+```
+
+### Signature help
+
+```lua
+vireo.languages.register_signature_help(selector, provider)
+```
+
+Asked after `(` and `,`, and after each of the `triggers` it names, such as `{ triggers = { "<" } }`. Returns the signature of the call around the cursor: a string, or `{ label, parameters, active }` where `parameters` lists the parts of `label` and `active` (from 1) is the one being typed, which is drawn bold.
+
+```lua
+vireo.languages.register_signature_help("markdown", function(ctx)
+	return { label = "link(text, target)", parameters = { "text", "target" }, active = 1 }
+end)
+```
+
+### Inline completion
+
+```lua
+vireo.languages.register_inline_completion(selector, provider, { trigger = "typing", delay_ms = 250 })
+```
+
+Ghost text after the cursor: Tab writes it, Escape or any edit or move takes it away. Return text, or `{ text }`; a suggestion of several lines shows its first line and how many more there are (`… +2 lines`), because the editor has no room between its lines to draw them, and Tab writes all of it. By default it is asked after a pause in typing (`delay_ms`); with `trigger = "manual"` only when the key is pressed (Alt+\, Editor: Show Inline Suggestion). `ctx.automatic` tells which. Nothing is asked while the completion list is open or with several cursors. A provider that fetches suggestions from a service should use `vireo.await` and ask for a longer `timeout_ms`.
+
+```lua
+vireo.languages.register_inline_completion("markdown", function(ctx)
+	local line = ctx.doc.line(ctx.position.line)
+	if line:sub(1, ctx.position.col - 1) == "- [" then
+		return " ] "
+	end
+end, { delay_ms = 150 })
+```
+
+### Folding
+
+```lua
+vireo.languages.register_folding(selector, provider)
+```
+
+Returns `{ from = line, to = line }` pairs: the first line stays visible when the rest folds. They join the ranges of the language server.
+
+```lua
+vireo.languages.register_folding("markdown", function(ctx)
+	local folds, start = {}, nil
+	for number = 1, ctx.doc.line_count() do
+		local fence = ctx.doc.line(number):find("^```")
+		if fence and not start then start = number
+		elseif fence then table.insert(folds, { from = start, to = number }); start = nil end
+	end
+	return folds
+end)
+```
+
+### Snippets
+
+An extension can ship snippets for a language, offered in completion as items of kind snippet. They are declared in the manifest and written in a TOML file of their own:
+
+```toml
+[[snippets]]
+language = "Markdown"
+path = "snippets/markdown.toml"
+```
+
+```toml
+[[snippet]]
+name = "Callout"                # shown beside the prefix when there is no description
+prefix = "callout"              # what is typed to get it: one word, or a list of them
+description = "A highlighted note"
+body = """
+> **${1|Note,Tip,Warning|}**: ${2:text}
+$0"""                           # a text, or a list of lines
+```
+
+The body is written as snippets are everywhere in Vireo: `$1` and `${1:default}` are the places the cursor visits with Tab, `${1|a,b|}` offers a choice, `$0` is where it ends, and variables such as `$TM_FILENAME`, `$TM_SELECTED_TEXT`, `$CLIPBOARD` and `$LINE_COMMENT` stand for what they name. Mistakes in the file, with their line, stop the extension from loading and are shown by `vireo ext check`.
+
 ## Views
 
 An extension can add its own views to the sidebar, each with a button on the view rail, or to the bottom panel, each a tab. It does not draw them: it describes them, in Luau, as a tree of a few elements, and Vireo draws that tree with the widgets of its own views. A view therefore follows the theme and the zoom, scrolls, folds, takes the keyboard and opens its menus exactly like the ones Vireo ships, and a script can never hold up the window: the script runs on its own thread, Vireo draws what it last described, and a view whose script is slow shows a quiet placeholder until it has something to show.
@@ -1084,6 +1435,8 @@ An element is a plain table: no styles, colors, sizes or custom drawing, so ever
 | Memory per VM | 64 MiB |
 | `vireo.storage` | 1 MiB per scope, keys up to 128 bytes |
 | `ctx.text` | omitted above 1 MiB |
+| Time for a language provider's answer | 150 ms to 3 s by kind, up to 10 s on request, see Language features |
+| Entries in an answer of a provider | 5 000, text cut at 64 KiB |
 | Script or module file | 4 MiB |
 | Requests in flight (files, network, programs, git), all extensions together | 16 |
 | Timers | 256 per extension, none shorter than 50 ms when repeating, none longer than a day |

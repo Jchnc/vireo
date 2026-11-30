@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use vireo_extensions::{Manifest, MenuPlace, SettingKind, ViewLocation, builtin_command};
+use vireo_extensions::{
+    Manifest, MenuPlace, ProviderKind, SettingKind, ViewLocation, builtin_command,
+};
 
 /// A kind of thing an extension adds, with one line for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +178,48 @@ pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
             .map(|server| format!("{} for {}", server.name, server.language))
             .collect(),
     );
+    add(
+        "Snippets",
+        manifest
+            .snippets
+            .iter()
+            .map(|snippets| format!("{}: {}", snippets.language, snippets.path))
+            .collect(),
+    );
     groups
+}
+
+/// What a running extension provides for editing, one line for each kind and what it is for:
+/// `Hover: Markdown`. Kinds it provides nothing of are left out. It is known once the script
+/// has run, so an extension that has not started has none.
+pub(crate) fn language_features(provided: &[(ProviderKind, String)]) -> Option<Group> {
+    let lines: Vec<String> = provided
+        .iter()
+        .map(|(kind, scope)| format!("{}: {scope}", feature_name(*kind)))
+        .collect();
+    (!lines.is_empty()).then_some(Group {
+        title: "Language features",
+        lines,
+    })
+}
+
+/// What a provider of `kind` is called on the page.
+fn feature_name(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Completion => "Completion",
+        ProviderKind::Hover => "Hover",
+        ProviderKind::Definition => "Go to definition",
+        ProviderKind::References => "References",
+        ProviderKind::Symbols => "Symbols",
+        ProviderKind::CodeActions => "Code actions",
+        ProviderKind::Format => "Formatting",
+        ProviderKind::FormatRange => "Range formatting",
+        ProviderKind::InlayHints => "Inlay hints",
+        ProviderKind::CodeLens => "Code lens",
+        ProviderKind::SignatureHelp => "Signature help",
+        ProviderKind::InlineCompletion => "Inline suggestions",
+        ProviderKind::Folding => "Folding",
+    }
 }
 
 /// The menu a menu item joins, in words.
@@ -249,6 +292,35 @@ mod tests {
 
     fn manifest(text: &str) -> Manifest {
         Manifest::parse(text, Path::new("extension.toml")).expect("a valid manifest")
+    }
+
+    #[test]
+    fn the_snippets_of_the_manifest_are_listed_by_language() {
+        let manifest = manifest(
+            "id = \"acme.x\"
+name = \"X\"
+version = \"1.0.0\"
+             [[snippets]]
+language = \"Markdown\"
+path = \"snippets/markdown.toml\"
+",
+        );
+        let groups = contributions(&manifest);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].title, "Snippets");
+        assert_eq!(groups[0].lines, ["Markdown: snippets/markdown.toml"]);
+    }
+
+    #[test]
+    fn language_features_say_what_each_provider_is_for_and_leave_out_none() {
+        assert_eq!(language_features(&[]), None);
+        let group = language_features(&[
+            (ProviderKind::Hover, "Markdown".to_owned()),
+            (ProviderKind::Format, "TOML, .env*".to_owned()),
+        ])
+        .expect("a group");
+        assert_eq!(group.title, "Language features");
+        assert_eq!(group.lines, ["Hover: Markdown", "Formatting: TOML, .env*"]);
     }
 
     #[test]

@@ -293,6 +293,25 @@
       "title": "Setting",
       "type": "object"
     },
+    "SnippetContribution": {
+      "additionalProperties": false,
+      "description": "A file of snippets for one language.",
+      "properties": {
+        "language": {
+          "description": "Language the snippets are for, as Vireo names it, such as `Markdown`; compared ignoring\ncase.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Path of the `.toml` file that holds them, relative to the extension folder. Each\n`[[snippet]]` in it has a `name`, a `prefix` (one word or a list) and a `body` (text or\na list of lines, with `$1`, `${1:default}` and `${1|a,b|}` placeholders), and may have a\n`description`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "path"
+      ],
+      "type": "object"
+    },
     "StatusItemContribution": {
       "additionalProperties": false,
       "description": "An item of the status bar that exists as soon as Vireo starts, before the\nscript does.",
@@ -615,6 +634,13 @@
       "description": "Typed settings shown under the extension in Vireo's settings.",
       "items": {
         "$ref": "#/$defs/SettingContribution"
+      },
+      "type": "array"
+    },
+    "snippets": {
+      "description": "Snippet files, one for each language, offered in completion.",
+      "items": {
+        "$ref": "#/$defs/SnippetContribution"
       },
       "type": "array"
     },

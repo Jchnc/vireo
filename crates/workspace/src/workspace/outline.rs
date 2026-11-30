@@ -9,14 +9,17 @@ use std::time::Duration;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use ropey::Rope;
+use vireo_editor_core::Point;
 use vireo_editor_view::EditorView;
-use vireo_lsp::{PositionEncoding, Symbol};
+use vireo_extensions::{Position, Provided, ProviderKind, Query, Span};
+use vireo_lsp::{PositionEncoding, Symbol, lsp_types};
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, list_dir, list_dir_with};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, AppContext as _, Context, Entity, EntityId, Task, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::ext_language::{Answer, GRACE, Round, offset_at, providers_for};
 use super::lsp::lsp_range_to_offsets;
 use super::symbols::offered;
 use crate::breadcrumbs::{Entry, Outline};
@@ -64,9 +67,86 @@ impl Outlines {
 /// A request for the symbols of a file, with what is needed to read the
 /// answer: the text it was made for.
 struct Request {
+    /// What the language server says, when there is one.
     symbols: BoxFuture<'static, Option<Vec<Symbol>>>,
+    /// What providers of extensions say, when there are any.
+    round: Option<Round>,
+    path: PathBuf,
     encoding: PositionEncoding,
     rope: Rope,
+}
+
+/// The symbols providers listed, as symbols of a language server in `rope`, with columns in
+/// `encoding`.
+fn provided_symbols(
+    answers: Vec<Answer>,
+    path: &Path,
+    rope: &Rope,
+    encoding: PositionEncoding,
+) -> Vec<Symbol> {
+    let Ok(uri) = vireo_lsp::uri_from_path(path) else {
+        return Vec::new();
+    };
+    let place = |at: Position| {
+        let offset = offset_at(rope, at);
+        let row = rope.byte_to_line(offset);
+        let point = Point {
+            row,
+            column: offset - rope.line_to_byte(row),
+        };
+        vireo_lsp::lsp_position(rope, point, encoding)
+    };
+    let span = |span: Span| lsp_types::Range::new(place(span.from), place(span.to));
+    answers
+        .into_iter()
+        .filter_map(|answer| match answer.provided {
+            Provided::Symbols(symbols) => Some(symbols),
+            _ => None,
+        })
+        .flatten()
+        .map(|symbol| Symbol {
+            name: symbol.name,
+            kind: symbol_kind(symbol.kind),
+            container: symbol.container,
+            uri: uri.clone(),
+            range: span(symbol.name_span),
+            scope: span(symbol.scope),
+        })
+        .collect()
+}
+
+/// The kind of symbol a language server would call `kind`.
+fn symbol_kind(kind: vireo_extensions::SymbolKind) -> lsp_types::SymbolKind {
+    use lsp_types::SymbolKind as Lsp;
+    use vireo_extensions::SymbolKind as Ext;
+    match kind {
+        Ext::File => Lsp::FILE,
+        Ext::Module => Lsp::MODULE,
+        Ext::Namespace => Lsp::NAMESPACE,
+        Ext::Package => Lsp::PACKAGE,
+        Ext::Class => Lsp::CLASS,
+        Ext::Method => Lsp::METHOD,
+        Ext::Property => Lsp::PROPERTY,
+        Ext::Field => Lsp::FIELD,
+        Ext::Constructor => Lsp::CONSTRUCTOR,
+        Ext::Enum => Lsp::ENUM,
+        Ext::Interface => Lsp::INTERFACE,
+        Ext::Function => Lsp::FUNCTION,
+        Ext::Variable => Lsp::VARIABLE,
+        Ext::Constant => Lsp::CONSTANT,
+        Ext::String => Lsp::STRING,
+        Ext::Number => Lsp::NUMBER,
+        Ext::Boolean => Lsp::BOOLEAN,
+        Ext::Array => Lsp::ARRAY,
+        Ext::Object => Lsp::OBJECT,
+        Ext::Key => Lsp::KEY,
+        Ext::Null => Lsp::NULL,
+        Ext::EnumMember => Lsp::ENUM_MEMBER,
+        Ext::Struct => Lsp::STRUCT,
+        Ext::Event => Lsp::EVENT,
+        Ext::Operator => Lsp::OPERATOR,
+        Ext::TypeParameter => Lsp::TYPE_PARAMETER,
+    }
 }
 
 impl Workspace {
@@ -78,8 +158,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = self.doc_id(editor);
-        // Only files a language server has been told about have symbols.
-        if !self.window_settings.editor.breadcrumbs || self.document_server(editor).is_none() {
+        // Only files a language server has been told about, or a provider of an extension
+        // lists symbols of, have symbols.
+        if !self.window_settings.editor.breadcrumbs
+            || (self.document_server(editor).is_none()
+                && providers_for(ProviderKind::Symbols, editor, cx).is_empty())
+        {
             self.outlines.forget(id);
             return;
         }
@@ -95,14 +179,28 @@ impl Workspace {
                 });
                 return;
             };
-            let Some(symbols) = request.symbols.await else {
-                return;
-            };
+            let listed = request.symbols.await;
+            let collected =
+                Round::gather(request.round, Some(GRACE), cx.background_executor()).await;
             let _ = this.update(cx, |this, cx| {
+                let mut symbols = listed.unwrap_or_default();
+                symbols.extend(provided_symbols(
+                    collected.into_answers(cx),
+                    &request.path,
+                    &request.rope,
+                    request.encoding,
+                ));
                 this.outlines.pending.remove(&id);
-                this.outlines
-                    .cached
-                    .insert(id, cache(symbols, request.encoding, &request.rope));
+                if symbols.is_empty() {
+                    this.outlines.cached.remove(&id);
+                } else {
+                    symbols.sort_by_key(|symbol| {
+                        (symbol.scope.start.line, symbol.scope.start.character)
+                    });
+                    this.outlines
+                        .cached
+                        .insert(id, cache(symbols, request.encoding, &request.rope));
+                }
                 cx.notify();
             });
         });
@@ -138,29 +236,44 @@ impl Workspace {
         }
     }
 
-    /// The request for `editor`'s symbols, when a server can answer it.
+    /// The request for `editor`'s symbols, when a server or a provider can answer it.
     fn request_outline(
         &mut self,
         editor: &Entity<EditorView>,
         cx: &mut Context<Self>,
     ) -> Option<Request> {
         self.lsp_changed(editor, cx);
-        let (path, server) = self.document_server(editor).filter(|(_, server)| {
+        let server = self.document_server(editor).filter(|(_, server)| {
             server
                 .capabilities()
                 .is_none_or(|capabilities| offered(capabilities.document_symbol_provider.as_ref()))
-        })?;
-        let rope = editor.read(cx).editor().buffer().rope().clone();
-        let request = server.document_symbols(&path);
-        Some(Request {
-            symbols: async move {
-                request
-                    .await
-                    .inspect_err(|err| tracing::debug!("document symbols failed: {err}"))
-                    .ok()
+        });
+        let round = Round::ask(ProviderKind::Symbols, editor, (Query::Document, None), cx);
+        if server.is_none() && round.is_none() {
+            return None;
+        }
+        let view = editor.read(cx);
+        let rope = view.editor().buffer().rope().clone();
+        let path = view.path()?.to_path_buf();
+        let (symbols, encoding) = match server {
+            Some((path, server)) => {
+                let request = server.document_symbols(&path);
+                let symbols = async move {
+                    request
+                        .await
+                        .inspect_err(|err| tracing::debug!("document symbols failed: {err}"))
+                        .ok()
+                }
+                .boxed();
+                (symbols, server.position_encoding())
             }
-            .boxed(),
-            encoding: server.position_encoding(),
+            None => (async { None }.boxed(), PositionEncoding::Utf16),
+        };
+        Some(Request {
+            symbols,
+            round,
+            path,
+            encoding,
             rope,
         })
     }

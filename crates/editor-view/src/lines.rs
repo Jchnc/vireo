@@ -102,6 +102,13 @@ impl TextStyle {
     }
 
     /// The run of an inlay hint's text.
+    /// The run of the suggestion after the cursor: the hint color, in italics.
+    fn ghost_run(&self, len: usize) -> TextRun {
+        let mut run = self.hint_run(len);
+        run.font.style = FontStyle::Italic;
+        run
+    }
+
     fn hint_run(&self, len: usize) -> TextRun {
         TextRun {
             len,
@@ -262,6 +269,7 @@ impl ShapedRow {
         let pills = map
             .hints()
             .iter()
+            .filter(|hint| !hint.ghost)
             .map(|hint| {
                 let row = row_at(&pieces, hint.pill.start);
                 let piece = &pieces[row];
@@ -824,6 +832,7 @@ fn with_hint_runs(style: &TextStyle, runs: Vec<TextRun>, map: &DisplayMap) -> Ve
         out.extend(slice_runs(&runs, from..hint.at()));
         out.push(match &hint.look {
             Some(look) => style.chip_run(hint.range.len(), look),
+            None if hint.ghost => style.ghost_run(hint.range.len()),
             None => style.hint_run(hint.range.len()),
         });
         from = hint.at() + hint.skip();

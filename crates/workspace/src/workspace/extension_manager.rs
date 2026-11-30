@@ -95,15 +95,18 @@ impl Workspace {
     ) {
         for id in &changes.restarted {
             self.clear_extension_marks(id, cx);
+            self.clear_extension_diagnostics(id, cx);
             self.extensions.drop_status_of(id);
         }
         // Every script started over: what the old ones put on screen goes with them.
         if changes.fresh {
             self.clear_all_extension_marks(cx);
+            self.clear_all_extension_diagnostics(cx);
             self.extensions.drop_all_status();
         }
         if changes.fresh || !changes.restarted.is_empty() {
             self.forget_found_tasks();
+            self.refresh_ext_features(window, cx);
         }
         self.refresh_providers(cx);
         // Scripts that start now read which folders are open without waiting for an event.

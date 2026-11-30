@@ -1,0 +1,15 @@
+id = "vireo.env-guard"
+name = "Env Guard"
+version = "1.0.0"
+api = "1"
+description = "Lints, completes, formats and explains .env files, and shows what ${VARIABLES} resolve to."
+main = "init.luau"
+activation = ["onLanguage:Dotenv"]
+
+[[snippets]]
+language = "Dotenv"
+path = "snippets/dotenv.toml"
+
+[[commands]]
+id = "vireo.env-guard.show-uses"
+title = "Show Uses of a Variable"

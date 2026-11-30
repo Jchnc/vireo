@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use ropey::Rope;
 use vireo_extensions::{
-    Children, CommandContext, DecorationKind, EditorSnapshot, Event, Host, Node, Position, Request,
-    Row, Selection, ViewEvent, ViewState, ViewUpdate, load_dir,
+    Cancel, Children, CommandContext, DecorationKind, Document, EditorSnapshot, Event, Host, Node,
+    Position, Provided, ProviderKind, ProviderRequest, Query, Request, Row, Selection, ViewEvent,
+    ViewState, ViewUpdate, load_dir,
 };
 
 fn examples() -> PathBuf {
@@ -24,6 +25,7 @@ fn examples_load_without_errors() {
         ids,
         [
             "vireo.dusk-theme",
+            "vireo.env-guard",
             "vireo.harbor-light",
             "vireo.margin-notes",
             "vireo.release-helper",
@@ -251,4 +253,185 @@ fn release_helper_previews_a_bump_across_the_files_that_have_a_version() {
     let package = &files[1].edits[0];
     assert_eq!((package.start.line, package.start.column), (2, 14));
     host.deactivate_all();
+}
+
+/// A `.env` file with one mistake of each kind the example knows.
+const ENV: &str = "## Server\nPORT = 3000\nhost=0.0.0.0   \nGREETING=hello world\nPORT=4000\nURL=http://${HOST}:${PORT}/${MISSING}\n\n\n## Secrets\nAPI_TOKEN=abc123\nBROKEN\nEMPTY=\nRESULT=${API_TOKEN}\n";
+
+/// A host with Env Guard running on `ENV`.
+fn env_guard() -> (Host, mpsc::Receiver<Request>) {
+    let (extensions, errors) = load_dir(&examples());
+    assert!(errors.is_empty(), "{errors:?}");
+    let (sender, received) = mpsc::channel();
+    let host = Host::new(move |request| {
+        let _ = sender.send(request);
+    });
+    host.register(&extensions);
+    host.set_editor(Some(EditorSnapshot {
+        file: Some(".env".into()),
+        language: Some("Dotenv".into()),
+        text: Rope::from_str(ENV),
+        selections: vec![Selection::default()],
+        version: 4,
+    }));
+    host.emit(Event::Opened {
+        file: ".env".into(),
+        language: Some("Dotenv".into()),
+    });
+    (host, received)
+}
+
+/// What the provider of `kind` answers about `ENV`.
+fn ask_env(host: &Host, kind: ProviderKind, query: Query) -> Provided {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let provider = loop {
+        if let Some(found) = host.providers(kind, Some("Dotenv"), Some(".env")).pop() {
+            break found;
+        }
+        assert!(std::time::Instant::now() < until, "no {kind:?} provider");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let provision = host.provide(
+        &provider,
+        ProviderRequest {
+            document: Document {
+                path: Some(".env".into()),
+                language: Some("Dotenv".into()),
+                version: 4,
+                text: Rope::from_str(ENV),
+            },
+            query,
+            cancel: Cancel::new(),
+            indentation: Some((4, true)),
+        },
+    );
+    futures::executor::block_on(provision.answer)
+        .expect("an answer")
+        .unwrap_or_else(|error| panic!("{kind:?}: {error}"))
+}
+
+fn at(line: u32, column: u32) -> Query {
+    Query::Position(Position::new(line, column))
+}
+
+#[test]
+fn env_guard_reports_each_kind_of_mistake_with_the_fix_that_goes_with_it() {
+    let (_host, received) = env_guard();
+    let items = loop {
+        match received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a request")
+        {
+            Request::Diagnostics { items, .. } => break items,
+            Request::ProvidersChanged { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let codes: Vec<(&str, u32)> = items
+        .iter()
+        .map(|item| (item.code.as_deref().unwrap_or(""), item.span.from.line))
+        .collect();
+    for expected in [
+        ("duplicate-key", 4),
+        ("lowercase-key", 2),
+        ("trailing-space", 2),
+        ("unquoted-space", 3),
+        ("undefined-reference", 5),
+        ("empty-value", 11),
+        ("syntax", 10),
+    ] {
+        assert!(
+            codes.contains(&expected),
+            "{expected:?} is not in {codes:?}"
+        );
+    }
+    let rename = items
+        .iter()
+        .find(|item| item.code.as_deref() == Some("lowercase-key"))
+        .expect("the lowercase key");
+    assert_eq!(rename.fixes[0].title, "Rename to HOST");
+    assert_eq!(rename.fixes[0].edits[0].text, "HOST");
+}
+
+#[test]
+fn env_guard_formats_and_explains_a_file() {
+    let (host, _received) = env_guard();
+    let Provided::Text(text) = ask_env(&host, ProviderKind::Format, Query::Document) else {
+        panic!("not text");
+    };
+    assert!(text.starts_with("## Server\nPORT=3000\nhost=0.0.0.0\nGREETING=hello world\n"));
+    assert!(text.contains("\n\n## Secrets\n"), "{text}");
+    assert!(text.ends_with("RESULT=${API_TOKEN}\n"));
+
+    // The cursor inside `${PORT}` of the URL; the last line that sets a key counts.
+    let Provided::Hover(hover) = ask_env(&host, ProviderKind::Hover, at(5, 23)) else {
+        panic!("not a hover");
+    };
+    assert_eq!(hover, "**PORT** is set on line 5 to `4000`.");
+    let Provided::Locations(places) = ask_env(&host, ProviderKind::Definition, at(5, 23)) else {
+        panic!("not locations");
+    };
+    assert_eq!(places[0].span.from, Position::new(4, 0));
+    let Provided::Hints(hints) = ask_env(
+        &host,
+        ProviderKind::InlayHints,
+        Query::Range {
+            from: Position::new(0, 0),
+            to: Position::new(12, 0),
+        },
+    ) else {
+        panic!("not hints");
+    };
+    let labels: Vec<&str> = hints.iter().map(|hint| hint.label.as_str()).collect();
+    assert!(labels.contains(&"\u{2192} 4000"), "{labels:?}");
+    // A secret is not written out.
+    assert!(
+        labels.contains(&"\u{2192} \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"),
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn env_guard_lists_sections_keys_folds_and_uses() {
+    let (host, _received) = env_guard();
+    let Provided::Symbols(symbols) = ask_env(&host, ProviderKind::Symbols, Query::Document) else {
+        panic!("not symbols");
+    };
+    let names: Vec<(&str, Option<&str>)> = symbols
+        .iter()
+        .map(|symbol| (symbol.name.as_str(), symbol.container.as_deref()))
+        .collect();
+    assert_eq!(names[0], ("Server", None));
+    assert!(names.contains(&("PORT", Some("Server"))), "{names:?}");
+    assert!(names.contains(&("API_TOKEN", Some("Secrets"))), "{names:?}");
+    let Provided::Folds(folds) = ask_env(&host, ProviderKind::Folding, Query::Document) else {
+        panic!("not folds");
+    };
+    assert_eq!(folds[0].start, 0);
+    let Provided::Lenses(lenses) = ask_env(&host, ProviderKind::CodeLens, Query::Document) else {
+        panic!("not lenses");
+    };
+    let port = lenses
+        .iter()
+        .find(|lens| lens.line == 4)
+        .expect("PORT is used");
+    assert_eq!(port.title, "1 use");
+    assert_eq!(port.command.as_deref(), Some("vireo.env-guard.show-uses"));
+}
+
+#[test]
+fn env_guard_completes_references_and_keys() {
+    let (host, _received) = env_guard();
+    // Right after the `${` of `${MISSING}`: the keys the file sets.
+    let Provided::Completion(list) = ask_env(
+        &host,
+        ProviderKind::Completion,
+        Query::Completion {
+            position: Position::new(5, 31),
+            trigger: Some('{'),
+        },
+    ) else {
+        panic!("not completions");
+    };
+    assert!(list.items.iter().any(|item| item.label == "GREETING"));
 }

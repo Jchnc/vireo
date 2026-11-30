@@ -44,6 +44,7 @@ impl EditorView {
         // the line that opens a conflict, which the links to settle it take.
         if self.folds.folded_at(row).is_some()
             || inline.has(row)
+            || self.lens.lines.contains(&row)
             || opens_conflict(&self.conflicts.blocks, row)
         {
             return None;

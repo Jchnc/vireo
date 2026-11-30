@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ropey::Rope;
 use vireo_editor_core::Edit;
 use vireo_editor_view::EditorView;
+use vireo_extensions::{Provided, ProviderKind, Query};
 use vireo_fs::Fs;
 use vireo_lsp::lsp_types::{self, ParameterLabel, SignatureHelp, TextEdit};
 use vireo_lsp::{FileEdits, PositionEncoding, offset_from_lsp, path_from_uri};
@@ -15,6 +16,7 @@ use vireo_ui::gpui::{Context, Entity, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::ext_language::{Answer, GRACE, Round, place_of, position_at};
 use super::snippets::word_around;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -174,42 +176,96 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.lsp_changed(editor, cx);
-        let Some((path, server)) = self.document_server(editor) else {
-            return;
+        let (rope, point) = {
+            let buffer = editor.read(cx).editor().buffer();
+            (buffer.rope().clone(), buffer.offset_to_point(offset))
         };
-        let buffer = editor.read(cx).editor().buffer();
-        let request = server.references(&path, buffer.rope(), buffer.offset_to_point(offset));
-        let encoding = server.position_encoding();
+        let round = Round::ask(
+            ProviderKind::References,
+            editor,
+            (Query::Position(position_at(&rope, offset)), None),
+            cx,
+        );
+        let server = self.document_server(editor);
+        if server.is_none() && round.is_none() {
+            return;
+        }
+        let (request, encoding) = match server {
+            Some((path, server)) => (
+                Some(server.references(&path, &rope, point)),
+                server.position_encoding(),
+            ),
+            None => (None, PositionEncoding::Utf16),
+        };
+        let grace = request.is_some().then_some(GRACE);
+        let current = editor.read(cx).path().map(Path::to_path_buf);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(locations) = request.await else {
-                return;
+            let from_server = match request {
+                Some(request) => request.await.ok(),
+                None => None,
             };
+            let collected = Round::gather(round, grace, cx.background_executor()).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.show_locations(locations, encoding, window, cx);
+                let provided = collected.into_answers(cx);
+                let mut found: Vec<(PathBuf, lsp_types::Range, PositionEncoding)> = from_server
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|location| {
+                        Some((path_from_uri(&location.uri)?, location.range, encoding))
+                    })
+                    .collect();
+                found.extend(
+                    this.provided_places(provided, current.as_deref(), &rope, cx)
+                        .into_iter()
+                        .map(|(path, range)| (path, range, PositionEncoding::Utf16)),
+                );
+                this.show_places(found, "references", window, cx);
             });
         })
         .detach();
     }
 
-    /// Lists locations in a picker that opens the chosen one.
-    fn show_locations(
+    /// The places the answers of providers point at, in the order they came.
+    pub(super) fn provided_places(
+        &self,
+        answers: Vec<Answer>,
+        current: Option<&Path>,
+        rope: &Rope,
+        cx: &Context<Self>,
+    ) -> Vec<(PathBuf, lsp_types::Range)> {
+        let Some(current) = current else {
+            return Vec::new();
+        };
+        let root = self
+            .active_project(cx)
+            .map(|project| project.root.as_path());
+        answers
+            .into_iter()
+            .filter_map(|answer| match answer.provided {
+                Provided::Locations(locations) => Some(locations),
+                _ => None,
+            })
+            .flatten()
+            .map(|location| place_of(&location, (current, rope), root))
+            .collect()
+    }
+
+    /// Lists places in a picker that opens the chosen one; each is a range in the columns of the
+    /// encoding it names.
+    pub(super) fn show_places(
         &mut self,
-        locations: Vec<lsp_types::Location>,
-        encoding: PositionEncoding,
+        found: Vec<(PathBuf, lsp_types::Range, PositionEncoding)>,
+        noun: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let found: Vec<(PathBuf, lsp_types::Range)> = locations
-            .into_iter()
-            .filter_map(|location| Some((path_from_uri(&location.uri)?, location.range)))
-            .collect();
         if found.is_empty() {
-            window.push_notification(Toast::info("No references found."), cx);
+            window.push_notification(Toast::info(format!("No {noun} found.")), cx);
             return;
         }
         let items = found
             .iter()
-            .map(|(path, range)| {
+            .map(|(path, range, _)| {
                 let name = self
                     .relative_to_project(path)
                     .unwrap_or_else(|| path.display().to_string());
@@ -222,14 +278,14 @@ impl Workspace {
             .collect();
         let count = found.len();
         let options = QuickInputOptions {
-            title: Some(format!("{count} references").into()),
-            placeholder: "Filter references".into(),
+            title: Some(format!("{count} {noun}").into()),
+            placeholder: format!("Filter {noun}").into(),
             items,
             ..QuickInputOptions::default()
         };
         self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
-            if let Some((path, range)) = item.and_then(|index| found.get(index)) {
-                this.open_lsp_location(path, *range, encoding, window, cx);
+            if let Some((path, range, encoding)) = item.and_then(|index| found.get(index)) {
+                this.open_lsp_location(path, *range, *encoding, window, cx);
             }
         });
     }
@@ -366,6 +422,8 @@ impl Workspace {
         .detach();
     }
 
+    /// Shows the signature of the call around `offset`: the language server's, or else the
+    /// first a provider of an extension offers.
     pub(super) fn lsp_signature_help(
         &mut self,
         editor: &Entity<EditorView>,
@@ -374,18 +432,44 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.lsp_changed(editor, cx);
-        let Some((path, server)) = self.document_server(editor) else {
-            return;
+        let (rope, point) = {
+            let buffer = editor.read(cx).editor().buffer();
+            (buffer.rope().clone(), buffer.offset_to_point(offset))
         };
-        let buffer = editor.read(cx).editor().buffer();
-        let request = server.signature_help(&path, buffer.rope(), buffer.offset_to_point(offset));
+        let round = Round::ask(
+            ProviderKind::SignatureHelp,
+            editor,
+            (Query::Position(position_at(&rope, offset)), None),
+            cx,
+        );
+        let server = self.document_server(editor);
+        if server.is_none() && round.is_none() {
+            return;
+        }
+        let request = server.map(|(path, server)| server.signature_help(&path, &rope, point));
+        let grace = request.is_some().then_some(GRACE);
         let editor = editor.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let Ok(help) = request.await else {
-                return;
-            };
-            let (label, active) = help.map(signature_parts).unwrap_or_default();
+            let from_server = match request {
+                Some(request) => request.await.ok().flatten().map(signature_parts),
+                None => None,
+            }
+            .filter(|(label, _)| !label.is_empty());
+            let round = round.filter(|_| from_server.is_none());
+            let collected = Round::gather(round, grace, cx.background_executor()).await;
             editor.update(cx, |view, cx| {
+                let (label, active) = from_server.unwrap_or_else(|| {
+                    collected
+                        .into_answers(cx)
+                        .into_iter()
+                        .find_map(|answer| match answer.provided {
+                            Provided::Signature(Some(signature)) => {
+                                Some((signature.label, signature.active))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                });
                 view.show_signature(offset, label, active, cx);
             });
         })
