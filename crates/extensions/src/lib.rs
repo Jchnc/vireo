@@ -7,22 +7,36 @@
 #![warn(missing_docs)]
 
 mod api;
+mod contributions;
+mod decoration;
 mod error;
 mod extension;
 mod host;
 mod manifest;
+mod profile;
+mod snapshot;
+mod storage;
 mod ui;
 mod worker;
 
+pub use contributions::{
+    API_VERSION, Condition, KeybindingContribution, MenuContribution, MenuPlace, Permission,
+    SettingContribution, SettingKind, StatusItemContribution, When,
+};
+pub use decoration::{Decoration, DecorationKind, Tone};
 pub use error::ExtensionError;
 pub use extension::{Extension, load_dir};
-pub use host::{CommandContext, Event, Host, Level, Limits, MAX_TEXT_BYTES, Request};
+pub use host::{
+    CommandContext, Event, Host, Level, Limits, MAX_TEXT_BYTES, PickItem, Request, TextEdit, Token,
+};
 pub use manifest::{
     Activation, CommandContribution, LanguageContribution, MANIFEST_FILE, Manifest,
     ServerContribution, ThemeContribution, ViewContribution,
 };
+pub use profile::Profile;
+pub use snapshot::{EditorSnapshot, Position, Selection};
 pub use ui::{
     Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
-    MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle, Tone,
+    MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
     ViewEvent, ViewState, ViewTree, ViewUpdate, ViewValue, count_nodes,
 };

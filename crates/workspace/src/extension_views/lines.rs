@@ -209,7 +209,7 @@ pub(super) fn parent_row(lines: &[Line], index: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use vireo_extensions::{List, Section, Text, Tone};
+    use vireo_extensions::{List, Section, Text};
 
     use super::*;
 
@@ -221,7 +221,7 @@ mod tests {
             description: None,
             icon: None,
             badge: None,
-            tone: Tone::Plain,
+            tone: None,
             actions: Vec::new(),
             menu: Vec::new(),
             on_click: None,
@@ -316,7 +316,7 @@ mod tests {
                 vec![Node::Text(Text {
                     id: "t".to_owned(),
                     content: "words".to_owned(),
-                    tone: Tone::Plain,
+                    tone: None,
                     markdown: false,
                 })],
             ),

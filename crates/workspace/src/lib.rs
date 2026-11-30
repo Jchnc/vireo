@@ -26,6 +26,7 @@ mod debug_toolbar;
 mod diff_view;
 mod drag;
 mod explain_panel;
+mod extension_keys;
 mod extension_views;
 mod extensions;
 mod file_icons;
@@ -78,7 +79,7 @@ mod workspace_file;
 
 use vireo_ui::gpui::App;
 
-pub use extensions::{extensions_dir, load_extensions};
+pub use extensions::{extensions_dir, load_extensions, profiles as extension_profiles};
 pub use settings::{Settings, settings_path};
 pub use tasks::cargo_task::run as run_cargo_task;
 

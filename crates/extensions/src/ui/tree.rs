@@ -9,6 +9,8 @@
 
 use std::sync::Arc;
 
+pub use crate::decoration::Tone;
+
 /// The most nodes (sections, rows, controls) one render may produce.
 pub const MAX_NODES: usize = 200_000;
 
@@ -132,8 +134,8 @@ pub struct Row {
     pub icon: Option<String>,
     /// Short text in a pill at the end of the row.
     pub badge: Option<String>,
-    /// How the label is tinted.
-    pub tone: Tone,
+    /// How the label is tinted; none keeps the color of the text around it.
+    pub tone: Option<Tone>,
     /// Buttons shown while the pointer is on the row.
     pub actions: Vec<Action>,
     /// The entries of the context menu.
@@ -177,24 +179,6 @@ pub enum MenuEntry {
     },
 }
 
-/// How a row's label or a paragraph is tinted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Tone {
-    /// The color of the text around it.
-    #[default]
-    Plain,
-    /// Quieter.
-    Muted,
-    /// The accent of the window.
-    Accent,
-    /// Good news.
-    Success,
-    /// Needs a look.
-    Warning,
-    /// Went wrong.
-    Danger,
-}
-
 /// A paragraph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text {
@@ -202,8 +186,8 @@ pub struct Text {
     pub id: String,
     /// The words, with `**bold**`, `_italic_` and `` `code` `` when `markdown`.
     pub content: String,
-    /// How it is tinted.
-    pub tone: Tone,
+    /// How it is tinted; none keeps the color of the text around it.
+    pub tone: Option<Tone>,
     /// Whether the content is read as the small markdown subset.
     pub markdown: bool,
 }
@@ -362,7 +346,7 @@ mod tests {
             description: None,
             icon: None,
             badge: None,
-            tone: Tone::Plain,
+            tone: None,
             actions: Vec::new(),
             menu: Vec::new(),
             on_click: None,

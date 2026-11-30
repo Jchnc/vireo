@@ -52,6 +52,7 @@ impl Workspace {
             .map(|switch| {
                 let shows = self.sidebar.visible && self.sidebar.view == switch.target;
                 let cell = slot(shows, mark).child(switch.button(FieldSize::Large, shows, cx));
+                let cell = switch.with_badge(cell, cx);
                 switch.arrangeable(cell, cx)
             })
             .collect();

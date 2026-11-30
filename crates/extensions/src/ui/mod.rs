@@ -19,7 +19,7 @@ pub(crate) use api::{ui_table, views_table};
 pub(crate) use runtime::ViewRuntime;
 pub use tree::{
     Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
-    MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle, Tone,
+    MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
     ViewTree, count_nodes,
 };
 

@@ -10,6 +10,7 @@
 mod accents;
 #[allow(missing_docs)]
 pub mod actions;
+mod adornments;
 mod appearance;
 mod blame;
 mod bookmarks;
@@ -56,11 +57,13 @@ mod viewpoint;
 mod wrap;
 
 pub use accents::{AccentColor, AccentTag};
+pub use adornments::{Adornment, AdornmentKind, AdornmentTone};
 pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 pub use blame::{Blame, BlameCommit, CommitDetails};
 pub use bookmarks::BookmarkMark;
 pub use changes::Hunk;
 pub use chips::ChipMenu;
+pub use conflicts::language_key;
 pub use debug::{BreakpointChange, BreakpointKind, BreakpointMark, BreakpointState, ExecutionMark};
 pub use drop_caret::{DROP_REACH, DropPoint};
 pub use features::{

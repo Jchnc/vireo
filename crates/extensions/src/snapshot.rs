@@ -1,0 +1,152 @@
+//! What extension threads may read without asking the interface: the state
+//! the interface pushes to the host when it changes.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use ropey::Rope;
+use serde_json::{Map, Value};
+
+use crate::storage::Storage;
+
+/// A place in a document. Both parts count from zero; `column` counts
+/// characters, not bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Position {
+    /// Line, where the first line is 0.
+    pub line: u32,
+    /// Character within the line, where the first one is 0.
+    pub column: u32,
+}
+
+impl Position {
+    /// A position from its line and column.
+    pub const fn new(line: u32, column: u32) -> Self {
+        Self { line, column }
+    }
+}
+
+/// A selection: the anchor stays where it was put, the head moves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// The end that stays when the selection grows.
+    pub anchor: Position,
+    /// The end the cursor is at.
+    pub head: Position,
+}
+
+impl Selection {
+    /// The start of the selection, whichever end comes first.
+    pub fn start(&self) -> Position {
+        self.anchor.min(self.head)
+    }
+
+    /// The end of the selection, whichever end comes last.
+    pub fn end(&self) -> Position {
+        self.anchor.max(self.head)
+    }
+}
+
+/// The active editor as of the last time the interface reported it. Taking
+/// one is cheap: the text is a shared rope, not a copy.
+#[derive(Debug, Clone)]
+pub struct EditorSnapshot {
+    /// Path of the file, when it has one.
+    pub file: Option<String>,
+    /// Language of the file as Vireo names it.
+    pub language: Option<String>,
+    /// The document.
+    pub text: Rope,
+    /// The selections, the primary one first. Never empty.
+    pub selections: Vec<Selection>,
+    /// Changes whenever the document does; edits made against an older
+    /// version are refused.
+    pub version: u64,
+}
+
+impl EditorSnapshot {
+    /// Number of lines; a document that ends with a line break has an empty last line.
+    pub fn line_count(&self) -> usize {
+        self.text.len_lines()
+    }
+
+    /// The characters in line `line` (from 0), without its line break.
+    pub fn line_len(&self, line: usize) -> Option<usize> {
+        (line < self.line_count()).then(|| self.line(line).map_or(0, |text| text.chars().count()))
+    }
+
+    /// The text of line `line` (from 0), without its line break.
+    pub fn line(&self, line: usize) -> Option<String> {
+        (line < self.line_count()).then(|| {
+            let text = self.text.line(line).to_string();
+            text.trim_end_matches(['\n', '\r']).to_owned()
+        })
+    }
+}
+
+/// State shared by the interface and every extension thread.
+#[derive(Default)]
+pub(crate) struct Shared {
+    editor: RwLock<Option<Arc<EditorSnapshot>>>,
+    folders: RwLock<Vec<PathBuf>>,
+    /// Setting values people have set, by extension id.
+    settings: RwLock<HashMap<String, Map<String, Value>>>,
+    /// What extensions remember between runs.
+    pub(crate) storage: Storage,
+}
+
+impl Shared {
+    pub(crate) fn editor(&self) -> Option<Arc<EditorSnapshot>> {
+        self.editor
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_editor(&self, snapshot: Option<EditorSnapshot>) {
+        *self.editor.write().unwrap_or_else(PoisonError::into_inner) = snapshot.map(Arc::new);
+    }
+
+    pub(crate) fn folders(&self) -> Vec<PathBuf> {
+        self.folders
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_folders(&self, folders: Vec<PathBuf>) {
+        *self.folders.write().unwrap_or_else(PoisonError::into_inner) = folders;
+    }
+
+    pub(crate) fn setting(&self, extension: &str, key: &str) -> Option<Value> {
+        self.settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(extension)
+            .and_then(|values| values.get(key))
+            .cloned()
+    }
+
+    /// Replaces the values of `extension` and returns the keys that now differ.
+    pub(crate) fn replace_settings(
+        &self,
+        extension: &str,
+        values: Map<String, Value>,
+    ) -> Vec<String> {
+        let mut all = self
+            .settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let old = all.remove(extension).unwrap_or_default();
+        let mut changed: Vec<String> = values
+            .iter()
+            .filter(|(key, value)| old.get(*key) != Some(value))
+            .map(|(key, _)| key.clone())
+            .chain(old.keys().filter(|key| !values.contains_key(*key)).cloned())
+            .collect();
+        changed.sort_unstable();
+        all.insert(extension.to_owned(), values);
+        changed
+    }
+}

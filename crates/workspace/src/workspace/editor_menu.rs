@@ -1,12 +1,16 @@
 //! What the menu of the right mouse button in an editor asks of the window.
 
 use std::path::Path;
+use std::rc::Rc;
 
 use vireo_editor_view::{EditorView, MenuContext};
+use vireo_extensions::MenuPlace;
 use vireo_ui::gpui::{App, Context, Entity, Window};
+use vireo_ui::menu::Menu;
 
 use super::Workspace;
 use crate::actions::OpenChanges;
+use crate::extensions::menu_items;
 
 impl Workspace {
     /// Lets `editor` ask this window what its right-click menu needs to know, each time the
@@ -15,6 +19,14 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let editor_handle = editor.downgrade();
         editor.update(cx, |view, _| {
+            view.set_menu_extra(Some(Rc::new(|menu, editor, cx| {
+                let path = editor.read(cx).path().map(Path::to_path_buf);
+                let items = menu_items(MenuPlace::Editor, path.as_deref(), cx);
+                if items.is_empty() {
+                    return menu;
+                }
+                items.into_iter().fold(menu, Menu::item).separator()
+            })));
             view.set_menu_context(
                 move |cx| match (workspace.upgrade(), editor_handle.upgrade()) {
                     (Some(workspace), Some(editor)) => workspace.read(cx).menu_context(&editor, cx),

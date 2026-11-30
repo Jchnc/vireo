@@ -413,3 +413,22 @@ fn the_manifest_names_views_and_their_activation() {
     let missing = write("activation = [\"onView:acme.notes.zzz\"]\n");
     assert!(missing.unwrap_err().to_string().contains("not declared"));
 }
+
+#[test]
+fn a_view_can_set_and_clear_the_count_on_its_icon() {
+    let rig = rig(r#"
+        vireo.views.register("acme.notes.main", function(view)
+            view:set_badge(3)
+            view:set_badge(nil)
+            return vireo.ui.text("x")
+        end)
+        "#);
+    rig.show();
+    let counts: Vec<Option<u32>> = std::iter::from_fn(|| match rig.updates.recv_timeout(WAIT) {
+        Ok(Request::ViewBadge { count, .. }) => Some(count),
+        Ok(Request::ViewUpdate(_)) | Err(_) => None,
+        Ok(_) => Some(Some(u32::MAX)),
+    })
+    .collect();
+    assert_eq!(counts, [Some(3), None]);
+}

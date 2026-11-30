@@ -3,9 +3,8 @@
 
 use std::fmt::Debug;
 use std::fs;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,115 +13,12 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event as TraceEvent, Metadata, Subscriber};
 use vireo_extensions::{
-    CommandContext, Event, Extension, ExtensionError, Host, Level, Limits, MAX_TEXT_BYTES, Request,
+    CommandContext, Event, ExtensionError, Level, Limits, MAX_TEXT_BYTES, Request,
 };
 
-const WAIT: Duration = Duration::from_secs(20);
+mod support;
 
-/// Requests received from extension threads, with the thread that sent each.
-#[derive(Default)]
-struct Collector {
-    seen: Mutex<Vec<(Request, Option<String>)>>,
-    changed: Condvar,
-}
-
-impl Collector {
-    fn push(&self, request: Request) {
-        let thread = thread::current().name().map(str::to_owned);
-        self.seen.lock().unwrap().push((request, thread));
-        self.changed.notify_all();
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(request, _)| request.clone())
-            .collect()
-    }
-
-    /// Blocks until `count` requests satisfying `keep` have arrived.
-    fn wait_for(&self, count: usize, keep: impl Fn(&Request) -> bool) -> Vec<Request> {
-        let deadline = Instant::now() + WAIT;
-        let mut seen = self.seen.lock().unwrap();
-        loop {
-            let matching: Vec<Request> = seen
-                .iter()
-                .map(|(request, _)| request)
-                .filter(|request| keep(request))
-                .cloned()
-                .collect();
-            if matching.len() >= count {
-                return matching;
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "timed out waiting for {count} requests; got {:?}",
-                seen.iter().map(|(request, _)| request).collect::<Vec<_>>()
-            );
-            seen = self.changed.wait_timeout(seen, left).unwrap().0;
-        }
-    }
-
-    fn wait_messages(&self, count: usize) -> Vec<String> {
-        self.wait_for(count, |request| {
-            matches!(request, Request::ShowMessage { .. })
-        })
-        .into_iter()
-        .map(|request| match request {
-            Request::ShowMessage { text, .. } => text,
-            _ => unreachable!(),
-        })
-        .collect()
-    }
-
-    fn wait_error(&self) -> String {
-        match self
-            .wait_for(1, |request| matches!(request, Request::ScriptError { .. }))
-            .remove(0)
-        {
-            Request::ScriptError { message, .. } => message,
-            _ => unreachable!(),
-        }
-    }
-}
-
-fn host(limits: Limits) -> (Host, Arc<Collector>) {
-    let collector = Arc::new(Collector::default());
-    let sink = Arc::clone(&collector);
-    (
-        Host::with_limits(move |request| sink.push(request), limits),
-        collector,
-    )
-}
-
-fn quick_limits() -> Limits {
-    Limits {
-        time_budget: Duration::from_millis(300),
-        ..Limits::default()
-    }
-}
-
-/// Writes `<root>/<folder>/extension.toml` and `init.luau` and loads it.
-fn make(root: &Path, id: &str, manifest_extra: &str, script: &str) -> Extension {
-    let dir = root.join(id);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("extension.toml"),
-        format!(
-            "id = \"{id}\"\nname = \"Test {id}\"\nversion = \"1.0.0\"\nmain = \"init.luau\"\n{manifest_extra}"
-        ),
-    )
-    .unwrap();
-    fs::write(dir.join("init.luau"), script).unwrap();
-    Extension::load(&dir).unwrap()
-}
-
-fn command_manifest(id: &str, name: &str) -> String {
-    format!("[[commands]]\nid = \"{id}.{name}\"\ntitle = \"{name}\"\n")
-}
+use support::{Collector, WAIT, command_manifest, host, make, quick_limits};
 
 fn messages(texts: &[&str]) -> Vec<String> {
     texts.iter().map(ToString::to_string).collect()
@@ -149,6 +45,8 @@ fn activation_runs_main_once_in_a_named_thread() {
             extension: "acme.hello".into(),
             level: Level::Warning,
             text: "acme.hello Test acme.hello 1.0.0".into(),
+            actions: Vec::new(),
+            token: None,
         }
     );
     // A third, synchronized activation proves the script did not run twice.
@@ -205,17 +103,23 @@ fn commands_receive_context_and_issue_requests() {
             Request::SetStatus {
                 extension: id(),
                 key: "words".into(),
-                text: Some("3 words".into())
+                text: Some("3 words".into()),
+                icon: None,
+                tooltip: None,
             },
             Request::SetStatus {
                 extension: id(),
                 key: "gone".into(),
-                text: None
+                text: None,
+                icon: None,
+                tooltip: None,
             },
             Request::ShowMessage {
                 extension: id(),
                 level: Level::Info,
-                text: "a.rs|Rust|sel|false".into()
+                text: "a.rs|Rust|sel|false".into(),
+                actions: Vec::new(),
+                token: None,
             },
             Request::InsertText("ins".into()),
             Request::ReplaceSelection("rep".into()),

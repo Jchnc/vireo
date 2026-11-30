@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use ropey::Rope;
 use vireo_extensions::{
-    Children, CommandContext, Event, Host, Node, Request, Row, ViewEvent, ViewState, ViewUpdate,
-    load_dir,
+    Children, CommandContext, DecorationKind, EditorSnapshot, Event, Host, Node, Position, Request,
+    Row, Selection, ViewEvent, ViewState, ViewUpdate, load_dir,
 };
 
 fn examples() -> PathBuf {
@@ -23,6 +24,7 @@ fn examples_load_without_errors() {
         ids,
         [
             "vireo.dusk-theme",
+            "vireo.margin-notes",
             "vireo.session-files",
             "vireo.word-count"
         ]
@@ -50,6 +52,67 @@ fn word_count_counts_the_selection() {
         Request::ShowMessage { text, .. } => assert_eq!(text, "4 words in the selection."),
         other => panic!("unexpected {other:?}"),
     }
+}
+
+#[test]
+fn margin_notes_marks_status_and_jumps() {
+    let (extensions, _) = load_dir(&examples());
+    let (sender, received) = mpsc::channel();
+    let host = Host::new(move |request| {
+        let _ = sender.send(request);
+    });
+    host.register(&extensions);
+    host.set_editor(Some(EditorSnapshot {
+        file: Some("main.rs".into()),
+        language: Some("Rust".into()),
+        text: Rope::from_str(
+            "fn main() {}
+// TODO: later
+let x = 1; // FIXME wrong
+// todo is not a tag
+",
+        ),
+        selections: vec![Selection::default()],
+        version: 1,
+    }));
+    host.activate_on_startup();
+
+    let mut marks = None;
+    let mut status = None;
+    while marks.is_none() || status.is_none() {
+        match received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a request")
+        {
+            Request::Decorate { file, items, .. } => marks = Some((file, items)),
+            Request::SetStatus { text, key, .. } => status = Some((key, text)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let (file, items) = marks.unwrap();
+    assert_eq!(file, "main.rs");
+    let lines: Vec<u32> = items.iter().map(|mark| mark.start.line).collect();
+    assert_eq!(lines, [1, 2]);
+    assert!(
+        items
+            .iter()
+            .all(|mark| matches!(&mark.kind, DecorationKind::Icon(name) if name == "list-todo"))
+    );
+    assert_eq!(status, Some(("count".into(), Some("2 notes".into()))));
+
+    host.run_command("vireo.margin-notes.next", CommandContext::default())
+        .expect("declared command");
+    match received
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a request")
+    {
+        Request::Select { start, .. } => assert_eq!(start, Position::new(1, 0)),
+        other => panic!("unexpected {other:?}"),
+    }
+    host.emit(Event::Changed {
+        file: None,
+        language: None,
+    });
 }
 
 fn labels(nodes: &[Node], out: &mut Vec<String>) {

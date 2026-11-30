@@ -8,8 +8,11 @@ use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{App, ClipboardItem, Entity, WeakEntity, Window};
 use vireo_ui::menu::{Menu, MenuItem, reveal_item};
 
+use vireo_extensions::MenuPlace;
+
 use super::palette;
 use crate::actions::{CloseAllTabs, CloseOtherTabs, CloseTab, CloseTabsToRight, TogglePreview};
+use crate::extensions::add_menu_items;
 use crate::group::{Side, TabGroup};
 use crate::group_actions::{
     RemoveTabFromGroup, ReopenClosedTab, ReopenSavedGroup, ShowRecentlyClosed, SplitDown,
@@ -106,7 +109,8 @@ impl TabMenu {
                 .and_then(|workspace| workspace.read(cx).relative_to_project(path))
         });
         let markdown = is_markdown(&self.editor, cx);
-        self.close_section(Menu::new())
+        let menu = self
+            .close_section(Menu::new())
             .separator()
             .when_some(workspace.as_ref(), |menu, workspace| {
                 reopen_section(menu, workspace.read(cx).has_closed_tabs())
@@ -155,7 +159,8 @@ impl TabMenu {
                         Workspace::show_local_history_of,
                     ))
             })
-            .when(markdown, |menu| menu.separator().item(self.preview_item()))
+            .when(markdown, |menu| menu.separator().item(self.preview_item()));
+        add_menu_items(menu, MenuPlace::Tab, self.path.as_deref(), cx)
     }
 
     /// The submenu that shows this tab in a new group on any side.

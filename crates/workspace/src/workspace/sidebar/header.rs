@@ -113,6 +113,7 @@ impl Workspace {
                                 .bg(accent),
                         )
                     });
+                let cell = switch.with_badge(cell, cx);
                 switch.arrangeable(cell, cx)
             })
             .collect();

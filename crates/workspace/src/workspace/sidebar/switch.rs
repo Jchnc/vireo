@@ -8,9 +8,9 @@ use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
-    Action, App, AppContext as _, Context, Div, ElementId, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    Action, App, AppContext as _, Context, Div, ElementId, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, div,
 };
 use vireo_ui::menu::{ContextMenu, ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::zoom::zoomed;
@@ -37,6 +37,8 @@ pub(super) struct Switch {
     /// The action that shows the view, which has the shortcut the tip names. An extension's
     /// view has none.
     action: Option<fn() -> Box<dyn Action>>,
+    /// The count an extension shows on the icon of its view.
+    badge: Option<u32>,
 }
 
 impl Switch {
@@ -53,17 +55,19 @@ impl Switch {
             target,
             tip: SharedString::new_static(tip),
             action: Some(action),
+            badge: None,
         }
     }
 
     /// The switch of a view an extension contributes.
-    fn contributed(id: ViewId, icon: Lucide, title: SharedString) -> Self {
+    fn contributed(id: ViewId, icon: Lucide, title: SharedString, badge: Option<u32>) -> Self {
         Self {
             id: format!("view-{id:?}").into(),
             icon,
             target: SidebarView::Extension(id),
             tip: title,
             action: None,
+            badge,
         }
     }
 }
@@ -146,7 +150,8 @@ fn switch_of(pane: SidebarPane, cx: &App) -> Switch {
             .as_deref()
             .and_then(vireo_ui::lucide)
             .unwrap_or(Lucide::Puzzle);
-        return Switch::contributed(id, icon, contributed.title.clone().into());
+        let title = contributed.title.clone().into();
+        return Switch::contributed(id, icon, title, extensions::view_badge(id, cx));
     }
     SWITCHES
         .iter()
@@ -188,6 +193,38 @@ impl Switch {
         } else {
             button
         }
+    }
+
+    /// `cell`, the cell of this view's button, with the count of the view on its corner when an
+    /// extension shows one: a small pill in the accent, which never moves the icon.
+    pub(super) fn with_badge<E: ParentElement>(&self, cell: E, cx: &App) -> E {
+        let Some(count) = self.badge else {
+            return cell;
+        };
+        let label = if count > 99 {
+            "99+".to_owned()
+        } else {
+            count.to_string()
+        };
+        let theme = cx.theme();
+        cell.child(
+            div()
+                .absolute()
+                .top(zoomed(3.0))
+                .right(zoomed(3.0))
+                .px(zoomed(3.0))
+                .h(zoomed(12.0))
+                .min_w(zoomed(12.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zoomed(6.0))
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .text_size(zoomed(8.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label),
+        )
     }
 
     /// `slot`, the cell of this view's button, as something to pick up by and to drop another

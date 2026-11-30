@@ -295,19 +295,19 @@ fn disclosure(branch: Branch) -> Disclosure {
 }
 
 /// The color a tone is drawn in; the plain tone is the color of the text around it.
-fn tone_color(tone: Tone, cx: &Context<ExtensionView>) -> Option<Hsla> {
+fn tone_color(tone: Option<Tone>, cx: &Context<ExtensionView>) -> Option<Hsla> {
     let theme = cx.theme();
-    match tone {
-        Tone::Plain => None,
-        Tone::Muted => Some(theme.muted_foreground),
-        Tone::Accent => Some(theme.primary),
-        Tone::Success => Some(theme.success),
-        Tone::Warning => Some(theme.warning),
-        Tone::Danger => Some(theme.danger),
-    }
+    Some(match tone? {
+        Tone::Muted => theme.muted_foreground,
+        Tone::Accent => theme.primary,
+        Tone::Info => theme.info,
+        Tone::Success => theme.success,
+        Tone::Warning => theme.warning,
+        Tone::Error => theme.danger,
+    })
 }
 
-fn tinted(label: &str, tone: Tone, cx: &Context<ExtensionView>) -> AnyElement {
+fn tinted(label: &str, tone: Option<Tone>, cx: &Context<ExtensionView>) -> AnyElement {
     div()
         .when_some(tone_color(tone, cx), vireo_ui::gpui::Styled::text_color)
         .child(label.to_owned())

@@ -544,17 +544,23 @@ Vireo also reads `.editorconfig` files, from the folder of a file upward to one 
 
 ## Extensions
 
-An extension is a folder in the user extension directory (`%APPDATA%\Vireo\extensions` on Windows, `~/Library/Application Support/Vireo/extensions` on macOS, `~/.config/vireo/extensions` on Linux) with an `extension.toml` manifest. It can contribute themes, file associations for the bundled languages, language servers, commands and views of the sidebar; commands, event handlers and views are written in Luau:
+An extension is a folder in the user extension directory (`%APPDATA%\Vireo\extensions` on Windows, `~/Library/Application Support/Vireo/extensions` on macOS, `~/.config/vireo/extensions` on Linux) with an `extension.toml` manifest. It can contribute themes, file associations for the bundled languages, language servers, commands, key bindings, context menu items, status bar items, typed settings and views of the sidebar, which are declared in the manifest so that Vireo knows them without running any script; commands, event handlers and views are written in Luau:
 
 ```toml
 id = "acme.word-count"
 name = "Word Count"
 version = "1.0.0"
+api = "1"
 main = "init.luau"
 
 [[commands]]
 id = "acme.word-count.count"
 title = "Count Words"
+
+[[keybindings]]
+key = "alt-w"
+command = "acme.word-count.count"
+when = "editor"
 ```
 
 ```lua
@@ -567,7 +573,7 @@ vireo.commands.register("acme.word-count.count", function(ctx)
 end)
 ```
 
-Commands appear in the command palette as "Word Count: Count Words". Each extension runs in its own sandboxed Luau VM on its own thread, with a time budget per call and a memory limit, so a slow or broken script cannot freeze the editor; scripts have no file or network access and reach Vireo only through the `vireo` API. A view is described, not drawn: the script returns a tree of sections, lists, rows, text, buttons, fields, switches, choices, progress bars and empty states from a render function, and Vireo draws it with the widgets of its own views, so it follows the theme and zoom, scrolls, folds and takes the keyboard like them. The script runs on its own thread, so a slow view shows a quiet placeholder and never holds up the window; a list of ten thousand rows costs what the rows in sight cost, and the extension starts the first time its view is shown. The full manifest format and API, with every element of a view documented, are in [crates/extensions/README.md](crates/extensions/README.md), and [examples/extensions](examples/extensions) has a command extension, a theme extension and one that adds a sidebar view. "Extensions: Open Extensions Folder" and "Extensions: Reload Extensions" are in the command palette.
+Commands appear in the command palette as "Word Count: Count Words". `api` is the version of the extension API the extension is written for; Vireo refuses one it does not support, with the reason. Each extension runs in its own sandboxed Luau VM on its own thread, with a time budget per call and a memory limit, so a slow or broken script cannot freeze the editor. Scripts read the active editor, change it as one undo step, draw decorations (a tint behind a line, text after it, a gutter icon, an underline), ask with notifications that have buttons, a quick pick and an input box, use the clipboard, read files inside the open folders, find files, and hear about opened and saved files, changed text (after a pause), the active editor and the selection. The settings an extension declares are listed under Extensions in the settings editor, and what it stores with `vireo.storage` is kept between runs, for the person or for each workspace. A view is described, not drawn: the script returns a tree of sections, lists, rows, text, buttons, fields, switches, choices, progress bars and empty states from a render function, and Vireo draws it with the widgets of its own views, so it follows the theme and zoom, scrolls, folds and takes the keyboard like them; a slow view shows a quiet placeholder and never holds up the window, a list of ten thousand rows costs what the rows in sight cost, and the extension starts the first time its view is shown. Network access, programs and files outside the open folders exist only for an extension that lists the matching `permissions` entry (`network`, `process`, `files:outside-project`); without it, the API is absent. The full manifest format and API, with an example for every function, are in [crates/extensions/README.md](crates/extensions/README.md), and [examples/extensions](examples/extensions) has a command extension, a theme extension Margin Notes, which uses key bindings, a menu item, a status bar item, settings and decorations, and Session Files, which adds a sidebar view. "Extensions: Open Extensions Folder" and "Extensions: Reload Extensions" are in the command palette.
 
 ## Themes
 

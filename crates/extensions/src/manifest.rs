@@ -4,6 +4,10 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::contributions::{
+    API_VERSION, KeybindingContribution, MenuContribution, Permission, SettingContribution,
+    StatusItemContribution, check_keystrokes,
+};
 use crate::error::ExtensionError;
 
 /// File name of the manifest inside an extension folder.
@@ -12,9 +16,14 @@ pub const MANIFEST_FILE: &str = "extension.toml";
 const MAX_ID_LEN: usize = 128;
 
 /// Parsed and validated `extension.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    /// Major version of the extension API the extension is written for, such
+    /// as `"1"`; a minor part is accepted and ignored. Unset means the
+    /// current version.
+    #[serde(default)]
+    pub api: Option<String>,
     /// Unique id: lowercase `[a-z0-9-]` segments separated by `.`.
     pub id: String,
     /// Display name.
@@ -48,6 +57,22 @@ pub struct Manifest {
     /// Views the script may register.
     #[serde(default)]
     pub views: Vec<ViewContribution>,
+    /// Key bindings for the extension's commands.
+    #[serde(default)]
+    pub keybindings: Vec<KeybindingContribution>,
+    /// Commands added to context menus.
+    #[serde(default)]
+    pub menus: Vec<MenuContribution>,
+    /// Items the extension adds to the status bar.
+    #[serde(default)]
+    pub status_items: Vec<StatusItemContribution>,
+    /// Typed settings shown under the extension in Vireo's settings.
+    #[serde(default)]
+    pub settings: Vec<SettingContribution>,
+    /// What the extension asks to be allowed to do; the APIs behind a
+    /// permission do not exist without it.
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
     /// Events that start the script. After parsing it is never empty when the
     /// extension declares commands or views: an unset or empty list means
     /// [`Activation::OnCommand`] for every declared command and
@@ -194,6 +219,16 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// The API version the extension declares, `"1"` when it declares none.
+    pub fn api_version(&self) -> &str {
+        self.api.as_deref().unwrap_or("1")
+    }
+
+    /// Whether the extension asked for `permission`.
+    pub fn has_permission(&self, permission: Permission) -> bool {
+        self.permissions.contains(&permission)
+    }
+
     /// Palette label of a command: `<extension name>: <title>`.
     pub fn palette_title(&self, command: &CommandContribution) -> String {
         format!("{}: {}", self.name, command.title)
@@ -206,6 +241,9 @@ impl Manifest {
             message,
         };
 
+        if let Some(api) = &self.api {
+            check_api(api).map_err(|message| fail(api, message))?;
+        }
         check_id(&self.id, "id").map_err(|message| fail(&self.id, message))?;
         if self.name.trim().is_empty() {
             return Err(fail("name =", "`name` must not be empty".into()));
@@ -254,7 +292,64 @@ impl Manifest {
         }
         self.validate_commands(&fail)?;
         self.validate_views(&fail)?;
+        self.validate_contributions(&fail)?;
         self.validate_activation(&fail)
+    }
+
+    /// Everything that refers to a command or must be unique.
+    fn validate_contributions(
+        &self,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        let declared = |command: &str, what: &str| {
+            if self.commands.iter().any(|declared| declared.id == command) {
+                Ok(())
+            } else {
+                Err(fail(
+                    command,
+                    format!("{what} refers to `{command}`, which is not a declared command"),
+                ))
+            }
+        };
+        for binding in &self.keybindings {
+            check_keystrokes(&binding.key).map_err(|message| fail(&binding.key, message))?;
+            declared(&binding.command, "a key binding")?;
+        }
+        for menu in &self.menus {
+            declared(&menu.command, "a menu item")?;
+        }
+        let mut ids = HashSet::new();
+        for item in &self.status_items {
+            check_id(&item.id, "status item id").map_err(|message| fail(&item.id, message))?;
+            if !ids.insert(item.id.as_str()) {
+                return Err(fail(
+                    &item.id,
+                    format!("status item `{}` is declared twice", item.id),
+                ));
+            }
+            if let Some(command) = &item.command {
+                declared(command, "a status item")?;
+            }
+        }
+        let mut keys = HashSet::new();
+        for setting in &self.settings {
+            if !keys.insert(setting.key.as_str()) {
+                return Err(fail(
+                    &setting.key,
+                    format!("setting `{}` is declared twice", setting.key),
+                ));
+            }
+        }
+        let mut seen = HashSet::new();
+        for permission in &self.permissions {
+            if !seen.insert(permission) {
+                return Err(fail(
+                    permission.name(),
+                    format!("permission `{permission}` is listed twice"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn validate_commands(
@@ -353,6 +448,29 @@ impl Manifest {
                 .collect();
         }
         Ok(())
+    }
+}
+
+/// Accepts the supported major version, written `1` or `1.2`.
+fn check_api(api: &str) -> Result<(), String> {
+    let mut parts = api.split('.');
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let major = parts.next().filter(|part| numeric(part));
+    if !major.is_some_and(|_| parts.all(numeric)) {
+        return Err(format!(
+            "api `{api}` is invalid: write the major version, such as `\"{API_VERSION}\"`"
+        ));
+    }
+    match major.and_then(|major| major.parse::<u32>().ok()) {
+        Some(API_VERSION) => Ok(()),
+        Some(newer) if newer > API_VERSION => Err(format!(
+            "the extension needs api {newer}, but this Vireo supports api {API_VERSION}; \
+             update Vireo"
+        )),
+        _ => Err(format!(
+            "the extension targets api `{api}`, which this Vireo no longer supports; it \
+             supports api {API_VERSION}"
+        )),
     }
 }
 

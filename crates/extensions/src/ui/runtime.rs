@@ -119,6 +119,27 @@ impl ViewRuntime {
                 Ok(())
             })?,
         )?;
+        let runtime = self.clone();
+        let view = id.to_owned();
+        object.set(
+            "set_badge",
+            lua.create_function(move |_, (_, count): (Table, Option<f64>)| {
+                if count.is_some_and(|count| count.fract() != 0.0 || count < 0.0) {
+                    return Err(Error::runtime(
+                        "`set_badge` takes a whole number from 0, or nil to remove the count",
+                    ));
+                }
+                // The cast keeps a whole number from 0; a larger one is shown as the largest.
+                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let count = count.map(|count| count as u32);
+                (runtime.sink)(Request::ViewBadge {
+                    extension: runtime.extension.to_string(),
+                    view: view.clone(),
+                    count,
+                });
+                Ok(())
+            })?,
+        )?;
         object.set_readonly(true);
         Ok(object)
     }

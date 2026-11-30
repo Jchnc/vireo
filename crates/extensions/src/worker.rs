@@ -3,14 +3,17 @@
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
 use mlua::{Error, Function, Lua, LuaOptions, Result, StdLib, Table, VmState};
+use serde_json::Value;
 
 use crate::api::{self, ApiContext, Registry};
 use crate::extension::Extension;
-use crate::host::{CommandContext, Event, Limits, Request, RequestSink};
+use crate::host::{CommandContext, Event, EventKind, Interest, Limits, Request, RequestSink};
+use crate::profile::Profiler;
+use crate::snapshot::Shared;
 use crate::ui::ViewEvent;
 
 /// Work queued for an extension's thread.
@@ -25,6 +28,18 @@ pub(crate) enum Job {
         event: ViewEvent,
         seq: u64,
     },
+    /// A setting changed to this value.
+    Setting {
+        key: String,
+        value: Value,
+    },
+    /// The answer to a question the script asked.
+    Answer {
+        id: u64,
+        answer: std::result::Result<Value, String>,
+    },
+    /// Ends the thread; the queue stays open while the VM can still send to itself.
+    Stop,
 }
 
 pub(crate) struct WorkerSpec {
@@ -32,15 +47,21 @@ pub(crate) struct WorkerSpec {
     pub sink: RequestSink,
     pub limits: Limits,
     pub cancel: Arc<AtomicBool>,
+    pub shared: Arc<Shared>,
+    pub interest: Arc<Interest>,
+    pub profiler: Arc<Profiler>,
+    /// The queue the thread reads, for answers that come from other threads.
+    pub jobs: Sender<Job>,
 }
 
 /// Thread body: builds the VM, tells the host whether that worked, runs the
-/// entry script, then serves jobs until the host drops the channel.
+/// entry script, then serves jobs until the host says stop.
 pub(crate) fn run(
     spec: WorkerSpec,
     jobs: &Receiver<Job>,
     ready: &SyncSender<std::result::Result<(), String>>,
 ) {
+    let started = Instant::now();
     let vm = match Vm::new(spec) {
         Ok(vm) => vm,
         Err(error) => {
@@ -52,6 +73,9 @@ pub(crate) fn run(
     let _ = ready.send(Ok(()));
 
     vm.run_main();
+    vm.interest.start();
+    vm.profiler.activated(started.elapsed());
+    vm.profiler.memory(vm.lua.used_memory());
     vm.flush_views();
     for job in jobs {
         if vm.budget.cancel.load(Ordering::Relaxed) {
@@ -61,6 +85,9 @@ pub(crate) fn run(
             Job::Command { id, context } => vm.run_command(&id, &context),
             Job::Event(event) => vm.dispatch_event(&event),
             Job::View { view, event, seq } => vm.run_view_event(&view, event, seq),
+            Job::Setting { key, value } => vm.dispatch_setting(&key, &value),
+            Job::Answer { id, answer } => vm.deliver(id, answer),
+            Job::Stop => break,
         }
         vm.flush_views();
     }
@@ -72,6 +99,8 @@ struct Vm {
     budget: Arc<Budget>,
     extension: Extension,
     sink: RequestSink,
+    interest: Arc<Interest>,
+    profiler: Arc<Profiler>,
     time_limit: Duration,
 }
 
@@ -91,17 +120,8 @@ impl Vm {
         let lua = Lua::new_with(libs, LuaOptions::default())?;
         lua.set_memory_limit(spec.limits.memory_bytes)?;
 
-        let manifest = &spec.extension.manifest;
-        let context = Arc::new(ApiContext {
-            id: manifest.id.clone(),
-            name: manifest.name.clone(),
-            version: manifest.version.clone(),
-            declared_commands: manifest.commands.iter().map(|c| c.id.clone()).collect(),
-            declared_views: manifest.views.iter().map(|v| v.id.clone()).collect(),
-            dir: spec.extension.dir.clone(),
-            sink: Arc::clone(&spec.sink),
-        });
-        let registry = api::install(&lua, &context)?;
+        let context = Arc::new(ApiContext::new(&spec));
+        let registry = api::install(&lua, &context, &spec.interest)?;
         lua.sandbox(true)?;
 
         let budget = Arc::new(Budget::new(spec.cancel));
@@ -114,6 +134,8 @@ impl Vm {
             budget,
             extension: spec.extension,
             sink: spec.sink,
+            interest: spec.interest,
+            profiler: spec.profiler,
             time_limit: spec.limits.time_budget,
         })
     }
@@ -133,7 +155,7 @@ impl Vm {
     }
 
     fn run_command(&self, id: &str, context: &CommandContext) {
-        self.guarded(&format!("command `{id}`"), || {
+        self.call(&format!("command `{id}`"), || {
             let Some(handler) = self.registry.commands.get::<Option<Function>>(id)? else {
                 return Err(Error::runtime("the script did not register this command"));
             };
@@ -142,10 +164,26 @@ impl Vm {
     }
 
     fn dispatch_event(&self, event: &Event) {
-        let (name, file, language) = match event {
-            Event::Saved { file, language } => ("save", file, language),
-            Event::Opened { file, language } => ("open", file, language),
-        };
+        let kind = event.kind();
+        // Cleared first: an event that arrives while the handlers run is
+        // not lost, it waits for them to finish.
+        self.interest.dequeue(kind);
+        let (file, language) = event.payload();
+        self.call_handlers(kind.name(), |table| {
+            table.set("file", file)?;
+            table.set("language", language)
+        });
+    }
+
+    fn dispatch_setting(&self, key: &str, value: &Value) {
+        self.call_handlers("setting", |table| {
+            table.set("key", key)?;
+            table.set("value", api::json_to_lua(&self.lua, value)?)
+        });
+    }
+
+    /// Calls every handler subscribed to `name` with a table `fill` builds.
+    fn call_handlers(&self, name: &str, fill: impl Fn(&Table) -> Result<()>) {
         let handlers: Vec<Function> = self
             .registry
             .handlers
@@ -157,17 +195,16 @@ impl Vm {
             .unwrap_or_default();
         // Each handler gets its own budget so one slow subscriber cannot starve the next.
         for handler in handlers {
-            self.guarded(&format!("`{name}` handler"), || {
+            self.call(&format!("`{name}` handler"), || {
                 let table = self.lua.create_table()?;
-                table.set("file", file.as_str())?;
-                table.set("language", language.as_deref())?;
+                fill(&table)?;
                 handler.call::<()>(table)
             });
         }
     }
 
     fn run_view_event(&self, view: &str, event: ViewEvent, seq: u64) {
-        self.guarded(&format!("view `{view}`"), || {
+        self.call(&format!("view `{view}`"), || {
             self.registry.views.event(view, event, seq)
         });
     }
@@ -176,11 +213,21 @@ impl Vm {
     /// its own time budget, and a failure is shown by the view itself.
     fn flush_views(&self) {
         for id in self.registry.views.due() {
-            self.guarded(&format!("view `{id}`"), || {
+            self.call(&format!("view `{id}`"), || {
                 self.registry.views.flush(&id);
                 Ok(())
             });
         }
+    }
+
+    /// Hands an answer to the callback that waits for it.
+    fn deliver(&self, id: u64, answer: std::result::Result<Value, String>) {
+        self.call("a callback", || {
+            let Some(callback) = api::take_callback(&self.registry, id)? else {
+                return Ok(());
+            };
+            callback.call(&self.lua, answer)
+        });
     }
 
     fn command_table(&self, context: &CommandContext) -> Result<Table> {
@@ -190,6 +237,14 @@ impl Vm {
         table.set("selection", context.selection.as_str())?;
         table.set("text", context.text.as_deref())?;
         Ok(table)
+    }
+
+    /// [`Self::guarded`] for entries that count in the profile.
+    fn call(&self, what: &str, run: impl FnOnce() -> Result<()>) {
+        let started = Instant::now();
+        self.guarded(what, run);
+        self.profiler
+            .call(started.elapsed(), self.lua.used_memory());
     }
 
     /// Runs one entry into Lua under the time budget and reports failures.
@@ -299,4 +354,11 @@ fn strip_traceback(message: &str) -> &str {
         .split_once("\nstack traceback")
         .map_or(message, |(head, _)| head)
         .trim_end()
+}
+
+impl EventKind {
+    /// The kind a script subscribes to by `name`.
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
 }

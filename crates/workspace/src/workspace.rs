@@ -24,6 +24,7 @@ mod env_values;
 mod exchange;
 mod explain;
 mod extension_requests;
+mod extension_sync;
 mod focus;
 mod folders;
 mod folds;
@@ -241,8 +242,8 @@ pub struct Workspace {
     remembered: Remembered,
     /// The editor whose file was last noted as visited.
     visited: Option<vireo_ui::gpui::WeakEntity<EditorView>>,
-    /// Status bar texts set by extensions, by extension and key.
-    extension_status: std::collections::BTreeMap<(String, String), String>,
+    /// What the window keeps for extensions: status items, marks, event timers.
+    extensions: extension_sync::ExtensionState,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
     /// Which view the bottom panel shows, when it is open.
     bottom: Option<crate::bottom_tabs::Tab>,
@@ -376,7 +377,7 @@ impl Workspace {
             crumbs: crumbs::Crumbs::new(window, cx),
             remembered: Remembered::default(),
             visited: None,
-            extension_status: std::collections::BTreeMap::new(),
+            extensions: extension_sync::ExtensionState::default(),
             terminal: None,
             bottom: None,
             problems,
@@ -545,7 +546,7 @@ impl Workspace {
                 self.note_chip_clicked(editor, &words, alternate, window, cx);
             }
             EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
-                self.note_cursor_moved(editor, cx);
+                self.cursor_moved(editor, cx);
                 self.schedule_lightbulb(editor, cx);
                 self.remember_soon(cx);
                 self.request_nav_sync(cx);
@@ -653,6 +654,7 @@ impl Workspace {
         self.schedule_fold_ranges(editor, inlays::SETTLE_DELAY, window, cx);
         self.schedule_diff(editor, cx);
         self.follow_marked_lines(editor, cx);
+        self.extension_text_changed(editor, cx);
         self.sync_window_title(window, cx);
         cx.notify();
     }
@@ -684,7 +686,8 @@ impl Workspace {
         self.apply_run_states(&view, cx);
         self.apply_breakpoint_marks(&view, cx);
         self.apply_bookmark_marks(&view, cx);
-        Self::emit_extension_event(&view, false, cx);
+        self.draw_extension_marks(&view, None, cx);
+        let opened = view.clone();
         let key = TabKey::Editor(view.entity_id());
         let item = Item {
             editor: view,
@@ -721,6 +724,8 @@ impl Workspace {
         self.sync_window_title(window, cx);
         self.save_session(cx);
         self.track_visit(cx);
+        // After the tab is the active one, so scripts that read the editor see this file.
+        self.emit_extension_event(&opened, false, cx);
         cx.notify();
     }
 
@@ -741,7 +746,7 @@ impl Workspace {
             self.debug_file_saved(&path, cx);
             self.apply_view_settings(window, cx);
         }
-        Self::emit_extension_event(editor, true, cx);
+        self.emit_extension_event(editor, true, cx);
         self.bookmarks_saved(editor, cx);
         self.lsp_saved(editor, window, cx);
         self.refresh_git(cx);
@@ -1643,7 +1648,7 @@ impl Workspace {
         let language = view.language().map(|language| language.name());
         let shown = status_bar::Shown::of(view.editor(), language);
         let mut summary = self.lsp_summary();
-        summary.extra = self.extension_status.values().cloned().collect();
+        summary.extra = self.extension_status_items(language, cx);
         summary.branch = self.branch_summary(cx);
         summary.task = self.task_status();
         if let Some(activity) = self.remote_activity() {
@@ -1764,6 +1769,7 @@ impl Workspace {
             .on_action(cx.listener(Self::select_icon_theme))
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
+            .on_action(cx.listener(Self::run_extension_action))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_settings_json))
             .on_action(cx.listener(Self::open_folder_settings_json))

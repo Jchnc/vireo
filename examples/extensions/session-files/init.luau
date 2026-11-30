@@ -1,7 +1,8 @@
 -- Lists the files opened or saved in this session, grouped by language, with a
 -- pinned section on top. A small tour of `vireo.ui`: a section with actions, a
 -- search field, a switch, a tree whose rows carry icons, badges, buttons and a
--- context menu, and an empty state.
+-- context menu, and an empty state. The pins are kept for the folder that is
+-- open with `vireo.storage`, and their number is the count on the view's icon.
 
 local ui = vireo.ui
 
@@ -9,6 +10,7 @@ type Entry = { path: string, language: string, saves: number, seen: number }
 
 local files: { [string]: Entry } = {}
 local pinned: { string } = {}
+local loaded = false
 local seen = 0
 local filter = ""
 local grouped = true
@@ -43,6 +45,25 @@ local function note(event, saved: boolean)
 	end
 end
 
+-- The pins of the folder that is open, read the first time the view is drawn: by then
+-- Vireo has told the extension which folder that is.
+local function load_pins()
+	if not loaded then
+		loaded = true
+		pinned = vireo.storage.get("pinned", "workspace") or {}
+		if #pinned > 0 and view ~= nil then
+			view:set_badge(#pinned)
+		end
+	end
+end
+
+local function save_pins()
+	vireo.storage.set("pinned", pinned, "workspace")
+	if view ~= nil then
+		view:set_badge(if #pinned > 0 then #pinned else nil)
+	end
+end
+
 local function toggle_pin(path: string)
 	local at = pin_index(path)
 	if at ~= nil then
@@ -50,6 +71,7 @@ local function toggle_pin(path: string)
 	else
 		table.insert(pinned, path)
 	end
+	save_pins()
 end
 
 local function forget(path: string)
@@ -57,6 +79,7 @@ local function forget(path: string)
 	local at = pin_index(path)
 	if at ~= nil then
 		table.remove(pinned, at)
+		save_pins()
 	end
 end
 
@@ -153,8 +176,9 @@ local function render()
 
 	local pins = {}
 	for _, path in pinned do
-		local entry = files[path]
-		if entry ~= nil and matches(entry) then
+		-- A pin from an earlier session is a file nothing has touched yet.
+		local entry = files[path] or { path = path, language = "Plain text", saves = 0, seen = 0 }
+		if matches(entry) then
 			table.insert(pins, file_row(entry))
 		end
 	end
@@ -189,6 +213,7 @@ local function render()
 				on_click = function()
 					files = {}
 					pinned = {}
+					save_pins()
 				end,
 			},
 		},
@@ -199,6 +224,7 @@ end
 
 vireo.views.register("vireo.session-files.main", function(self)
 	view = self
+	load_pins()
 	return render()
 end)
 

@@ -11,10 +11,12 @@ use std::sync::Arc;
 
 use mlua::{Error, Function, Result, Table, Value};
 
+use crate::decoration::Tone;
+
 use super::tree::{
     Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
     MAX_NODES, MAX_TEXT_BYTES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text,
-    Toggle, Tone, ViewTree,
+    Toggle, ViewTree,
 };
 
 /// Joins the parts of an id. It never occurs in what a person types.
@@ -124,7 +126,7 @@ impl Builder<'_> {
                 return Ok(Some(Node::Text(Text {
                     id: join(parent, &format!("text-{index}")),
                     content: cut(&text.to_str()?),
-                    tone: Tone::Plain,
+                    tone: None,
                     markdown: false,
                 })));
             }
@@ -483,21 +485,15 @@ fn progress(table: &Table, id: String) -> Result<Progress> {
     })
 }
 
-fn tone(table: &Table) -> Result<Tone> {
-    Ok(match opt_text(table, "tone")?.as_deref() {
-        None | Some("plain") => Tone::Plain,
-        Some("muted") => Tone::Muted,
-        Some("accent") => Tone::Accent,
-        Some("success") => Tone::Success,
-        Some("warning") => Tone::Warning,
-        Some("danger") => Tone::Danger,
-        Some(other) => {
-            return Err(Error::runtime(format!(
-                "tone `{other}` is not one of \"plain\", \"muted\", \"accent\", \"success\", \
-                 \"warning\", \"danger\""
-            )));
-        }
-    })
+fn tone(table: &Table) -> Result<Option<Tone>> {
+    match opt_text(table, "tone")?.as_deref() {
+        None | Some("plain") => Ok(None),
+        Some(name) => Tone::from_name(name).map(Some).ok_or_else(|| {
+            Error::runtime(format!(
+                "tone `{name}` is not one of \"plain\", \"accent\", \"info\", \"success\",                  \"warning\", \"error\", \"muted\""
+            ))
+        }),
+    }
 }
 
 /// What an element holds: the table in `field` when it has one, otherwise the element's own
