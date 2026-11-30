@@ -38,6 +38,7 @@ mod inlays;
 mod links;
 mod local_history;
 mod lsp;
+mod luau;
 mod manage;
 mod menu_bar;
 mod nav;

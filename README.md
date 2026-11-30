@@ -4,7 +4,7 @@ Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Wi
 
 ## Status
 
-Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search and replace across local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Twenty-seven languages and kinds of file are highlighted with tree-sitter, project files such as `.env`, `.gitignore`, `Dockerfile` and `Makefile` among them, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
+Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search and replace across local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Twenty-eight languages and kinds of file are highlighted with tree-sitter, project files such as `.env`, `.gitignore`, `Dockerfile` and `Makefile` among them, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, file associations, language servers and Luau commands.
 
 ## Requirements
 
@@ -567,7 +567,7 @@ vireo.commands.register("acme.word-count.count", function(ctx)
 end)
 ```
 
-Commands appear in the command palette as "Word Count: Count Words". Each extension runs in its own sandboxed Luau VM on its own thread, with a time budget per call and a memory limit, so a slow or broken script cannot freeze the editor; scripts have no file or network access and reach Vireo only through the `vireo` API. The full manifest format and API are in [crates/extensions/README.md](crates/extensions/README.md), and [examples/extensions](examples/extensions) has a command extension and a theme extension. "Extensions: Open Extensions Folder" and "Extensions: Reload Extensions" are in the command palette.
+Commands appear in the command palette as "Word Count: Count Words". Each extension runs in its own sandboxed Luau VM on its own thread, with a time budget per call and a memory limit, so a slow or broken script cannot freeze the editor; scripts have no file or network access and reach Vireo only through the `vireo` API. The full manifest format and API are in [crates/extensions/README.md](crates/extensions/README.md), and [examples/extensions](examples/extensions) has a command extension and a theme extension. "Extensions: Open Extensions Folder" and "Extensions: Reload Extensions" are in the command palette. Luau files are highlighted, folded and outlined like any other language; with [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) on the `PATH` they also get completion, hover and diagnostics, and in an extension folder (one with an `extension.toml`) it is given the declarations of the `vireo` global from the `vireo.d.luau` beside the manifest, or in its `types` folder, so that the API completes and a misspelled call is reported. Without luau-lsp Vireo says so once and carries on.
 
 ## Themes
 
