@@ -1,0 +1,61 @@
+id = "vireo.release-helper"
+name = "Release Helper"
+version = "1.0.0"
+api = "1"
+description = "Bumps the version in every file that has one, runs the checks, and lists what changed since the last tag."
+main = "init.luau"
+# It runs programs (the checks) and changes files (the version), so it asks for both.
+permissions = ["process", "files:write"]
+
+[[commands]]
+id = "vireo.release-helper.prepare"
+title = "Prepare Release…"
+
+[[commands]]
+id = "vireo.release-helper.bump"
+title = "Bump Version…"
+
+[[commands]]
+id = "vireo.release-helper.notes"
+title = "Copy Release Notes"
+
+[[commands]]
+id = "vireo.release-helper.refresh"
+title = "Refresh"
+
+[[views]]
+id = "vireo.release-helper.main"
+title = "Release"
+icon = "tag"
+tools = [
+	{ icon = "refresh-cw", tooltip = "Refresh", command = "vireo.release-helper.refresh" },
+	{ icon = "clipboard-copy", tooltip = "Copy release notes", command = "vireo.release-helper.notes" },
+]
+
+[[status_items]]
+id = "since"
+icon = "tag"
+tooltip = "Commits since the last tag"
+command = "vireo.release-helper.prepare"
+
+[[tasks]]
+# Edit the command to the checks your project runs before a release.
+name = "Run checks"
+command = "cargo"
+args = ["test", "--workspace"]
+group = "test"
+problem_matcher = "rustc"
+
+[[settings]]
+key = "version_files"
+type = "string"
+default = "Cargo.toml, package.json"
+title = "Files with a version"
+description = "Files, relative to the first folder, whose version is bumped together; separated by commas."
+
+[[settings]]
+key = "tag_prefix"
+type = "string"
+default = "v"
+title = "Tag prefix"
+description = "What a tag starts with before the version, such as v for v1.2.0."
