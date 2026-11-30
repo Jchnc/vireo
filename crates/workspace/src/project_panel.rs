@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::executor::block_on;
+use vireo_extensions::MenuPlace;
 use vireo_fs::{FileKind, Fs};
 use vireo_project::{DirEntry, EntryKind, IgnoreCache, PathChange, list_dir, list_dir_with};
 // The derive inside `actions!` expands to `gpui::...` paths.
@@ -57,6 +58,7 @@ use vireo_ui::tool_strip::Tool;
 
 use crate::actions::{AddFolderToWorkspace, CollapseAllFolders, RefreshExplorer, RevealActiveFile};
 use crate::drag::{DragChip, DraggedFile};
+use crate::extensions::add_menu_items;
 use crate::file_icons;
 use crate::keybindings::shortcut;
 use crate::tree_guides::{self, indent};
@@ -1897,7 +1899,13 @@ impl ProjectPanel {
                 }),
             )
             .context_menu(move |_, cx| {
-                build_menu(&panel, &target, remote, &MenuState::read(&panel, cx))
+                let menu = build_menu(&panel, &target, remote, &MenuState::read(&panel, cx));
+                let place = if target.is_dir {
+                    MenuPlace::ExplorerFolder
+                } else {
+                    MenuPlace::ExplorerFile
+                };
+                add_menu_items(menu, place, Some(&target.path), cx)
             })
             .into_any_element()
     }
@@ -2036,7 +2044,8 @@ impl Render for ProjectPanel {
             // Rows have menus of their own; this one answers for the empty
             // area, which stands for the root folder.
             .context_menu(move |_, cx| {
-                build_menu(&panel, &root, remote, &MenuState::read(&panel, cx))
+                let menu = build_menu(&panel, &root, remote, &MenuState::read(&panel, cx));
+                add_menu_items(menu, MenuPlace::ExplorerFolder, Some(&root.path), cx)
             })
     }
 }

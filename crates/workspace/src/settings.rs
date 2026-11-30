@@ -16,6 +16,7 @@ pub(crate) mod comment_tags;
 pub(crate) mod document;
 mod edit;
 pub(crate) mod editorconfig;
+pub(crate) mod extension;
 pub(crate) mod layers;
 pub(crate) mod leaves;
 mod scan;
@@ -55,6 +56,8 @@ pub struct Settings {
     pub update: UpdateSettings,
     /// How the HTTP client sends requests.
     pub requests: RequestSettings,
+    /// The settings of extensions, an object for each, see [`extension`].
+    pub extensions: serde_json::Map<String, serde_json::Value>,
 }
 
 /// How text is edited and drawn.

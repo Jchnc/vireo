@@ -3,15 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
+use serde_json::{Value, json};
 use vireo_editor_view::EditorView;
-use vireo_extensions::{CommandContext, Event, Level, MAX_TEXT_BYTES, Request};
+use vireo_extensions::{CommandContext, Event, Level, MAX_TEXT_BYTES, PickItem, Request, Token};
+use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::gpui::{ClipboardItem, Context, Entity, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
-use crate::extensions;
+use crate::extensions::{self, RunExtensionCommand};
+use crate::quick_input::{QuickInputOptions, QuickItem};
 
 impl Workspace {
     pub(crate) fn extension_request(
@@ -25,27 +28,21 @@ impl Workspace {
                 extension,
                 level,
                 text,
-            } => {
-                let note = match level {
-                    Level::Info => Toast::info(text),
-                    Level::Warning => Toast::warning(text),
-                    Level::Error => Toast::error(text),
-                };
-                window.push_notification(note.title(extension_name(&extension, cx)), cx);
-            }
+                actions,
+                token,
+            } => Self::show_extension_message(&extension, level, text, &actions, token, window, cx),
             Request::SetStatus {
                 extension,
                 key,
                 text,
+                icon,
+                tooltip,
             } => {
-                match text {
-                    Some(text) => {
-                        self.extension_status.insert((extension, key), text);
-                    }
-                    None => {
-                        self.extension_status.remove(&(extension, key));
-                    }
-                }
+                self.set_extension_status(
+                    extension,
+                    key,
+                    text.map(|text| (text, icon.as_deref(), tooltip)),
+                );
                 cx.notify();
             }
             Request::InsertText(text) | Request::ReplaceSelection(text) => {
@@ -53,6 +50,22 @@ impl Workspace {
                     editor.update(cx, |view, cx| view.insert_text(&text, window, cx));
                 }
             }
+            Request::Edit {
+                file,
+                version,
+                edits,
+                token,
+                ..
+            } => {
+                let result =
+                    self.apply_extension_edit(file.as_deref(), version, &edits, window, cx);
+                if let Some(token) = token {
+                    extensions::answer(&token, result.map(|()| json!(true)), cx);
+                }
+            }
+            Request::Select {
+                file, start, end, ..
+            } => self.select_for_extension(file.as_deref(), (start, end), window, cx),
             Request::OpenFile(path) => {
                 let path = PathBuf::from(path);
                 let path = match self.active_project(cx) {
@@ -60,6 +73,40 @@ impl Workspace {
                     _ => path,
                 };
                 self.open_path(path, window, cx);
+            }
+            Request::Decorate {
+                extension,
+                file,
+                items,
+            } => self.set_extension_marks(&extension, &file, items, cx),
+            Request::ClearDecorations { extension } => self.clear_extension_marks(&extension, cx),
+            Request::Pick {
+                items,
+                placeholder,
+                token,
+                ..
+            } => self.ask_extension_pick(items, placeholder, token, window, cx),
+            Request::Input {
+                prompt,
+                placeholder,
+                value,
+                token,
+                ..
+            } => self.ask_extension_input(prompt, placeholder, value, token, window, cx),
+            Request::ReadClipboard { token } => {
+                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                extensions::answer(&token, Ok(text.map_or(Value::Null, Value::String)), cx);
+            }
+            Request::WriteClipboard(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            Request::RunCommand { extension, id } => {
+                if !self.run_command_named(&id, window, cx) {
+                    let name = extension_name(&extension, cx);
+                    let note =
+                        Toast::error(format!("There is no command called \u{201c}{id}\u{201d}."));
+                    window.push_notification(note.title(name), cx);
+                }
             }
             Request::ScriptError { extension, message } => {
                 tracing::warn!(extension, "{message}");
@@ -69,8 +116,132 @@ impl Workspace {
         }
     }
 
+    /// A notification of an extension, with a button for each action it offers.
+    fn show_extension_message(
+        extension: &str,
+        level: Level,
+        text: String,
+        actions: &[String],
+        token: Option<Token>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut note = match level {
+            Level::Info => Toast::info(text),
+            Level::Warning => Toast::warning(text),
+            Level::Error => Toast::error(text),
+        }
+        .title(extension_name(extension, cx));
+        // Without a callback to hear the choice a button would do nothing.
+        if let Some(token) = token {
+            for (index, label) in actions.iter().enumerate() {
+                let token = token.clone();
+                let kind = if index == 0 {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                };
+                note = note.action(label.clone(), kind, move |_, cx| {
+                    extensions::answer(&token, Ok(json!(index)), cx);
+                });
+            }
+        }
+        window.push_notification(note, cx);
+    }
+
+    /// Lists `items` in the quick input and answers with the one chosen.
+    fn ask_extension_pick(
+        &mut self,
+        items: Vec<PickItem>,
+        placeholder: Option<String>,
+        token: Token,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let options = QuickInputOptions {
+            placeholder: placeholder.unwrap_or_default().into(),
+            items: items
+                .into_iter()
+                .map(|item| QuickItem {
+                    label: item.label.into(),
+                    detail: item.detail.unwrap_or_default().into(),
+                    ..QuickItem::default()
+                })
+                .collect(),
+            ..QuickInputOptions::default()
+        };
+        let dismissed = token.clone();
+        self.show_quick_input_or(
+            options,
+            window,
+            cx,
+            move |_, _, chosen, _, _, cx| {
+                let answer = chosen.map_or(Value::Null, |index| json!(index));
+                extensions::answer(&token, Ok(answer), cx);
+            },
+            move |_, _, cx| extensions::answer(&dismissed, Ok(Value::Null), cx),
+        );
+    }
+
+    /// Asks for a line of text in the quick input and answers with it.
+    fn ask_extension_input(
+        &mut self,
+        prompt: Option<String>,
+        placeholder: Option<String>,
+        value: String,
+        token: Token,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let options = QuickInputOptions {
+            title: prompt.map(Into::into),
+            placeholder: placeholder.unwrap_or_default().into(),
+            initial: value,
+            plain: true,
+            free_text: Some("OK".into()),
+            ..QuickInputOptions::default()
+        };
+        let dismissed = token.clone();
+        self.show_quick_input_or(
+            options,
+            window,
+            cx,
+            move |_, text, _, _, _, cx| extensions::answer(&token, Ok(json!(text)), cx),
+            move |_, _, cx| extensions::answer(&dismissed, Ok(Value::Null), cx),
+        );
+    }
+
+    /// Runs the command a key binding, menu item or status item of an extension carries.
+    pub(super) fn run_extension_action(
+        &mut self,
+        action: &RunExtensionCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &action.path {
+            Some(path) => Self::run_extension_command_on(&action.id, path, window, cx),
+            None => self.run_extension_command(&action.id, window, cx),
+        }
+    }
+
+    /// Runs an extension's command about a file or folder, which is its context
+    /// in place of the active editor.
+    fn run_extension_command_on(id: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let language = vireo_editor_view::languages(cx)
+            .for_path(Path::new(path), None)
+            .map(|language| language.name().to_owned());
+        let context = CommandContext {
+            file: Some(path.to_owned()),
+            language,
+            ..CommandContext::default()
+        };
+        if let Err(message) = extensions::run_command(id, context, cx) {
+            window.push_notification(Toast::error(message), cx);
+        }
+    }
+
     /// Runs an extension's command with the active file as its context.
-    pub(super) fn run_extension_command(
+    pub(crate) fn run_extension_command(
         &mut self,
         id: &str,
         window: &mut Window,
@@ -88,15 +259,22 @@ impl Workspace {
 
     /// Tells extensions a file was opened or saved.
     pub(super) fn emit_extension_event(
+        &self,
         editor: &Entity<EditorView>,
         saved: bool,
         cx: &Context<Self>,
     ) {
+        if !extensions::any_loaded(cx) {
+            return;
+        }
         let view = editor.read(cx);
         let Some(file) = view.path().map(display_path) else {
             return;
         };
         let language = view.language().map(|language| language.name().to_owned());
+        if self.active_editor() == Some(editor) {
+            self.publish_to_extensions(cx);
+        }
         let event = if saved {
             Event::Saved { file, language }
         } else {

@@ -34,7 +34,7 @@ fn lookup<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
 
 /// The default of the setting at the dotted `key`.
 pub fn default_of(key: &str) -> Option<&'static Value> {
-    lookup(defaults(), key)
+    lookup(defaults(), key).or_else(|| super::extension::default_of(key))
 }
 
 /// Whether two values are the same setting, counting `4` and `4.0` as one.

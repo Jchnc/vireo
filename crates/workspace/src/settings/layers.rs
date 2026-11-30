@@ -337,6 +337,13 @@ impl Checker<'_> {
             Some((first, rest)) if language_block(first).is_some() => (language_block(first), rest),
             _ => (None, path.as_slice()),
         };
+        // What an extension declares is not known until it runs.
+        if rest.first() == Some(&"extensions") {
+            if language.is_none() {
+                self.take_extension_setting(rest, member);
+            }
+            return;
+        }
         match (language, rest) {
             (Some(name), []) => self.check_language(name, member),
             (_, [section]) => self.check_section(section, member),
@@ -349,6 +356,21 @@ impl Checker<'_> {
                 self.warn(member.key.clone(), format!("unknown setting `{key}`{hint}"));
             }
             _ => {}
+        }
+    }
+
+    /// Keeps `extensions.<extension>.<setting>`, which the extension checks when it reads it.
+    fn take_extension_setting(&mut self, path: &[&str], member: &Member) {
+        if path.len() != 3 {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&self.clean[member.value.clone()]) else {
+            return;
+        };
+        let mut root = Value::Object(std::mem::take(&mut self.analysis.layer.base));
+        merge(&mut root, &nested(&path.join("."), value));
+        if let Value::Object(map) = root {
+            self.analysis.layer.base = map;
         }
     }
 
@@ -1435,6 +1457,27 @@ max_line_length = off
             .map(|problem| &text[problem.range.clone()])
             .collect();
         assert_eq!(flagged, ["\"nothing\"", "5", "{ \"x\": 1 }"]);
+    }
+
+    #[test]
+    fn what_extensions_declare_is_kept_nested_or_dotted_and_never_flagged() {
+        for text in [
+            r#"{ "extensions": { "acme_demo": { "goal": 700 } } }"#,
+            r#"{ "extensions.acme_demo": { "goal": 700 } }"#,
+            r#"{ "extensions.acme_demo.goal": 700 }"#,
+        ] {
+            let analysis = analyze(text, Origin::User);
+            assert!(
+                analysis.problems.is_empty(),
+                "{text}: {:?}",
+                analysis.problems
+            );
+            assert_eq!(
+                analysis.layer.get("extensions.acme_demo.goal"),
+                Some(&Value::from(700)),
+                "{text}"
+            );
+        }
     }
 
     #[test]

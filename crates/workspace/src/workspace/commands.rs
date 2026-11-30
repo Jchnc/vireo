@@ -47,6 +47,7 @@ use crate::actions::{
     PreviousBookmark, ShowBookmarks, ToggleBookmark,
 };
 use crate::actions::{ClearCommandHistory, ExportSettings, ImportSettings, ResetSettings};
+use crate::extensions::RunExtensionCommand;
 use crate::file_icons;
 use crate::go_to::habits::{Habits, Kind};
 use crate::go_to::{CommandEntry, CommandId};
@@ -513,13 +514,22 @@ impl Workspace {
             })
             .collect();
         if let Some(extensions) = cx.try_global::<crate::extensions::Extensions>() {
-            entries.extend(extensions.commands.iter().map(|(title, id)| CommandEntry {
-                id: CommandId::Extension(id.clone()),
-                label: title.clone().into(),
-                keys: None,
-                frecency: habits.score(Kind::Extension, id, now),
-                suggested: false,
-                aliases: &[],
+            entries.extend(extensions.commands.iter().map(|(title, id)| {
+                CommandEntry {
+                    id: CommandId::Extension(id.clone()),
+                    label: title.clone().into(),
+                    keys: shortcut(
+                        &RunExtensionCommand {
+                            id: id.clone(),
+                            path: None,
+                        },
+                        cx,
+                    )
+                    .map(Into::into),
+                    frecency: habits.score(Kind::Extension, id, now),
+                    suggested: false,
+                    aliases: &[],
+                }
             }));
         }
         entries
@@ -548,6 +558,29 @@ impl Workspace {
                 window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
             }
         }
+    }
+
+    /// Runs the command a script names: the palette label of a built-in
+    /// command, or the id of an extension's. False when there is none.
+    pub(super) fn run_command_named(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let extension = cx
+            .try_global::<crate::extensions::Extensions>()
+            .is_some_and(|extensions| extensions.commands.iter().any(|(_, id)| id == name));
+        let id = if extension {
+            CommandId::Extension(name.to_owned())
+        } else {
+            match commands().into_iter().find(|command| command.label == name) {
+                Some(command) => CommandId::Builtin(command.label),
+                None => return false,
+            }
+        };
+        self.run_command(&id, window, cx);
+        true
     }
 
     /// Opens the go-to picker asking for a line of the active file.
