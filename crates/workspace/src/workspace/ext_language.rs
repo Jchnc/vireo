@@ -107,6 +107,7 @@ impl Workspace {
         self.schedule_outline(editor, window, cx);
         self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);
         self.schedule_fold_ranges(editor, Duration::ZERO, window, cx);
+        self.schedule_code_lens(editor, Duration::ZERO, window, cx);
     }
 
     /// The text of `editor` changed: a completion list that was only some of the matches is

@@ -25,6 +25,7 @@ mod exchange;
 mod explain;
 mod ext_diagnostics;
 mod ext_format;
+mod ext_inline;
 mod ext_language;
 mod extension_develop;
 mod extension_manager;
@@ -254,6 +255,8 @@ pub struct Workspace {
     extensions: extension_sync::ExtensionState,
     /// What the window keeps of the questions it asked language providers of extensions.
     ext_language: ext_language::ExtLanguage,
+    /// The suggestions after the cursor and the code lenses.
+    ext_inline: ext_inline::Inline,
     /// What extensions reported with `vireo.diagnostics`.
     extension_diagnostics: ext_diagnostics::ExtensionDiagnostics,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
@@ -401,6 +404,7 @@ impl Workspace {
             visited: None,
             extensions: extension_sync::ExtensionState::default(),
             ext_language: ext_language::ExtLanguage::default(),
+            ext_inline: ext_inline::Inline::default(),
             extension_diagnostics: ext_diagnostics::ExtensionDiagnostics::default(),
             terminal: None,
             bottom: None,
@@ -561,8 +565,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let EditorEvent::Pasted { range, version } = &event {
-            self.link_pasted_mentions(editor, range.clone(), *version, window, cx);
+        if self.inline_event(editor, &event, window, cx) {
+            return;
         }
         match event {
             EditorEvent::Changed => self.editor_changed(editor, window, cx),
@@ -629,6 +633,7 @@ impl Workspace {
             EditorEvent::SignatureHelpRequested { offset } => {
                 self.lsp_signature_help(editor, offset, window, cx);
             }
+            EditorEvent::InlineSuggestionRequested | EditorEvent::CodeLensClicked { .. } => {}
             EditorEvent::BlameRequested => self.load_blame(editor, cx),
             EditorEvent::CommitDetailsRequested { id } => {
                 Self::load_commit_details(editor, id, cx);
@@ -681,6 +686,7 @@ impl Workspace {
         self.follow_marked_lines(editor, cx);
         self.extension_text_changed(editor, cx);
         self.ext_text_changed(editor, window, cx);
+        self.ext_inline_text_changed(editor, window, cx);
         self.sync_window_title(window, cx);
         cx.notify();
     }

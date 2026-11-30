@@ -84,6 +84,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let EditorEvent::Pasted { range, version } = &event {
+            self.link_pasted_mentions(editor, range.clone(), *version, window, cx);
+        }
         match event {
             EditorEvent::FormatRequested => self.format_document(editor, window, cx, None),
             EditorEvent::FormatSelectionRequested { start, end } => {

@@ -98,6 +98,7 @@ vireo_ui::gpui::actions!(
         ShrinkSelection,
         CollapseSelections,
         ShowCompletions,
+        ShowInlineSuggestion,
         ShowHover,
         GoToDefinition,
         Find,
@@ -219,6 +220,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-j", JoinLines, context),
         KeyBinding::new(chord!("x"), TrimTrailingWhitespace, context),
         KeyBinding::new("ctrl-space", ShowCompletions, context),
+        KeyBinding::new("alt-\\", ShowInlineSuggestion, context),
         KeyBinding::new("f12", GoToDefinition, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

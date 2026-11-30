@@ -36,6 +36,7 @@ mod hover;
 mod inlays;
 mod inline;
 mod input;
+mod lens;
 mod lightbulb;
 mod lines;
 mod menu;
@@ -49,6 +50,7 @@ mod problems;
 mod rows;
 mod runs;
 mod sticky;
+mod suggestion;
 mod syntax;
 #[cfg(test)]
 mod timing;
@@ -71,6 +73,7 @@ pub use features::{
     LineChangeKind, RelatedPlace, ResolvedCompletion, Severity, code_highlights,
 };
 pub use inlays::{Chip, ChipLook, ChipTone, InlayHint, InlayKind};
+pub use lens::CodeLens;
 pub use lightbulb::LightbulbKind;
 pub use menu::{MenuContext, MenuExtra};
 pub use runs::{RunAction, RunState};

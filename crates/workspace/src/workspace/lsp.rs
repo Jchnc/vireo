@@ -720,6 +720,7 @@ impl Workspace {
         self.inlay_tasks.remove(&self.doc_id(editor));
         self.lsp.bulb_tasks.remove(&self.doc_id(editor));
         self.fold_tasks.remove(&self.doc_id(editor));
+        self.ext_inline.forget(self.doc_id(editor));
         let Some(document) = self.lsp.documents.remove(&self.doc_id(editor)) else {
             return;
         };
