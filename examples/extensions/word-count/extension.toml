@@ -1,6 +1,7 @@
 id = "vireo.word-count"
 name = "Word Count"
 version = "1.0.0"
+api = "1"
 description = "Counts the words in the selection, or in the whole file when nothing is selected."
 main = "init.luau"
 

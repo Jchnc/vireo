@@ -11,12 +11,49 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use serde_json::Value;
 use vireo_extensions::{
-    CommandContext, Event, Extension, Host, Request, ServerContribution, load_dir,
+    CommandContext, EditorSnapshot, Event, Extension, Host, MenuPlace, Profile, Request,
+    ServerContribution, Token, When, load_dir,
 };
-use vireo_ui::gpui::{App, Global};
+// The derive of `Action` expands to `gpui::...` paths.
+use vireo_ui::gpui;
+use vireo_ui::gpui::{Action, App, AssetSource as _, Global, SharedString};
+use vireo_ui::menu::{Menu, MenuItem};
 
 use crate::Workspace;
+
+/// Runs the extension command `id`. The key bindings, menu items and status
+/// items of extensions carry it.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = extensions, no_json)]
+pub(crate) struct RunExtensionCommand {
+    pub id: String,
+    /// The file or folder the command is about, when a menu on it ran it.
+    pub path: Option<String>,
+}
+
+/// A status bar item an extension declares in its manifest.
+#[derive(Clone)]
+pub(crate) struct StatusSpec {
+    pub extension: String,
+    pub id: String,
+    pub text: String,
+    /// The path of the icon, when Vireo has it.
+    pub icon: Option<SharedString>,
+    pub tooltip: Option<String>,
+    pub command: Option<String>,
+    pub when: Option<When>,
+}
+
+/// A command an extension adds to a context menu.
+#[derive(Clone)]
+pub(crate) struct MenuSpec {
+    pub place: MenuPlace,
+    pub command: String,
+    pub title: String,
+    pub when: Option<When>,
+}
 
 /// Everything loaded from the extension folder.
 pub(crate) struct Extensions {
@@ -25,13 +62,73 @@ pub(crate) struct Extensions {
     /// Command palette entries as title and command id.
     pub(crate) commands: Vec<(String, String)>,
     pub(crate) servers: Vec<ServerContribution>,
+    pub(crate) status_items: Vec<StatusSpec>,
+    pub(crate) menus: Vec<MenuSpec>,
 }
 
 impl Global for Extensions {}
 
+impl Extensions {
+    /// The commands to list in the menu of `place` for a file in `language`.
+    pub(crate) fn menu_commands(
+        &self,
+        place: MenuPlace,
+        language: Option<&str>,
+    ) -> impl Iterator<Item = &MenuSpec> {
+        self.menus
+            .iter()
+            .filter(move |spec| spec.place == place)
+            .filter(move |spec| {
+                spec.when
+                    .as_ref()
+                    .is_none_or(|when| when.holds(true, language))
+            })
+    }
+}
+
+/// The items extensions contribute to the menu of `place` about `path`.
+pub(crate) fn menu_items(place: MenuPlace, path: Option<&Path>, cx: &App) -> Vec<MenuItem> {
+    let Some(extensions) = cx.try_global::<Extensions>() else {
+        return Vec::new();
+    };
+    let language = path
+        .and_then(|path| vireo_editor_view::languages(cx).for_path(path, None))
+        .map(|language| language.name().to_owned());
+    extensions
+        .menu_commands(place, language.as_deref())
+        .map(|spec| {
+            let action = RunExtensionCommand {
+                id: spec.command.clone(),
+                path: path.map(|path| path.display().to_string()),
+            };
+            MenuItem::action(spec.title.clone(), action)
+        })
+        .collect()
+}
+
+/// Adds the items extensions contribute to the menu of `place` about `path`,
+/// after a separator. A menu none contribute to stays as it is.
+pub(crate) fn add_menu_items(menu: Menu, place: MenuPlace, path: Option<&Path>, cx: &App) -> Menu {
+    let items = menu_items(place, path, cx);
+    if items.is_empty() {
+        return menu;
+    }
+    items.into_iter().fold(menu.separator(), Menu::item)
+}
+
 /// Where extensions are installed.
 pub fn extensions_dir() -> Option<PathBuf> {
     vireo_platform::config_dir().map(|dir| dir.join("extensions"))
+}
+
+/// The path of the Lucide icon `name` when Vireo has it.
+pub(crate) fn icon_path(name: &str) -> Option<SharedString> {
+    let path = format!("icons/{name}.svg");
+    vireo_ui::Assets
+        .load(&path)
+        .ok()
+        .flatten()
+        .map(|_| path.into())
 }
 
 /// Loads the installed extensions and starts those that run at startup.
@@ -115,11 +212,21 @@ pub fn load_extensions(cx: &mut App) {
         .iter()
         .flat_map(|extension| extension.manifest.language_servers.clone())
         .collect();
+    crate::settings::extension::register(&list);
+    let status_items = list.iter().flat_map(status_specs).collect();
+    let menus = list.iter().flat_map(menu_specs).collect();
+    let bindings = list
+        .iter()
+        .flat_map(|extension| crate::extension_keys::bindings(extension, cx))
+        .collect();
+    crate::keybindings::set_extension_bindings(bindings, cx);
     cx.set_global(Extensions {
         host,
         list,
         commands,
         servers,
+        status_items,
+        menus,
     });
 
     cx.spawn(async move |cx| {
@@ -135,8 +242,41 @@ pub fn load_extensions(cx: &mut App) {
     cx.defer(|cx| {
         for target in crate::windows::all(cx) {
             target.update(cx, Workspace::extension_servers_loaded);
+            target.update(cx, |workspace, _, cx| workspace.push_extension_settings(cx));
         }
     });
+}
+
+fn status_specs(extension: &Extension) -> impl Iterator<Item = StatusSpec> + '_ {
+    extension
+        .manifest
+        .status_items
+        .iter()
+        .map(|item| StatusSpec {
+            extension: extension.manifest.id.clone(),
+            id: item.id.clone(),
+            text: item.text.clone(),
+            icon: item.icon.as_deref().and_then(icon_path),
+            tooltip: item.tooltip.clone(),
+            command: item.command.clone(),
+            when: item.when.clone(),
+        })
+}
+
+fn menu_specs(extension: &Extension) -> impl Iterator<Item = MenuSpec> + '_ {
+    extension.manifest.menus.iter().filter_map(|menu| {
+        let command = extension
+            .manifest
+            .commands
+            .iter()
+            .find(|command| command.id == menu.command)?;
+        Some(MenuSpec {
+            place: menu.place,
+            command: menu.command.clone(),
+            title: command.title.clone(),
+            when: menu.when.clone(),
+        })
+    })
 }
 
 pub(crate) fn run_command(id: &str, context: CommandContext, cx: &App) -> Result<(), String> {
@@ -149,10 +289,58 @@ pub(crate) fn run_command(id: &str, context: CommandContext, cx: &App) -> Result
         .map_err(|err| err.to_string())
 }
 
+/// Whether any extension is installed. Without one there is nothing to tell.
+pub(crate) fn any_loaded(cx: &App) -> bool {
+    cx.try_global::<Extensions>()
+        .is_some_and(|extensions| !extensions.list.is_empty())
+}
+
 pub(crate) fn emit(event: Event, cx: &App) {
     if let Some(extensions) = cx.try_global::<Extensions>() {
         extensions.host.emit(event);
     }
+}
+
+/// Tells extensions what the active editor and the open folders are. Call
+/// before the event that reports a change, so handlers read the new state.
+pub(crate) fn publish(editor: Option<EditorSnapshot>, folders: Vec<PathBuf>, cx: &App) {
+    if let Some(extensions) = cx.try_global::<Extensions>() {
+        extensions.host.set_editor(editor);
+        extensions.host.set_folders(folders);
+    }
+}
+
+/// Gives an extension the values people set for its settings.
+pub(crate) fn set_settings(extension: &str, values: serde_json::Map<String, Value>, cx: &App) {
+    if let Some(extensions) = cx.try_global::<Extensions>() {
+        extensions.host.set_settings(extension, values);
+    }
+}
+
+/// Gives the script the answer to a question it asked.
+pub(crate) fn answer(token: &Token, answer: Result<Value, String>, cx: &App) {
+    if let Some(extensions) = cx.try_global::<Extensions>() {
+        extensions.host.answer(token, answer);
+    }
+}
+
+/// What each running extension has cost so far, by extension id.
+pub fn profiles(cx: &App) -> Vec<(String, Profile)> {
+    cx.try_global::<Extensions>()
+        .map(|extensions| extensions.host.profiles())
+        .unwrap_or_default()
+}
+
+/// Runs an extension command in the window used last, as a click on a
+/// status bar item or a key binding without a window around it asks.
+pub(crate) fn run_in_window(id: String, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(target) = crate::windows::last_used(cx) {
+            target.update(cx, |workspace, window, cx| {
+                workspace.run_extension_command(&id, window, cx);
+            });
+        }
+    });
 }
 
 /// Does what a script asked, in the window used last.

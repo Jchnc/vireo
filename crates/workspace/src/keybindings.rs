@@ -23,6 +23,13 @@ struct Defaults(Vec<KeyBinding>);
 
 impl Global for Defaults {}
 
+/// The bindings extensions declare, which sit between the defaults and the
+/// user's file: the file can remove or replace them.
+#[derive(Default)]
+struct ExtensionBindings(Vec<KeyBinding>);
+
+impl Global for ExtensionBindings {}
+
 /// Mistakes found in the file at startup, until a window reports them.
 #[derive(Default)]
 struct StartupProblems(Vec<String>);
@@ -55,6 +62,25 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(StartupProblems(problems));
 }
 
+/// Replaces the bindings of extensions and puts them in the key map, over the
+/// defaults and under the user's file.
+pub(crate) fn set_extension_bindings(bindings: Vec<KeyBinding>, cx: &mut App) {
+    // Most installs have no extension keys: the key map is left alone then.
+    let had = cx
+        .try_global::<ExtensionBindings>()
+        .is_some_and(|before| !before.0.is_empty());
+    let changed = had || !bindings.is_empty();
+    cx.set_global(ExtensionBindings(bindings));
+    // Before the defaults are taken there is no key map to rebuild yet.
+    if !changed || cx.try_global::<Defaults>().is_none() {
+        return;
+    }
+    let text = keybindings_path().and_then(|path| std::fs::read_to_string(path).ok());
+    for problem in reload(text.as_deref().unwrap_or_default(), cx) {
+        tracing::warn!("{KEYBINDINGS_FILE} has a mistake: {problem}");
+    }
+}
+
 /// Mistakes in the file at startup, handed out once.
 pub(crate) fn take_startup_problems(cx: &mut App) -> Vec<String> {
     let problems = cx
@@ -74,8 +100,13 @@ pub(crate) fn reload(text: &str, cx: &mut App) -> Vec<String> {
     let Parsed { entries, problems } = keymap::parse(text, &names);
     let mut problems: Vec<String> = problems.iter().map(Problem::located).collect();
     let defaults = &cx.global::<Defaults>().0;
+    let from_extensions = cx
+        .try_global::<ExtensionBindings>()
+        .map(|bindings| bindings.0.clone())
+        .unwrap_or_default();
     let mut bindings: Vec<KeyBinding> = defaults
         .iter()
+        .chain(&from_extensions)
         .filter(|binding| !is_removed(binding, &entries))
         .cloned()
         .collect();

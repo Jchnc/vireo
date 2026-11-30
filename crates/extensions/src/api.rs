@@ -1,16 +1,68 @@
 //! The `vireo` global and the sandboxed `require` that scripts see.
+//!
+//! Every function that has to wait for the interface or for the disk takes a
+//! callback as its last argument and calls it with `(value, error)` later,
+//! on the extension's own thread. [`PRELUDE`] adds `vireo.async` and
+//! `vireo.await`, which turn a chain of callbacks into straight-line code.
+
+mod callbacks;
+mod convert;
+mod editor;
+mod net;
+mod window;
+mod workspace;
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 
 use mlua::{Error, Function, Lua, Result, Table, Value, Variadic};
+use serde_json::Value as Json;
 
-use crate::host::{Level, Request, RequestSink};
+pub(crate) use self::callbacks::{Env, take_callback};
+pub(crate) use self::convert::json_to_lua;
+use crate::contributions::Permission;
+use crate::host::{EventKind, Interest, Request, RequestSink, Token};
+use crate::manifest::Manifest;
+use crate::snapshot::Shared;
+use crate::worker::{Job, WorkerSpec};
 
 /// Largest script or module file a VM will compile.
 const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// `vireo.async` and `vireo.await`, written in Luau: the one place a
+/// coroutine is needed, so it lives here rather than in every extension.
+const PRELUDE: &str = r##"
+local function step(thread, ...)
+	local ok, err = coroutine.resume(thread, ...)
+	if not ok then
+		error(err, 0)
+	end
+end
+
+local function async(fn, ...)
+	step(coroutine.create(fn), ...)
+end
+
+local function await(start, ...)
+	if not coroutine.isyieldable() then
+		error("vireo.await must be called inside vireo.async", 2)
+	end
+	local thread = coroutine.running()
+	local count = select("#", ...)
+	local args = { ... }
+	args[count + 1] = function(...)
+		step(thread, ...)
+	end
+	start(table.unpack(args, 1, count + 1))
+	return coroutine.yield()
+end
+
+return async, await
+"##;
 
 /// Everything the Lua-facing functions need to know about their extension.
 pub(crate) struct ApiContext {
@@ -20,20 +72,79 @@ pub(crate) struct ApiContext {
     pub declared_commands: HashSet<String>,
     pub dir: PathBuf,
     pub sink: RequestSink,
+    pub manifest: Manifest,
+    pub shared: Arc<Shared>,
+    /// The queue of the thread the VM runs on, which answers go through.
+    pub jobs: Sender<Job>,
+    next_question: AtomicU64,
+}
+
+impl ApiContext {
+    pub(crate) fn new(spec: &WorkerSpec) -> Self {
+        let manifest = &spec.extension.manifest;
+        Self {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            declared_commands: manifest.commands.iter().map(|c| c.id.clone()).collect(),
+            dir: spec.extension.dir.clone(),
+            sink: Arc::clone(&spec.sink),
+            manifest: manifest.clone(),
+            shared: Arc::clone(&spec.shared),
+            jobs: spec.jobs.clone(),
+            next_question: AtomicU64::new(1),
+        }
+    }
+
+    pub(crate) fn send(&self, request: Request) {
+        (self.sink)(request);
+    }
+
+    fn permitted(&self, permission: Permission) -> bool {
+        self.manifest.has_permission(permission)
+    }
+
+    fn token(&self) -> Token {
+        Token {
+            extension: self.id.clone(),
+            id: self.next_question.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 /// Script-side state the worker reads when it dispatches jobs.
 pub(crate) struct Registry {
     /// Command id → handler.
     pub commands: Table,
-    /// `{ save = {fn...}, open = {fn...} }`.
+    /// Event name → list of handlers.
     pub handlers: Table,
+    /// Question id → callback waiting for its answer.
+    pub pending: Table,
+}
+
+/// The value of a setting: what people set when it is valid, else the default
+/// from the manifest. `None` when the manifest declares no such setting.
+pub(crate) fn setting_value(shared: &Shared, manifest: &Manifest, key: &str) -> Option<Json> {
+    let setting = manifest
+        .settings
+        .iter()
+        .find(|setting| setting.key == key)?;
+    Some(
+        shared
+            .setting(&manifest.id, key)
+            .filter(|value| setting.accepts(value))
+            .unwrap_or_else(|| setting.default_value()),
+    )
 }
 
 /// Builds the global environment: `vireo`, `print`, `require`, and removes
 /// everything that could reach outside the VM. Must run before
 /// `Lua::sandbox`, which freezes the globals.
-pub(crate) fn install(lua: &Lua, context: &Arc<ApiContext>) -> Result<Registry> {
+pub(crate) fn install(
+    lua: &Lua,
+    context: &Arc<ApiContext>,
+    interest: &Arc<Interest>,
+) -> Result<Registry> {
     let globals = lua.globals();
     let tostring: Function = globals.get("tostring")?;
 
@@ -61,21 +172,37 @@ pub(crate) fn install(lua: &Lua, context: &Arc<ApiContext>) -> Result<Registry> 
     let registry = Registry {
         commands: lua.create_table()?,
         handlers: lua.create_table()?,
+        pending: lua.create_table()?,
     };
-    registry.handlers.set("save", lua.create_table()?)?;
-    registry.handlers.set("open", lua.create_table()?)?;
+    for kind in EventKind::ALL {
+        registry.handlers.set(kind.name(), lua.create_table()?)?;
+    }
+    registry.handlers.set("setting", lua.create_table()?)?;
+    let env = Env::new(context, &registry.pending);
 
+    let (run_async, run_await): (Function, Function) = lua.load(PRELUDE).eval()?;
     let vireo = lua.create_table()?;
     vireo.set("log", log)?;
+    vireo.set("async", run_async)?;
+    vireo.set("await", run_await)?;
     vireo.set("extension", extension_table(lua, context)?)?;
     vireo.set(
         "commands",
         commands_table(lua, context, &registry.commands)?,
     )?;
-    vireo.set("window", window_table(lua, context)?)?;
-    vireo.set("editor", editor_table(lua, context)?)?;
-    vireo.set("workspace", workspace_table(lua, context)?)?;
-    vireo.set("on", on_function(lua, &registry.handlers)?)?;
+    vireo.set("window", window::window_table(lua, &env)?)?;
+    vireo.set("clipboard", window::clipboard_table(lua, &env)?)?;
+    vireo.set("editor", editor::editor_table(lua, &env)?)?;
+    vireo.set("decorations", editor::decorations_table(lua, &env)?)?;
+    vireo.set("workspace", workspace::workspace_table(lua, &env)?)?;
+    vireo.set("settings", settings_table(lua, context)?)?;
+    vireo.set("on", on_function(lua, &registry.handlers, interest)?)?;
+    if context.permitted(Permission::Network) {
+        vireo.set("http", net::http_table(lua, &env)?)?;
+    }
+    if context.permitted(Permission::Process) {
+        vireo.set("process", net::process_table(lua, &env)?)?;
+    }
     vireo.set_readonly(true);
     globals.set("vireo", vireo)?;
 
@@ -93,114 +220,69 @@ fn extension_table(lua: &Lua, context: &ApiContext) -> Result<Table> {
 }
 
 fn commands_table(lua: &Lua, context: &Arc<ApiContext>, registry: &Table) -> Result<Table> {
-    let context = Arc::clone(context);
-    let registry = registry.clone();
-    let register = lua.create_function(move |_, (id, handler): (String, Function)| {
-        if !context.declared_commands.contains(&id) {
-            return Err(Error::runtime(format!(
-                "command `{id}` is not declared in extension.toml"
-            )));
-        }
-        if registry.contains_key(id.as_str())? {
-            return Err(Error::runtime(format!(
-                "command `{id}` is already registered"
-            )));
-        }
-        registry.set(id, handler)
-    })?;
-    let table = lua.create_table()?;
-    table.set("register", register)?;
-    table.set_readonly(true);
-    Ok(table)
-}
-
-fn on_function(lua: &Lua, handlers: &Table) -> Result<Function> {
-    let handlers = handlers.clone();
-    lua.create_function(move |_, (event, handler): (String, Function)| {
-        let list: Table = match event.as_str() {
-            "save" | "open" => handlers.get(event.as_str())?,
-            _ => {
+    let register = {
+        let context = Arc::clone(context);
+        let registry = registry.clone();
+        lua.create_function(move |_, (id, handler): (String, Function)| {
+            if !context.declared_commands.contains(&id) {
                 return Err(Error::runtime(format!(
-                    "unknown event `{event}`; expected \"save\" or \"open\""
+                    "command `{id}` is not declared in extension.toml"
                 )));
             }
-        };
-        list.push(handler)
-    })
-}
-
-fn window_table(lua: &Lua, context: &Arc<ApiContext>) -> Result<Table> {
-    let message = {
-        let context = Arc::clone(context);
-        lua.create_function(move |_, (text, level): (String, Option<String>)| {
-            let level = match level.as_deref() {
-                None | Some("info") => Level::Info,
-                Some("warning") => Level::Warning,
-                Some("error") => Level::Error,
-                Some(other) => {
-                    return Err(Error::runtime(format!(
-                        "invalid level `{other}`; expected \"info\", \"warning\" or \"error\""
-                    )));
-                }
-            };
-            (context.sink)(Request::ShowMessage {
-                extension: context.id.clone(),
-                level,
-                text,
-            });
-            Ok(())
+            if registry.contains_key(id.as_str())? {
+                return Err(Error::runtime(format!(
+                    "command `{id}` is already registered"
+                )));
+            }
+            registry.set(id, handler)
         })?
     };
-    let status = {
+    let run = {
         let context = Arc::clone(context);
-        lua.create_function(move |_, (key, text): (String, Option<String>)| {
-            (context.sink)(Request::SetStatus {
+        lua.create_function(move |_, id: String| {
+            context.send(Request::RunCommand {
                 extension: context.id.clone(),
-                key,
-                text,
+                id,
             });
             Ok(())
         })?
     };
     let table = lua.create_table()?;
-    table.set("show_message", message)?;
-    table.set("set_status", status)?;
+    table.set("register", register)?;
+    table.set("run", run)?;
     table.set_readonly(true);
     Ok(table)
 }
 
-fn editor_table(lua: &Lua, context: &Arc<ApiContext>) -> Result<Table> {
-    let insert = {
-        let context = Arc::clone(context);
-        lua.create_function(move |_, text: String| {
-            (context.sink)(Request::InsertText(text));
-            Ok(())
-        })?
-    };
-    let replace = {
-        let context = Arc::clone(context);
-        lua.create_function(move |_, text: String| {
-            (context.sink)(Request::ReplaceSelection(text));
-            Ok(())
-        })?
-    };
-    let table = lua.create_table()?;
-    table.set("insert", insert)?;
-    table.set("replace_selection", replace)?;
-    table.set_readonly(true);
-    Ok(table)
-}
-
-fn workspace_table(lua: &Lua, context: &Arc<ApiContext>) -> Result<Table> {
+fn settings_table(lua: &Lua, context: &Arc<ApiContext>) -> Result<Table> {
     let context = Arc::clone(context);
-    let open = lua.create_function(move |_, path: String| {
-        (context.sink)(Request::OpenFile(path));
-        Ok(())
+    let get = lua.create_function(move |lua, key: String| {
+        let value = setting_value(&context.shared, &context.manifest, &key)
+            .ok_or_else(|| Error::runtime(format!("setting `{key}` is not declared")))?;
+        json_to_lua(lua, &value)
     })?;
     let table = lua.create_table()?;
-    table.set("open", open)?;
+    table.set("get", get)?;
     table.set_readonly(true);
     Ok(table)
+}
+
+fn on_function(lua: &Lua, handlers: &Table, interest: &Arc<Interest>) -> Result<Function> {
+    let handlers = handlers.clone();
+    let interest = Arc::clone(interest);
+    lua.create_function(move |_, (event, handler): (String, Function)| {
+        let kind = EventKind::parse(&event);
+        if kind.is_none() && event != "setting" {
+            return Err(Error::runtime(format!(
+                "unknown event `{event}`; expected \"open\", \"save\", \"change\", \
+                 \"active_editor\", \"selection\" or \"setting\""
+            )));
+        }
+        if let Some(kind) = kind {
+            interest.subscribe(kind);
+        }
+        handlers.get::<Table>(event.as_str())?.push(handler)
+    })
 }
 
 /// `require("name")` loads `name.luau` or `name/init.luau` from the extension

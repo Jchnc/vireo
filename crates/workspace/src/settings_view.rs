@@ -49,6 +49,7 @@ use crate::settings::catalogue::{
     CATALOGUE, Kind, Scope, Section, SettingSpec, groups, matches_query,
 };
 use crate::settings::document::default_of;
+use crate::settings::extension;
 
 pub(crate) mod controls;
 mod file_state;
@@ -92,6 +93,8 @@ pub(crate) enum Page {
     Section(Section),
     Appearance,
     Keyboard,
+    /// The settings extensions declare.
+    Extensions,
     /// Taking the settings to another machine, and starting over.
     Profile,
 }
@@ -104,7 +107,7 @@ impl Default for Page {
 }
 
 impl Page {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Section(Section::Editor),
         Self::Section(Section::Files),
         Self::Section(Section::Format),
@@ -119,6 +122,7 @@ impl Page {
         Self::Section(Section::Update),
         Self::Appearance,
         Self::Keyboard,
+        Self::Extensions,
         Self::Profile,
     ];
 
@@ -133,6 +137,7 @@ impl Page {
             Self::Section(section) => section.key(),
             Self::Appearance => "appearance",
             Self::Keyboard => "keyboard",
+            Self::Extensions => "extensions",
             Self::Profile => "profile",
         }
     }
@@ -147,6 +152,7 @@ impl Page {
             Self::Section(section) => section.title(),
             Self::Appearance => "Appearance",
             Self::Keyboard => "Keyboard",
+            Self::Extensions => "Extensions",
             Self::Profile => "Import & Export",
         }
     }
@@ -157,6 +163,7 @@ impl Page {
             Self::Section(section) => section.summary(),
             Self::Appearance => "Colors of the window and the editor.",
             Self::Keyboard => "The keys of every command, and how to change them.",
+            Self::Extensions => "What the installed extensions let you adjust.",
             Self::Profile => "Take your settings to another machine, or start over.",
         }
     }
@@ -177,6 +184,7 @@ impl Page {
             Self::Section(Section::Update) => Lucide::CloudDownload,
             Self::Appearance => Lucide::Palette,
             Self::Keyboard => Lucide::Keyboard,
+            Self::Extensions => Lucide::Plug,
             Self::Profile => Lucide::Import,
         }
     }
@@ -306,6 +314,14 @@ impl Group {
                         .collect(),
                 })
                 .collect(),
+            Page::Extensions if target == Target::User => extension::entries()
+                .into_iter()
+                .map(|entries| Self {
+                    title: Some(entries.name),
+                    rows: entries.specs.iter().copied().map(Row::Setting).collect(),
+                })
+                .collect(),
+            Page::Extensions => Vec::new(),
             _ => vec![Self {
                 title: None,
                 rows: LINKS
@@ -458,7 +474,7 @@ impl SettingsView {
         let mut inputs = HashMap::new();
         let mut selects = HashMap::new();
         let mut resets = HashMap::new();
-        for spec in CATALOGUE {
+        for spec in CATALOGUE.iter().chain(extension::specs()) {
             resets.insert(spec.key, cx.focus_handle());
             match spec.kind {
                 Kind::Text { .. } | Kind::Number { .. } => {
@@ -706,7 +722,7 @@ impl SettingsView {
     /// Shows the values of the file being edited in the fields and
     /// dropdowns.
     fn sync_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for spec in CATALOGUE {
+        for spec in CATALOGUE.iter().chain(extension::specs()) {
             let value = self.value_of(spec);
             if let Some(input) = self.inputs.get(spec.key) {
                 let text = match &value {

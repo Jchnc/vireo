@@ -242,15 +242,7 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
                 }),
         )
         .children(summary.task.as_ref().map(|task| task_item(task, cx)))
-        .children(
-            summary
-                .extra
-                .iter()
-                .enumerate()
-                .map(|(index, text)| StatusItem::new(("status-extra", index))
-                    .child(text.clone())
-                    .truncate()),
-        )
+        .children(summary.extra.iter().map(extra_item))
         .when_some(summary.stopped.clone(), |el, (name, reason)| {
             el.child(stopped_server(&name, &reason, cx))
         })
@@ -277,6 +269,35 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
             )
         })
         .into_any_element()
+}
+
+/// A status bar item of an extension, as the window resolved it.
+#[derive(Clone)]
+pub(crate) struct ExtraStatus {
+    /// The extension's id and the item's.
+    pub key: (String, String),
+    pub text: String,
+    /// The path of the icon drawn before the text.
+    pub icon: Option<SharedString>,
+    pub tooltip: Option<String>,
+    /// The command a click runs.
+    pub command: Option<String>,
+}
+
+fn extra_item(item: &ExtraStatus) -> StatusItem {
+    let id = SharedString::from(format!("status-extra:{}:{}", item.key.0, item.key.1));
+    StatusItem::new(id)
+        .when_some(item.icon.clone(), |entry, path| {
+            entry.icon(Icon::default().path(path))
+        })
+        .when_some(item.tooltip.clone(), |entry, text| {
+            entry.tooltip(Tip::new(text))
+        })
+        .when_some(item.command.clone(), |entry, command| {
+            entry.on_click(move |_, _, cx| crate::extensions::run_in_window(command.clone(), cx))
+        })
+        .child(item.text.clone())
+        .truncate()
 }
 
 /// How the connection to the machine of the window stands.

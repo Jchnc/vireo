@@ -1,0 +1,60 @@
+id = "vireo.margin-notes"
+name = "Margin Notes"
+version = "1.0.0"
+api = "1"
+description = "Marks TODO and FIXME notes in the margin, counts them in the status bar and jumps between them."
+main = "init.luau"
+activation = ["onStartup"]
+
+[[commands]]
+id = "vireo.margin-notes.next"
+title = "Go to Next Note"
+
+[[commands]]
+id = "vireo.margin-notes.list"
+title = "List Notes in File"
+
+[[keybindings]]
+key = "alt-n"
+command = "vireo.margin-notes.next"
+when = "editor"
+
+[[keybindings]]
+key = "alt-shift-n"
+command = "vireo.margin-notes.list"
+when = "editor"
+
+[[menus]]
+place = "editor"
+command = "vireo.margin-notes.list"
+
+[[status_items]]
+id = "count"
+icon = "list-todo"
+text = "Notes"
+tooltip = "Notes in this file. Click to list them."
+command = "vireo.margin-notes.list"
+
+[[settings]]
+key = "tags"
+type = "string"
+default = "TODO, FIXME, HACK"
+title = "Note words"
+description = "Words that start a note, separated by commas."
+
+[[settings]]
+key = "style"
+type = "enum"
+options = ["icon", "highlight", "underline"]
+default = "icon"
+title = "Marker"
+description = "How a line with a note is marked."
+
+[[settings]]
+key = "limit"
+type = "number"
+default = 200
+min = 1
+max = 2000
+title = "Notes per file"
+description = "Most notes marked in one file."

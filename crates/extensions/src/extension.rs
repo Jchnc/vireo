@@ -7,7 +7,7 @@ use crate::error::ExtensionError;
 use crate::manifest::{MANIFEST_FILE, Manifest, line_of};
 
 /// A validated extension folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Extension {
     /// The parsed manifest.
     pub manifest: Manifest,

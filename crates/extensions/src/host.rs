@@ -1,13 +1,19 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use serde_json::{Map, Value};
+
+use crate::decoration::Decoration;
 use crate::error::ExtensionError;
 use crate::extension::Extension;
 use crate::manifest::Activation;
+use crate::profile::{Profile, Profiler};
+use crate::snapshot::{EditorSnapshot, Position, Shared};
 use crate::worker::{self, Job, WorkerSpec};
 
 /// Largest document sent to a command as `ctx.text`; bigger ones are omitted.
@@ -30,11 +36,44 @@ pub enum Level {
     Error,
 }
 
+/// Names a question a script asked, so the interface can answer it later
+/// with [`Host::answer`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Token {
+    /// Extension id.
+    pub extension: String,
+    pub(crate) id: u64,
+}
+
+/// A change to the text of the active document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEdit {
+    /// Start of the replaced range.
+    pub start: Position,
+    /// End of the replaced range; the same as `start` to insert.
+    pub end: Position,
+    /// What takes the range's place.
+    pub text: String,
+}
+
+/// A choice offered by `vireo.window.pick`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickItem {
+    /// The main text of the row.
+    pub label: String,
+    /// Muted text after the label.
+    pub detail: Option<String>,
+}
+
 /// What a script asks the interface to do. Delivered on the extension's own
 /// thread, so handlers must forward to the UI thread instead of working inline.
+///
+/// A request with a [`Token`] is a question: answer it with [`Host::answer`]
+/// when it is settled, or the script waits for ever.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// Show a notification.
+    /// Show a notification. Answer with the number of the action chosen, from
+    /// 0; a notification dismissed without a choice is not answered.
     ShowMessage {
         /// Extension id.
         extension: String,
@@ -42,22 +81,112 @@ pub enum Request {
         level: Level,
         /// Message body.
         text: String,
+        /// Buttons to offer, in order; empty for none.
+        actions: Vec<String>,
+        /// Set when the script wants to know the choice.
+        token: Option<Token>,
     },
     /// Set or clear (`text: None`) a status bar item.
     SetStatus {
         /// Extension id.
         extension: String,
-        /// Item key, unique per extension.
+        /// Item key: the `id` of a declared item, or a name of the script's own.
         key: String,
         /// New text; `None` removes the item.
         text: Option<String>,
+        /// Name of a Lucide icon; `None` keeps what the manifest declares.
+        icon: Option<String>,
+        /// Tooltip; `None` keeps what the manifest declares.
+        tooltip: Option<String>,
     },
     /// Insert text at the cursor of the active editor.
     InsertText(String),
     /// Replace the selection of the active editor.
     ReplaceSelection(String),
+    /// Apply edits to a document as one undo step. Answer `true`, or an error
+    /// when the document is not the one the script read: it is no longer
+    /// open or `version` is not its version.
+    Edit {
+        /// Extension id.
+        extension: String,
+        /// Path of the document the positions refer to.
+        file: Option<String>,
+        /// [`EditorSnapshot::version`] the positions were taken from.
+        version: u64,
+        /// The edits, in positions of that version; they do not overlap.
+        edits: Vec<TextEdit>,
+        /// Set when the script wants to know the outcome.
+        token: Option<Token>,
+    },
+    /// Select the text from `start` to `end` in the document of `file` and
+    /// scroll it into view; an empty range is a cursor.
+    Select {
+        /// Extension id.
+        extension: String,
+        /// Path of the document the positions refer to.
+        file: Option<String>,
+        /// Where the selection starts.
+        start: Position,
+        /// Where it ends.
+        end: Position,
+    },
     /// Open a file in the workspace.
     OpenFile(String),
+    /// Replace the marks this extension draws in `file`; none removes them.
+    Decorate {
+        /// Extension id.
+        extension: String,
+        /// Path of the document.
+        file: String,
+        /// The marks, sorted by line.
+        items: Arc<[Decoration]>,
+    },
+    /// Remove every mark this extension draws, in every file.
+    ClearDecorations {
+        /// Extension id.
+        extension: String,
+    },
+    /// Ask the person to pick one of `items`. Answer with the number of the
+    /// choice, from 0, or `null` when it was dismissed.
+    Pick {
+        /// Extension id.
+        extension: String,
+        /// The choices.
+        items: Vec<PickItem>,
+        /// Hint shown in the filter field.
+        placeholder: Option<String>,
+        /// The question.
+        token: Token,
+    },
+    /// Ask the person to type a line of text. Answer with the text, or `null`
+    /// when it was dismissed.
+    Input {
+        /// Extension id.
+        extension: String,
+        /// What the text is for.
+        prompt: Option<String>,
+        /// Hint shown while the field is empty.
+        placeholder: Option<String>,
+        /// Text the field starts with.
+        value: String,
+        /// The question.
+        token: Token,
+    },
+    /// Read the clipboard. Answer with its text, or `null` when it holds none.
+    ReadClipboard {
+        /// The question.
+        token: Token,
+    },
+    /// Put text on the clipboard.
+    WriteClipboard(String),
+    /// Run a command by its id: the palette label of a built-in command, or
+    /// the id of an extension's.
+    RunCommand {
+        /// Extension id.
+        extension: String,
+        /// The command.
+        id: String,
+    },
     /// A script failed or ran out of time or memory; the extension stays usable.
     ScriptError {
         /// Extension id.
@@ -80,7 +209,84 @@ pub struct CommandContext {
     pub text: Option<String>,
 }
 
+/// The kinds of [`Event`], by the name a script subscribes with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EventKind {
+    Open,
+    Save,
+    Change,
+    ActiveEditor,
+    Selection,
+}
+
+impl EventKind {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Open,
+        Self::Save,
+        Self::Change,
+        Self::ActiveEditor,
+        Self::Selection,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Save => "save",
+            Self::Change => "change",
+            Self::ActiveEditor => "active_editor",
+            Self::Selection => "selection",
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Kinds that fire often: one waiting in an extension's queue absorbs
+    /// the ones that follow, as the handler reads the latest state anyway.
+    fn coalesces(self) -> bool {
+        matches!(self, Self::Change | Self::Selection)
+    }
+}
+
+/// Which events an extension hears, and which already wait for it.
+#[derive(Default)]
+pub(crate) struct Interest {
+    /// Set once the main script has run, so what it subscribed to is known.
+    started: AtomicBool,
+    subscribed: AtomicU8,
+    queued: AtomicU8,
+}
+
+impl Interest {
+    pub(crate) fn subscribe(&self, kind: EventKind) {
+        self.subscribed.fetch_or(kind.bit(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn start(&self) {
+        self.started.store(true, Ordering::Release);
+    }
+
+    /// An extension whose main script has not finished may still subscribe.
+    fn wants(&self, kind: EventKind) -> bool {
+        !self.started.load(Ordering::Acquire)
+            || self.subscribed.load(Ordering::Relaxed) & kind.bit() != 0
+    }
+
+    /// Whether the event must be queued; false when an equal one waits.
+    fn enqueue(&self, kind: EventKind) -> bool {
+        !kind.coalesces() || self.queued.fetch_or(kind.bit(), Ordering::AcqRel) & kind.bit() == 0
+    }
+
+    pub(crate) fn dequeue(&self, kind: EventKind) {
+        self.queued.fetch_and(!kind.bit(), Ordering::AcqRel);
+    }
+}
+
 /// Editor events a script can subscribe to with `vireo.on`.
+///
+/// `Changed` and `SelectionChanged` fire often: the sender should debounce
+/// or throttle them, and the host queues at most one of each per extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A file was saved.
@@ -97,9 +303,54 @@ pub enum Event {
         /// Language of the file, if detected.
         language: Option<String>,
     },
+    /// The text of the active file changed.
+    Changed {
+        /// Path of the file.
+        file: Option<String>,
+        /// Language of the file, if detected.
+        language: Option<String>,
+    },
+    /// Another editor became the active one, or none is open.
+    ActiveEditorChanged {
+        /// Path of the file.
+        file: Option<String>,
+        /// Language of the file, if detected.
+        language: Option<String>,
+    },
+    /// The selection or cursor of the active file moved.
+    SelectionChanged {
+        /// Path of the file.
+        file: Option<String>,
+        /// Language of the file, if detected.
+        language: Option<String>,
+    },
 }
 
 impl Event {
+    pub(crate) fn kind(&self) -> EventKind {
+        match self {
+            Self::Saved { .. } => EventKind::Save,
+            Self::Opened { .. } => EventKind::Open,
+            Self::Changed { .. } => EventKind::Change,
+            Self::ActiveEditorChanged { .. } => EventKind::ActiveEditor,
+            Self::SelectionChanged { .. } => EventKind::Selection,
+        }
+    }
+
+    /// What a handler receives: the file and its language.
+    pub(crate) fn payload(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            Self::Saved { file, language } | Self::Opened { file, language } => {
+                (Some(file), language.as_deref())
+            }
+            Self::Changed { file, language }
+            | Self::ActiveEditorChanged { file, language }
+            | Self::SelectionChanged { file, language } => (file.as_deref(), language.as_deref()),
+        }
+    }
+
+    /// Only opening and saving start an extension; the rest reach the ones
+    /// that already run.
     fn activates(&self, activation: &Activation) -> bool {
         let language = match self {
             Self::Saved { language, .. } => {
@@ -109,6 +360,7 @@ impl Event {
                 language
             }
             Self::Opened { language, .. } => language,
+            _ => return false,
         };
         match (activation, language) {
             (Activation::OnLanguage(wanted), Some(actual)) => wanted.eq_ignore_ascii_case(actual),
@@ -140,6 +392,8 @@ struct Worker {
     jobs: Sender<Job>,
     cancel: Arc<AtomicBool>,
     thread: JoinHandle<()>,
+    interest: Arc<Interest>,
+    profiler: Arc<Profiler>,
 }
 
 #[derive(Default)]
@@ -157,6 +411,7 @@ struct State {
 pub struct Host {
     sink: RequestSink,
     limits: Limits,
+    shared: Arc<Shared>,
     state: Mutex<State>,
 }
 
@@ -175,6 +430,7 @@ impl Host {
         Self {
             sink: Arc::new(on_request),
             limits,
+            shared: Arc::new(Shared::default()),
             state: Mutex::new(State::default()),
         }
     }
@@ -264,23 +520,94 @@ impl Host {
         }
     }
 
-    /// Delivers an editor event to every running extension and first starts
-    /// the ones whose activation matches it (`onSave`, `onLanguage:<name>`).
-    /// Extensions that did not subscribe ignore it. Failures are reported as
-    /// [`Request::ScriptError`].
+    /// Delivers an editor event to the running extensions that subscribed to
+    /// it, and first starts the ones whose activation matches it (`onSave`,
+    /// `onLanguage:<name>`). Failures are reported as [`Request::ScriptError`].
     pub fn emit(&self, event: Event) {
         self.activate_matching(|activation| event.activates(activation));
+        let kind = event.kind();
         let event = Arc::new(event);
         let mut state = self.lock();
-        let ids: Vec<String> = state.workers.keys().cloned().collect();
+        let ids: Vec<String> = state
+            .workers
+            .iter()
+            .filter(|(_, worker)| worker.interest.wants(kind) && worker.interest.enqueue(kind))
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in ids {
             Self::send(&mut state, &id, Job::Event(Arc::clone(&event)));
         }
     }
 
+    /// Tells extensions what the active editor holds. Call before emitting
+    /// the event that reports the change, so handlers read the new state.
+    pub fn set_editor(&self, editor: Option<EditorSnapshot>) {
+        self.shared.set_editor(editor);
+    }
+
+    /// Tells extensions which folders are open, the first one being the
+    /// project root.
+    pub fn set_folders(&self, folders: Vec<PathBuf>) {
+        self.shared.set_folders(folders);
+    }
+
+    /// Gives an extension the values people set for its settings, by key. The
+    /// running extension hears about the keys that changed.
+    pub fn set_settings(&self, extension: &str, values: Map<String, Value>) {
+        let changed = self.shared.replace_settings(extension, values);
+        let mut state = self.lock();
+        let Some(registered) = state
+            .registered
+            .iter()
+            .find(|registered| registered.manifest.id == extension)
+            .cloned()
+        else {
+            return;
+        };
+        for key in changed {
+            let value = crate::api::setting_value(&self.shared, &registered.manifest, &key);
+            if let Some(value) = value {
+                Self::send(&mut state, extension, Job::Setting { key, value });
+            }
+        }
+    }
+
+    /// Answers the question `token` names.
+    pub fn answer(&self, token: &Token, answer: Result<Value, String>) {
+        let mut state = self.lock();
+        Self::send(
+            &mut state,
+            &token.extension,
+            Job::Answer {
+                id: token.id,
+                answer,
+            },
+        );
+    }
+
     /// Whether the extension's VM thread is running.
     pub fn is_active(&self, extension_id: &str) -> bool {
         self.lock().workers.contains_key(extension_id)
+    }
+
+    /// What the running extension has cost so far; `None` when it is not running.
+    pub fn profile(&self, extension_id: &str) -> Option<Profile> {
+        self.lock()
+            .workers
+            .get(extension_id)
+            .map(|worker| worker.profiler.read())
+    }
+
+    /// The cost of every running extension, by id.
+    pub fn profiles(&self) -> Vec<(String, Profile)> {
+        let state = self.lock();
+        let mut all: Vec<(String, Profile)> = state
+            .workers
+            .iter()
+            .map(|(id, worker)| (id.clone(), worker.profiler.read()))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
     }
 
     /// Stops every extension: running scripts are interrupted, queued work is
@@ -294,9 +621,10 @@ impl Host {
             .collect();
         for worker in &workers {
             worker.cancel.store(true, Ordering::Relaxed);
+            // The thread's own handle keeps the queue open, so say stop.
+            let _ = worker.jobs.send(Job::Stop);
         }
         for worker in workers {
-            drop(worker.jobs);
             if worker.thread.join().is_err() {
                 tracing::warn!("an extension thread panicked");
             }
@@ -350,11 +678,17 @@ impl Host {
         let (jobs, queue) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
+        let interest = Arc::new(Interest::default());
+        let profiler = Arc::new(Profiler::default());
         let spec = WorkerSpec {
             extension: extension.clone(),
             sink: Arc::clone(&self.sink),
             limits: self.limits,
             cancel: Arc::clone(&cancel),
+            shared: Arc::clone(&self.shared),
+            interest: Arc::clone(&interest),
+            profiler: Arc::clone(&profiler),
+            jobs: jobs.clone(),
         };
         let thread = thread::Builder::new()
             .name(format!("ext-{id}"))
@@ -370,6 +704,8 @@ impl Host {
                         jobs,
                         cancel,
                         thread,
+                        interest,
+                        profiler,
                     },
                 );
                 Ok(())
