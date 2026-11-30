@@ -11,8 +11,8 @@ use crate::column::{BoxCorner, ColumnBox};
 use crate::io::{self, LoadError, SaveError};
 use crate::line_ending::LineEnding;
 use crate::movement::{
-    self, display_column, line_end, line_start, move_down, move_up, next_grapheme, next_word_end,
-    prev_grapheme, prev_word_start,
+    self, display_column, line_end, line_start, move_down, move_up, next_grapheme,
+    next_word_end_with, prev_grapheme, prev_word_start_with,
 };
 use crate::pairs::{self, Typing};
 use crate::reindent::{IndentStyle, Landing, reindent};
@@ -658,9 +658,10 @@ impl Editor {
 
     /// Deletes the selection, or back to the previous word start.
     pub fn delete_word_left(&mut self) {
+        let words = self.settings.typing.word_chars.clone();
         self.delete_by(|rope, s| {
             if s.is_empty() {
-                prev_word_start(rope, s.head)..s.head
+                prev_word_start_with(rope, s.head, &words)..s.head
             } else {
                 s.range()
             }
@@ -669,9 +670,10 @@ impl Editor {
 
     /// Deletes the selection, or forward to the next word end.
     pub fn delete_word_right(&mut self) {
+        let words = self.settings.typing.word_chars.clone();
         self.delete_by(|rope, s| {
             if s.is_empty() {
-                s.head..next_word_end(rope, s.head)
+                s.head..next_word_end_with(rope, s.head, &words)
             } else {
                 s.range()
             }
@@ -746,8 +748,13 @@ impl Editor {
     /// Applies `motion` to every cursor, extending the selections when `extend`.
     pub fn move_cursors(&mut self, motion: Motion, extend: bool) {
         self.shared.buffer_mut().break_undo_group();
-        self.selections
-            .move_cursors(&self.shared.rope(), motion, extend, self.settings.tab_width);
+        self.selections.move_cursors_with(
+            &self.shared.rope(),
+            motion,
+            extend,
+            self.settings.tab_width,
+            &self.settings.typing.word_chars,
+        );
     }
 
     /// Moves every cursor with `step`, given the text, a head and its goal
@@ -807,7 +814,11 @@ impl Editor {
     pub fn select_word_at(&mut self, offset: usize) {
         self.shared.buffer_mut().break_undo_group();
         let offset = self.floor_boundary(offset);
-        self.selections.select_word_at(&self.shared.rope(), offset);
+        self.selections.select_word_at_with(
+            &self.shared.rope(),
+            offset,
+            &self.settings.typing.word_chars,
+        );
     }
 
     /// Selects line `row` including its line break.
@@ -884,7 +895,8 @@ impl Editor {
         let rope = &*guard;
         let newest = *self.selections.newest();
         if newest.is_empty() {
-            let word = movement::word_range(rope, newest.head);
+            let word =
+                movement::word_range_with(rope, newest.head, &self.settings.typing.word_chars);
             if !word.is_empty() {
                 drop(guard);
                 self.replace_newest(Selection::new(word.start, word.end));
@@ -3509,6 +3521,7 @@ ef"
             brackets: vec![('[', ']')],
             quotes: vec!['$'],
             indent_after: vec!['='],
+            ..Typing::default()
         };
         let text = |e: &Editor| e.buffer().rope().to_string();
 
@@ -3533,6 +3546,31 @@ ef"
         let mut e = with_typing("a (|", typing);
         e.newline();
         assert_eq!(text(&e), "a (\n");
+    }
+
+    #[test]
+    fn a_language_adds_characters_to_words() {
+        let dashed = || Typing {
+            word_chars: vec!['-'],
+            ..Typing::default()
+        };
+        let mut e = with_typing("a re|quests-per-minute b", dashed());
+        e.select_word_at(5);
+        assert_eq!(e.selections().newest().range(), 2..21);
+        // The default stops at the dash.
+        let mut plain = editor("a re|quests-per-minute b");
+        plain.select_word_at(5);
+        assert_eq!(plain.selections().newest().range(), 2..10);
+
+        let mut e = with_typing("|requests-per-minute b", dashed());
+        e.move_cursors(Motion::WordRight, false);
+        assert_eq!(e.selections().newest().head, 19);
+        e.move_cursors(Motion::WordLeft, false);
+        assert_eq!(e.selections().newest().head, 0);
+
+        let mut e = with_typing("requests-per-minute|", dashed());
+        e.delete_word_left();
+        assert_eq!(e.buffer().rope().to_string(), "");
     }
 
     #[test]

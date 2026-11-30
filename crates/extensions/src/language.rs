@@ -78,6 +78,11 @@ pub struct LanguageContribution {
     /// the `:` of Python. When unset, `:`.
     #[serde(default)]
     pub indent_after: Option<Vec<String>>,
+    /// Characters that are part of a word besides letters, digits and `_`, one character each:
+    /// with `["-"]`, moving by words, deleting a word and double-clicking take
+    /// `requests-per-minute` whole. When unset, none.
+    #[serde(default)]
+    pub word_chars: Option<Vec<String>>,
     /// The parser of the language.
     #[serde(default)]
     pub grammar: Option<GrammarContribution>,
@@ -171,6 +176,7 @@ impl LanguageContribution {
             && self.brackets.is_none()
             && self.quotes.is_none()
             && self.indent_after.is_none()
+            && self.word_chars.is_none()
             && self.grammar.is_none()
             && self.queries.is_none()
             && self.language_server.is_none())
@@ -307,6 +313,7 @@ impl LanguageContribution {
         for (key, list) in [
             ("quotes", &self.quotes),
             ("indent_after", &self.indent_after),
+            ("word_chars", &self.word_chars),
         ] {
             for item in list.iter().flatten() {
                 if one_char(item).is_none() {
@@ -325,7 +332,8 @@ impl LanguageContribution {
         let owned = |items: &[String]| items.iter().cloned().map(Cow::Owned).collect();
         let typing = (self.brackets.is_some()
             || self.quotes.is_some()
-            || self.indent_after.is_some())
+            || self.indent_after.is_some()
+            || self.word_chars.is_some())
         .then(|| {
             let defaults = Typing::default();
             let chars = |items: &Option<Vec<String>>, fallback: Vec<char>| {
@@ -342,6 +350,7 @@ impl LanguageContribution {
                 }),
                 quotes: chars(&self.quotes, defaults.quotes),
                 indent_after: chars(&self.indent_after, defaults.indent_after),
+                word_chars: chars(&self.word_chars, defaults.word_chars),
             }
         });
         let mut queries = Queries::default();
@@ -439,6 +448,7 @@ mod tests {
         brackets = [["{", "}"], ["(", ")"]]
         quotes = ["\""]
         indent_after = [":"]
+        word_chars = ["-"]
 
         [languages.grammar]
         wasm = "grammar/kdl.wasm"
@@ -478,6 +488,7 @@ mod tests {
         assert_eq!(typing.brackets, [('{', '}'), ('(', ')')]);
         assert_eq!(typing.quotes, ['"']);
         assert_eq!(typing.indent_after, [':']);
+        assert_eq!(typing.word_chars, ['-']);
     }
 
     #[test]

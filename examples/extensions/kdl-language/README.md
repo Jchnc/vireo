@@ -16,7 +16,8 @@ Open `samples/server.kdl` to see what it does.
   the breadcrumbs above the editor and under `@` in Go To. A node is named by
   its text up to the block: `route "/health" method="GET"`.
 - **Typing.** `{` and `(` close as you type, and Enter after a block opens
-  indents the new line one level.
+  indents the new line one level. A word takes in the dashes of a name, so
+  double-clicking `requests-per-minute` selects all of it.
 
 ## How it is made
 

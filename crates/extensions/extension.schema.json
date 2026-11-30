@@ -200,6 +200,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "word_chars": {
+          "description": "Characters that are part of a word besides letters, digits and `_`, one character each:\nwith `[\"-\"]`, moving by words, deleting a word and double-clicking take\n`requests-per-minute` whole. When unset, none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

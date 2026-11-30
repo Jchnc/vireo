@@ -29,7 +29,7 @@ name = "KDL"                   # required; a name that exists extends that langu
 extensions = ["kdl"]           # without the dot
 file_names = []                # exact names such as "Justfile"
 line_comment = "// "           # also: aliases, interpreters, first_line, block_comment, brackets, quotes,
-                               # indent_after, language_server, [languages.grammar], [languages.queries]
+                               # indent_after, word_chars, language_server, [languages.grammar], [languages.queries]
 
 [[language_servers]]
 language = "Python"
@@ -279,6 +279,7 @@ block_comment = ["/*", "*/"]
 brackets = [["{", "}"], ["(", ")"]]   # pairs that close as you type, show their partner and indent after the opener
 quotes = ["\""]                # characters that close themselves
 indent_after = [":"]           # characters besides the openers after which Enter indents
+word_chars = ["-"]              # characters that are part of a word besides letters, digits and `_`
 language_server = "kdl-ls"     # the name of the [[language_servers]] entry of this extension that serves the language
 
 [languages.grammar]            # the parser, built to WebAssembly
@@ -321,7 +322,7 @@ No grammar is needed: the language's own is used. Several extensions may extend 
 
 A query that does not compile leaves what it drives off and nothing else: the language keeps its grammar and its other queries. A folder under development is checked after each save and each mistake is marked at its file and line in the Problems panel; `vireo ext check` prints them the same way, and also names the captures nothing reads.
 
-**Typing.** `brackets` are pairs of ASCII characters: typing the opening one writes both, a backspace between an empty pair deletes both, the bracket beside the cursor is shown with its partner, and Enter after the opener indents. `quotes` close themselves unless they follow a word character. A key left out keeps Vireo's default for it, so `brackets = [["<", ">"]]` alone changes the brackets and nothing else.
+**Typing.** `brackets` are pairs of ASCII characters: typing the opening one writes both, a backspace between an empty pair deletes both, the bracket beside the cursor is shown with its partner, and Enter after the opener indents. `quotes` close themselves unless they follow a word character. `word_chars` adds characters to what a word is, for moving and deleting by words, double-clicking, selecting the next occurrence, growing a selection and changing the case of a word: with `["-"]`, `requests-per-minute` is one word. A key left out keeps Vireo's default for it, so `brackets = [["<", ">"]]` alone changes the brackets and nothing else.
 
 `examples/extensions/kdl-language` is a complete language pack for a language Vireo does not have.
 

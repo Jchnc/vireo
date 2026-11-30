@@ -21,6 +21,9 @@ pub struct Typing {
     /// Characters other than the opening brackets after which a new line is
     /// indented, such as the `:` of Python.
     pub indent_after: Vec<char>,
+    /// Characters that are part of a word besides letters, digits and `_`, so that moving by words
+    /// and selecting a word take `requests-per-minute` whole.
+    pub word_chars: Vec<char>,
 }
 
 impl Default for Typing {
@@ -29,6 +32,7 @@ impl Default for Typing {
             brackets: vec![('(', ')'), ('[', ']'), ('{', '}')],
             quotes: vec!['"', '\'', '`'],
             indent_after: vec![':'],
+            word_chars: Vec::new(),
         }
     }
 }

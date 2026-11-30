@@ -13,6 +13,7 @@ line_comment = "// "
 block_comment = ["/*", "*/"]
 brackets = [["{", "}"], ["(", ")"]]
 quotes = ["\""]
+word_chars = ["-"]
 
 [languages.grammar]
 wasm = "grammar/kdl.wasm"
