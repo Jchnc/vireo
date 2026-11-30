@@ -252,6 +252,20 @@ fn lua_dash_comments_document_functions() {
 }
 
 #[test]
+fn luau_dash_comments_document_typed_functions() {
+    let source = "--- Adds two numbers.
+local function ad|d(a: number, b: number): number
+  return a + b
+end
+";
+    assert_eq!(markdown("Luau", source), "Adds two numbers.");
+    assert_eq!(
+        signature("Luau", source),
+        "local function add(a: number, b: number): number"
+    );
+}
+
+#[test]
 fn bash_functions_take_the_comment_above() {
     let source = "#!/bin/sh\n# Prints a greeting.\ngre|et() {\n  echo hi\n}\n";
     assert_eq!(markdown("Bash", source), "Prints a greeting.");

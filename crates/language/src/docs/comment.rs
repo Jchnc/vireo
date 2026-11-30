@@ -30,7 +30,7 @@ impl Style {
             "JavaScript" | "TypeScript" | "TSX" | "Java" | "Kotlin" => Some(Self::JsDoc),
             "Python" | "Bash" => Some(Self::Hash),
             "Go" | "C" | "C++" => Some(Self::Slashes),
-            "Lua" => Some(Self::Dashes),
+            "Lua" | "Luau" => Some(Self::Dashes),
             _ => None,
         }
     }

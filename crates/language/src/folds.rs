@@ -484,6 +484,39 @@ class A {
     }
 
     #[test]
+    fn luau_functions_branches_loops_tables_and_types_fold() {
+        let text = "\
+local function f(a: number)
+    if a > 1 then
+        run()
+    elseif a > 0 then
+        log()
+    else
+        stop()
+    end
+    for i = 1, a do
+        work(i)
+    end
+    return {
+        a = 1,
+        b = 2,
+    }
+end
+
+type Point = {
+    x: number,
+    y: number,
+}
+";
+        // Each branch of the `if` folds on its own, so `elseif` and `else`
+        // stay visible as the headers they are.
+        assert_eq!(
+            tree_ranges("Luau", text),
+            [(0, 15), (1, 2), (3, 4), (5, 6), (8, 10), (11, 14), (17, 20)]
+        );
+    }
+
+    #[test]
     fn python_bodies_fold_under_their_header() {
         let text = "\
 def f(a):
