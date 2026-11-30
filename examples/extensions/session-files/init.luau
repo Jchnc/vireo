@@ -15,6 +15,7 @@ local seen = 0
 local filter = ""
 local grouped = true
 local view: any = nil
+local load_pins: () -> ()
 
 local function name_of(path: string): string
 	return string.match(path, "[^/\\]+$") or path
@@ -30,6 +31,7 @@ local function pin_index(path: string): number?
 end
 
 local function note(event, saved: boolean)
+	load_pins()
 	seen += 1
 	local entry = files[event.file]
 	if entry == nil then
@@ -45,15 +47,11 @@ local function note(event, saved: boolean)
 	end
 end
 
--- The pins of the folder that is open, read the first time the view is drawn: by then
--- Vireo has told the extension which folder that is.
-local function load_pins()
-	if not loaded then
+-- The pins of the folder that is open, read once there is one.
+function load_pins()
+	if not loaded and #vireo.workspace.folders() > 0 then
 		loaded = true
 		pinned = vireo.storage.get("pinned", "workspace") or {}
-		if #pinned > 0 and view ~= nil then
-			view:set_badge(#pinned)
-		end
 	end
 end
 
@@ -225,6 +223,7 @@ end
 vireo.views.register("vireo.session-files.main", function(self)
 	view = self
 	load_pins()
+	self:set_badge(if #pinned > 0 then #pinned else nil)
 	return render()
 end)
 
