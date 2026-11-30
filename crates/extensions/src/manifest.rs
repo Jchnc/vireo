@@ -56,6 +56,9 @@ pub struct Manifest {
     /// Contributed language servers.
     #[serde(default)]
     pub language_servers: Vec<ServerContribution>,
+    /// Snippet files, one for each language, offered in completion.
+    #[serde(default)]
+    pub snippets: Vec<SnippetContribution>,
     /// Commands the script may register.
     #[serde(default)]
     pub commands: Vec<CommandContribution>,
@@ -150,6 +153,20 @@ pub struct ServerContribution {
     /// Arguments passed to the executable.
     #[serde(default)]
     pub args: Vec<String>,
+}
+
+/// A file of snippets for one language.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SnippetContribution {
+    /// Language the snippets are for, as Vireo names it, such as `Markdown`; compared ignoring
+    /// case.
+    pub language: String,
+    /// Path of the `.toml` file that holds them, relative to the extension folder. Each
+    /// `[[snippet]]` in it has a `name`, a `prefix` (one word or a list) and a `body` (text or
+    /// a list of lines, with `$1`, `${1:default}` and `${1|a,b|}` placeholders), and may have a
+    /// `description`.
+    pub path: String,
 }
 
 /// A command shown in the palette and implemented by the script.
@@ -447,6 +464,22 @@ impl Manifest {
                         format!("language server `{field}` must not be empty"),
                     ));
                 }
+            }
+        }
+        for snippets in &self.snippets {
+            check_relative(&snippets.path, "snippets path")
+                .map_err(|message| fail(&snippets.path, message))?;
+            if !has_extension(&snippets.path, "toml") {
+                return Err(fail(
+                    &snippets.path,
+                    format!("snippets file `{}` must be a `.toml` file", snippets.path),
+                ));
+            }
+            if snippets.language.trim().is_empty() {
+                return Err(fail(
+                    &snippets.path,
+                    format!("the snippets in `{}` need a `language`", snippets.path),
+                ));
             }
         }
         self.validate_commands(&fail)?;

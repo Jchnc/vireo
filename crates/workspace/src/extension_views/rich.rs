@@ -10,8 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use vireo_extensions::{
-    Align, Badge, Code, Columns, Field, Form, Image, ImageSource, Kbd, Markdown, Node, Span, Split,
-    SplitSize, Stack, Stat, Tabs, Text, ViewValue,
+    Align, Badge, Code, Columns, Field, Form, Image, ImageSource, InlineSpan, Kbd, Markdown, Node,
+    Split, SplitSize, Stack, Stat, Tabs, Text, ViewValue,
 };
 use vireo_markdown::{Block, Document};
 use vireo_ui::gpui::assets::IconName;
@@ -548,7 +548,7 @@ impl ExtensionView {
         let mut parts: Vec<AnyElement> = Vec::new();
         for (at, span) in text.spans.iter().enumerate() {
             match span {
-                Span::Text(words) => {
+                InlineSpan::Text(words) => {
                     for (index, word) in words.text.split_inclusive(' ').enumerate() {
                         let mut piece = div()
                             .flex_none()
@@ -577,7 +577,7 @@ impl ExtensionView {
                         parts.push(piece.into_any_element());
                     }
                 }
-                Span::Link {
+                InlineSpan::Link {
                     label,
                     icon,
                     disabled,
@@ -612,8 +612,8 @@ impl ExtensionView {
                             .into_any_element(),
                     );
                 }
-                Span::Badge(badge) => parts.push(badge_element(badge, cx)),
-                Span::Kbd(kbd) => parts.push(kbd_element(kbd)),
+                InlineSpan::Badge(badge) => parts.push(badge_element(badge, cx)),
+                InlineSpan::Kbd(kbd) => parts.push(kbd_element(kbd)),
             }
         }
         h_flex()

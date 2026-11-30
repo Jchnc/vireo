@@ -143,6 +143,8 @@ pub(crate) struct Features {
     /// The answer of `current` for a buffer version and generation.
     cache: RefCell<Option<Cached>>,
     signature: Option<Signature>,
+    /// The characters besides `(` and `,` whose typing asks for the signature of a call.
+    signature_triggers: Vec<char>,
     menu: Option<CompletionMenu>,
     pub(crate) hover: HoverState,
     snippet: Option<Snippet>,
@@ -470,6 +472,11 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Sets the characters, besides `(` and `,`, whose typing asks for the signature of a call.
+    pub fn set_signature_triggers(&mut self, triggers: Vec<char>) {
+        self.features.signature_triggers = triggers;
+    }
+
     /// Closes the completion menu and the hover popup.
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
         let had = self.features.menu.take().is_some()
@@ -520,6 +527,10 @@ impl EditorView {
                 cx.emit(EditorEvent::SignatureHelpRequested { offset });
             }
             ')' => self.features.signature = None,
+            other if self.features.signature_triggers.contains(&other) => {
+                let offset = self.editor().selections().newest().head;
+                cx.emit(EditorEvent::SignatureHelpRequested { offset });
+            }
             _ => {}
         }
         // The menu of a path stays through its punctuation and goes at a space; the edit asked

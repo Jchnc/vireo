@@ -30,7 +30,7 @@ use crate::actions::{
     Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol, SelectAll, SelectDown,
     SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp,
     SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft, SelectWordRight,
-    ShowCompletions, Tab, Undo,
+    ShowCompletions, ShowInlineSuggestion, Tab, Undo,
 };
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
@@ -161,6 +161,17 @@ pub enum EditorEvent {
     ReferencesRequested {
         /// Byte offset in the text.
         offset: usize,
+    },
+    /// The user asked for a suggestion of text to write at the cursor, with a key; answer with
+    /// [`EditorView::set_inline_suggestion`].
+    InlineSuggestionRequested,
+    /// A code lens was clicked: the `item`th title of the `entry`th lens of the last
+    /// [`EditorView::set_code_lenses`].
+    CodeLensClicked {
+        /// Which lens, as the window gave them.
+        entry: usize,
+        /// Which of the titles on it.
+        item: usize,
     },
     /// The user asked to format the document.
     FormatRequested,
@@ -412,6 +423,8 @@ pub struct EditorView {
     pub(crate) menu_extra: Option<MenuExtra>,
     /// Marks other parts of the program draw on lines.
     pub(crate) adorned: crate::adornments::Adorned,
+    /// The code lenses after lines.
+    pub(crate) lens: crate::lens::Lenses,
     /// Where the keyboard is opening the menu, for the build that follows.
     pub(crate) menu_origin: Option<Point<Pixels>>,
     pub(crate) find: Option<crate::find::FindBar>,
@@ -513,6 +526,7 @@ impl EditorView {
             menu_source: None,
             menu_extra: None,
             adorned: crate::adornments::Adorned::default(),
+            lens: crate::lens::Lenses::default(),
             menu_origin: None,
             find: None,
             frame_highlights: Vec::new(),
@@ -937,6 +951,7 @@ impl EditorView {
         self.keep_off_chips((!changed).then_some(&before));
         let moved = *self.editor.selections() != before;
         if changed || moved {
+            self.drop_suggestion();
             self.sync_folds();
             self.reveal_cursors();
             if changed {
@@ -1295,6 +1310,10 @@ impl EditorView {
             self.run_conflict_link(index, action, window, cx);
             return;
         }
+        if let Some(lens) = self.lens_hit(event.position) {
+            self.click_lens(lens, cx);
+            return;
+        }
         if let Some(index) = self.change_hit(event.position) {
             self.dismiss_popups(cx);
             self.toggle_peek(index, cx);
@@ -1457,6 +1476,7 @@ impl EditorView {
                 self.track_lightbulb_hover(event.position, cx);
                 self.track_breakpoint_hover(event.position, cx);
                 self.track_conflict_hover(event.position, cx);
+                self.track_lens_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
                 if hover.is_none() && !over && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);
@@ -2006,7 +2026,7 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
         if this.features.menu_open() {
             this.accept_completion(window, cx);
             cx.stop_propagation();
-        } else if this.step_snippet(true, window, cx) {
+        } else if this.accept_suggestion(window, cx) || this.step_snippet(true, window, cx) {
             cx.stop_propagation();
         }
     }))
@@ -2015,9 +2035,15 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
             cx.stop_propagation();
         }
     }))
+    .on_action(cx.listener(|_, _: &ShowInlineSuggestion, _, cx| {
+        cx.emit(EditorEvent::InlineSuggestionRequested);
+    }))
     .capture_action(cx.listener(|this, _: &CollapseSelections, _, cx| {
         if this.features.menu_open() || this.features.signature_open() {
             this.dismiss_popups(cx);
+            cx.stop_propagation();
+        } else if this.has_inline_suggestion() {
+            this.set_inline_suggestion(None, cx);
             cx.stop_propagation();
         } else if this.end_snippet() {
             // The selection stays: Escape only leaves the snippet.

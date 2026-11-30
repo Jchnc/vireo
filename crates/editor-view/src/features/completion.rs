@@ -198,6 +198,12 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Whether the menu of completions is on show.
+    #[must_use]
+    pub fn completion_open(&self) -> bool {
+        self.features.menu_open() && !self.features.choosing()
+    }
+
     /// Shows completions for the word at the newest cursor; an empty list
     /// closes the menu.
     pub fn show_completions(&mut self, items: Vec<Completion>, cx: &mut Context<Self>) {

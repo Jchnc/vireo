@@ -1,0 +1,23 @@
+[[snippet]]
+name = "Port"
+prefix = "port"
+description = "The port the server listens on"
+body = "PORT=${1:3000}$0"
+
+[[snippet]]
+name = "Database URL"
+prefix = ["dburl", "database"]
+description = "A connection string"
+body = "DATABASE_URL=postgres://${1:user}:${2:password}@${3:localhost}:${4:5432}/${5:app}$0"
+
+[[snippet]]
+name = "Section"
+prefix = "section"
+description = "A heading that groups the keys below it"
+body = ["## ${1:Name}", "$0"]
+
+[[snippet]]
+name = "Log level"
+prefix = "loglevel"
+description = "How much the app writes"
+body = "LOG_LEVEL=${1|error,warn,info,debug,trace|}$0"

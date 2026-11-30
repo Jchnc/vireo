@@ -4,14 +4,19 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ropey::Rope;
 use serde_json::{Map, Value};
 use vireo_fs::PathChange;
 
+use crate::api::ProvideJob;
 use crate::decoration::Decoration;
 use crate::error::ExtensionError;
 use crate::extension::Extension;
+use crate::languages::{
+    ExtensionDiagnostic, ProviderInfo, ProviderKind, ProviderRequest, Provision,
+};
 use crate::manifest::Activation;
 use crate::profile::{Profile, Profiler};
 use crate::snapshot::{DocumentSnapshot, EditorSnapshot, Folder, Position, Shared};
@@ -398,6 +403,34 @@ pub enum Request {
         /// Short description without a stack trace.
         message: String,
     },
+    /// A script registered a language provider, so what the interface asked before may now be
+    /// answered.
+    ProvidersChanged {
+        /// Extension id.
+        extension: String,
+    },
+    /// Replace what a diagnostics collection reports for `file`; no items clears them.
+    Diagnostics {
+        /// Extension id.
+        extension: String,
+        /// Name of the collection, as the script gave it to `vireo.diagnostics.create`.
+        collection: String,
+        /// Path of the file.
+        file: String,
+        /// The text the positions are of and its version, when the file is the active editor.
+        text: Option<(u64, Rope)>,
+        /// The diagnostics.
+        items: Vec<ExtensionDiagnostic>,
+    },
+    /// Remove what a diagnostics collection reports for `file`, or for every file.
+    ClearDiagnostics {
+        /// Extension id.
+        extension: String,
+        /// Name of the collection.
+        collection: String,
+        /// Path of the file; every file when unset.
+        file: Option<String>,
+    },
 }
 
 /// Editor state passed to a command handler as `ctx`.
@@ -411,6 +444,9 @@ pub struct CommandContext {
     pub selection: String,
     /// The whole document. Dropped when larger than [`MAX_TEXT_BYTES`].
     pub text: Option<String>,
+    /// What the command is given as `ctx.args`: the `args` of a code action or a code lens
+    /// that ran it.
+    pub args: Option<Value>,
 }
 
 /// The kinds of [`Event`], by the name a script subscribes with.
@@ -1010,6 +1046,50 @@ impl Host {
         }
     }
 
+    /// The providers of `kind` for a document in `language` at `path`, which running extensions
+    /// registered. Cheap, and empty without running a script: call it freely, and before
+    /// working anything out for a request.
+    pub fn providers(
+        &self,
+        kind: ProviderKind,
+        language: Option<&str>,
+        path: Option<&str>,
+    ) -> Vec<ProviderInfo> {
+        self.shared.providers.find(kind, language, path)
+    }
+
+    /// What the running extension `extension` provides, each kind with the languages and
+    /// patterns it is for, in the order it registered them.
+    pub fn provided_by(&self, extension: &str) -> Vec<(ProviderKind, String)> {
+        self.shared.providers.of(extension)
+    }
+
+    /// Whether any running extension registered a provider of `kind`.
+    pub fn has_providers(&self, kind: ProviderKind) -> bool {
+        self.shared.providers.any(kind)
+    }
+
+    /// Asks `provider` and returns at once with where the answer will arrive. The request is
+    /// dropped without running when it is cancelled, or its deadline passed, before the
+    /// extension's thread gets to it.
+    pub fn provide(&self, provider: &ProviderInfo, request: ProviderRequest) -> Provision {
+        let (reply, answer) = futures::channel::oneshot::channel();
+        let job = Job::Provide(Box::new(ProvideJob {
+            provider: provider.id,
+            kind: provider.kind,
+            request,
+            deadline_at: Instant::now() + provider.deadline,
+            reply,
+        }));
+        let mut state = self.lock();
+        // A stopped extension drops the job, which ends the wait of whoever holds the answer.
+        Self::send(&mut state, &provider.extension, job);
+        Provision {
+            answer,
+            deadline: provider.deadline,
+        }
+    }
+
     /// Answers the question `token` names.
     pub fn answer(&self, token: &Token, answer: Result<Value, String>) {
         let mut state = self.lock();
@@ -1052,6 +1132,7 @@ impl Host {
     /// dropped and its thread is joined. Does nothing when it is not running.
     pub fn deactivate(&self, extension_id: &str) {
         let worker = self.lock().workers.remove(extension_id);
+        self.shared.providers.remove(extension_id);
         self.shared.remove_mailbox(extension_id);
         self.stop(worker);
     }
@@ -1059,11 +1140,13 @@ impl Host {
     /// Stops every extension: running scripts are interrupted, queued work is
     /// dropped and the threads are joined.
     pub fn deactivate_all(&self) {
-        let workers: Vec<Worker> = self
-            .lock()
-            .workers
-            .drain()
-            .map(|(_, worker)| worker)
+        let drained: Vec<(String, Worker)> = self.lock().workers.drain().collect();
+        let workers: Vec<Worker> = drained
+            .into_iter()
+            .map(|(id, worker)| {
+                self.shared.providers.remove(&id);
+                worker
+            })
             .collect();
         self.shared.clear_mailboxes();
         // All are told before any is waited for, so they stop side by side.
@@ -1155,6 +1238,8 @@ impl Host {
             extension: id.clone(),
             message,
         };
+        // A thread that died left its providers behind; the script registers them again.
+        self.shared.providers.remove(&id);
 
         let (jobs, queue) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);

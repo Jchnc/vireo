@@ -88,6 +88,9 @@ impl Workspace {
             | Request::ViewBadge { .. }
             | Request::ViewTools { .. }
             | Request::DecorateFiles { .. } => {}
+            request @ (Request::ProvidersChanged { .. }
+            | Request::Diagnostics { .. }
+            | Request::ClearDiagnostics { .. }) => self.language_request(request, window, cx),
             Request::Decorate {
                 extension,
                 file,
@@ -147,7 +150,8 @@ impl Workspace {
                     title,
                     preview,
                     files,
-                    token,
+                    skipped: Vec::new(),
+                    token: Some(token),
                 },
                 window,
                 cx,
@@ -596,7 +600,10 @@ fn display_path(path: &Path) -> String {
     path.display().to_string()
 }
 
-fn command_context(editor: &Entity<EditorView>, cx: &Context<Workspace>) -> CommandContext {
+pub(super) fn command_context(
+    editor: &Entity<EditorView>,
+    cx: &Context<Workspace>,
+) -> CommandContext {
     let view = editor.read(cx);
     let buffer = view.editor().buffer();
     let selection = view.editor().selections().newest().range();
@@ -605,5 +612,6 @@ fn command_context(editor: &Entity<EditorView>, cx: &Context<Workspace>) -> Comm
         language: view.language().map(|language| language.name().to_owned()),
         selection: buffer.slice(selection).to_string(),
         text: (buffer.len() <= MAX_TEXT_BYTES).then(|| buffer.rope().to_string()),
+        args: None,
     }
 }

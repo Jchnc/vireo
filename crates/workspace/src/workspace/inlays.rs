@@ -11,10 +11,12 @@ use std::time::Duration;
 use ropey::Rope;
 use vireo_editor_core::Point;
 use vireo_editor_view::{EditorView, InlayHint, InlayKind};
+use vireo_extensions::{HintKind, Provided, ProviderKind, Query};
 use vireo_lsp::{PositionEncoding, offset_from_lsp};
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
+use super::ext_language::{Answer, GRACE, Round, offset_at, position_at, providers_for};
 use super::lsp::ServerKey;
 
 /// Pause after the last edit or scroll before hints are asked for again.
@@ -65,9 +67,32 @@ fn editor_hints(
         .collect()
 }
 
+/// The hints providers of extensions gave, placed on `rope`, the text they were asked about.
+fn provided_hints(answers: Vec<Answer>, rope: &Rope) -> Vec<InlayHint> {
+    answers
+        .into_iter()
+        .filter_map(|answer| match answer.provided {
+            Provided::Hints(hints) => Some(hints),
+            _ => None,
+        })
+        .flatten()
+        .map(|hint| InlayHint {
+            offset: offset_at(rope, hint.at),
+            label: hint.label,
+            kind: match hint.kind {
+                HintKind::Type => InlayKind::Type,
+                HintKind::Parameter => InlayKind::Parameter,
+                HintKind::Other => InlayKind::Other,
+            },
+            padding_left: hint.pad_left,
+            padding_right: hint.pad_right,
+        })
+        .collect()
+}
+
 impl Workspace {
-    /// Asks the server of `editor`'s document for its hints after `delay`,
-    /// in place of any request still waiting.
+    /// Asks the server of `editor`'s document, and the providers of extensions, for hints after
+    /// `delay`, in place of any request still waiting. What they answer is shown together.
     pub(super) fn schedule_inlay_hints(
         &mut self,
         editor: &Entity<EditorView>,
@@ -77,9 +102,15 @@ impl Workspace {
     ) {
         let id = self.doc_id(editor);
         if !self.window_settings.editor.inlay_hints.is_on()
-            || self.document_language(editor).is_none()
+            || (self.document_language(editor).is_none()
+                && providers_for(ProviderKind::InlayHints, editor, cx).is_empty())
         {
             self.inlay_tasks.remove(&id);
+            // What providers showed goes with them.
+            if self.ext_language.note_hints(id, false) {
+                let version = editor.read(cx).editor().buffer().version();
+                editor.update(cx, |view, cx| view.set_inlay_hints(version, Vec::new(), cx));
+            }
             return;
         }
         let editor = editor.clone();
@@ -90,30 +121,58 @@ impl Workspace {
             let asked = this.update_in(cx, |this, _, cx| {
                 // The server must have the text the hints are asked for.
                 this.lsp_changed(&editor, cx);
-                let (path, server) = this.document_server(&editor)?;
-                if !server.supports_inlay_hints() {
-                    return None;
-                }
-                let (version, rope) = this.document_text(&editor)?;
-                let view = editor.read(cx);
-                let bytes = view.editor().buffer().len();
-                let lines = requested_lines(rope.len_lines(), bytes, &view.viewport_lines());
-                let range = Point {
-                    row: lines.start,
-                    column: 0,
-                }..Point {
-                    row: lines.end.saturating_sub(1),
-                    column: usize::MAX,
+                let (version, rope) = {
+                    let view = editor.read(cx);
+                    let buffer = view.editor().buffer();
+                    (buffer.version(), buffer.rope().clone())
                 };
-                let request = server.inlay_hints(&path, &rope, range);
-                Some((version, rope, server.position_encoding(), request))
+                let (lines, range) = {
+                    let view = editor.read(cx);
+                    let bytes = view.editor().buffer().len();
+                    let lines = requested_lines(rope.len_lines(), bytes, &view.viewport_lines());
+                    let range = Point {
+                        row: lines.start,
+                        column: 0,
+                    }..Point {
+                        row: lines.end.saturating_sub(1),
+                        column: usize::MAX,
+                    };
+                    (lines, range)
+                };
+                let served = this
+                    .document_server(&editor)
+                    .filter(|(_, server)| server.supports_inlay_hints())
+                    .map(|(path, server)| {
+                        let request = server.inlay_hints(&path, &rope, range);
+                        (request, server.position_encoding())
+                    });
+                let query = Query::Range {
+                    from: position_at(&rope, rope.line_to_byte(lines.start)),
+                    to: position_at(&rope, rope.line_to_byte(lines.end.min(rope.len_lines()))),
+                };
+                let round = Round::ask(ProviderKind::InlayHints, &editor, (query, None), cx);
+                (served, round, version, rope)
             });
-            let Ok(Some((version, rope, encoding, request))) = asked else {
+            let Ok((served, round, version, rope)) = asked else {
                 return;
             };
-            let Ok(hints) = request.await else { return };
-            let hints = editor_hints(hints, &rope, encoding);
+            if served.is_none() && round.is_none() {
+                return;
+            }
+            let grace = served.is_some().then_some(GRACE);
+            let mut hints = match served {
+                Some((request, encoding)) => match request.await {
+                    Ok(hints) => editor_hints(hints, &rope, encoding),
+                    Err(_) => Vec::new(),
+                },
+                None => Vec::new(),
+            };
+            let collected = Round::gather(round, grace, cx.background_executor()).await;
             let _ = this.update_in(cx, |this, _, cx| {
+                let provided = provided_hints(collected.into_answers(cx), &rope);
+                this.ext_language
+                    .note_hints(this.doc_id(&editor), !provided.is_empty());
+                hints.extend(provided);
                 this.inlay_tasks.remove(&this.doc_id(&editor));
                 editor.update(cx, |view, cx| view.set_inlay_hints(version, hints, cx));
             });

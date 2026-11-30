@@ -19,6 +19,8 @@ type CommandContext = {
 	selection: string,
 	--- The whole document; nil above 1 MiB.
 	text: string?,
+	--- What a code action or a code lens that ran this command passed as `args`.
+	args: any?,
 }
 
 --- What a `save`, `open`, `change`, `active_editor` or `selection` handler receives.
@@ -519,6 +521,189 @@ type View = {
 
 type StorageScope = "global" | "workspace"
 
+--- Languages and files a provider is for: a language name (compared ignoring case; "*" is every
+--- language), a list of names, or a table of `languages` and glob `patterns`. A pattern without
+--- a "/" is matched against the file name, one with a "/" against the whole path.
+type Selector = string | { string } | { languages: { string }?, patterns: { string }? }
+
+--- The document a provider is asked about, as it was when the question was asked.
+type Document = {
+	path: string?,
+	language: string?,
+	--- Changes whenever the text does.
+	version: number,
+	--- The whole text; an error above 8 MiB, read such documents with `line`.
+	text: () -> string,
+	--- The text of a line, counted from 1, without its line break; nil past the end.
+	line: (number: number) -> string?,
+	line_count: () -> number,
+}
+
+--- What a provider is called with. Which of the optional fields are there depends on the kind.
+type ProviderContext = {
+	doc: Document,
+	--- The cursor or the pointer: completion, hover, definition, references, signature help
+	--- and inline completion.
+	position: Position?,
+	--- The selection or the visible lines: code actions, inlay hints and range formatting.
+	range: Range?,
+	--- Completion: the character just typed that asked for the list, if one did.
+	trigger: string?,
+	--- Completion: the word that ends at the cursor.
+	word: string?,
+	--- Inline completion: whether typing asked, as opposed to the key.
+	automatic: boolean?,
+	--- Formatting: how the document is indented.
+	options: { tab_size: number, insert_spaces: boolean }?,
+}
+
+--- A provider answers by returning, by calling `reply`, or, when it waits with `vireo.await`, by
+--- returning after. Returning nothing, with nothing started, is "nothing to offer".
+type Provider<T> = (ctx: ProviderContext, reply: (answer: T?) -> ()) -> T?
+
+type ProviderOptions = {
+	--- How long a question may take, from 50 to 10000 milliseconds, instead of the default of
+	--- its kind.
+	timeout_ms: number?,
+}
+
+type TriggerOptions = {
+	--- Characters whose typing asks for completions or the signature of a call.
+	triggers: { string }?,
+	timeout_ms: number?,
+}
+
+type InlineOptions = {
+	--- "typing" asks after a pause in typing (the default); "manual" only when the key is pressed.
+	trigger: ("typing" | "manual")?,
+	--- The pause before typing asks, in milliseconds.
+	delay_ms: number?,
+	timeout_ms: number?,
+}
+
+type CompletionKind = "function" | "method" | "constructor" | "class" | "struct" | "enum" | "interface" | "type" | "module" | "namespace" | "field" | "property" | "variable" | "constant" | "enum_member" | "keyword" | "snippet" | "text"
+
+type CompletionItem = string | {
+	label: string,
+	kind: CompletionKind?,
+	--- A short note after the label, such as a type.
+	detail: string?,
+	--- Markdown shown in the panel beside the list.
+	docs: string?,
+	--- What is written; the label when left out.
+	insert: string?,
+	--- Whether `insert` has placeholders: `$1`, `${1:default}`, `${1|a,b|}`, `$0`.
+	snippet: boolean?,
+	--- What the item replaces; the word before the cursor when left out.
+	replace: Range?,
+	--- Edits elsewhere in the document made along with it, such as an import.
+	edits: { TextEdit }?,
+	--- What the list is ordered by, and what typing is matched against; the label when left out.
+	sort: string?,
+	filter: string?,
+	preselect: boolean?,
+}
+
+type CompletionList = { CompletionItem } | {
+	items: { CompletionItem },
+	--- The list is only some of what fits: typing more asks again.
+	incomplete: boolean?,
+}
+
+type HoverContent = string | { string } | { contents: string }
+
+type Location = {
+	--- The file; the document itself when left out.
+	path: string?,
+	from: Position,
+	to: Position?,
+}
+
+type SymbolKind = "file" | "module" | "namespace" | "package" | "class" | "method" | "property" | "field" | "constructor" | "enum" | "interface" | "function" | "variable" | "constant" | "string" | "number" | "boolean" | "array" | "object" | "key" | "null" | "enum_member" | "struct" | "event" | "operator" | "type_parameter"
+
+type DocumentSymbol = {
+	name: string,
+	kind: SymbolKind?,
+	--- Everything the symbol spans, its body included.
+	from: Position,
+	to: Position?,
+	--- Where its name is, which going to it lands on; the start of `from` when left out.
+	name_range: Range?,
+	children: { DocumentSymbol }?,
+}
+
+type CodeAction = {
+	title: string,
+	--- "quickfix" (the default), "refactor" or "source", or one under them such as "refactor.extract".
+	kind: string?,
+	--- Edits to the document, made together as one undo step.
+	edits: { TextEdit }?,
+	--- Edits to other files, each in the positions of the file as it is on disk. Needs the
+	--- `files:write` permission; the person sees the changes before they are made.
+	files: { { path: string, edits: { TextEdit } } }?,
+	--- A command of the extension to run after the edits; it gets `args` as `ctx.args`.
+	command: string?,
+	args: any?,
+	--- The fix to prefer among several for the same thing.
+	preferred: boolean?,
+}
+
+type InlayHint = {
+	at: Position,
+	label: string,
+	kind: ("type" | "parameter" | "other")?,
+	pad_left: boolean?,
+	pad_right: boolean?,
+}
+
+type CodeLens = {
+	--- The line, counted from 1; what is written follows its end.
+	line: number,
+	title: string,
+	--- A command of the extension a click runs; it gets `args` as `ctx.args`.
+	command: string?,
+	args: any?,
+}
+
+type SignatureHelp = string | {
+	--- The whole signature.
+	label: string,
+	parameters: { string | { label: string } }?,
+	--- Which parameter is being typed, counted from 1.
+	active: number?,
+}
+
+type InlineSuggestion = string | { text: string }
+
+--- A stretch of lines that can be folded; the first stays visible.
+type FoldingRange = { from: number, to: number }
+
+type DiagnosticFix = {
+	title: string,
+	edits: { TextEdit },
+}
+
+type Diagnostic = {
+	from: Position,
+	to: Position?,
+	message: string,
+	--- "error" (the default), "warning", "info" or "hint".
+	severity: ("error" | "warning" | "info" | "hint")?,
+	--- Names the check; the collection's name when left out.
+	source: string?,
+	code: string?,
+	--- Changes that put it right, offered in the lightbulb and by Ctrl+.
+	fixes: { DiagnosticFix }?,
+}
+
+--- What `vireo.diagnostics.create` returns.
+type DiagnosticCollection = {
+	--- Replaces what the collection reports for a file; nil or an empty list clears it.
+	set: (path: string, items: { Diagnostic }?) -> (),
+	--- Clears one file, or every file.
+	clear: (path: string?) -> (),
+}
+
 --- One change a watch hears about.
 type FileChange = {
 	--- Absolute path.
@@ -741,6 +926,40 @@ declare vireo: {
 		set: (path: string?, items: { Decoration }) -> (),
 		--- Takes the marks away; nil is every file.
 		clear: (path: string?) -> (),
+	},
+	--- Language features: each registers a provider for the documents a selector names. See
+	--- "Language features" in the reference for what each is asked and what it answers.
+	languages: {
+		--- Items offered while typing.
+		register_completion: (selector: Selector, provider: Provider<CompletionList>, options: TriggerOptions?) -> (),
+		--- The popup over a word; Markdown.
+		register_hover: (selector: Selector, provider: Provider<HoverContent>, options: ProviderOptions?) -> (),
+		--- Where the symbol at the position is defined.
+		register_definition: (selector: Selector, provider: Provider<{ Location } | Location>, options: ProviderOptions?) -> (),
+		--- Where the symbol at the position is used.
+		register_references: (selector: Selector, provider: Provider<{ Location }>, options: ProviderOptions?) -> (),
+		--- The outline of a document, which breadcrumbs and Go to Symbol list.
+		register_symbols: (selector: Selector, provider: Provider<{ DocumentSymbol }>, options: ProviderOptions?) -> (),
+		--- Quick fixes and refactorings for the cursor, offered by the lightbulb and Ctrl+.
+		register_code_actions: (selector: Selector, provider: Provider<{ CodeAction }>, options: ProviderOptions?) -> (),
+		--- Formats the document: return the edits, or the whole text as it should be.
+		register_formatter: (selector: Selector, provider: Provider<{ TextEdit } | string>, options: ProviderOptions?) -> (),
+		--- Formats a range of the document, for Format Selection and for what is pasted.
+		register_range_formatter: (selector: Selector, provider: Provider<{ TextEdit } | string>, options: ProviderOptions?) -> (),
+		--- Text shown inside the code, for the lines in `ctx.range`.
+		register_inlay_hints: (selector: Selector, provider: Provider<{ InlayHint }>, options: ProviderOptions?) -> (),
+		--- Clickable text after the line of a declaration.
+		register_code_lens: (selector: Selector, provider: Provider<{ CodeLens }>, options: ProviderOptions?) -> (),
+		--- The signature of the call around the cursor, asked after "(" and ",".
+		register_signature_help: (selector: Selector, provider: Provider<SignatureHelp>, options: TriggerOptions?) -> (),
+		--- Ghost text after the cursor, which Tab writes.
+		register_inline_completion: (selector: Selector, provider: Provider<InlineSuggestion>, options: InlineOptions?) -> (),
+		--- Lines that can be folded.
+		register_folding: (selector: Selector, provider: Provider<{ FoldingRange }>, options: ProviderOptions?) -> (),
+	},
+	diagnostics: {
+		--- A named collection of problems shown as underlines and in the Problems panel.
+		create: (name: string) -> DiagnosticCollection,
 	},
 	window: {
 		--- Shows a notification. With a callback it gets the number of the button pressed, or nil when

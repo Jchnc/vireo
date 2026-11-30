@@ -17,6 +17,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use ropey::Rope;
 use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
+use vireo_extensions::{Provided, ProviderKind, Query};
 use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
 use vireo_lsp::{
     LanguageServer, Launcher, LocalLauncher, PositionEncoding, ServerEvent, ServerOptions,
@@ -28,6 +29,7 @@ use vireo_ui::gpui::{App, Context, Entity, EntityId, Task, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::ext_language::{GRACE, Round, position_at};
 use super::project::ProjectSource;
 use super::tasks::shown_path;
 use super::{extension_schema, luau};
@@ -714,17 +716,11 @@ impl Workspace {
             .is_some_and(|server| server.status != ServerStatus::Exited)
     }
 
-    /// The text the server has of the document of `editor`, with the buffer
-    /// version it is from.
-    pub(super) fn document_text(&self, editor: &Entity<EditorView>) -> Option<(u64, Rope)> {
-        let (_, version, rope) = self.lsp.documents.get(&self.doc_id(editor))?.latest();
-        Some((*version, rope.clone()))
-    }
-
     pub(super) fn lsp_close(&mut self, editor: &Entity<EditorView>) {
         self.inlay_tasks.remove(&self.doc_id(editor));
         self.lsp.bulb_tasks.remove(&self.doc_id(editor));
         self.fold_tasks.remove(&self.doc_id(editor));
+        self.ext_inline.forget(self.doc_id(editor));
         let Some(document) = self.lsp.documents.remove(&self.doc_id(editor)) else {
             return;
         };
@@ -823,6 +819,9 @@ impl Workspace {
         servers
     }
 
+    /// Fills the hover popup at `offset` with what the language server and the hover providers of
+    /// extensions say, the server's first. The popup is not held back for a provider once the
+    /// server has answered.
     pub(super) fn lsp_hover(
         &mut self,
         editor: &Entity<EditorView>,
@@ -831,25 +830,55 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.lsp_changed(editor, cx);
-        let Some((path, server)) = self.document_server(editor) else {
+        let at = {
+            let buffer = editor.read(cx).editor().buffer();
+            position_at(buffer.rope(), offset)
+        };
+        let round = Round::ask(ProviderKind::Hover, editor, (Query::Position(at), None), cx);
+        let server = self.document_server(editor);
+        if server.is_none() && round.is_none() {
             editor.update(cx, |view, cx| view.hover_unanswered(offset, cx));
             return;
-        };
-        let buffer = editor.read(cx).editor().buffer();
-        let request = server.hover(&path, buffer.rope(), buffer.offset_to_point(offset));
+        }
+        let request = server.map(|(path, server)| {
+            let buffer = editor.read(cx).editor().buffer();
+            server.hover(&path, buffer.rope(), buffer.offset_to_point(offset))
+        });
         let editor = editor.clone();
         cx.spawn_in(window, async move |_, cx| {
             // A server that has nothing to say, or fails, leaves the popup to what the source
             // itself documents.
-            let text = request
-                .await
-                .ok()
-                .flatten()
-                .map(|hover| hover_markdown(hover.contents))
-                .filter(|text| !text.trim().is_empty());
-            editor.update(cx, |view, cx| match text {
-                Some(text) => view.show_hover(offset, &text, cx),
-                None => view.hover_unanswered(offset, cx),
+            let grace = request.is_some().then_some(GRACE);
+            let from_server = match request {
+                Some(request) => request
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|hover| hover_markdown(hover.contents)),
+                None => None,
+            };
+            let collected = Round::gather(round, grace, cx.background_executor()).await;
+            editor.update(cx, |view, cx| {
+                let provided = collected.into_answers(cx);
+                let parts = from_server
+                    .into_iter()
+                    .chain(
+                        provided
+                            .into_iter()
+                            .filter_map(|answer| match answer.provided {
+                                Provided::Hover(text) => Some(text),
+                                _ => None,
+                            }),
+                    );
+                let text = parts
+                    .filter(|text| !text.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n---\n\n");
+                if text.is_empty() {
+                    view.hover_unanswered(offset, cx);
+                } else {
+                    view.show_hover(offset, &text, cx);
+                }
             });
         })
         .detach();
@@ -863,27 +892,67 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.lsp_changed(editor, cx);
-        let Some((path, server)) = self.document_server(editor) else {
+        let (rope, point) = {
+            let buffer = editor.read(cx).editor().buffer();
+            (buffer.rope().clone(), buffer.offset_to_point(offset))
+        };
+        let at = position_at(&rope, offset);
+        let round = Round::ask(
+            ProviderKind::Definition,
+            editor,
+            (Query::Position(at), None),
+            cx,
+        );
+        let server = self.document_server(editor);
+        if server.is_none() && round.is_none() {
             go_to_local_definition(editor, offset, window, cx);
             return;
+        }
+        let current = editor.read(cx).path().map(Path::to_path_buf);
+        let (request, encoding) = match server {
+            Some((path, server)) => (
+                Some(server.definition(&path, &rope, point)),
+                server.position_encoding(),
+            ),
+            None => (None, PositionEncoding::Utf16),
         };
-        let buffer = editor.read(cx).editor().buffer();
-        let request = server.definition(&path, buffer.rope(), buffer.offset_to_point(offset));
-        let encoding = server.position_encoding();
+        let grace = request.is_some().then_some(GRACE);
         let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let location = request
-                .await
-                .ok()
-                .and_then(|locations| locations.into_iter().next());
+            // What the server says goes first; the places providers point at are for when it
+            // has none.
+            let from_server = match request {
+                Some(request) => request
+                    .await
+                    .ok()
+                    .and_then(|locations| locations.into_iter().next())
+                    .and_then(|location| {
+                        path_from_uri(&location.uri).map(|target| (target, location.range))
+                    }),
+                None => None,
+            };
+            let round = round.filter(|_| from_server.is_none());
+            let collected = Round::gather(round, grace, cx.background_executor()).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                match location.and_then(|location| {
-                    path_from_uri(&location.uri).map(|target| (target, location.range))
-                }) {
-                    Some((target, range)) => {
-                        this.open_lsp_location(&target, range, encoding, window, cx);
+                let provided = collected.into_answers(cx);
+                if let Some((target, range)) = from_server {
+                    this.open_lsp_location(&target, range, encoding, window, cx);
+                    return;
+                }
+                let places = this.provided_places(provided, current.as_deref(), &rope, cx);
+                match places.len() {
+                    0 => go_to_local_definition(&editor, offset, window, cx),
+                    1 => {
+                        let (target, range) = &places[0];
+                        this.open_lsp_location(target, *range, PositionEncoding::Utf16, window, cx);
                     }
-                    None => go_to_local_definition(&editor, offset, window, cx),
+                    _ => {
+                        let found = places
+                            .into_iter()
+                            .map(|(path, range)| (path, range, PositionEncoding::Utf16))
+                            .collect();
+                        this.show_places(found, "definitions", window, cx);
+                    }
                 }
             });
         })
@@ -1396,6 +1465,9 @@ impl Workspace {
             .collect();
         for (path, problems) in self.reported_problems() {
             merge::absorb(files.entry(path).or_default(), problems);
+        }
+        for (path, problems) in self.extension_problems() {
+            files.entry(path).or_default().extend(problems);
         }
         for (path, problems) in &self.extensions_ui.problems {
             files

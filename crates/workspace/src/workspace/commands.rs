@@ -507,6 +507,10 @@ fn editor_commands() -> Vec<Command> {
             editor::TrimTrailingWhitespace
         ),
         command!("Editor: Trigger Suggestions", editor::ShowCompletions),
+        command!(
+            "Editor: Show Inline Suggestion",
+            editor::ShowInlineSuggestion
+        ),
         command!("Editor: Show Hover", editor::ShowHover),
         command!("Editor: Select All", editor::SelectAll),
         command!("Editor: Show Context Menu", vireo_ui::menu::ShowContextMenu),

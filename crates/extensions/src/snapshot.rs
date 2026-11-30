@@ -11,6 +11,7 @@ use ropey::Rope;
 use serde_json::{Map, Value};
 use vireo_fs::Fs;
 
+use crate::languages::Providers;
 use crate::storage::{Storage, WorkspaceKey};
 use crate::worker::Job;
 
@@ -150,6 +151,8 @@ pub(crate) struct Shared {
     settings: RwLock<HashMap<String, Map<String, Value>>>,
     /// What extensions remember between runs.
     pub(crate) storage: Storage,
+    /// The language providers the scripts registered.
+    pub(crate) providers: Providers,
     /// The queue of each running extension, by id, which calls from another extension go to.
     mailboxes: RwLock<HashMap<String, Sender<Job>>>,
 }

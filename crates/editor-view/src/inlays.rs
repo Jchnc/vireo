@@ -115,9 +115,50 @@ pub(crate) struct LineHint {
     pub replaces: usize,
     /// How a chip is drawn; none for a hint.
     pub look: Option<ChipLook>,
+    /// Whether it is the suggestion shown after the cursor, which has no background.
+    pub ghost: bool,
+}
+
+/// The longest suggestion shown, in characters of its first line.
+const MAX_GHOST_CHARS: usize = 120;
+
+/// A suggestion of text to write at the cursor, shown faint after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ghost {
+    /// Byte offset of the cursor, in the text of the version the hints are at.
+    offset: usize,
+    /// What would be written.
+    text: String,
 }
 
 impl LineHint {
+    /// The suggestion `text` shown after the cursor, at byte `column` of its line: its first
+    /// line, and how many more there are. The rows below are the text's own, so the rest of
+    /// the suggestion is not drawn there; Tab writes all of it.
+    fn of_ghost(text: &str, column: usize) -> Self {
+        let first = text.lines().next().unwrap_or_default();
+        let mut shown: String = first.chars().take(MAX_GHOST_CHARS).collect();
+        if first.chars().count() > MAX_GHOST_CHARS {
+            shown.push('\u{2026}');
+        }
+        let more = text.trim_end().lines().count().saturating_sub(1);
+        if more > 0 {
+            let lines = if more == 1 { "line" } else { "lines" };
+            shown = format!("{shown} \u{2026} +{more} {lines}");
+        }
+        Self {
+            column,
+            width: shown.width(),
+            pill: 0..0,
+            text: shown,
+            full: None,
+            trailing: true,
+            replaces: 0,
+            look: None,
+            ghost: true,
+        }
+    }
+
     /// The chip `chip` as it is placed in a line, at byte `column` of it.
     fn of_chip(chip: &Chip, column: usize) -> Self {
         let mut text = " ".repeat(CHIP_ICON_COLUMNS);
@@ -132,6 +173,7 @@ impl LineHint {
             trailing: true,
             replaces: chip.len,
             look: Some(chip.look.clone()),
+            ghost: false,
         }
     }
 
@@ -158,6 +200,7 @@ impl LineHint {
             trailing: hint.kind != InlayKind::Parameter,
             replaces: 0,
             look: None,
+            ghost: false,
         }
     }
 }
@@ -173,6 +216,9 @@ pub(crate) struct Inlays {
     /// Changes whenever the hints change other than by following edits, so
     /// caches of shaped lines and wrapped rows can tell.
     generation: u64,
+    /// The suggestion shown after the cursor. Any edit takes it away: it is for the text as it
+    /// was.
+    ghost: Option<Ghost>,
 }
 
 impl Inlays {
@@ -194,6 +240,7 @@ impl Inlays {
             chips: Arc::clone(&self.chips),
             version,
             generation: self.generation,
+            ghost: self.ghost.clone(),
         }
         .synced(buffer);
         if moved.hints == self.hints {
@@ -221,6 +268,7 @@ impl Inlays {
             chips: chips.into(),
             version,
             generation: self.generation,
+            ghost: self.ghost.clone(),
         }
         .synced(buffer);
         if moved.chips == self.chips {
@@ -292,13 +340,43 @@ impl Inlays {
             chips,
             version: buffer.version(),
             generation: self.generation,
+            ghost: None,
         }
+    }
+
+    /// Shows `text` faint after the cursor at byte `offset` of the buffer as it is now, or takes
+    /// the suggestion away. Returns whether anything changed.
+    pub(crate) fn set_ghost(
+        &mut self,
+        buffer: &Buffer,
+        offset: usize,
+        text: Option<String>,
+    ) -> bool {
+        self.sync(buffer);
+        let ghost = text
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| Ghost { offset, text });
+        if ghost == self.ghost {
+            return false;
+        }
+        self.ghost = ghost;
+        self.generation += 1;
+        true
+    }
+
+    /// The suggestion and where it goes, when there is one.
+    pub(crate) fn ghost(&self) -> Option<(usize, &str)> {
+        self.ghost
+            .as_ref()
+            .map(|ghost| (ghost.offset, ghost.text.as_str()))
     }
 
     /// The hints anchored in line `row` of `rope`, in the order they are
     /// shown: by column, those that follow the text before them first.
     pub(crate) fn line(&self, rope: &Rope, row: usize) -> Vec<LineHint> {
-        if (self.hints.is_empty() && self.chips.is_empty()) || row >= rope.len_lines() {
+        if (self.hints.is_empty() && self.chips.is_empty() && self.ghost.is_none())
+            || row >= rope.len_lines()
+        {
             return Vec::new();
         }
         let text = rope.line(row);
@@ -324,6 +402,13 @@ impl Inlays {
                 .filter(|chip| chip.offset + chip.len <= start + len)
                 .map(|chip| LineHint::of_chip(chip, chip.offset - start)),
         );
+        if let Some(ghost) = self
+            .ghost
+            .as_ref()
+            .filter(|ghost| ghost.offset >= start && ghost.offset <= start + len)
+        {
+            out.push(LineHint::of_ghost(&ghost.text, ghost.offset - start));
+        }
         out.sort_by_key(|hint| (hint.column, !hint.trailing));
         out
     }
@@ -705,5 +790,56 @@ ef [z](<w>)
         // A chip that runs on past the end of its line is not drawn.
         inlays.set_chips(&buffer, buffer.version(), vec![chip_at(12, 8)]);
         assert_eq!(inlays.line(buffer.rope(), 0).len(), 0);
+    }
+
+    #[test]
+    fn a_suggestion_is_one_hint_without_a_background_at_the_cursor() {
+        let buffer = Buffer::new("let x = \nnext\n");
+        let mut inlays = Inlays::default();
+        assert!(inlays.set_ghost(&buffer, 8, Some("compute()".to_owned())));
+        let line = inlays.line(buffer.rope(), 0);
+        assert_eq!(line.len(), 1);
+        assert!(line[0].ghost && line[0].trailing);
+        assert_eq!((line[0].column, line[0].text.as_str()), (8, "compute()"));
+        assert_eq!(line[0].pill, 0..0);
+        assert_eq!(inlays.line(buffer.rope(), 1), Vec::new());
+        // The same suggestion again changes nothing.
+        let generation = inlays.generation();
+        assert!(!inlays.set_ghost(&buffer, 8, Some("compute()".to_owned())));
+        assert_eq!(inlays.generation(), generation);
+    }
+
+    #[test]
+    fn a_suggestion_of_several_lines_shows_the_first_and_counts_the_rest() {
+        let line = LineHint::of_ghost("one\ntwo\nthree\n", 0);
+        assert_eq!(line.text, "one \u{2026} +2 lines");
+        let one_more = LineHint::of_ghost("one\ntwo\n", 0);
+        assert_eq!(one_more.text, "one \u{2026} +1 line");
+        let single = LineHint::of_ghost("one\n", 0);
+        assert_eq!(single.text, "one");
+    }
+
+    #[test]
+    fn an_edit_takes_the_suggestion_away() {
+        let mut buffer = Buffer::new("let x = ");
+        let mut inlays = Inlays::default();
+        inlays.set_ghost(&buffer, 8, Some("1;".to_owned()));
+        buffer
+            .edit(vec![Edit {
+                range: 8..8,
+                text: "1".to_owned(),
+            }])
+            .expect("an edit that fits");
+        inlays.sync(&buffer);
+        assert_eq!(inlays.ghost(), None);
+        assert!(!inlays.set_ghost(&buffer, 9, None));
+    }
+
+    #[test]
+    fn a_blank_suggestion_is_none() {
+        let buffer = Buffer::new("x");
+        let mut inlays = Inlays::default();
+        assert!(!inlays.set_ghost(&buffer, 1, Some("  \n".to_owned())));
+        assert_eq!(inlays.ghost(), None);
     }
 }

@@ -11,17 +11,19 @@ use std::path::{Path, PathBuf};
 
 use vireo_editor_core::Edit;
 use vireo_editor_view::{EditorEvent, EditorView};
+use vireo_extensions::ProviderInfo;
 use vireo_format::external::{self, Tool};
 use vireo_format::{Change, Engine, Error, Job, Language, config};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, Context, Entity, Window};
 use vireo_ui::toast::Toast;
 
+use super::ext_format::formatter_for;
 use super::{Then, Workspace};
 use crate::settings::Formatter;
 
 /// The notice that formatting did not happen, which a newer one replaces.
-struct FormatNotice;
+pub(super) struct FormatNotice;
 
 /// A configuration of the project that is a program, which formatting did not read.
 struct UnreadProgram {
@@ -50,6 +52,8 @@ enum Plan {
     Engine(Engine),
     /// The language server of the file.
     Server,
+    /// A formatter an extension registered, and whether it formats ranges.
+    Provider((ProviderInfo, bool)),
     /// The settings say no one.
     Off,
     /// No one can, and why.
@@ -80,6 +84,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let EditorEvent::Pasted { range, version } = &event {
+            self.link_pasted_mentions(editor, range.clone(), *version, window, cx);
+        }
         match event {
             EditorEvent::FormatRequested => self.format_document(editor, window, cx, None),
             EditorEvent::FormatSelectionRequested { start, end } => {
@@ -142,8 +149,13 @@ impl Workspace {
         match resolved.settings.format.formatter {
             Formatter::Off => false,
             Formatter::Builtin => known,
-            Formatter::Auto => known || self.server_can_format(editor),
+            Formatter::Auto => {
+                known
+                    || self.server_can_format(editor)
+                    || formatter_for(editor, false, cx).is_some()
+            }
             Formatter::LanguageServer => self.server_can_format(editor),
+            Formatter::Extension => formatter_for(editor, false, cx).is_some(),
             Formatter::Prettier | Formatter::Biome => view.path().is_some(),
         }
     }
@@ -157,7 +169,7 @@ impl Workspace {
     }
 
     /// Who formats the document of `editor`.
-    fn format_plan(&self, editor: &Entity<EditorView>, cx: &App) -> Plan {
+    fn format_plan(&self, editor: &Entity<EditorView>, ranged: bool, cx: &App) -> Plan {
         let resolved = self.editor_settings(editor, cx);
         let format = &resolved.settings.format;
         let view = editor.read(cx);
@@ -178,6 +190,10 @@ impl Workspace {
             ),
             Formatter::LanguageServer if self.server_can_format(editor) => Plan::Server,
             Formatter::LanguageServer => Plan::Missing("No language server can format this file."),
+            Formatter::Extension => formatter_for(editor, ranged, cx).map_or(
+                Plan::Missing("No extension formats this kind of file."),
+                Plan::Provider,
+            ),
             Formatter::Prettier => project_tool(Tool::Prettier).map_or(
                 Plan::Missing("This project has no prettier installed."),
                 Plan::Engine,
@@ -194,6 +210,8 @@ impl Workspace {
                     Plan::Engine(engine)
                 } else if self.server_can_format(editor) {
                     Plan::Server
+                } else if let Some(provider) = formatter_for(editor, ranged, cx) {
+                    Plan::Provider(provider)
                 } else {
                     Plan::Missing("Nothing can format this kind of file.")
                 }
@@ -224,9 +242,12 @@ impl Workspace {
         then: Option<Then>,
     ) {
         let asked = then.is_none() && !matches!(part, Part::Pasted { .. });
-        let plan = self.format_plan(editor, cx);
+        let plan = self.format_plan(editor, !matches!(part, Part::Whole), cx);
         match plan {
             Plan::Engine(engine) => self.format_with(engine, editor, part, window, cx, then),
+            Plan::Provider(provider) => {
+                Self::format_with_provider(provider, editor, part, window, cx, then);
+            }
             Plan::Server => match part {
                 Part::Whole => self.lsp_format(editor, window, cx, then),
                 Part::Lines(range) => {
