@@ -76,8 +76,8 @@ fn spec_of(extension: &Extension, setting: &SettingContribution) -> SettingSpec 
 }
 
 /// Makes the settings of `extensions` the ones the editor lists, those of
-/// extensions that left included.
-pub(crate) fn register(extensions: &[Extension]) {
+/// extensions that left included. Whether that changed what the editor lists.
+pub(crate) fn register(extensions: &[Extension]) -> bool {
     let mut registry = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
     let mut kept = Vec::new();
     for extension in extensions
@@ -97,7 +97,14 @@ pub(crate) fn register(extensions: &[Extension]) {
         let entries = known.unwrap_or_else(|| leak_entries(extension, &mut registry.defaults));
         kept.push((id, signature, entries));
     }
+    let same = registry.entries.len() == kept.len()
+        && registry
+            .entries
+            .iter()
+            .zip(&kept)
+            .all(|(old, new)| old.0 == new.0 && old.1 == new.1);
     registry.entries = kept;
+    !same
 }
 
 fn leak_entries(

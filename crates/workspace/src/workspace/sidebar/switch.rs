@@ -17,8 +17,8 @@ use vireo_ui::zoom::zoomed;
 
 use super::{SidebarView, Workspace};
 use crate::actions::{
-    ShowBookmarks, ShowDebug, ShowExplorer, ShowRemote, ShowRequests, ShowScratchpad, ShowSearch,
-    ShowSourceControl, ShowTesting,
+    ShowBookmarks, ShowDebug, ShowExplorer, ShowExtensions, ShowRemote, ShowRequests,
+    ShowScratchpad, ShowSearch, ShowSourceControl, ShowTesting,
 };
 use crate::drag::DragChip;
 use crate::keybindings::with_shortcut;
@@ -35,7 +35,7 @@ pub(super) struct Switch {
 }
 
 /// The views, in the order they are offered until the user arranges them.
-pub(super) const SWITCHES: [Switch; 9] = [
+pub(super) const SWITCHES: [Switch; 10] = [
     Switch {
         id: "view-explorer",
         icon: Lucide::FolderClosed,
@@ -98,6 +98,13 @@ pub(super) const SWITCHES: [Switch; 9] = [
         target: SidebarView::Remote,
         tip: "Remote",
         action: || Box::new(ShowRemote),
+    },
+    Switch {
+        id: "view-extensions",
+        icon: Lucide::Blocks,
+        target: SidebarView::Extensions,
+        tip: "Extensions",
+        action: || Box::new(ShowExtensions),
     },
 ];
 

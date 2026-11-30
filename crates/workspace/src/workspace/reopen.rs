@@ -78,7 +78,7 @@ impl Workspace {
             TabKey::Commits => Page::Commits,
             TabKey::Shortcuts => Page::Shortcuts,
             // A list or a drawing is opened again from the scratchpad's list.
-            TabKey::Scratch(_) | TabKey::Request(_) => return,
+            TabKey::Scratch(_) | TabKey::Request(_) | TabKey::Extension(_) => return,
             TabKey::Browser(_) => match self.browser_for(key) {
                 Some(view) if !view.read(cx).url().is_empty() => {
                     Page::Browser(view.read(cx).url().to_owned())

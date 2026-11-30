@@ -1,0 +1,24 @@
+name = "Harbor"
+extends = "Vireo Light"
+
+[colors]
+background = "#f3f6f5"
+surface = "#e9efed"
+elevated_surface = "#fbfcfc"
+border = "#cfdad7"
+accent = "#0f7c8a"
+accent_foreground = "#ffffff"
+border_focused = "#0f7c8a"
+selection = "#0f7c8a33"
+titlebar_background = "#e3ebe8"
+statusbar_background = "#e3ebe8"
+sidebar_background = "#eaf0ee"
+tab_active_background = "#f8faf9"
+tab_inactive_background = "#eaf0ee"
+editor_background = "#f8faf9"
+cursor = "#0b5f6b"
+
+[syntax]
+keyword = "#0b6e7f"
+function = "#3b5ba9"
+string = "#4f7f3a"

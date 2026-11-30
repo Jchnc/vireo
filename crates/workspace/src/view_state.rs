@@ -373,6 +373,7 @@ pub(crate) enum SidebarPane {
     Scratchpad,
     Requests,
     Remote,
+    Extensions,
 }
 
 /// The view the bottom panel shows.
@@ -1057,7 +1058,7 @@ mod tests {
         assert_eq!(older.views.shown(), DEFAULT_ORDER);
         // A file that put every view away still has a rail.
         let emptied = State::parse(
-            r#"{"version":1,"views":{"hidden":["explorer","search","source_control","testing","debug","bookmarks","scratchpad","requests","remote"]}}"#,
+            r#"{"version":1,"views":{"hidden":["explorer","search","source_control","testing","debug","bookmarks","scratchpad","requests","remote","extensions"]}}"#,
         )
         .expect("loads");
         assert_eq!(emptied.views.shown(), DEFAULT_ORDER);

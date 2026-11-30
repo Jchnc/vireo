@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::view_state::SidebarPane;
 
 /// Every view, in the order the rail offers them until the user arranges them.
-pub(crate) const DEFAULT_ORDER: [SidebarPane; 9] = [
+pub(crate) const DEFAULT_ORDER: [SidebarPane; 10] = [
     SidebarPane::Explorer,
     SidebarPane::Search,
     SidebarPane::SourceControl,
@@ -20,6 +20,7 @@ pub(crate) const DEFAULT_ORDER: [SidebarPane; 9] = [
     SidebarPane::Bookmarks,
     SidebarPane::Scratchpad,
     SidebarPane::Remote,
+    SidebarPane::Extensions,
 ];
 
 /// What the user chose to show on the rail and in which order.
@@ -180,7 +181,14 @@ mod tests {
         let mut prefs = ViewPrefs::default();
         assert_eq!(prefs.neighbour(Search), Some(SourceControl));
         assert_eq!(prefs.neighbour(Scratchpad), Some(SidebarPane::Remote));
-        assert_eq!(prefs.neighbour(SidebarPane::Remote), Some(Scratchpad));
+        assert_eq!(
+            prefs.neighbour(SidebarPane::Remote),
+            Some(SidebarPane::Extensions)
+        );
+        assert_eq!(
+            prefs.neighbour(SidebarPane::Extensions),
+            Some(SidebarPane::Remote)
+        );
         prefs.toggle(SourceControl);
         assert_eq!(prefs.neighbour(Search), Some(SidebarPane::Testing));
         // A view that is not on the rail has none.
@@ -224,7 +232,8 @@ mod tests {
                 Debug,
                 Requests,
                 Bookmarks,
-                SidebarPane::Remote
+                SidebarPane::Remote,
+                SidebarPane::Extensions
             ]
         );
     }

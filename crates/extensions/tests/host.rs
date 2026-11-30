@@ -60,6 +60,94 @@ fn activation_runs_main_once_in_a_named_thread() {
 }
 
 #[test]
+fn one_extension_stops_without_touching_the_others() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let first = make(
+        root.path(),
+        "acme.first",
+        "",
+        "vireo.window.show_message('first')",
+    );
+    let second = make(
+        root.path(),
+        "acme.second",
+        "",
+        "vireo.window.show_message('second')",
+    );
+    host.activate(&first).unwrap();
+    host.activate(&second).unwrap();
+    collector.wait_messages(2);
+
+    host.deactivate("acme.first");
+    host.deactivate("acme.unknown");
+    assert!(!host.is_active("acme.first"));
+    assert!(host.is_active("acme.second"));
+
+    // Starting it again runs its script again, in a fresh VM.
+    host.activate(&first).unwrap();
+    assert!(host.is_active("acme.first"));
+    assert_eq!(collector.wait_messages(3).len(), 3);
+}
+
+#[test]
+fn stopping_one_extension_returns_promptly_even_while_its_script_runs() {
+    let root = TempDir::new().unwrap();
+    let (host, _collector) = host(Limits {
+        time_budget: Duration::from_secs(60),
+        ..Limits::default()
+    });
+    let idle = make(root.path(), "acme.idle", "", "vireo.log('idle')");
+    let busy = make(root.path(), "acme.busy", "", "while true do end");
+    host.activate(&idle).unwrap();
+    host.activate(&busy).unwrap();
+    thread::sleep(Duration::from_millis(100));
+
+    let started = Instant::now();
+    host.deactivate("acme.idle");
+    host.deactivate("acme.busy");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!host.is_active("acme.idle") && !host.is_active("acme.busy"));
+}
+
+#[test]
+fn the_profile_counts_what_an_extension_has_cost() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.cost",
+        &command_manifest("acme.cost", "go"),
+        "vireo.commands.register('acme.cost.go', function() vireo.window.show_message('x') end)",
+    );
+    assert!(host.profile("acme.cost").is_none());
+    host.activate(&ext).unwrap();
+    host.register(&[ext]);
+    let started = host.profile("acme.cost").unwrap();
+    assert_eq!(started.calls, 0);
+    for _ in 0..3 {
+        host.run_command("acme.cost.go", CommandContext::default())
+            .unwrap();
+    }
+    collector.wait_messages(3);
+    // The count follows the message by a moment: the call ends after it.
+    let deadline = Instant::now() + WAIT;
+    while host.profile("acme.cost").unwrap().calls < 3 {
+        assert!(Instant::now() < deadline, "the calls were not counted");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let profile = host.profile("acme.cost").unwrap();
+    assert_eq!(profile.calls, 3);
+    assert!(profile.total >= profile.max && profile.max > Duration::ZERO);
+    assert!(profile.memory_bytes > 0);
+    assert!(profile.mean() <= profile.max);
+}
+
+#[test]
 fn commands_receive_context_and_issue_requests() {
     let root = TempDir::new().unwrap();
     let (host, collector) = host(Limits::default());

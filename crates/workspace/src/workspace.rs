@@ -23,6 +23,8 @@ mod empty_space;
 mod env_values;
 mod exchange;
 mod explain;
+mod extension_develop;
+mod extension_manager;
 mod extension_requests;
 mod extension_sync;
 mod focus;
@@ -307,6 +309,7 @@ pub struct Workspace {
     remote_status: Option<String>,
     /// The saved connections: their view in the sidebar and how each stands.
     remote: connections::RemoteState,
+    extensions_ui: extension_manager::ExtensionsState,
     /// The developer panel of frame times and the like, while it is shown.
     perf_overlay: Option<Entity<PerfOverlay>>,
     focus_handle: FocusHandle,
@@ -326,11 +329,14 @@ impl Workspace {
     ///
     /// A file path that does not exist yet opens as an empty file saved
     /// there.
-    pub(crate) fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::watch_window(window, cx);
-        let search_panel = cx.new(|cx| SearchPanel::new(window, cx));
-        let search_events = cx.subscribe_in(
-            &search_panel,
+    /// Opens what the search panel asks to open and replaces what it asks to replace.
+    fn watch_search_panel(
+        panel: &Entity<SearchPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            panel,
             window,
             |this, _, event: &SearchPanelEvent, window, cx| match event {
                 SearchPanelEvent::Open { path, line, range } => {
@@ -340,7 +346,13 @@ impl Workspace {
                     this.replace_in_files(request.clone(), window, cx);
                 }
             },
-        );
+        )
+    }
+
+    pub(crate) fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::watch_window(window, cx);
+        let search_panel = cx.new(|cx| SearchPanel::new(window, cx));
+        let search_events = Self::watch_search_panel(&search_panel, window, cx);
 
         let problems = Self::new_problems_panel(window, cx);
         let debug = Self::new_debug(window, cx);
@@ -410,6 +422,7 @@ impl Workspace {
             commit_columns: CommitColumns::default(),
             remote_status: None,
             remote: Self::new_remote(window, cx),
+            extensions_ui: Self::new_extensions(window, cx),
             perf_overlay: None,
             _search_events: search_events,
             focus_handle,
@@ -1833,7 +1846,10 @@ impl Render for Workspace {
                                     Self::task_actions(
                                         Self::stash_actions(
                                             Self::git_actions(
-                                                Self::scratch_actions(v_flex(), cx),
+                                                Self::scratch_actions(
+                                                    Self::extension_actions(v_flex(), cx),
+                                                    cx,
+                                                ),
                                                 cx,
                                             ),
                                             cx,

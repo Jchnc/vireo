@@ -82,7 +82,8 @@ impl Workspace {
             | SidebarView::Bookmarks
             | SidebarView::Scratchpad
             | SidebarView::Requests
-            | SidebarView::Remote => div().into_any_element(),
+            | SidebarView::Remote
+            | SidebarView::Extensions => div().into_any_element(),
         }
     }
 

@@ -22,7 +22,12 @@ fn examples_load_without_errors() {
     ids.sort_unstable();
     assert_eq!(
         ids,
-        ["vireo.dusk-theme", "vireo.margin-notes", "vireo.word-count"]
+        [
+            "vireo.dusk-theme",
+            "vireo.harbor-light",
+            "vireo.margin-notes",
+            "vireo.word-count"
+        ]
     );
 }
 
@@ -108,4 +113,12 @@ let x = 1; // FIXME wrong
         file: None,
         language: None,
     });
+}
+
+#[test]
+fn examples_pass_the_checks() {
+    for example in ["dusk-theme", "harbor-light", "margin-notes", "word-count"] {
+        let report = vireo_extensions::check(&examples().join(example));
+        assert_eq!(report.findings, [], "{example}");
+    }
 }
