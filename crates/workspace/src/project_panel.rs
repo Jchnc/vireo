@@ -1859,21 +1859,8 @@ impl ProjectPanel {
         };
         let panel = panel.clone();
         let remote = self.remote.is_some();
-        let badge = git
-            .filter(|_| !row.is_dir)
-            .map(|state| git_badge(state, git_color.unwrap_or(theme.muted_foreground)));
         let comparing = self.compare_source.as_ref() == Some(&path);
-        let marked = mark.map(|mark| mark_badge(index, &mark, &theme));
-        let trailing = (badge.is_some() || comparing || marked.is_some()).then(|| {
-            h_flex()
-                .gap_1p5()
-                .items_center()
-                .when(comparing, |el| {
-                    el.child(compare_marker(theme.muted_foreground))
-                })
-                .children(marked)
-                .children(badge)
-        });
+        let trailing = trailing_marks(index, row.is_dir, git, git_color, mark, comparing, &theme);
         let dragged = (!row.is_dir).then(|| DraggedFile {
             path: path.clone(),
             files: self.dragged_with(&path),
@@ -1938,6 +1925,38 @@ fn mark_color(tone: vireo_extensions::Tone, theme: &Theme) -> Hsla {
     }
 }
 
+/// What a row shows after its name: the mark of the file picked for a comparison, the badge of
+/// an extension, and the letter of version control. A badge of an extension stands in place of the
+/// letter; a mark with none only tints the name.
+fn trailing_marks(
+    index: usize,
+    is_dir: bool,
+    git: Option<vireo_git::FileStatus>,
+    git_color: Option<Hsla>,
+    mark: Option<crate::extensions::system::ResolvedMark>,
+    comparing: bool,
+    theme: &Theme,
+) -> Option<AnyElement> {
+    let letter = git
+        .filter(|_| !is_dir)
+        .filter(|_| mark.as_ref().is_none_or(|mark| mark.badge.is_none()))
+        .map(|state| git_badge(state, git_color.unwrap_or(theme.muted_foreground)));
+    let badge = mark
+        .filter(|mark| mark.badge.is_some())
+        .map(|mark| mark_badge(index, &mark, theme));
+    (letter.is_some() || comparing || badge.is_some()).then(|| {
+        h_flex()
+            .gap_1p5()
+            .items_center()
+            .when(comparing, |el| {
+                el.child(compare_marker(theme.muted_foreground))
+            })
+            .children(badge)
+            .children(letter)
+            .into_any_element()
+    })
+}
+
 /// The color of a name: what an extension marks it with wins over the state in version control.
 fn marked_color(
     mark: Option<&crate::extensions::system::ResolvedMark>,
@@ -1958,7 +1977,7 @@ fn mark_badge(
         .id(("mark-badge", index))
         .text_size(zoomed(11.0))
         .text_color(mark_color(mark.tone, theme))
-        .child(mark.badge.clone().unwrap_or_else(|| "\u{2022}".into()));
+        .children(mark.badge.clone());
     match &mark.tooltip {
         Some(tip) => {
             vireo_ui::tip::Tipped::new(("mark", index), tip.clone(), badge).into_any_element()

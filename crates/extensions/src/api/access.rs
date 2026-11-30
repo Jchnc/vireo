@@ -111,7 +111,7 @@ impl Access {
                 && fs::canonicalize(&folder.root).is_ok_and(|root| full.starts_with(root))
         });
         if inside || self.anywhere {
-            Ok((vireo_fs::local(), full))
+            Ok((vireo_fs::local(), plain(full)))
         } else {
             Err(format!(
                 "{path} is outside the open folders; the extension needs the \
@@ -140,6 +140,18 @@ impl Access {
                 .iter()
                 .any(|folder| folder.fs.is_local() && path.starts_with(&folder.root))
     }
+}
+
+/// `path` without the `\\?\` prefix Windows gives a path it resolved, so that it spells as the
+/// paths the window holds do, which editors and the explorer are looked up by.
+fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
+        && !rest.starts_with(r"UNC\")
+    {
+        return PathBuf::from(rest);
+    }
+    path
 }
 
 fn has_parent_dir(path: &Path) -> bool {
@@ -201,6 +213,24 @@ mod tests {
         assert!(refused.is_err_and(|error| error.contains("network path")));
         let refused = access.resolve_new(r"\\vireo-qa-unreachable\share\new.txt");
         assert!(refused.is_err_and(|error| error.contains("network path")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_resolved_path_has_no_verbatim_prefix() {
+        let root = tempfile::tempdir().expect("a folder");
+        fs::write(root.path().join("a.txt"), "").expect("a file");
+        let access = Access {
+            folders: vec![Folder::local(root.path())],
+            anywhere: false,
+        };
+        let (_, found) = access.resolve("a.txt").expect("inside");
+        assert!(
+            !found.display().to_string().starts_with(r"\\?\"),
+            "{found:?}"
+        );
+        let (_, made) = access.resolve_new("sub/b.txt").expect("inside");
+        assert!(!made.display().to_string().starts_with(r"\\?\"), "{made:?}");
     }
 
     #[test]

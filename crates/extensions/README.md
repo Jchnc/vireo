@@ -735,7 +735,7 @@ end)
 vireo.explorer.decorate(marks)
 vireo.explorer.clear()
 ```
-Puts a badge and a color on files and folders in the explorer. `marks` is a table of `{ path, badge, tone, tooltip }`: `path` absolute or relative to the first folder, `badge` up to three characters drawn after the name (without one only the name is tinted), `tone` as for decorations, `tooltip` shown when the pointer rests on the row. Setting replaces the extension's marks, so keep one table and set it again when things change; Vireo keeps the marks and looks them up as it draws a row, without asking the script, so the explorer scrolls as fast as ever. A mark wins over the color the explorer gives a file for its git status. At most 50 000 marks.
+Puts a badge and a color on files and folders in the explorer. `marks` is a table of `{ path, badge, tone, tooltip }`: `path` absolute or relative to the first folder, `badge` up to three characters drawn after the name (without one only the name is tinted), `tone` as for decorations, `tooltip` shown when the pointer rests on the badge (a mark without a `badge` only tints the name, and takes the place of the git letter when it has one). Setting replaces the extension's marks, so keep one table and set it again when things change; Vireo keeps the marks and looks them up as it draws a row, without asking the script, so the explorer scrolls as fast as ever. A mark wins over the color the explorer gives a file for its git status. At most 50 000 marks.
 
 ```lua
 vireo.explorer.decorate({
