@@ -167,6 +167,9 @@ impl Workspace {
                 Self::extension_action(Action::OpenFolder(key.clone()), window, cx);
             }
             ExtensionsEvent::InstallFile => Self::choose_extension_to_install(true, window, cx),
+            ExtensionsEvent::InstallPackage(path) => {
+                Self::install_extension(path.clone(), window, cx);
+            }
             ExtensionsEvent::InstallFolder => Self::choose_extension_to_install(false, window, cx),
             ExtensionsEvent::New => self.start_new_extension(window, cx),
             ExtensionsEvent::Develop => Self::choose_extension_to_develop(window, cx),

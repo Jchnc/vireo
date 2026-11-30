@@ -101,9 +101,11 @@ fn keys_and_status_items_may_name_a_command_of_vireo() {
     let unknown =
         error_text("[[keybindings]]\nkey = \"ctrl-w\"\ncommand = \"vireo.file.explode\"\n");
     assert!(unknown.contains("not a declared command"), "{unknown}");
-    // A menu item takes its title from a command the extension declares.
+    // A menu item may run one of Vireo's, but not an id that is neither.
+    let menu = parse("[[menus]]\nplace = \"tab\"\ncommand = \"vireo.file.save\"\n").unwrap();
+    assert_eq!(menu.menus[0].command, "vireo.file.save");
     assert!(
-        error_text("[[menus]]\nplace = \"tab\"\ncommand = \"vireo.file.save\"\n")
+        error_text("[[menus]]\nplace = \"tab\"\ncommand = \"vireo.file.explode\"\n")
             .contains("not a declared command")
     );
     let own = Manifest::parse(

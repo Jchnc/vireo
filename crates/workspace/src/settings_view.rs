@@ -41,8 +41,8 @@ use vireo_ui::tip::{Tip, Tipped};
 
 use crate::actions::{
     ClearCommandHistory, ExportSettings, ImportSettings, OpenFolderSettingsJson,
-    OpenKeybindingsFile, OpenSettingsJson, ResetSettings, SelectIconTheme, SelectTheme,
-    ShowKeybindings,
+    OpenKeybindingsFile, OpenSettingsJson, ResetDismissedNotices, ResetSettings, SelectIconTheme,
+    SelectTheme, ShowKeybindings,
 };
 use crate::ghost;
 use crate::settings::catalogue::{
@@ -264,6 +264,14 @@ const LINKS: &[Link] = &[
         description: "What the command palette remembers of the commands and tools you run and the files you open, which it offers first. Clearing it starts the ranking over.",
         button: "Clear…",
         action: || Box::new(ClearCommandHistory),
+        current: None,
+    },
+    Link {
+        page: Page::Profile,
+        title: "Dismissed Notices",
+        description: "Notices you turned off with Don't Show Again. Resetting shows each of them again the next time it applies.",
+        button: "Reset",
+        action: || Box::new(ResetDismissedNotices),
         current: None,
     },
 ];

@@ -200,7 +200,7 @@ pub enum MenuPlace {
 pub struct MenuContribution {
     /// The menu the item joins.
     pub place: MenuPlace,
-    /// Id of a command the extension declares.
+    /// Id of a command the extension declares, or of one of Vireo's, such as `vireo.file.save`.
     pub command: String,
     /// Limits when the item is listed; the language is the one of the file
     /// the menu is about.

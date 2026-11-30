@@ -97,7 +97,7 @@ when = "editor && language:Rust"   # optional
 
 ### Commands of Vireo
 
-A key binding, a status bar item and a view tool may name a command of Vireo itself where they name one of the extension's, and `vireo.commands.run` runs one. These ids do not change, whatever the command is called in the palette. A binding to one is that command's own binding, so people can remove or replace it in their `keybindings.json` like any other, and an extension cannot declare a command with one of these ids. Menu items take their title from a command the extension declares, so they do not take these.
+A key binding, a status bar item and a view tool may name a command of Vireo itself where they name one of the extension's, and `vireo.commands.run` runs one. These ids do not change, whatever the command is called in the palette. A binding to one is that command's own binding, so people can remove or replace it in their `keybindings.json` like any other, and an extension cannot declare a command with one of these ids. A menu item may name one too and is titled as the command is in the palette; one of these runs on the active editor, whatever file the menu is about.
 
 ```toml
 [[keybindings]]
@@ -212,7 +212,7 @@ command = "acme.word-count.count"
 when = "language:Markdown"         # optional; the language of the file the menu is about
 ```
 
-The item is titled as the command is. A command run from the explorer gets the file or folder in `ctx.file`; from the editor or a tab, the active file as usual.
+The item is titled as the command is: with the extension's own title for one it declares, and as the palette says for one of Vireo's. A command run from the explorer gets the file or folder in `ctx.file`; from the editor or a tab, the active file as usual.
 
 ### Status bar items
 
@@ -513,7 +513,7 @@ vireo.workspace.find_files(glob, callback)  -- callback(paths, err)
 ```
 `read_file` reads a UTF-8 text file of up to 8 MiB; a relative path is relative to the first folder. It only reads inside the open folders unless the extension has the `files:outside-project` permission. `find_files` matches a glob such as `src/**/*.rs` against paths relative to each folder, skipping hidden files and what `.gitignore` excludes, and returns at most 5 000 absolute paths. Both run off the extension's thread.
 
-**Folders on another machine** (an SSH or SFTP project) work the same way: `folders()` lists them with the paths Vireo uses for them, which `read_file`, `find_files`, `open` and the `file` of the events understand and no other program does. Their files are read through the folder's own connection, so a read waits for the network and may fail with its error. A path in such a folder can only be read inside it (`..` is refused), and `files:outside-project` does not reach other machines. On a remote folder `find_files` skips hidden files and what the `.gitignore` at the top of the folder excludes, and no other `.gitignore`; it lists one directory at a time, so a big tree takes longer than a local one and stops, like any search, after 5 seconds or 5 000 files. `vireo.process` always runs on this computer, in the first folder that is on it.
+**Folders on another machine** (an SSH or SFTP project) work the same way: `folders()` lists them with the paths Vireo uses for them, which `read_file`, `find_files`, `open` and the `file` of the events understand and no other program does. Their files are read through the folder's own connection, so a read waits for the network and may fail with its error. A path in such a folder can only be read inside it (`..` is refused), and `files:outside-project` does not reach other machines. On a remote folder `find_files` skips hidden files and what the `.gitignore` files exclude, each applying below the folder it is in and the nearest winning, as on a local one. It lists every folder of a level at once, and every `.gitignore` those listings show, so a tree costs a few round trips for each level of depth; a big one still takes longer than a local one and stops, like any search, after 5 seconds or 5 000 files. `vireo.process` always runs on this computer, in the first folder that is on it.
 
 ```lua
 vireo.workspace.read_file("Cargo.toml", function(text, err)

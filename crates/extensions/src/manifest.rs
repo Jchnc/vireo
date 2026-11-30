@@ -419,7 +419,7 @@ impl Manifest {
             runnable(&binding.command, "a key binding")?;
         }
         for menu in &self.menus {
-            declared(&menu.command, "a menu item")?;
+            runnable(&menu.command, "a menu item")?;
         }
         let mut ids = HashSet::new();
         for item in &self.status_items {

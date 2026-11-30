@@ -127,7 +127,7 @@
       "description": "A command added to a context menu, titled as the command is.",
       "properties": {
         "command": {
-          "description": "Id of a command the extension declares.",
+          "description": "Id of a command the extension declares, or of one of Vireo's, such as `vireo.file.save`.",
           "type": "string"
         },
         "place": {

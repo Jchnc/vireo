@@ -396,8 +396,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match &action.path {
-            Some(path) => Self::run_extension_command_on(&action.id, path, window, cx),
-            None => self.run_extension_command(&action.id, window, cx),
+            // A command of Vireo's runs on the editor in front, whatever the menu is about.
+            Some(path) if vireo_extensions::builtin_command(&action.id).is_none() => {
+                Self::run_extension_command_on(&action.id, path, window, cx);
+            }
+            _ => self.run_extension_command(&action.id, window, cx),
         }
     }
 
