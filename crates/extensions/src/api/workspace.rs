@@ -179,6 +179,11 @@ impl Access {
             }
             return Ok((Arc::clone(&folder.fs), full));
         }
+        if is_network(&full) && !self.lexically_inside_local(&full) {
+            return Err(format!(
+                "{path} is a network path outside the open folders; extensions cannot read it"
+            ));
+        }
         let full = fs::canonicalize(&full).map_err(|error| format!("{path}: {error}"))?;
         let inside = self.folders.iter().any(|folder| {
             folder.fs.is_local()
@@ -192,6 +197,52 @@ impl Access {
                  `files:outside-project` permission"
             ))
         }
+    }
+
+    /// Whether `path` lies under an open local folder by its spelling alone, with no `..`.
+    fn lexically_inside_local(&self, path: &Path) -> bool {
+        !path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+            && self
+                .folders
+                .iter()
+                .any(|folder| folder.fs.is_local() && path.starts_with(&folder.root))
+    }
+}
+
+/// Whether `path` names a share on another machine (`\\host\share`). Such a path is refused
+/// before anything looks at it: on Windows even resolving one connects to the host and offers
+/// it the user's credentials.
+fn is_network(path: &Path) -> bool {
+    use std::path::Prefix;
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_on_another_machine_is_a_network_path() {
+        assert!(is_network(Path::new(r"\\host\share\file.txt")));
+        assert!(is_network(Path::new(r"\\?\UNC\host\share\file.txt")));
+        assert!(!is_network(Path::new(r"C:\project\file.txt")));
+        assert!(!is_network(Path::new(r"\\?\C:\project\file.txt")));
+    }
+
+    #[test]
+    fn a_network_path_outside_the_folders_is_refused_unresolved() {
+        let access = Access {
+            folders: Vec::new(),
+            anywhere: true,
+        };
+        let refused = access.resolve(r"\\vireo-qa-unreachable\share\secret.txt");
+        assert!(refused.is_err_and(|error| error.contains("network path")));
     }
 }
 
