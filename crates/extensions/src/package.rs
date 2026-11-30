@@ -392,20 +392,20 @@ fn unpack(archive: &Path, dest: &Path) -> Result<(), PackageError> {
     Ok(())
 }
 
-/// Removes an installed extension. Only folders directly inside
+/// Removes the installed extension in `folder`. Only folders directly inside
 /// `extensions_dir` are removed; an extension loaded from somewhere else is
 /// the user's own folder and is left alone.
-pub fn uninstall(extensions_dir: &Path, extension: &Extension) -> Result<(), PackageError> {
-    let inside = extension.dir.parent().is_some_and(|parent| {
+pub fn uninstall(extensions_dir: &Path, folder: &Path) -> Result<(), PackageError> {
+    let inside = folder.parent().is_some_and(|parent| {
         match (fs::canonicalize(parent), fs::canonicalize(extensions_dir)) {
             (Ok(parent), Ok(root)) => parent == root,
             _ => false,
         }
     });
     if !inside {
-        return Err(PackageError::NotInstalled(extension.dir.clone()));
+        return Err(PackageError::NotInstalled(folder.to_owned()));
     }
-    fs::remove_dir_all(&extension.dir).map_err(io_error(&extension.dir))
+    fs::remove_dir_all(folder).map_err(io_error(folder))
 }
 
 #[cfg(test)]
@@ -549,11 +549,11 @@ mod tests {
         sample(&elsewhere, "1.0.0");
         let outside = Extension::load(&elsewhere).expect("loads");
         assert!(matches!(
-            uninstall(&extensions, &outside),
+            uninstall(&extensions, &outside.dir),
             Err(PackageError::NotInstalled(_))
         ));
         assert!(elsewhere.join(MANIFEST_FILE).is_file());
-        uninstall(&extensions, &installed).expect("removes");
+        uninstall(&extensions, &installed.dir).expect("removes");
         assert!(!installed.dir.exists());
     }
 }

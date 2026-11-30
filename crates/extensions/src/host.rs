@@ -283,6 +283,19 @@ impl Host {
         self.lock().workers.contains_key(extension_id)
     }
 
+    /// Stops one extension: its running script is interrupted, queued work is
+    /// dropped and its thread is joined. Does nothing when it is not running.
+    pub fn deactivate(&self, extension_id: &str) {
+        let worker = self.lock().workers.remove(extension_id);
+        if let Some(worker) = worker {
+            worker.cancel.store(true, Ordering::Relaxed);
+            drop(worker.jobs);
+            if worker.thread.join().is_err() {
+                tracing::warn!("an extension thread panicked");
+            }
+        }
+    }
+
     /// Stops every extension: running scripts are interrupted, queued work is
     /// dropped and the threads are joined.
     pub fn deactivate_all(&self) {

@@ -84,9 +84,14 @@ impl IconThemeRegistry {
 
     /// Loads the theme in `path`, replacing the one loaded from it before.
     pub fn load_file(&mut self, path: &Path) -> Vec<IconLoadError> {
+        self.remove_file(path);
+        self.add_files(vec![path.to_owned()])
+    }
+
+    /// Forgets the theme loaded from `path`, such as one of an extension that was switched off.
+    pub fn remove_file(&mut self, path: &Path) {
         self.entries
             .retain(|_, entry| entry.origin.as_deref() != Some(path));
-        self.add_files(vec![path.to_owned()])
     }
 
     fn add_files(&mut self, paths: Vec<PathBuf>) -> Vec<IconLoadError> {

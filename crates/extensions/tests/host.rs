@@ -162,6 +162,37 @@ fn activation_runs_main_once_in_a_named_thread() {
 }
 
 #[test]
+fn one_extension_stops_without_touching_the_others() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let first = make(
+        root.path(),
+        "acme.first",
+        "",
+        "vireo.window.show_message('first')",
+    );
+    let second = make(
+        root.path(),
+        "acme.second",
+        "",
+        "vireo.window.show_message('second')",
+    );
+    host.activate(&first).unwrap();
+    host.activate(&second).unwrap();
+    collector.wait_messages(2);
+
+    host.deactivate("acme.first");
+    host.deactivate("acme.unknown");
+    assert!(!host.is_active("acme.first"));
+    assert!(host.is_active("acme.second"));
+
+    // Starting it again runs its script again, in a fresh VM.
+    host.activate(&first).unwrap();
+    assert!(host.is_active("acme.first"));
+    assert_eq!(collector.wait_messages(3).len(), 3);
+}
+
+#[test]
 fn commands_receive_context_and_issue_requests() {
     let root = TempDir::new().unwrap();
     let (host, collector) = host(Limits::default());
