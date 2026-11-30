@@ -13,7 +13,7 @@ use serde_json::json;
 use support::{Collector, command_manifest, host, make};
 use tempfile::TempDir;
 use vireo_extensions::{
-    CommandContext, DecorationKind, EditorSnapshot, Event, Host, Level, Position, Request,
+    CommandContext, DecorationKind, EditorSnapshot, Event, Folder, Host, Level, Position, Request,
     Selection, TextEdit, Token, Tone,
 };
 
@@ -555,7 +555,7 @@ fn files_are_read_inside_the_project_unless_the_extension_may_leave_it() {
         ),
     ] {
         let (host, collector, _root) = start(&script, permissions);
-        host.set_folders(vec![project.path().to_owned()]);
+        host.set_folders(vec![Folder::local(project.path())]);
         run(&host);
         let got = collector.wait_messages(4);
         assert!(got.contains(&"rel inside".to_owned()), "{got:?}");

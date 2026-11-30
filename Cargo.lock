@@ -10860,6 +10860,7 @@ dependencies = [
 name = "vireo-extensions"
 version = "0.0.0"
 dependencies = [
+ "futures",
  "globset",
  "ignore",
  "mlua",

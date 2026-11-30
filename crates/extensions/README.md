@@ -170,7 +170,8 @@ The interface tells the host what scripts may read, and answers their questions:
 | Call | Purpose |
 | --- | --- |
 | `set_editor(Option<EditorSnapshot>)` | the active editor; the text is a shared rope, so this is cheap. Call it before emitting the event that reports the change |
-| `set_folders(Vec<PathBuf>)` | the open folders, the first being the project |
+| `set_folders(Vec<Folder>)` | the open folders, the first being the project; a `Folder` is its path and the `vireo_fs::Fs` its files are read through, which for a folder on another machine is that machine's |
+| `set_workspace_file(Option<PathBuf>)` | the file the open workspace is saved in; what `vireo.storage` keeps for the workspace follows it |
 | `set_settings(id, values)` | what people set for an extension's settings; changed keys reach the script as `setting` events |
 | `answer(&Token, Result<Value, String>)` | the answer to a `Request` that carries a `Token` (a notification with actions, `Pick`, `Input`, `ReadClipboard`, `Edit` with a callback) |
 | `set_storage_dir(PathBuf)` | where `vireo.storage` keeps its files, one folder per extension; without it nothing is kept between runs |
@@ -370,6 +371,8 @@ vireo.workspace.find_files(glob, callback)  -- callback(paths, err)
 ```
 `read_file` reads a UTF-8 text file of up to 8 MiB; a relative path is relative to the first folder. It only reads inside the open folders unless the extension has the `files:outside-project` permission. `find_files` matches a glob such as `src/**/*.rs` against paths relative to each folder, skipping hidden files and what `.gitignore` excludes, and returns at most 5 000 absolute paths. Both run off the extension's thread.
 
+**Folders on another machine** (an SSH or SFTP project) work the same way: `folders()` lists them with the paths Vireo uses for them, which `read_file`, `find_files`, `open` and the `file` of the events understand and no other program does. Their files are read through the folder's own connection, so a read waits for the network and may fail with its error. A path in such a folder can only be read inside it (`..` is refused), and `files:outside-project` does not reach other machines. On a remote folder `find_files` skips hidden files and what the `.gitignore` at the top of the folder excludes, and no other `.gitignore`; it lists one directory at a time, so a big tree takes longer than a local one and stops, like any search, after 5 seconds or 5 000 files. `vireo.process` always runs on this computer, in the first folder that is on it.
+
 ```lua
 vireo.workspace.read_file("Cargo.toml", function(text, err)
 	if text then vireo.window.show_message(#text .. " bytes") end
@@ -391,7 +394,7 @@ vireo.storage.get(key, scope?)          -- the value, or nil
 vireo.storage.set(key, value, scope?)   -- nil removes the key
 ```
 
-What an extension remembers between runs. `scope` is `"global"` (the default: kept for the person, whatever folder is open) or `"workspace"` (kept for the first open folder only). Values are anything JSON can hold: text, numbers, booleans, and tables that are lists or have text keys. Functions, tables that hold themselves and keys that are neither numbers from 1 nor text are errors, in the script's words.
+What an extension remembers between runs. `scope` is `"global"` (the default: kept for the person, whatever folder is open) or `"workspace"` (kept for the open workspace). Values are anything JSON can hold: text, numbers, booleans, and tables that are lists or have text keys. Functions, tables that hold themselves and keys that are neither numbers from 1 nor text are errors, in the script's words.
 
 Neither call waits for the disk: a store is read once, the first time it is used, and `set` changes it in memory and has a thread of its own write the file a moment after the last change, whole and in a way a crash cannot half do. Each scope of an extension holds at most 1 MiB, and a key is at most 128 bytes; a `set` that would go over is refused and the old value stays. `"workspace"` without an open folder is an error on `set` and nil on `get`.
 
@@ -400,6 +403,8 @@ local pins = vireo.storage.get("pinned", "workspace") or {}
 table.insert(pins, "src/main.rs")
 vireo.storage.set("pinned", pins, "workspace")
 ```
+
+A workspace is the file it is saved in, when it is saved to one: its folders can come and go and the values stay. Otherwise it is its folder, or, with several folders, the set of them in any order, so adding a folder to an unsaved workspace starts a store of its own, and so does saving the workspace to a file. A window with nothing open has no workspace.
 
 The files are in `extension-data/<extension id>/` in Vireo's configuration folder.
 
@@ -439,7 +444,7 @@ end)
 ```lua
 vireo.process.run(command, args, options?, callback)
 ```
-Starts a program, without a shell, in the project folder. `options` is `{ cwd, stdin, timeout }`. The callback gets `{ code, stdout, stderr }` (output cut at 8 MiB each) or `nil, err` when it could not start or outlived the timeout, in which case it is killed.
+Starts a program, without a shell, in the project folder (the first folder that is on this computer). `options` is `{ cwd, stdin, timeout }`. The callback gets `{ code, stdout, stderr }` (output cut at 8 MiB each) or `nil, err` when it could not start or outlived the timeout, in which case it is killed.
 
 ```lua
 vireo.process.run("git", { "rev-parse", "--short", "HEAD" }, function(result)

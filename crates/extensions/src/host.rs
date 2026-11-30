@@ -13,7 +13,7 @@ use crate::error::ExtensionError;
 use crate::extension::Extension;
 use crate::manifest::Activation;
 use crate::profile::{Profile, Profiler};
-use crate::snapshot::{EditorSnapshot, Position, Shared};
+use crate::snapshot::{EditorSnapshot, Folder, Position, Shared};
 use crate::ui::{ViewEvent, ViewUpdate};
 use crate::worker::{self, Job, WorkerSpec};
 
@@ -621,9 +621,17 @@ impl Host {
     }
 
     /// Tells extensions which folders are open, the first one being the
-    /// project root.
-    pub fn set_folders(&self, folders: Vec<PathBuf>) {
+    /// project root, and the file system each is on.
+    pub fn set_folders(&self, folders: Vec<Folder>) {
         self.shared.set_folders(folders);
+    }
+
+    /// Tells extensions which file the open workspace is saved in, if it is. What they keep
+    /// for the workspace (`vireo.storage` with the `"workspace"` scope) is kept for this
+    /// file, so it stays as folders are added and removed; without one, it is kept for the
+    /// open folder, or for the set of open folders.
+    pub fn set_workspace_file(&self, file: Option<PathBuf>) {
+        self.shared.set_workspace_file(file);
     }
 
     /// Keeps what extensions store (`vireo.storage`) in `dir`, one folder for each. Without

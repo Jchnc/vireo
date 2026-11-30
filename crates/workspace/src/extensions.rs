@@ -21,7 +21,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use serde_json::Value;
 use vireo_extensions::{
-    CommandContext, EditorSnapshot, Event, Extension, Host, MenuPlace, PREFERENCES_FILE,
+    CommandContext, EditorSnapshot, Event, Extension, Folder, Host, MenuPlace, PREFERENCES_FILE,
     Preferences, Profile, Request, ServerContribution, Severity, Token, ViewEvent, ViewState,
     ViewUpdate, When, check, script_site,
 };
@@ -1007,12 +1007,18 @@ fn coalesce(batch: Vec<Request>) -> Vec<Request> {
     kept
 }
 
-/// Tells extensions what the active editor and the open folders are. Call
-/// before the event that reports a change, so handlers read the new state.
-pub(crate) fn publish(editor: Option<EditorSnapshot>, folders: Vec<PathBuf>, cx: &App) {
+/// Tells extensions what the active editor, the open folders and the file the workspace is
+/// saved in are. Call before the event that reports a change, so handlers read the new state.
+pub(crate) fn publish(
+    editor: Option<EditorSnapshot>,
+    folders: Vec<Folder>,
+    workspace_file: Option<PathBuf>,
+    cx: &App,
+) {
     if let Some(extensions) = cx.try_global::<Extensions>() {
         extensions.host.set_editor(editor);
         extensions.host.set_folders(folders);
+        extensions.host.set_workspace_file(workspace_file);
     }
 }
 

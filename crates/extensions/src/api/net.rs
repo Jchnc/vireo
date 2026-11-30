@@ -169,7 +169,16 @@ pub(super) fn process_table(lua: &Lua, env: &Env) -> Result<Table> {
                     .sequence_values::<String>()
                     .collect::<Result<Vec<_>>>()?;
                 let timeout = timeout_of(options.as_ref())?;
-                let folders = env.context.shared.folders();
+                // Programs run on this computer, so a folder on another machine is no place
+                // to start one in.
+                let folders: Vec<PathBuf> = env
+                    .context
+                    .shared
+                    .folder_list()
+                    .into_iter()
+                    .filter(|folder| folder.fs.is_local())
+                    .map(|folder| folder.root)
+                    .collect();
                 let (cwd, stdin) = match &options {
                     Some(options) => (
                         options.get::<Option<String>>("cwd")?.map(PathBuf::from),

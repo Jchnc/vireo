@@ -17,11 +17,10 @@ pub(super) fn storage_table(lua: &Lua, env: &Env) -> Result<Table> {
         lua.create_function(move |lua, (key, scope): (String, Option<String>)| {
             let scope = scope_of(scope.as_deref())?;
             let context = &env.context;
-            let folders = context.shared.folders();
             let value = context.shared.storage.get(
                 &context.id,
                 scope,
-                folders.first().map(std::path::PathBuf::as_path),
+                context.shared.workspace_key(),
                 &key,
             );
             value.map_or(Ok(Value::Nil), |value| json_to_lua(lua, &value))
@@ -38,14 +37,13 @@ pub(super) fn storage_table(lua: &Lua, env: &Env) -> Result<Table> {
                 };
                 let value = value.as_ref();
                 let context = &env.context;
-                let folders = context.shared.folders();
                 context
                     .shared
                     .storage
                     .set(
                         &context.id,
                         scope,
-                        folders.first().map(std::path::PathBuf::as_path),
+                        context.shared.workspace_key(),
                         &key,
                         value,
                     )

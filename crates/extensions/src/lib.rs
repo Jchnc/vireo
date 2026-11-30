@@ -49,7 +49,7 @@ pub use preferences::{PREFERENCES_FILE, Preferences};
 pub use profile::Profile;
 pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
 pub use site::{ScriptSite, script_site};
-pub use snapshot::{EditorSnapshot, Position, Selection};
+pub use snapshot::{EditorSnapshot, Folder, Position, Selection};
 pub use types::{API_TYPES, TYPES_FILE};
 pub use ui::{
     Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,

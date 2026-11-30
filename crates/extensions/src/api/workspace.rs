@@ -1,20 +1,25 @@
 //! `vireo.workspace`: folders, files and the work that waits for the disk.
 
+use std::collections::VecDeque;
 use std::fs;
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use futures::executor::block_on;
 use globset::Glob;
 use ignore::WalkBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use mlua::{Error, Function, Lua, Result, Table};
 use serde_json::Value as Json;
+use vireo_fs::{FileKind, Fs};
 
 use super::Env;
 use crate::contributions::Permission;
 use crate::host::Request;
+use crate::snapshot::Folder;
 
 /// Largest file `read_file` returns.
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -98,8 +103,8 @@ pub(super) fn workspace_table(lua: &Lua, env: &Env) -> Result<Table> {
         lua.create_function(move |lua, (path, callback): (String, Function)| {
             let access = Access::of(&env);
             run_blocking(&env, lua, callback, "read-file", move || {
-                let path = access.resolve(&path)?;
-                read_text(&path).map(Json::String)
+                let (fs, path) = access.resolve(&path)?;
+                read_text(&*fs, &path).map(Json::String)
             })
         })?
     };
@@ -109,10 +114,13 @@ pub(super) fn workspace_table(lua: &Lua, env: &Env) -> Result<Table> {
             let glob = Glob::new(&pattern)
                 .map_err(|error| Error::runtime(format!("invalid pattern `{pattern}`: {error}")))?
                 .compile_matcher();
-            let roots = env.context.shared.folders();
+            let folders = env.context.shared.folder_list();
             run_blocking(&env, lua, callback, "find-files", move || {
                 Ok(Json::Array(
-                    find(&roots, &glob).into_iter().map(Json::String).collect(),
+                    find(&folders, &glob)
+                        .into_iter()
+                        .map(Json::String)
+                        .collect(),
                 ))
             })
         })?
@@ -129,14 +137,14 @@ pub(super) fn workspace_table(lua: &Lua, env: &Env) -> Result<Table> {
 /// Which files a script may read: those inside the open folders, and any
 /// with the `files:outside-project` permission.
 struct Access {
-    folders: Vec<PathBuf>,
+    folders: Vec<Folder>,
     anywhere: bool,
 }
 
 impl Access {
     fn of(env: &Env) -> Self {
         Self {
-            folders: env.context.shared.folders(),
+            folders: env.context.shared.folder_list(),
             anywhere: env
                 .context
                 .manifest
@@ -144,8 +152,10 @@ impl Access {
         }
     }
 
-    /// The absolute path of `path`, relative ones taken from the first folder.
-    fn resolve(&self, path: &str) -> std::result::Result<PathBuf, String> {
+    /// The file system that holds `path` and its absolute path there, relative ones taken from
+    /// the first folder. A file of a folder on another machine is read through that folder's
+    /// own file system, and only by its path under the folder: it has no disk here to look at.
+    fn resolve(&self, path: &str) -> std::result::Result<(Arc<dyn Fs>, PathBuf), String> {
         let given = Path::new(path);
         let full = if given.is_absolute() {
             given.to_owned()
@@ -153,15 +163,29 @@ impl Access {
             self.folders
                 .first()
                 .ok_or("no folder is open; pass an absolute path")?
+                .root
                 .join(given)
         };
-        let full = fs::canonicalize(&full).map_err(|error| format!("{path}: {error}"))?;
-        let inside = self
+        if let Some(folder) = self
             .folders
             .iter()
-            .any(|folder| fs::canonicalize(folder).is_ok_and(|folder| full.starts_with(folder)));
+            .find(|folder| !folder.fs.is_local() && full.starts_with(&folder.root))
+        {
+            if full
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+            {
+                return Err(format!("{path} leaves the folder it starts in"));
+            }
+            return Ok((Arc::clone(&folder.fs), full));
+        }
+        let full = fs::canonicalize(&full).map_err(|error| format!("{path}: {error}"))?;
+        let inside = self.folders.iter().any(|folder| {
+            folder.fs.is_local()
+                && fs::canonicalize(&folder.root).is_ok_and(|root| full.starts_with(root))
+        });
         if inside || self.anywhere {
-            Ok(full)
+            Ok((vireo_fs::local(), full))
         } else {
             Err(format!(
                 "{path} is outside the open folders; the extension needs the \
@@ -171,39 +195,112 @@ impl Access {
     }
 }
 
-fn read_text(path: &Path) -> std::result::Result<String, String> {
-    let file = fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+fn read_text(fs: &dyn Fs, path: &Path) -> std::result::Result<String, String> {
+    let facts = block_on(fs.metadata(path)).map_err(|error| error.to_string())?;
+    if facts.kind != FileKind::File {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    if facts.len > MAX_FILE_BYTES {
+        return Err(format!("{} is larger than 8 MiB", path.display()));
+    }
+    let bytes = block_on(fs.read(path)).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(format!("{} is larger than 8 MiB", path.display()));
     }
     String::from_utf8(bytes).map_err(|_| format!("{} is not valid UTF-8 text", path.display()))
 }
 
-/// Files in `roots` whose path relative to their folder matches `glob`,
-/// skipping hidden files and what `.gitignore` excludes.
-fn find(roots: &[PathBuf], glob: &globset::GlobMatcher) -> Vec<String> {
+/// Files in `folders` whose path relative to their folder matches `glob`, skipping hidden files
+/// and what `.gitignore` excludes.
+fn find(folders: &[Folder], glob: &globset::GlobMatcher) -> Vec<String> {
     let deadline = Instant::now() + FIND_BUDGET;
     let mut found = Vec::new();
-    for root in roots {
-        for entry in WalkBuilder::new(root)
-            .build()
-            .filter_map(std::result::Result::ok)
-        {
-            if found.len() >= MAX_FOUND || Instant::now() > deadline {
-                return found;
-            }
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                continue;
-            }
-            let relative = entry.path().strip_prefix(root).unwrap_or(entry.path());
-            if glob.is_match(relative) {
-                found.push(entry.path().display().to_string());
-            }
+    for folder in folders {
+        if folder.fs.is_local() {
+            find_local(&folder.root, glob, deadline, &mut found);
+        } else {
+            find_remote(folder, glob, deadline, &mut found);
+        }
+        if found.len() >= MAX_FOUND || Instant::now() > deadline {
+            break;
         }
     }
     found
+}
+
+fn find_local(
+    root: &Path,
+    glob: &globset::GlobMatcher,
+    deadline: Instant,
+    found: &mut Vec<String>,
+) {
+    for entry in WalkBuilder::new(root)
+        .build()
+        .filter_map(std::result::Result::ok)
+    {
+        if found.len() >= MAX_FOUND || Instant::now() > deadline {
+            return;
+        }
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let relative = entry.path().strip_prefix(root).unwrap_or(entry.path());
+        if glob.is_match(relative) {
+            found.push(entry.path().display().to_string());
+        }
+    }
+}
+
+/// [`find_local`] for a folder on another machine, listed through its file system one folder
+/// at a time, the nearest first. It reads the `.gitignore` at the top of the folder and no
+/// other, which keeps the listing from reading a file in every folder.
+fn find_remote(
+    folder: &Folder,
+    glob: &globset::GlobMatcher,
+    deadline: Instant,
+    found: &mut Vec<String>,
+) {
+    let ignored = remote_ignore(folder);
+    let mut waiting = VecDeque::from([folder.root.clone()]);
+    while let Some(directory) = waiting.pop_front() {
+        if found.len() >= MAX_FOUND || Instant::now() > deadline {
+            return;
+        }
+        let Ok(mut entries) = block_on(folder.fs.read_dir(&directory)) else {
+            continue;
+        };
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        for entry in entries {
+            let relative = entry.path.strip_prefix(&folder.root).unwrap_or(&entry.path);
+            let is_directory = entry.kind == FileKind::Dir;
+            if entry.name.starts_with('.')
+                || ignored
+                    .matched_path_or_any_parents(relative, is_directory)
+                    .is_ignore()
+            {
+                continue;
+            }
+            match entry.kind {
+                FileKind::Dir => waiting.push_back(entry.path),
+                FileKind::File if glob.is_match(relative) => {
+                    found.push(entry.path.display().to_string());
+                    if found.len() >= MAX_FOUND {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// What the `.gitignore` at the top of `folder` excludes; nothing when it has none.
+fn remote_ignore(folder: &Folder) -> Gitignore {
+    let mut builder = GitignoreBuilder::new("");
+    let top = block_on(folder.fs.read(&folder.root.join(".gitignore"))).unwrap_or_default();
+    for line in String::from_utf8_lossy(&top).lines() {
+        // A pattern that does not parse is left out, as git leaves it out.
+        let _ = builder.add_line(None, line);
+    }
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
 }

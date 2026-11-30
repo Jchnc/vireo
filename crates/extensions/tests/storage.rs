@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use support::{command_manifest, host, make};
 use tempfile::TempDir;
-use vireo_extensions::{CommandContext, Limits};
+use vireo_extensions::{CommandContext, Folder, Limits};
 
 const ID: &str = "acme.keeper";
 
@@ -16,10 +16,16 @@ const ID: &str = "acme.keeper";
 /// open, and returns the message it shows; the host is stopped afterwards, which writes
 /// what was stored.
 fn run(store: &Path, folder: Option<&Path>, script: &str) -> String {
+    run_in(store, &folder.into_iter().collect::<Vec<_>>(), None, script)
+}
+
+/// [`run`] with several folders open, and the file the workspace is saved in when it is.
+fn run_in(store: &Path, folders: &[&Path], file: Option<&Path>, script: &str) -> String {
     let root = TempDir::new().unwrap();
     let (host, collector) = host(Limits::default());
     host.set_storage_dir(store.to_owned());
-    host.set_folders(folder.map(Path::to_path_buf).into_iter().collect());
+    host.set_folders(folders.iter().copied().map(Folder::local).collect());
+    host.set_workspace_file(file.map(Path::to_path_buf));
     let extension = make(
         root.path(),
         ID,
@@ -82,4 +88,32 @@ fn setting_nil_removes_and_mistakes_are_errors_in_the_scripts_words() {
     assert!(message.contains("cannot be stored"), "{message}");
     assert!(message.contains("no folder is open"), "{message}");
     assert!(message.contains("scope `sideways`"), "{message}");
+}
+
+#[test]
+fn a_saved_workspace_keeps_its_values_as_folders_come_and_go() {
+    let store = TempDir::new().unwrap();
+    let (a, b) = (Path::new("/work/a"), Path::new("/work/b"));
+    let file = Path::new("/work/app.vireo-workspace");
+    let set = "vireo.storage.set('k', 'saved', 'workspace'); vireo.window.show_message('ok')";
+    let get = "vireo.window.show_message(tostring(vireo.storage.get('k', 'workspace')))";
+    run_in(store.path(), &[a], Some(file), set);
+    // Another folder, or more of them, in the same file are the same workspace.
+    assert_eq!(run_in(store.path(), &[a, b], Some(file), get), "saved");
+    assert_eq!(run_in(store.path(), &[b], Some(file), get), "saved");
+    // The folder alone is another workspace, and so is another file.
+    assert_eq!(run_in(store.path(), &[a], None, get), "nil");
+    let other = Path::new("/work/other.vireo-workspace");
+    assert_eq!(run_in(store.path(), &[a], Some(other), get), "nil");
+}
+
+#[test]
+fn folders_without_a_file_are_a_workspace_by_their_set() {
+    let store = TempDir::new().unwrap();
+    let (a, b) = (Path::new("/work/a"), Path::new("/work/b"));
+    let set = "vireo.storage.set('k', 'both', 'workspace'); vireo.window.show_message('ok')";
+    let get = "vireo.window.show_message(tostring(vireo.storage.get('k', 'workspace')))";
+    run_in(store.path(), &[a, b], None, set);
+    assert_eq!(run_in(store.path(), &[b, a], None, get), "both");
+    assert_eq!(run_in(store.path(), &[a], None, get), "nil");
 }
