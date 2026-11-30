@@ -37,7 +37,7 @@ pub(crate) fn background(cx: &App) -> Hsla {
 }
 
 /// [`background`] as red, green and blue bytes.
-pub(super) fn background_rgb(cx: &App) -> [u8; 3] {
+pub(crate) fn background_rgb(cx: &App) -> [u8; 3] {
     let color = Rgba::from(background(cx));
     // The values are in 0..=1 and rounded, so the casts cannot overflow.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

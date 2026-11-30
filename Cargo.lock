@@ -10858,6 +10858,7 @@ dependencies = [
 name = "vireo-extensions"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "globset",
  "ignore",
@@ -11190,6 +11191,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+ "url",
  "vireo-chirp",
  "vireo-dap",
  "vireo-editor-core",

@@ -29,6 +29,10 @@ pub(super) struct ExtensionsState {
     pub(super) panel: Entity<ExtensionsPanel>,
     /// The open pages of single extensions.
     pages: Vec<PageTab>,
+    /// The tabs of the pages extensions fill.
+    pub(super) surfaces: Vec<super::pages::SurfaceTab>,
+    /// What follows the web pages of those tabs.
+    pub(super) web_events: Vec<Subscription>,
     /// What is wrong in the extensions under development, as the Problems panel lists it.
     pub(super) problems: BTreeMap<PathBuf, Vec<crate::problems_panel::Problem>>,
     pub(super) raw_problems: Vec<(PathBuf, Vec<extensions::Problem>)>,
@@ -59,6 +63,8 @@ impl Workspace {
         ExtensionsState {
             panel,
             pages: Vec::new(),
+            surfaces: Vec::new(),
+            web_events: Vec::new(),
             raw_problems: Vec::new(),
             problems: BTreeMap::new(),
             _events: events,

@@ -24,6 +24,26 @@ pub(crate) enum Page {
     Scratch(ItemRef),
     /// A request tab, with the request as it stood and where it is saved.
     Request(Box<Snapshot>),
+    /// A page an extension fills.
+    Surface(SurfaceSnapshot),
+}
+
+/// What a page of an extension keeps for the next start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SurfaceSnapshot {
+    /// The extension the page is of.
+    pub extension: String,
+    /// The id of the page. Not named `page`, which the tag of [`Page`] is.
+    pub id: String,
+    /// The instance, which is the path of the file for a page that edits one.
+    pub instance: Option<String>,
+    /// What the tab was called.
+    pub title: String,
+    /// Whether the instance is a file the page edits.
+    pub document: bool,
+    /// Whether the tab shows a web page, which a script may have written.
+    #[serde(default)]
+    pub web: bool,
 }
 
 /// What starts the name a page has among the files of the groups.
@@ -326,6 +346,31 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::group::{Axis, Branch, GroupIcon, TabGroupColor, TabGroupShape};
+
+    #[test]
+    fn the_page_of_an_extension_is_saved_and_read_back_whole() {
+        let page = Page::Surface(SurfaceSnapshot {
+            extension: "acme.board".to_owned(),
+            id: "acme.board.main".to_owned(),
+            instance: Some("C:/work/a.board.json".to_owned()),
+            title: "a".to_owned(),
+            document: true,
+            web: true,
+        });
+        let text = serde_json::to_string(&page).expect("serializes");
+        // One `page` key: the tag. A field of the same name would be written twice.
+        assert_eq!(text.matches("\"page\"").count(), 1, "{text}");
+        assert_eq!(serde_json::from_str::<Page>(&text).expect("reads"), page);
+    }
+
+    #[test]
+    fn a_page_saved_before_web_pages_were_kept_reads_as_not_web() {
+        let old = r#"{"page":"surface","extension":"a","id":"a.b","instance":null,"title":"t","document":false}"#;
+        let Ok(Page::Surface(surface)) = serde_json::from_str::<Page>(old) else {
+            panic!("reads");
+        };
+        assert!(!surface.web);
+    }
 
     fn parse_one(text: &str) -> Option<Session> {
         serde_json::from_str(text).ok()

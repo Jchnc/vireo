@@ -27,7 +27,9 @@ fn examples_load_without_errors() {
             "vireo.dusk-theme",
             "vireo.env-guard",
             "vireo.harbor-light",
+            "vireo.kanban",
             "vireo.margin-notes",
+            "vireo.project-pulse",
             "vireo.release-helper",
             "vireo.session-files",
             "vireo.word-count"
@@ -253,6 +255,100 @@ fn release_helper_previews_a_bump_across_the_files_that_have_a_version() {
     let package = &files[1].edits[0];
     assert_eq!((package.start.line, package.start.column), (2, 14));
     host.deactivate_all();
+}
+
+#[test]
+fn kanban_draws_a_board_and_moves_a_card_between_columns() {
+    use vireo_extensions::{DocumentChange, DocumentSnapshot, ViewValue};
+
+    let (extensions, _) = load_dir(&examples());
+    let (sender, received) = mpsc::channel();
+    let host = Host::new(move |request| {
+        let _ = sender.send(request);
+    });
+    host.register(&extensions);
+    let board =
+        std::fs::read_to_string(examples().join("kanban/welcome.board.json")).expect("read");
+    let key = "vireo.kanban.board#C:/boards/welcome.board.json";
+    host.set_document(
+        key,
+        Some(DocumentSnapshot {
+            path: "C:/boards/welcome.board.json".to_owned(),
+            text: board.as_str().into(),
+            saved: board.as_str().into(),
+        }),
+    );
+    host.view_event(key, ViewEvent::Show, 1).expect("shown");
+    let tree = loop {
+        match received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("an update")
+        {
+            Request::ViewUpdate(ViewUpdate {
+                state: ViewState::Ready(tree),
+                ..
+            }) => break tree,
+            Request::ViewUpdate(ViewUpdate {
+                state: ViewState::Failed(message),
+                ..
+            }) => panic!("the board failed: {message}"),
+            _ => {}
+        }
+    };
+    let columns = tree
+        .nodes
+        .iter()
+        .find_map(|node| match node {
+            Node::Columns(columns) if columns.id == "board" => Some(columns),
+            _ => None,
+        })
+        .expect("the columns of the board");
+    assert_eq!(columns.children.len(), 4);
+    // The cards of "done" take the first card of "todo" at its start.
+    let Node::Stack(done) = &columns.children[3] else {
+        panic!("a column is a stack");
+    };
+    let Node::Section(section) = &done.children[0] else {
+        panic!("a section");
+    };
+    let Node::List(list) = &section.children[0] else {
+        panic!("a list");
+    };
+    let handler = list.on_move.as_ref().expect("a list that takes cards");
+    host.view_event(
+        key,
+        ViewEvent::Run {
+            handler: handler.to_string(),
+            value: ViewValue::Move {
+                keys: vec!["c1".to_owned()],
+                target: Some("c6".to_owned()),
+                after: false,
+                from: "todo".to_owned(),
+            },
+        },
+        2,
+    )
+    .expect("sent");
+    let change = loop {
+        if let Request::Document { change, .. } = received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a change")
+        {
+            break change;
+        }
+    };
+    let DocumentChange::Set(text) = change else {
+        panic!("the board is set");
+    };
+    // The card now comes before the one it was dropped on, in the last column, and no longer
+    // stands in the first.
+    let first = text.find("\"c1\"").expect("c1");
+    assert!(text.rfind("\"c1\"") == Some(first), "{text}");
+    assert!(
+        first > text.find("\"id\": \"review\"").expect("review"),
+        "{text}"
+    );
+    assert!(first < text.find("\"c6\"").expect("c6"), "{text}");
 }
 
 /// A `.env` file with one mistake of each kind the example knows.

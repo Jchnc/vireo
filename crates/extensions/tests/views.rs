@@ -575,8 +575,9 @@ fn a_row_hears_the_rows_selected_with_it_and_a_list_hears_where_rows_were_moved(
             &moved,
             ViewValue::Move {
                 keys: keys.clone(),
-                target: "b".to_owned(),
+                target: Some("b".to_owned()),
                 after,
+                from: "items".to_owned(),
             },
             seq,
         );

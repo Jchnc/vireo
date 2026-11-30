@@ -23,15 +23,18 @@ pub enum Permission {
     Process,
     /// Creating, changing, moving and deleting files in the open folders.
     FilesWrite,
+    /// `vireo.webview`: showing web content of the extension's own in a tab.
+    Webview,
 }
 
 impl Permission {
     /// Every permission, in the order they are listed to people.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Network,
         Self::FilesOutsideProject,
         Self::Process,
         Self::FilesWrite,
+        Self::Webview,
     ];
 
     /// The name used in `extension.toml`.
@@ -41,6 +44,7 @@ impl Permission {
             Self::FilesOutsideProject => "files:outside-project",
             Self::Process => "process",
             Self::FilesWrite => "files:write",
+            Self::Webview => "webview",
         }
     }
 
@@ -53,6 +57,7 @@ impl Permission {
             Self::FilesWrite => {
                 "Create, change, move and delete files in the folders you have open."
             }
+            Self::Webview => "Show web pages of its own in a tab.",
         }
     }
 }

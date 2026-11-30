@@ -596,6 +596,7 @@ impl Workspace {
                 this.close_scratch_tabs(batch, &keys, window, cx);
                 this.close_request_tabs(batch, &keys, window, cx);
                 this.close_extension_pages(batch, &keys, window, cx);
+                this.close_surfaces(batch, &keys, window, cx);
                 this.close_browsers_in(batch, &keys, window, cx);
                 if editors.is_empty() {
                     this.tab_groups_changed(window, cx);

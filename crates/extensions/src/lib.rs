@@ -42,7 +42,8 @@ pub use decoration::{Decoration, DecorationKind, Tone};
 pub use error::ExtensionError;
 pub use extension::{Extension, load_dir};
 pub use host::{
-    CommandContext, Event, Host, Level, Limits, MAX_TEXT_BYTES, PickItem, Request, TextEdit, Token,
+    CommandContext, DocumentChange, Event, Host, Level, Limits, MAX_TEXT_BYTES, PickItem, Request,
+    TextEdit, Token, WebSource,
 };
 pub use languages::{
     Cancel, CancelOnDrop, CodeAction, CompletionItem, CompletionList, DiagnosticFix,
@@ -51,9 +52,9 @@ pub use languages::{
     Query, Selector, Signature, Snippet, SnippetSet, Span, SymbolKind, parse_snippets,
 };
 pub use manifest::{
-    Activation, CommandContribution, LanguageContribution, MANIFEST_FILE, Manifest,
-    ServerContribution, SnippetContribution, ThemeContribution, ToolContribution, ViewContribution,
-    ViewLocation,
+    Activation, CommandContribution, EditorContribution, LanguageContribution, MANIFEST_FILE,
+    Manifest, PageContribution, ServerContribution, SnippetContribution, ThemeContribution,
+    ToolContribution, ViewContribution, ViewLocation,
 };
 pub use package::{
     PACKAGE_EXTENSION, PackageError, Prepared, is_package, pack, package_name, prepare,
@@ -64,14 +65,17 @@ pub use profile::Profile;
 pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
 pub use schema::{SCHEMA_FILE, json_schema};
 pub use site::{ScriptSite, script_site};
-pub use snapshot::{EditorSnapshot, Folder, Position, Selection};
+pub use snapshot::{DocumentSnapshot, EditorSnapshot, Folder, Position, Selection};
 pub use system::{
     FileEdits, FileMark, TerminalEvent, TerminalSpec, TestItem, TestJob, TestOutcome, TestRequest,
     TestRunRequest, TestStatus,
 };
 pub use types::{API_TYPES, TYPES_FILE};
 pub use ui::{
-    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, Link, List, MAX_DEPTH,
-    MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
-    ToolAction, ViewEvent, ViewState, ViewTool, ViewTree, ViewUpdate, ViewValue, count_nodes,
+    Action, Align, Badge, Button, ButtonKind, Cell, Chart, ChartKind, Children, Code, Column,
+    Columns, Divider, Empty, Field, Form, HandlerId, Height, Image, ImageSource, Input, Kbd, Link,
+    List, MAX_DEPTH, MAX_NODES, Markdown, MenuEntry, Node, Num, Progress, Row, Section, Select,
+    SelectOption, Series, Sort, Span as InlineSpan, Split, SplitSize, Stack, Stat, TabItem, Table,
+    TableRow, Tabs, Text, TextSpan, Toggle, ToolAction, ViewEvent, ViewState, ViewTool, ViewTree,
+    ViewUpdate, ViewValue, count_nodes,
 };

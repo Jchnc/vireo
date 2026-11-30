@@ -28,21 +28,21 @@ use crate::actions::{
     NewRemoteConnection, NewRequestTab, NewScratchDrawing, NewScratchNote, NewScratchTodoList,
     NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder,
     OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile,
-    OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PauseDebugging, PreviousProblem,
-    PreviousTab, RandomAccent, RefreshExplorer, RefreshTests, ReloadExtensions, RemoteDisconnect,
-    RemoteOpenFolder, RemoteReconnect, RemoveAllBreakpoints, RemoveFolderFromWorkspace,
-    ResetAccent, ResetZoom, RestartDebugging, RestartLanguageServers, RestartTask, RestartToUpdate,
-    RevealActiveFile, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save,
-    SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectIndentation, SelectLanguage,
-    SelectLaunchConfiguration, SelectLineEnding, SelectTheme, SendRequest, ShowAbout,
-    ShowCommitGraph, ShowDebug, ShowExplorer, ShowExtensions, ShowKeybindings, ShowLocalHistory,
-    ShowOnboarding, ShowRemote, ShowReplace, ShowRequests, ShowScratchpad, ShowSearch,
-    ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver,
-    StopDebugging, StopTests, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
-    ToggleBreakpoint, ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel,
-    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
-    ToggleStickyScroll, ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn,
-    ZoomOut,
+    OpenSettings, OpenSettingsJson, OpenWebPanelDevTools, OpenWith, OpenWorkspaceFile,
+    PauseDebugging, PreviousProblem, PreviousTab, RandomAccent, RefreshExplorer, RefreshTests,
+    ReloadExtensions, RemoteDisconnect, RemoteOpenFolder, RemoteReconnect, RemoveAllBreakpoints,
+    RemoveFolderFromWorkspace, ResetAccent, ResetZoom, RestartDebugging, RestartLanguageServers,
+    RestartTask, RestartToUpdate, RevealActiveFile, RunAllTests, RunBuildTask, RunFailedTests,
+    RunTask, RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme,
+    SelectIndentation, SelectLanguage, SelectLaunchConfiguration, SelectLineEnding, SelectTheme,
+    SendRequest, ShowAbout, ShowCommitGraph, ShowDebug, ShowExplorer, ShowExtensions,
+    ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowRemote, ShowReplace, ShowRequests,
+    ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging,
+    StepInto, StepOut, StepOver, StopDebugging, StopTests, SwitchWindow, TerminateTask,
+    ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole, ToggleEnvValues,
+    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
+    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleTestWatch,
+    ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
@@ -244,6 +244,10 @@ fn extension_commands() -> Vec<Command> {
         command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),
         command!("Extensions: Reload Extensions", ReloadExtensions),
         command!(
+            "Extensions: Open Developer Tools of the Web Page",
+            OpenWebPanelDevTools
+        ),
+        command!(
             "Preferences: Reset Dismissed Notices",
             ResetDismissedNotices
         ),
@@ -337,6 +341,7 @@ fn workbench_commands() -> Vec<Command> {
         ),
         command!("Browser: New Tab", NewBrowserTab),
         command!("Browser: Open Active File in Browser", OpenInBrowser),
+        command!("File: Open With…", OpenWith),
         command!("Tabs: Close Tab", CloseTab),
         command!("Tabs: Close Other Tabs", CloseOtherTabs),
         command!("Tabs: Close Tabs to the Right", CloseTabsToRight),
@@ -944,6 +949,7 @@ impl Workspace {
         let requests: Vec<TabKey> = self
             .request_tab_keys()
             .into_iter()
+            .chain(self.surface_keys())
             .filter(unlocked)
             .collect();
         let editors = self.without_locked(self.tabs().cloned().collect());
@@ -970,6 +976,7 @@ impl Workspace {
                     .collect();
                 this.close_scratch_tabs(batch, &scratch, window, cx);
                 this.close_request_tabs(batch, &requests, window, cx);
+                this.close_surfaces(batch, &requests, window, cx);
                 let pages: Vec<TabKey> = this
                     .extension_page_keys()
                     .into_iter()

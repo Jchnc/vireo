@@ -26,21 +26,22 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_PERMISSION_STATE_DENY,
     COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_13, ICoreWebView2_15,
-    ICoreWebView2_18, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Controller3,
-    ICoreWebView2Controller4, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2Settings2, ICoreWebView2Settings4, ICoreWebView2Settings6,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
+    ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_18, ICoreWebView2Controller,
+    ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2Controller4,
+    ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2Settings2,
+    ICoreWebView2Settings4, ICoreWebView2Settings6,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
-    CapturePreviewCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    FaviconChangedEventHandler, FocusChangedEventHandler, GetFaviconCompletedHandler,
-    HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+    GetFaviconCompletedHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
-    take_pwstr,
+    SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{
     COLORREF, ERROR_FILE_NOT_FOUND, HGLOBAL, HWND, LPARAM, LRESULT, RECT, WPARAM,
@@ -61,7 +62,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface as _, PCWSTR, PWSTR, w};
 
-use super::{Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Rect};
+use super::{Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Panel, Rect};
 
 /// The least the web view draws a page at, in device pixels to a CSS pixel.
 const MIN_SCALE: f64 = 0.5;
@@ -138,6 +139,10 @@ struct State {
     dark: bool,
     background: [u8; 3],
     chords: Chords,
+    /// Set for the panel of an extension.
+    panel: Option<Panel>,
+    /// The environment, which makes the answers to the page's requests.
+    environment: Option<ICoreWebView2Environment>,
     /// Whether the controller was closed, after which nothing is done.
     closed: bool,
 }
@@ -202,6 +207,7 @@ impl WebView {
                 dark: options.dark,
                 background: options.background,
                 pending: options.url.clone(),
+                panel: options.panel.clone(),
                 user_zoom: 1.0,
                 fit_zoom: 1.0,
                 ..State::default()
@@ -383,6 +389,23 @@ impl WebView {
     /// Sets the keys that belong to the interface.
     pub fn set_chords(&self, chords: Chords) {
         self.shared.state.borrow_mut().chords = chords;
+    }
+
+    /// Sends a message, as JSON, to the page of a panel, where `vireo.onmessage` hears it.
+    pub fn post(&self, json: &str) {
+        // SAFETY: as in `navigate`.
+        self.with_webview(|webview| unsafe { webview.PostWebMessageAsJson(&HSTRING::from(json)) });
+    }
+
+    /// Runs a script in the page.
+    pub fn run_script(&self, script: &str) {
+        // SAFETY: as in `navigate`; no handler is wanted for the result.
+        self.with_webview(|webview| unsafe {
+            webview.ExecuteScript(
+                &HSTRING::from(script),
+                &webview2_com::ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+            )
+        });
     }
 }
 
@@ -858,7 +881,10 @@ fn start(shared: &Rc<Shared>, profile: &Path) {
                 return Ok(());
             };
             match (result, environment) {
-                (Ok(()), Some(environment)) => create_controller(&shared, &environment),
+                (Ok(()), Some(environment)) => {
+                    shared.state.borrow_mut().environment = Some(environment.clone());
+                    create_controller(&shared, &environment);
+                }
                 (Err(err), _) => fail(&shared, &err),
                 (Ok(()), None) => fail(&shared, &windows::core::Error::empty()),
             }
@@ -931,7 +957,9 @@ fn configure(
         // A page gets nothing of Vireo: no objects of the host, no messages
         // to it, none of the conveniences that keep what the user types.
         settings.SetAreHostObjectsAllowed(false)?;
-        settings.SetIsWebMessageEnabled(false)?;
+        // Only the panel of an extension talks to it, and only through its bridge.
+        let panel = shared.state.borrow().panel.is_some();
+        settings.SetIsWebMessageEnabled(panel)?;
         settings.SetIsStatusBarEnabled(false)?;
         if let Ok(settings) = settings.cast::<ICoreWebView2Settings6>() {
             let _ = settings.SetIsSwipeNavigationEnabled(false);
@@ -967,9 +995,24 @@ fn configure(
         state.place_host();
         state.settle();
         let pending = state.pending.take();
+        let panel = state.panel.clone();
         drop(state);
         shared.send(Event::Ready);
-        if let Some(url) = pending {
+        if let Some(panel) = panel {
+            listen_to_panel(shared, &webview, &panel)?;
+            // The bridge is in before the first document is made, so the page is opened once
+            // the system says it is.
+            let opened = webview.clone();
+            let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |_, _| {
+                    if let Some(url) = &pending {
+                        let _ = opened.Navigate(&HSTRING::from(url.as_str()));
+                    }
+                    Ok(())
+                },
+            ));
+            webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(panel.script), &handler)?;
+        } else if let Some(url) = pending {
             webview.Navigate(&HSTRING::from(url))?;
         }
     }
@@ -1034,7 +1077,11 @@ fn listen_to_navigation(shared: &Rc<Shared>, webview: &ICoreWebView2) -> windows
                     return Ok(());
                 };
                 let uri = text_of(|out| args.Uri(out)).unwrap_or_default();
-                if navigable(&uri) {
+                let allowed = match &shared.state.borrow().panel {
+                    Some(panel) => panel_may_open(panel, &uri),
+                    None => navigable(&uri),
+                };
+                if allowed {
                     shared.send(Event::Loading(true));
                 } else {
                     args.SetCancel(true)?;
@@ -1085,6 +1132,217 @@ fn listen_to_navigation(shared: &Rc<Shared>, webview: &ICoreWebView2) -> windows
         )?;
 
         Ok(())
+    }
+}
+
+/// Whether the page of a panel may be taken to `uri`: its own pages, and with the network
+/// permission the web.
+fn panel_may_open(panel: &Panel, uri: &str) -> bool {
+    let Ok(url) = url::Url::parse(uri) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" if url.host_str() == Some(panel.host.as_str()) => true,
+        "http" | "https" => panel.network,
+        "about" | "data" | "blob" => true,
+        _ => false,
+    }
+}
+
+/// Serves the files of a panel from its folder, and refuses what leaves it: the pretend server
+/// `https://<host>/` is the folder of the extension and nothing else, so no page can read a
+/// file outside it, and a page without the network permission loads nothing from the network.
+fn listen_to_panel(
+    shared: &Rc<Shared>,
+    webview: &ICoreWebView2,
+    panel: &Panel,
+) -> windows::core::Result<()> {
+    let mut token = Default::default();
+    // SAFETY: as in `listen_to_navigation`.
+    unsafe {
+        let weak = weak_of(shared);
+        webview.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                if let (Some(shared), Some(args)) = (weak.upgrade(), args)
+                    && let Some(json) = text_of(|out| args.WebMessageAsJson(out))
+                {
+                    shared.send(Event::Message(json));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        webview.AddWebResourceRequestedFilter(
+            &HSTRING::from("*"),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        )?;
+        let weak = weak_of(shared);
+        let panel = panel.clone();
+        webview.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let (Some(shared), Some(args)) = (weak.upgrade(), args) else {
+                    return Ok(());
+                };
+                let uri = text_of(|out| args.Request()?.Uri(out)).unwrap_or_default();
+                let environment = shared.state.borrow().environment.clone();
+                let Some(environment) = environment else {
+                    return Ok(());
+                };
+                let (status, reason, headers, body) = match answer_for(&panel, &uri) {
+                    Answer::Pass => return Ok(()),
+                    Answer::Serve {
+                        mime,
+                        bytes,
+                    } => (
+                        200,
+                        "OK",
+                        format!(
+                            "Content-Type: {mime}\r\nContent-Security-Policy: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff",
+                            csp(&panel)
+                        ),
+                        Some(bytes),
+                    ),
+                    Answer::Missing => (404, "Not Found", String::new(), None),
+                    Answer::Refuse => (403, "Blocked", String::new(), None),
+                };
+                let stream = body.and_then(|bytes| memory_stream(&bytes));
+                let response = environment.CreateWebResourceResponse(
+                    stream.as_ref(),
+                    status,
+                    &HSTRING::from(reason),
+                    &HSTRING::from(headers),
+                )?;
+                args.SetResponse(&response)?;
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
+}
+
+/// What the pretend server says to a request.
+enum Answer {
+    /// The request is for the network and the page may: the system goes ahead.
+    Pass,
+    /// A file, or the document the script wrote.
+    Serve { mime: &'static str, bytes: Vec<u8> },
+    /// There is no such file.
+    Missing,
+    /// The page may not have it.
+    Refuse,
+}
+
+/// The rules the page of a panel loads by. Everything may come from its own pretend server, and
+/// from `data:` and `blob:`; with the network permission, also from the web.
+fn csp(panel: &Panel) -> String {
+    let remote = if panel.network { " https: http:" } else { "" };
+    format!(
+        "default-src 'self' data: blob:{remote}; script-src 'self' 'unsafe-inline' 'unsafe-eval'{remote}; \
+         style-src 'self' 'unsafe-inline'{remote}; img-src 'self' data: blob:{remote}; \
+         connect-src 'self'{remote}; frame-src 'none'; object-src 'none'; base-uri 'self'; \
+         form-action 'none'"
+    )
+}
+
+fn answer_for(panel: &Panel, uri: &str) -> Answer {
+    let Ok(url) = url::Url::parse(uri) else {
+        return Answer::Refuse;
+    };
+    if url.scheme() != "https" || url.host_str() != Some(panel.host.as_str()) {
+        return match url.scheme() {
+            "data" | "blob" | "about" => Answer::Pass,
+            "http" | "https" if panel.network => Answer::Pass,
+            _ => Answer::Refuse,
+        };
+    }
+    if url.path() == "/__html"
+        && let Some(html) = &panel.html
+    {
+        return Answer::Serve {
+            mime: "text/html; charset=utf-8",
+            bytes: html.as_bytes().to_vec(),
+        };
+    }
+    let decoded = percent_decode(url.path());
+    let relative = decoded.trim_start_matches('/');
+    let Ok(root) = std::fs::canonicalize(&panel.root) else {
+        return Answer::Missing;
+    };
+    let Ok(path) = std::fs::canonicalize(root.join(relative)) else {
+        return Answer::Missing;
+    };
+    // `..`, links and drive names all end up here: only what is inside the folder is served.
+    if !path.starts_with(&root) || !path.is_file() {
+        return Answer::Missing;
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) => Answer::Serve {
+            mime: mime_of(&path),
+            bytes,
+        },
+        Err(_) => Answer::Missing,
+    }
+}
+
+/// `text` with its `%20`-style escapes turned back into characters.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && let Some(byte) = text
+                .get(at + 1..at + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            out.push(byte);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn mime_of(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A stream the system reads `bytes` from.
+fn memory_stream(bytes: &[u8]) -> Option<IStream> {
+    // SAFETY: the stream is made here and the bytes are copied into it before it is handed on.
+    unsafe {
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).ok()?;
+        let mut written = 0_u32;
+        let length = u32::try_from(bytes.len()).ok()?;
+        stream
+            .Write(bytes.as_ptr().cast(), length, Some(&mut written))
+            .ok()
+            .ok()?;
+        stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        Some(stream)
     }
 }
 
