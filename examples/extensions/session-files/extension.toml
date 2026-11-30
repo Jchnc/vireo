@@ -1,0 +1,12 @@
+id = "vireo.session-files"
+name = "Session Files"
+version = "1.0.0"
+description = "The files opened or saved in this session, grouped by language, with a pinned section."
+main = "init.luau"
+# It has to hear every file that opens, so it starts with Vireo instead of with its view.
+activation = ["onStartup"]
+
+[[views]]
+id = "vireo.session-files.main"
+title = "Session Files"
+icon = "list-tree"

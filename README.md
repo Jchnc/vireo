@@ -544,7 +544,7 @@ Vireo also reads `.editorconfig` files, from the folder of a file upward to one 
 
 ## Extensions
 
-An extension is a folder in the user extension directory (`%APPDATA%\Vireo\extensions` on Windows, `~/Library/Application Support/Vireo/extensions` on macOS, `~/.config/vireo/extensions` on Linux) with an `extension.toml` manifest. It can contribute themes, file associations for the bundled languages, language servers and commands; commands and event handlers are written in Luau:
+An extension is a folder in the user extension directory (`%APPDATA%\Vireo\extensions` on Windows, `~/Library/Application Support/Vireo/extensions` on macOS, `~/.config/vireo/extensions` on Linux) with an `extension.toml` manifest. It can contribute themes, file associations for the bundled languages, language servers, commands and views of the sidebar; commands, event handlers and views are written in Luau:
 
 ```toml
 id = "acme.word-count"
@@ -567,7 +567,7 @@ vireo.commands.register("acme.word-count.count", function(ctx)
 end)
 ```
 
-Commands appear in the command palette as "Word Count: Count Words". Each extension runs in its own sandboxed Luau VM on its own thread, with a time budget per call and a memory limit, so a slow or broken script cannot freeze the editor; scripts have no file or network access and reach Vireo only through the `vireo` API. The full manifest format and API are in [crates/extensions/README.md](crates/extensions/README.md), and [examples/extensions](examples/extensions) has a command extension and a theme extension. "Extensions: Open Extensions Folder" and "Extensions: Reload Extensions" are in the command palette.
+Commands appear in the command palette as "Word Count: Count Words". Each extension runs in its own sandboxed Luau VM on its own thread, with a time budget per call and a memory limit, so a slow or broken script cannot freeze the editor; scripts have no file or network access and reach Vireo only through the `vireo` API. A view is described, not drawn: the script returns a tree of sections, lists, rows, text, buttons, fields, switches, choices, progress bars and empty states from a render function, and Vireo draws it with the widgets of its own views, so it follows the theme and zoom, scrolls, folds and takes the keyboard like them. The script runs on its own thread, so a slow view shows a quiet placeholder and never holds up the window; a list of ten thousand rows costs what the rows in sight cost, and the extension starts the first time its view is shown. The full manifest format and API, with every element of a view documented, are in [crates/extensions/README.md](crates/extensions/README.md), and [examples/extensions](examples/extensions) has a command extension, a theme extension and one that adds a sidebar view. "Extensions: Open Extensions Folder" and "Extensions: Reload Extensions" are in the command palette.
 
 ## Themes
 
