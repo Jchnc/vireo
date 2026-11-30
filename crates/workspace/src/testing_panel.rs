@@ -285,12 +285,89 @@ impl TestPanel {
 
     /// The tools listed their tests, keeping what the last runs showed.
     pub(crate) fn discovered(&mut self, listing: Listing, cx: &mut Context<Self>) {
+        let mut tools = listing.tools;
+        for case in &listing.cases {
+            if let Some(label) = crate::testing::provider::label_of(case.runner)
+                && !tools.contains(&label)
+            {
+                tools.push(label);
+            }
+        }
         let suite = Suite::new(listing.cases, &self.suite);
         self.problems = listing.problems;
-        self.tools = listing.tools;
+        self.tools = tools;
         self.install(suite, cx);
         self.load = Load::Ready;
         cx.emit(TestEvent::Listed);
+    }
+
+    /// The cases the providers of extensions listed.
+    pub(crate) fn provider_cases(&self) -> Vec<TestCase> {
+        self.suite
+            .cases()
+            .iter()
+            .filter(|case| crate::testing::provider::is_provider(case.runner))
+            .cloned()
+            .collect()
+    }
+
+    /// The provider `runner` listed `cases`, which take the place of what it listed before, and
+    /// a tool that listed nothing before is among those that have tests.
+    pub(crate) fn set_provider_cases(
+        &mut self,
+        runner: &'static str,
+        cases: Vec<TestCase>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut all: Vec<TestCase> = self
+            .suite
+            .cases()
+            .iter()
+            .filter(|case| case.runner != runner)
+            .cloned()
+            .collect();
+        all.extend(cases);
+        if let Some(label) = crate::testing::provider::label_of(runner)
+            && !self.tools.contains(&label)
+        {
+            self.tools.push(label);
+        }
+        self.problems.retain(|problem| problem.tool != runner);
+        let suite = Suite::new(all, &self.suite);
+        self.install(suite, cx);
+        self.load = Load::Ready;
+    }
+
+    /// Takes away the tests of providers that are gone: whose id no tool and no extension has.
+    pub(crate) fn drop_stale_providers(&mut self, cx: &mut Context<Self>) {
+        let known = |runner: &str| {
+            crate::testing::provider::is_provider(runner)
+                || crate::testing::runner::by_id(runner).is_some()
+        };
+        if self.suite.cases().iter().all(|case| known(case.runner)) {
+            return;
+        }
+        let kept: Vec<TestCase> = self
+            .suite
+            .cases()
+            .iter()
+            .filter(|case| known(case.runner))
+            .cloned()
+            .collect();
+        let suite = Suite::new(kept, &self.suite);
+        self.install(suite, cx);
+    }
+
+    /// A provider could not list its tests.
+    pub(crate) fn provider_failed(&mut self, tool: &str, reason: String, cx: &mut Context<Self>) {
+        self.problems.retain(|problem| problem.tool != tool);
+        self.problems.push(Problem {
+            tool: tool.to_owned(),
+            reason,
+            missing: false,
+        });
+        self.load = Load::Ready;
+        cx.notify();
     }
 
     fn install(&mut self, suite: Suite, cx: &mut Context<Self>) {

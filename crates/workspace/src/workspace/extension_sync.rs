@@ -7,6 +7,7 @@
 //! what happened; frequent events wait for a pause or a beat first.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,13 +38,40 @@ struct StatusText {
     tooltip: Option<String>,
 }
 
+/// A notice of work that goes on, which a script keeps up to date.
+pub(super) struct Progress {
+    pub title: String,
+    pub detail: Option<String>,
+    pub percent: Option<u8>,
+    pub cancellable: bool,
+}
+
+impl Progress {
+    /// What the status bar says: the title, what it is on, and how far it is.
+    fn text(&self) -> String {
+        let mut text = self.title.clone();
+        if let Some(detail) = &self.detail {
+            text.push_str(" \u{b7} ");
+            text.push_str(detail);
+        }
+        if let Some(percent) = self.percent {
+            let _ = write!(text, " \u{b7} {percent}%");
+        }
+        text
+    }
+}
+
 /// Window state for extensions.
 #[derive(Default)]
 pub(super) struct ExtensionState {
     /// Status items scripts set, by extension and key; `None` hides one.
     status: BTreeMap<(String, String), Option<StatusText>>,
+    /// The notices of progress scripts show, by extension and number.
+    progress: BTreeMap<(String, u64), Progress>,
     /// The marks each extension draws, by extension and file.
     marks: HashMap<(String, PathBuf), Arc<[Decoration]>>,
+    /// The task each terminal an extension started runs as, by extension and terminal.
+    pub(in crate::workspace) terminals: HashMap<(String, u64), String>,
     change: Option<Task<()>>,
     selection: Option<Task<()>>,
     /// The editor extensions were last told is the active one.
@@ -51,9 +79,24 @@ pub(super) struct ExtensionState {
 }
 
 impl ExtensionState {
-    /// Forgets the status items the script of `extension` had set.
+    /// Forgets the status items and notices of progress the script of `extension` had set.
     pub(super) fn drop_status_of(&mut self, extension: &str) {
         self.status.retain(|(owner, _), _| owner != extension);
+        self.progress.retain(|(owner, _), _| owner != extension);
+    }
+
+    /// Forgets what every script had set, for scripts that start over.
+    pub(super) fn drop_all_status(&mut self) {
+        self.status.clear();
+        self.progress.clear();
+    }
+
+    /// Shows, updates or removes the notice of progress `id` of `extension`.
+    pub(super) fn set_progress(&mut self, extension: String, id: u64, notice: Option<Progress>) {
+        match notice {
+            Some(notice) => self.progress.insert((extension, id), notice),
+            None => self.progress.remove(&(extension, id)),
+        };
     }
 }
 
@@ -94,6 +137,8 @@ impl Workspace {
                 icon,
                 tooltip,
                 command: spec.command.clone(),
+                busy: false,
+                cancel: None,
             });
         }
         let declared = |key: &(String, String)| {
@@ -110,9 +155,25 @@ impl Workspace {
                     icon: set.icon.clone(),
                     tooltip: set.tooltip.clone(),
                     command: None,
+                    busy: false,
+                    cancel: None,
                 });
             }
         }
+        items.extend(
+            state
+                .progress
+                .iter()
+                .map(|((extension, id), notice)| ExtraStatus {
+                    key: (extension.clone(), format!("progress:{id}")),
+                    text: notice.text(),
+                    icon: None,
+                    tooltip: notice.cancellable.then(|| "Click to cancel".to_owned()),
+                    command: None,
+                    busy: true,
+                    cancel: notice.cancellable.then_some(*id),
+                }),
+        );
         items
     }
 
@@ -321,6 +382,19 @@ impl Workspace {
             if editor.read(cx).path() == Some(Path::new(file)) {
                 self.draw_extension_marks(&editor, Some(extension), cx);
             }
+        }
+    }
+
+    /// Takes away the marks of every extension.
+    pub(super) fn clear_all_extension_marks(&mut self, cx: &mut Context<Self>) {
+        let owners: std::collections::BTreeSet<String> = self
+            .extensions
+            .marks
+            .keys()
+            .map(|(owner, _)| owner.clone())
+            .collect();
+        for owner in owners {
+            self.clear_extension_marks(&owner, cx);
         }
     }
 

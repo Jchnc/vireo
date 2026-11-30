@@ -2,6 +2,7 @@
 //! showing the problems their output reports in the Problems panel and the
 //! editors.
 
+mod extension_runs;
 mod run_items;
 pub(super) use run_items::Waiting;
 mod test_runs;
@@ -100,6 +101,11 @@ struct Run {
     tests: HashMap<String, bool>,
     /// The Test Explorer's reading of the output, when it started the run.
     test: Option<test_runs::TestRun>,
+    /// The extension and the terminal it started, when the run is that terminal: what the
+    /// terminal prints and how it ends go to the script.
+    listener: Option<(String, u64)>,
+    /// Scripts waiting to hear how the run ends.
+    waiters: Vec<vireo_extensions::Token>,
 }
 
 /// The JSON messages of a cargo run, which are read as the run keeps them.
@@ -518,6 +524,10 @@ impl Workspace {
                         cx,
                     );
                 }
+                let mut detected = detected;
+                detected
+                    .tasks
+                    .extend(crate::extensions::tasks_for(roots.first(), cx));
                 this.tasks.found = Some(Known {
                     roots: paths,
                     auto,
@@ -536,6 +546,12 @@ impl Workspace {
             self.tasks.found = None;
             self.tasks.cargo.clear();
         }
+    }
+
+    /// The tasks are read again the next time they are asked for, as when the extensions that
+    /// declare some change.
+    pub(super) fn forget_found_tasks(&mut self) {
+        self.tasks.found = None;
     }
 
     /// The folder was changed: what was found and reported is no longer
@@ -782,6 +798,8 @@ impl Workspace {
                 origin,
                 tests: HashMap::new(),
                 test: runner.and_then(|runner| test_runs::TestRun::new(runner, &cwd)),
+                listener: None,
+                waiters: Vec::new(),
             },
         );
         let clear = self.window_settings.tasks.clear_terminal;
@@ -913,6 +931,14 @@ impl Workspace {
                 test.restart();
             }
         }
+        if let Some((extension, id)) = run.listener.as_ref().filter(|_| !restarted) {
+            crate::extensions::system::terminal_event(
+                extension,
+                *id,
+                vireo_extensions::TerminalEvent::Output(lines.to_vec()),
+                cx,
+            );
+        }
         let events = run.test.as_mut().map(|test| test.feed(lines));
         let mut tested = false;
         if run.origin.is_some() {
@@ -956,6 +982,18 @@ impl Workspace {
         let took = run.started.elapsed();
         run.state = RunState::Done { outcome, took };
         let events = run.test.as_mut().map(test_runs::TestRun::finish);
+        if let Some((extension, id)) = run.listener.take() {
+            crate::extensions::system::terminal_event(
+                &extension,
+                id,
+                vireo_extensions::TerminalEvent::Exited(code),
+                cx,
+            );
+            self.extensions.terminals.remove(&(extension, id));
+        }
+        for token in std::mem::take(&mut run.waiters) {
+            crate::extensions::answer(&token, Ok(extension_runs::outcome_value(outcome)), cx);
+        }
         self.tasks.store.add(key, &run.cwd, rest);
         self.sync_task_problems(cx);
         self.sync_run_states(cx);

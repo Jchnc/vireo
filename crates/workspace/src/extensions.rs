@@ -10,6 +10,7 @@
 pub(crate) mod catalog;
 pub(crate) mod details;
 mod develop;
+pub(crate) mod system;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -109,6 +110,8 @@ pub(crate) struct Extensions {
     preferences: Preferences,
     /// What each extension's script last failed with, by id.
     failures: HashMap<String, String>,
+    /// The marks extensions draw on files in the explorer, and what each path is marked with.
+    pub(crate) file_marks: system::FileMarks,
     /// Folders whose themes and icon themes the registries hold.
     contributed: Contributed,
     /// What is wrong in the folders under development, by key of the extension.
@@ -299,6 +302,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
         entries,
         preferences,
         failures: HashMap::new(),
+        file_marks: system::FileMarks::default(),
         contributed,
         problems: HashMap::new(),
     });
@@ -914,6 +918,24 @@ pub(crate) fn run_command(id: &str, context: CommandContext, cx: &App) -> Result
         .map_err(|err| err.to_string())
 }
 
+/// The tasks the extensions that are switched on declare, for the project at `root`.
+pub(crate) fn tasks_for(root: Option<&(String, PathBuf)>, cx: &App) -> Vec<crate::tasks::Task> {
+    let (Some((_, root)), Some(state)) = (root, cx.try_global::<Extensions>()) else {
+        return Vec::new();
+    };
+    state
+        .list
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .manifest
+                .tasks
+                .iter()
+                .map(|task| crate::tasks::extension::task_of(&extension.manifest.name, task, root))
+        })
+        .collect()
+}
+
 /// Whether any extension is installed. Without one there is nothing to tell.
 pub(crate) fn any_loaded(cx: &App) -> bool {
     cx.try_global::<Extensions>()
@@ -1131,6 +1153,14 @@ fn carry_out(request: Request, cx: &mut App) {
         }
         for target in crate::windows::all(cx) {
             target.update(cx, |_, _, cx| cx.notify());
+        }
+        return;
+    }
+    if let Request::DecorateFiles { extension, marks } = &request {
+        if system::set_file_marks(extension, marks, cx) {
+            for target in crate::windows::all(cx) {
+                target.update(cx, |workspace, _, cx| workspace.explorer_marks_changed(cx));
+            }
         }
         return;
     }

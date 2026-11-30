@@ -24,6 +24,7 @@ mod env_values;
 mod exchange;
 mod explain;
 mod extension_develop;
+mod extension_edits;
 mod extension_manager;
 mod extension_requests;
 mod extension_schema;
