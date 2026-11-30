@@ -28,7 +28,7 @@ use crate::actions::{
     NewRemoteConnection, NewRequestTab, NewScratchDrawing, NewScratchNote, NewScratchTodoList,
     NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder,
     OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile,
-    OpenSettings, OpenSettingsJson, OpenWorkspaceFile, PauseDebugging, PreviousProblem,
+    OpenSettings, OpenSettingsJson, OpenWith, OpenWorkspaceFile, PauseDebugging, PreviousProblem,
     PreviousTab, RandomAccent, RefreshExplorer, RefreshTests, ReloadExtensions, RemoteDisconnect,
     RemoteOpenFolder, RemoteReconnect, RemoveAllBreakpoints, RemoveFolderFromWorkspace,
     ResetAccent, ResetZoom, RestartDebugging, RestartLanguageServers, RestartTask, RestartToUpdate,
@@ -331,6 +331,7 @@ fn workbench_commands() -> Vec<Command> {
         ),
         command!("Browser: New Tab", NewBrowserTab),
         command!("Browser: Open Active File in Browser", OpenInBrowser),
+        command!("File: Open With…", OpenWith),
         command!("Tabs: Close Tab", CloseTab),
         command!("Tabs: Close Other Tabs", CloseOtherTabs),
         command!("Tabs: Close Tabs to the Right", CloseTabsToRight),
@@ -934,6 +935,7 @@ impl Workspace {
         let requests: Vec<TabKey> = self
             .request_tab_keys()
             .into_iter()
+            .chain(self.surface_keys())
             .filter(unlocked)
             .collect();
         let editors = self.without_locked(self.tabs().cloned().collect());
@@ -960,6 +962,7 @@ impl Workspace {
                     .collect();
                 this.close_scratch_tabs(batch, &scratch, window, cx);
                 this.close_request_tabs(batch, &requests, window, cx);
+                this.close_surfaces(batch, &requests, window, cx);
                 let pages: Vec<TabKey> = this
                     .extension_page_keys()
                     .into_iter()

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use vireo_extensions::{Action, Children, HandlerId, Node, Row};
+use vireo_extensions::{Action, Children, HandlerId, Node, Row, Sort};
 
 /// What the person did to a view that its tree does not say.
 #[derive(Debug, Default)]
@@ -19,6 +19,13 @@ pub(super) struct Memory {
     pub folded: HashMap<String, bool>,
     /// Rows opened (`true`) or closed (`false`) by hand, by id.
     pub opened: HashMap<String, bool>,
+    /// The tab the person chose in tabs, by the id of the tabs.
+    pub tabs: HashMap<String, String>,
+    /// How far the person dragged the divider of a split, in pixels at a zoom of one from the
+    /// start of the split, by the id of the split.
+    pub splits: HashMap<String, f32>,
+    /// How the person sorted a table, by its id.
+    pub sorts: HashMap<String, Sort>,
 }
 
 impl Memory {
@@ -33,6 +40,95 @@ impl Memory {
     }
 }
 
+/// Whether `node` lays out panes that scroll by themselves, so that a page made of just it can
+/// fill its tab. A stack is a column of the page's own, which scrolls with the page.
+pub(super) fn is_container(node: &Node) -> bool {
+    matches!(node, Node::Columns(_) | Node::Split(_) | Node::Tabs(_))
+}
+
+/// The lines of the parts of the containers a view holds, by the name of the part.
+pub(super) type Panes = HashMap<String, Arc<Vec<Line>>>;
+
+/// The rows inside containers, in the order they are drawn, found by their id.
+#[derive(Debug, Default)]
+pub(super) struct Nested {
+    rows: Vec<RowLine>,
+    index: HashMap<String, usize>,
+}
+
+impl Nested {
+    fn push(&mut self, row: RowLine) {
+        self.index.insert(row.row.id.clone(), self.rows.len());
+        self.rows.push(row);
+    }
+
+    /// The row `id`.
+    pub(super) fn get(&self, id: &str) -> Option<&RowLine> {
+        self.index.get(id).map(|&at| &self.rows[at])
+    }
+
+    /// Every row, in the order they are drawn.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &RowLine> {
+        self.rows.iter()
+    }
+
+    /// Whether a row has this id.
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.index.contains_key(id)
+    }
+}
+
+/// The name of the part `part` of the container `id`.
+pub(super) fn pane_key(id: &str, part: &str) -> String {
+    format!("{id}\u{1f}{part}")
+}
+
+/// Lays out what the containers among `lines` hold, which are not lines of the view's own list:
+/// the lines of each pane, and the rows in them, found by their id.
+pub(super) fn collect(lines: &[Line], memory: &Memory) -> (Panes, Nested) {
+    let (mut panes, mut nested) = (Panes::new(), Nested::default());
+    for line in lines {
+        if let Line::Block(node) = line {
+            collect_node(node, memory, &mut panes, &mut nested);
+        }
+    }
+    (panes, nested)
+}
+
+fn collect_node(node: &Node, memory: &Memory, panes: &mut Panes, nested: &mut Nested) {
+    let mut pane = |id: &str, part: &str, nodes: &[Node]| {
+        let lines = flatten(nodes, memory);
+        for line in &lines {
+            match line {
+                Line::Row(row) => nested.push(row.clone()),
+                Line::Block(inner) => collect_node(inner, memory, panes, nested),
+                Line::Header(_) | Line::Drop(_) => {}
+            }
+        }
+        panes.insert(pane_key(id, part), Arc::new(lines));
+    };
+    match node {
+        Node::Stack(stack) => pane(&stack.id, "", &stack.children),
+        Node::Columns(columns) => {
+            for (at, child) in columns.children.iter().enumerate() {
+                pane(&columns.id, &at.to_string(), std::slice::from_ref(child));
+            }
+        }
+        Node::Split(split) => {
+            pane(&split.id, "first", &split.first);
+            pane(&split.id, "second", &split.second);
+        }
+        Node::Tabs(tabs) => {
+            for tab in &tabs.tabs {
+                pane(&tabs.id, &tab.key, &tab.children);
+            }
+        }
+        Node::Field(field) => pane(&field.id, "", &field.children),
+        Node::Form(form) => pane(&form.id, "", &form.children),
+        _ => {}
+    }
+}
+
 /// One line of a view.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Line {
@@ -42,6 +138,8 @@ pub(super) enum Line {
     Row(RowLine),
     /// Any other element, drawn as it is.
     Block(Node),
+    /// Where rows can be dropped on a list that has none.
+    Drop(Arc<ListInfo>),
 }
 
 /// The header of a section: what the section is, without what it holds.
@@ -78,8 +176,12 @@ pub(super) struct ListInfo {
     pub multiple: bool,
     /// Runs with the key of the row, and of those selected with it, when the selection changes.
     pub select: Option<HandlerId>,
-    /// Runs when rows are dragged to another place of the list.
+    /// Runs when rows are dragged to a place of the list.
     pub on_move: Option<HandlerId>,
+    /// The lists of a group take rows from one another.
+    pub group: Option<String>,
+    /// The key the script gave the list.
+    pub key: String,
 }
 
 /// A row of a list, with where it stands in it.
@@ -129,7 +231,13 @@ fn push_nodes(nodes: &[Node], memory: &Memory, lines: &mut Vec<Line>) {
                     multiple: list.multiple,
                     select: list.on_select.clone(),
                     on_move: list.on_move.clone(),
+                    group: list.group.clone(),
+                    key: list.key.clone(),
                 });
+                // A list that takes rows has a place to drop them on while it has none.
+                if list.rows.is_empty() && list.on_move.is_some() {
+                    lines.push(Line::Drop(Arc::clone(&info)));
+                }
                 push_rows(&list.rows, 0, (in_tree, &info), memory, lines);
             }
             other => lines.push(Line::Block(other.clone())),
@@ -290,6 +398,8 @@ mod tests {
             on_select: None,
             multiple: false,
             on_move: None,
+            group: None,
+            key: "list".to_owned(),
         })
     }
 
@@ -313,6 +423,7 @@ mod tests {
                 Line::Header(header) => header.id.as_str(),
                 Line::Row(row) => row.row.id.as_str(),
                 Line::Block(node) => node.id(),
+                Line::Drop(list) => list.id.as_str(),
             })
             .collect()
     }
@@ -366,6 +477,7 @@ mod tests {
                 vec![Node::Text(Text {
                     id: "t".to_owned(),
                     content: "words".to_owned(),
+                    spans: Vec::new(),
                     tone: None,
                     markdown: false,
                 })],
@@ -425,6 +537,8 @@ mod tests {
                 on_select: None,
                 multiple: true,
                 on_move: None,
+                group: None,
+                key: id.to_owned(),
             })
         };
         let nodes = [
@@ -451,6 +565,84 @@ mod tests {
         assert_eq!(ids(&lines), ["x", "dir", "a"]);
         assert_eq!(parent_row(&lines, 2), Some(1));
         assert_eq!(parent_row(&lines, 1), None);
+    }
+
+    fn stack(id: &str, children: Vec<Node>) -> Node {
+        Node::Stack(vireo_extensions::Stack {
+            id: id.to_owned(),
+            horizontal: false,
+            gap: 8,
+            padding: 0,
+            align: vireo_extensions::Align::Start,
+            wrap: false,
+            children,
+        })
+    }
+
+    #[test]
+    fn what_a_container_holds_is_laid_out_in_panes_and_its_rows_are_found_by_id() {
+        let split = Node::Split(vireo_extensions::Split {
+            id: "split".to_owned(),
+            horizontal: true,
+            size: vireo_extensions::SplitSize::Share(500),
+            min: 100,
+            first: vec![stack("s", vec![list(vec![leaf("a"), leaf("b")])])],
+            second: vec![list(vec![leaf("c")])],
+        });
+        let lines = flatten(&[split], &Memory::default());
+        assert_eq!(ids(&lines), ["split"]);
+        let (panes, nested) = collect(&lines, &Memory::default());
+        let in_pane = |id: &str, part: &str| ids(&panes[&pane_key(id, part)]).len();
+        assert_eq!(in_pane("split", "first"), 1);
+        assert_eq!(in_pane("split", "second"), 1);
+        // The stack in the first pane has a pane of its own, with the rows of its list.
+        assert_eq!(in_pane("s", ""), 2);
+        assert_eq!(
+            nested
+                .iter()
+                .map(|row| row.row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert!(nested.contains("b") && nested.get("c").is_some() && nested.get("z").is_none());
+    }
+
+    #[test]
+    fn a_page_of_one_container_fills_its_tab_and_one_of_many_elements_does_not() {
+        let columns = |id: &str| {
+            Node::Columns(vireo_extensions::Columns {
+                id: id.to_owned(),
+                gap: 8,
+                weights: Vec::new(),
+                children: Vec::new(),
+            })
+        };
+        let one = flatten(&[columns("a")], &Memory::default());
+        assert!(matches!(&one[..], [Line::Block(node)] if is_container(node)));
+        let many = flatten(&[columns("a"), columns("b")], &Memory::default());
+        let plain = flatten(&[stack("a", Vec::new())], &Memory::default());
+        assert!(!matches!(&plain[..], [Line::Block(node)] if is_container(node)));
+        assert!(!matches!(&many[..], [Line::Block(node)] if is_container(node)));
+    }
+
+    #[test]
+    fn a_list_that_takes_rows_and_has_none_has_a_place_to_drop_them() {
+        let take = |rows: Vec<Arc<Row>>| {
+            Node::List(List {
+                id: "l".to_owned(),
+                rows,
+                selected: None,
+                on_select: None,
+                multiple: false,
+                on_move: Some(Arc::from("l#on_move")),
+                group: Some("cards".to_owned()),
+                key: "l".to_owned(),
+            })
+        };
+        let empty = flatten(&[take(Vec::new())], &Memory::default());
+        assert!(matches!(&empty[..], [Line::Drop(list)] if list.group.as_deref() == Some("cards")));
+        let full = flatten(&[take(vec![leaf("a")])], &Memory::default());
+        assert_eq!(ids(&full), ["a"]);
     }
 
     /// What the window does with a tree of ten thousand rows, which is all it does: the lines of

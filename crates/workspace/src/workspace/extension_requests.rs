@@ -21,7 +21,7 @@ use super::sidebar::SidebarView;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
 use crate::bottom_tabs::Tab;
 use crate::extension_views::{ExtensionView, ViewId};
-use crate::extensions::{self, RunExtensionCommand, ShowPanelView};
+use crate::extensions::{self, OpenExtensionFile, RunExtensionCommand, ShowPanelView};
 use crate::go_to::CommandId;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -119,6 +119,11 @@ impl Workspace {
                     window.push_notification(note.title(name), cx);
                 }
             }
+            Request::OpenPage { .. }
+            | Request::PageMeta { .. }
+            | Request::ClosePage { .. }
+            | Request::WebviewPost { .. }
+            | Request::Document { .. } => self.page_request(request, window, cx),
             Request::ScriptError { extension, message } => {
                 tracing::warn!(extension, "{message}");
                 let name = extension_name(&extension, cx);
@@ -153,6 +158,17 @@ impl Workspace {
         if let Some(view) = self.sidebar.extension_views.get(&ViewId::new(&update.view)) {
             view.update(cx, |view, cx| view.apply(update, cx));
         }
+        self.apply_surface_update(update, cx);
+    }
+
+    /// Opens the file `action` names in a tab.
+    pub(super) fn open_extension_file(
+        &mut self,
+        action: &OpenExtensionFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path(PathBuf::from(&action.path), window, cx);
     }
 
     /// The extensions changed: the rail offers the views they contribute now. What a view drew
@@ -190,6 +206,14 @@ impl Workspace {
             && !changes.fresh
         {
             self.sidebar.view = SidebarView::Explorer;
+        }
+        // The pages of extensions that started over are drawn by their new scripts.
+        for tab in &self.extensions_ui.surfaces {
+            if (changes.fresh || changes.restarted.contains(&tab.extension))
+                && let super::pages::Body::Tree(view) = &tab.body
+            {
+                view.update(cx, ExtensionView::show);
+            }
         }
         // A tab of the panel that is gone gives way too; the panel closes.
         if let Some(Tab::Extension(id)) = self.bottom
@@ -341,6 +365,21 @@ impl Workspace {
         // A command of Vireo's, which a status item or a view tool of an extension can name.
         if let Some(builtin) = vireo_extensions::builtin_command(id) {
             self.run_command(&CommandId::Builtin(builtin.title), window, cx);
+            return;
+        }
+        // A page is listed with the commands, and is opened instead of run.
+        if let Some(page) = extensions::page_decl(id, cx).cloned() {
+            self.open_surface(
+                &page.extension,
+                &page.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                window,
+                cx,
+            );
             return;
         }
         // A view is listed with the commands, and is shown instead of run.

@@ -24,6 +24,23 @@ pub(crate) enum Page {
     Scratch(ItemRef),
     /// A request tab, with the request as it stood and where it is saved.
     Request(Box<Snapshot>),
+    /// A page an extension fills.
+    Surface(SurfaceSnapshot),
+}
+
+/// What a page of an extension keeps for the next start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SurfaceSnapshot {
+    /// The extension the page is of.
+    pub extension: String,
+    /// The id of the page.
+    pub page: String,
+    /// The instance, which is the path of the file for a page that edits one.
+    pub instance: Option<String>,
+    /// What the tab was called.
+    pub title: String,
+    /// Whether the instance is a file the page edits.
+    pub document: bool,
 }
 
 /// What starts the name a page has among the files of the groups.

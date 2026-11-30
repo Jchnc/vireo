@@ -76,6 +76,7 @@ mod testing_panel;
 mod tree_guides;
 mod updates;
 mod view_state;
+mod web_panel;
 mod windows;
 mod workspace;
 mod workspace_file;

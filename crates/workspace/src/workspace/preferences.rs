@@ -393,6 +393,7 @@ impl Workspace {
                 TabKey::Request(_) => self
                     .request_snapshot(key, cx)
                     .map(|snapshot| Page::Request(Box::new(snapshot))),
+                TabKey::Page(_) => self.surface_snapshot(key).map(Page::Surface),
                 _ => None,
             };
             if let Some(page) = page {

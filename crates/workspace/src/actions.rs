@@ -91,6 +91,7 @@ actions!(
         KeepSelectionInKeychain,
         ImportRequestFromCurl,
         OpenInBrowser,
+        OpenWith,
         ExportSettings,
         ImportSettings,
         ResetSettings,

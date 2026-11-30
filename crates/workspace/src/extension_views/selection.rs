@@ -9,7 +9,9 @@
 use std::collections::HashSet;
 
 use vireo_extensions::{HandlerId, ViewValue};
-use vireo_ui::gpui::{Context, Modifiers, Pixels, Point, SharedString, Window, point};
+use vireo_ui::gpui::{
+    Context, DragMoveEvent, Modifiers, Pixels, Point, SharedString, Window, point,
+};
 use vireo_ui::zoom::zoomed;
 
 use super::id::ViewId;
@@ -20,12 +22,25 @@ use super::{ExtendNext, ExtendPrevious, SelectAll};
 /// How far in from the left of a row the context menu of the keyboard opens, at a zoom of one.
 const MENU_INSET: f32 = 28.0;
 
-/// Rows being dragged to another place of their list.
+/// Where the rows being dragged would land: beside which row, and on which side of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DropMark {
+    /// The id of the row.
+    pub row: String,
+    /// Whether the rows would go below it; above it otherwise.
+    pub after: bool,
+}
+
+/// Rows being dragged to a place of their list, or of another list of the same group.
 #[derive(Debug, Clone)]
 pub(super) struct DraggedRows {
     pub view: ViewId,
-    /// The list the rows are in, which is the only one they can be dropped in.
+    /// The list the rows are in.
     pub list: String,
+    /// The group of that list: the lists of a group take rows from one another.
+    pub group: Option<String>,
+    /// The key the script gave the list.
+    pub list_key: String,
     /// The keys of the rows, in the order of the list.
     pub keys: Vec<String>,
     /// What the chip that follows the pointer says.
@@ -38,7 +53,7 @@ impl ExtensionView {
     /// The key of the row `id`, and the keys of the rows selected with it, which are only its
     /// own unless the row is one of several that are.
     pub(super) fn keys_of(&self, id: &str) -> Option<(String, Vec<String>)> {
-        let line = lines::row_at(&self.lines, lines::find_row(&self.lines, id)?)?;
+        let line = self.row_by_id(id)?;
         let key = line.row.key.clone();
         if !(line.list.multiple && self.chosen.contains(id)) {
             return Some((key.clone(), vec![key]));
@@ -47,13 +62,12 @@ impl ExtensionView {
             .lines
             .iter()
             .filter_map(|other| match other {
-                lines::Line::Row(row)
-                    if row.list.id == line.list.id && self.chosen.contains(&row.row.id) =>
-                {
-                    Some(row.row.key.clone())
-                }
+                lines::Line::Row(row) => Some(row),
                 _ => None,
             })
+            .chain(self.nested.iter())
+            .filter(|row| row.list.id == line.list.id && self.chosen.contains(&row.row.id))
+            .map(|row| row.row.key.clone())
             .collect();
         Some((key, keys))
     }
@@ -121,9 +135,7 @@ impl ExtensionView {
 
     /// Whether the row `id` is in a list that takes several rows.
     fn takes_several(&self, id: &str) -> bool {
-        lines::find_row(&self.lines, id)
-            .and_then(|at| lines::row_at(&self.lines, at))
-            .is_some_and(|row| row.list.multiple)
+        self.row_by_id(id).is_some_and(|row| row.list.multiple)
     }
 
     /// Moves the end of the selection by `by` rows.
@@ -216,7 +228,7 @@ impl ExtensionView {
     }
 
     fn line_of(&self, id: &str) -> Option<RowLine> {
-        lines::row_at(&self.lines, lines::find_row(&self.lines, id)?).cloned()
+        self.row_by_id(id)
     }
 
     /// A press of the right button on the row `id`: the row the context menu is about. A row
@@ -243,8 +255,8 @@ impl ExtensionView {
 
     /// The rows a drag picked up by the row `id` carries.
     pub(super) fn dragged_by(&self, id: &str) -> Option<DraggedRows> {
-        let at = lines::find_row(&self.lines, id)?;
-        let line = lines::row_at(&self.lines, at)?;
+        let line = self.row_by_id(id)?;
+        let at = lines::find_row(&self.lines, id).unwrap_or(0);
         let (_, keys) = self.keys_of(id)?;
         let label = match keys.len() {
             1 => SharedString::from(line.row.label.clone()),
@@ -253,33 +265,111 @@ impl ExtensionView {
         Some(DraggedRows {
             view: self.id,
             list: line.list.id.clone(),
+            group: line.list.group.clone(),
+            list_key: line.list.key.clone(),
             keys,
             label,
             from: at,
         })
     }
 
-    /// Rows were dropped on the row `target`: the list's function hears where they go, after the
-    /// row when they came from above it and before it when they came from below.
-    pub(super) fn drop_rows(&mut self, rows: &DraggedRows, target: &str, cx: &mut Context<Self>) {
-        let Some(at) = lines::find_row(&self.lines, target) else {
+    /// Whether the rows `rows` carry may be dropped in the list `list`.
+    fn takes(&self, rows: &DraggedRows, list: &lines::ListInfo) -> bool {
+        rows.view == self.id
+            && (rows.list == list.id || (rows.group.is_some() && rows.group == list.group))
+    }
+
+    /// Follows a drag over the row `id`: where the rows would land is on its upper half or its
+    /// lower one, which the line drawn over the row shows.
+    pub(super) fn mark_drop(
+        &mut self,
+        id: &str,
+        event: &DragMoveEvent<DraggedRows>,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = event.drag(cx).clone();
+        let hovered = event.bounds.contains(&event.event.position);
+        let accepts = self.row_by_id(id).is_some_and(|line| {
+            self.takes(&rows, &line.list)
+                && line.list.on_move.is_some()
+                && !rows.keys.contains(&line.row.key)
+        });
+        let next = (hovered && accepts).then(|| DropMark {
+            row: id.to_owned(),
+            after: event.event.position.y > event.bounds.center().y,
+        });
+        let current = self.drop_mark.as_ref().filter(|mark| mark.row == id);
+        if next.as_ref() == current {
             return;
-        };
-        let Some(line) = lines::row_at(&self.lines, at).cloned() else {
+        }
+        if next.is_some() {
+            self.drop_mark = next;
+        } else if current.is_some() {
+            self.drop_mark = None;
+        }
+        cx.notify();
+    }
+
+    /// Forgets the line a drag showed over the row `id`.
+    pub(super) fn clear_drop_mark(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.drop_mark.as_ref().is_some_and(|mark| mark.row == id) {
+            self.drop_mark = None;
+            cx.notify();
+        }
+    }
+
+    /// Rows were dropped on the row `target`: the list's function hears where they go, before
+    /// the row or after it as the line that was shown said.
+    pub(super) fn drop_rows(&mut self, rows: &DraggedRows, target: &str, cx: &mut Context<Self>) {
+        let after = self
+            .drop_mark
+            .take()
+            .filter(|mark| mark.row == target)
+            .map_or(
+                rows.from < lines::find_row(&self.lines, target).unwrap_or(usize::MAX),
+                |mark| mark.after,
+            );
+        let Some(line) = self.row_by_id(target) else {
             return;
         };
         let Some(handler) = line.list.on_move.clone() else {
             return;
         };
-        if rows.view != self.id || rows.list != line.list.id || rows.keys.contains(&line.row.key) {
+        if !self.takes(rows, &line.list) || rows.keys.contains(&line.row.key) {
             return;
         }
         self.run(
             &handler,
             ViewValue::Move {
                 keys: rows.keys.clone(),
-                target: line.row.key.clone(),
-                after: rows.from < at,
+                target: Some(line.row.key.clone()),
+                after,
+                from: rows.list_key.clone(),
+            },
+            cx,
+        );
+    }
+
+    /// Rows were dropped on a list that has none: they go in it.
+    pub(super) fn drop_rows_into(
+        &mut self,
+        rows: &DraggedRows,
+        list: &lines::ListInfo,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handler) = list.on_move.clone() else {
+            return;
+        };
+        if !self.takes(rows, list) {
+            return;
+        }
+        self.run(
+            &handler,
+            ViewValue::Move {
+                keys: rows.keys.clone(),
+                target: None,
+                after: true,
+                from: rows.list_key.clone(),
             },
             cx,
         );

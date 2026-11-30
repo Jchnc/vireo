@@ -27,7 +27,8 @@ use vireo_ui::tool_strip::{Tool, ToolStrip};
 use vireo_ui::zoom::{crisp, zoomed};
 
 use super::id::ViewId;
-use super::lines::{self, Line, Memory};
+use super::lines::{self, Line, Memory, Nested, Panes, RowLine};
+use super::table::TableState;
 use super::{
     Activate, Collapse, Expand, KEY_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious,
 };
@@ -43,6 +44,15 @@ const OVERDRAW: f32 = 240.0;
 
 /// How many rows of skeleton stand where a view will be until it is first drawn.
 const WAITING_ROWS: usize = 8;
+
+/// What a view is drawn as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Surface {
+    /// In the sidebar or the panel, in the small type of their views.
+    View,
+    /// In a tab of the editor area: more room, and a layout that may fill it.
+    Page,
+}
 
 /// Where the view stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +110,35 @@ pub(crate) struct ExtensionView {
     status: Status,
     tree: Option<Arc<ViewTree>>,
     pub(super) lines: Vec<Line>,
+    /// What the containers among the lines hold, which are laid out in their own panes.
+    pub(super) panes: Panes,
+    /// The rows inside those panes, by id.
+    pub(super) nested: Nested,
     pub(super) memory: Memory,
+    /// The tables of the view and how they are scrolled and sorted, by id.
+    pub(super) tables: HashMap<String, TableState>,
+    /// The scroll of each pane that scrolls on its own, by the name of the pane.
+    pub(super) scrolls: HashMap<String, vireo_ui::gpui::ScrollHandle>,
+    /// How many trees have arrived, which a table is sorted again for.
+    pub(super) generation: u64,
+    /// The row a drag is over and which side of it the rows would land on.
+    pub(super) drop_mark: Option<super::selection::DropMark>,
+    /// What the view is: the content of a sidebar or of a tab.
+    pub(super) surface: Surface,
+    /// Whether the page is one element that fills the tab, whose panes scroll by themselves.
+    pub(super) fills: bool,
+    /// The id of the split whose divider is being dragged.
+    pub(super) split_drag: Option<String>,
+    /// The table row the context menu that is opening is about.
+    pub(super) menu_table: Option<(String, String)>,
+    /// The markdown of each element, parsed, with the source it was parsed from.
+    pub(super) documents: HashMap<String, (String, Arc<vireo_markdown::Document>)>,
+    /// The pictures made from bytes a script gave, by the id of the element.
+    pub(super) pictures: HashMap<String, Arc<vireo_ui::gpui::Image>>,
+    /// The id of the extension the view belongs to, which its relative paths start from.
+    pub(super) extension: Option<String>,
+    /// The folder of the project, which relative links and project images start from.
+    pub(super) project: Option<std::path::PathBuf>,
     pub(super) list: ListState,
     pub(super) focus: FocusHandle,
     /// The row the cursor is on, by id.
@@ -141,7 +179,21 @@ impl ExtensionView {
             status: Status::Waiting,
             tree: None,
             lines: Vec::new(),
+            panes: Panes::new(),
+            nested: Nested::default(),
             memory: Memory::default(),
+            tables: HashMap::new(),
+            scrolls: HashMap::new(),
+            generation: 0,
+            drop_mark: None,
+            surface: Surface::View,
+            fills: false,
+            split_drag: None,
+            menu_table: None,
+            documents: HashMap::new(),
+            pictures: HashMap::new(),
+            extension: None,
+            project: None,
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             focus: cx.focus_handle(),
             selected: None,
@@ -175,6 +227,19 @@ impl ExtensionView {
         }
     }
 
+    /// Makes the view the content of a tab of the extension `extension`, in a project at
+    /// `project`.
+    pub(crate) fn set_surface(
+        &mut self,
+        surface: Surface,
+        extension: String,
+        project: Option<std::path::PathBuf>,
+    ) {
+        self.surface = surface;
+        self.extension = Some(extension);
+        self.project = project;
+    }
+
     /// Tells the extension the view is on screen, which draws it and, the first time, starts
     /// the extension.
     pub(crate) fn show(&mut self, cx: &mut Context<Self>) {
@@ -193,6 +258,7 @@ impl ExtensionView {
                     .is_some_and(|known| Arc::ptr_eq(known, tree))
                 {
                     self.tree = Some(Arc::clone(tree));
+                    self.generation += 1;
                     self.relayout(cx);
                 }
             }
@@ -205,7 +271,7 @@ impl ExtensionView {
 
     /// Sends an event to the extension and notes its number.
     pub(super) fn emit(&mut self, event: ViewEvent, cx: &mut Context<Self>) -> u64 {
-        let seq = extensions::send_view_event(self.id, event, cx);
+        let seq = extensions::send_view_event(self.id, self.extension.clone(), event, cx);
         self.sent = seq;
         // The view shows that it waits for the extension if that takes a while.
         cx.notify();
@@ -236,6 +302,9 @@ impl ExtensionView {
             self.hinted_width = Pixels::ZERO;
         }
         self.lines = next;
+        (self.panes, self.nested) = lines::collect(&self.lines, &self.memory);
+        self.fills = self.surface == Surface::Page
+            && matches!(&self.lines[..], [Line::Block(node)] if lines::is_container(node));
         if self.selected.is_none() {
             self.selected = first_selected(&tree.nodes);
             self.chosen.extend(self.selected.clone());
@@ -250,7 +319,8 @@ impl ExtensionView {
                     _ => None,
                 })
                 .collect();
-            self.chosen.retain(|id| present.contains(id.as_str()));
+            self.chosen
+                .retain(|id| present.contains(id.as_str()) || self.nested.contains(id));
         }
         self.refresh_scope(cx);
         cx.notify();
@@ -268,6 +338,14 @@ impl ExtensionView {
                 .with_uniform_item_height(crisp(ROW_HEIGHT));
             self.hinted_width = width;
         }
+    }
+
+    /// The row `id`, wherever it is: in the view's own list or in a pane of a container.
+    pub(super) fn row_by_id(&self, id: &str) -> Option<RowLine> {
+        lines::find_row(&self.lines, id)
+            .and_then(|at| lines::row_at(&self.lines, at))
+            .or_else(|| self.nested.get(id))
+            .cloned()
     }
 
     /// The guide that stands out around the selected row.
@@ -288,10 +366,7 @@ impl ExtensionView {
 
     /// Opens or closes the row `id`; a row whose children are read when needed asks for them.
     pub(super) fn toggle_row(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(at) = lines::find_row(&self.lines, id) else {
-            return;
-        };
-        let Some(line) = lines::row_at(&self.lines, at) else {
+        let Some(line) = self.row_by_id(id) else {
             return;
         };
         let open = !self.memory.is_open(id, line.row.open);

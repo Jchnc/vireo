@@ -67,4 +67,10 @@ impl WebView {
 
     /// Does nothing.
     pub fn set_chords(&self, _chords: Chords) {}
+
+    /// Does nothing.
+    pub fn post(&self, _json: &str) {}
+
+    /// Does nothing.
+    pub fn run_script(&self, _script: &str) {}
 }

@@ -8,11 +8,14 @@
 //! extension therefore shows a quiet placeholder where its view will be, and never holds up
 //! the window.
 
+mod chart;
 mod draw;
 mod id;
 mod inline;
 mod lines;
+mod rich;
 mod selection;
+mod table;
 mod view;
 
 // The derive inside `actions!` expands to `gpui::...` paths.
@@ -20,7 +23,7 @@ use vireo_ui::gpui;
 use vireo_ui::gpui::{App, KeyBinding, actions};
 
 pub(crate) use id::ViewId;
-pub(crate) use view::{ExtensionView, tools};
+pub(crate) use view::{ExtensionView, Surface, tools};
 
 pub(crate) const KEY_CONTEXT: &str = "ExtensionView";
 

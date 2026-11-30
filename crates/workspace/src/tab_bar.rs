@@ -289,11 +289,8 @@ fn tab_child(
                 index,
                 key,
                 carried,
-                label: workspace
-                    .scratch_label(key, cx)
-                    .or_else(|| workspace.request_label(key, cx))
-                    .or_else(|| workspace.extension_page_label(key, cx)),
-                dirty: workspace.request_is_dirty(key, cx),
+                label: workspace.other_tab_label(key, cx),
+                dirty: workspace.other_tab_is_dirty(key, cx),
                 is_active,
                 styling,
             },
@@ -735,7 +732,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
             let (name, icon) = label.unwrap_or(("Request".into(), Lucide::SendHorizontal));
             (name, icon, "request-tab")
         }
-        TabKey::Extension(_) => {
+        TabKey::Extension(_) | TabKey::Page(_) => {
             let (name, icon) = label.unwrap_or(("Extension".into(), Lucide::Blocks));
             (name, icon, "extension-tab")
         }
@@ -746,9 +743,10 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
     let label: SharedString = name;
     // Todo lists and drawings come in numbers, so the id tells them apart.
     let element_id = match key {
-        TabKey::Scratch(entity) | TabKey::Request(entity) | TabKey::Extension(entity) => {
-            entity.as_u64()
-        }
+        TabKey::Scratch(entity)
+        | TabKey::Request(entity)
+        | TabKey::Extension(entity)
+        | TabKey::Page(entity) => entity.as_u64(),
         _ => u64::from(group.get()),
     };
     let shown = tab_icon(FileIcon::plain(icon), icon, styling, cx);
@@ -767,6 +765,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
             TabKey::Scratch(entity) => this.close_scratch(entity, window, cx),
             TabKey::Request(entity) => this.close_request_asking(entity, window, cx),
             TabKey::Extension(entity) => this.close_extension_page(entity, window, cx),
+            TabKey::Page(entity) => this.close_surface_asking(entity, window, cx),
             TabKey::Settings | TabKey::Editor(_) | TabKey::Browser(_) => {
                 this.close_settings(window, cx);
             }

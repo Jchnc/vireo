@@ -30,6 +30,8 @@ pub(super) enum Dirty {
     Editor(Entity<EditorView>),
     /// A request of the HTTP client.
     Request(Entity<ChirpView>),
+    /// A file an extension's page edits, by its tab.
+    Page(EntityId, String),
 }
 
 impl Dirty {
@@ -38,6 +40,7 @@ impl Dirty {
         match self {
             Self::Editor(editor) => Unsaved::file(file_name(editor.read(cx).path())),
             Self::Request(view) => Unsaved::request(view.read(cx).name(cx)),
+            Self::Page(_, name) => Unsaved::file(name.clone()),
         }
     }
 
@@ -49,7 +52,7 @@ impl Dirty {
                 .read(cx)
                 .path()
                 .is_some_and(Workspace::is_scratch_note),
-            Self::Request(_) => false,
+            Self::Request(_) | Self::Page(..) => false,
         }
     }
 }
@@ -96,6 +99,13 @@ impl Workspace {
             |view| self.docs.host_of(view),
             |editor| is_dirty(editor, cx),
         );
+        let pages = requests.iter().filter_map(|key| match key {
+            TabKey::Page(id) if self.surface_is_dirty(*key) => {
+                let name = self.surface_label(*key).map(|(name, _)| name.to_string());
+                Some(Dirty::Page(*id, name.unwrap_or_default()))
+            }
+            _ => None,
+        });
         let requests = requests
             .iter()
             .filter_map(|key| self.request_for(*key))
@@ -105,6 +115,7 @@ impl Workspace {
             .into_iter()
             .map(Dirty::Editor)
             .chain(requests.map(Dirty::Request))
+            .chain(pages)
             .collect()
     }
 
@@ -164,6 +175,7 @@ impl Workspace {
         match item {
             Dirty::Editor(editor) => self.activate_editor(editor, window, cx),
             Dirty::Request(view) => self.show_request_tab(view.entity_id(), window, cx),
+            Dirty::Page(id, _) => self.show_surface_tab(*id, window, cx),
         }
     }
 
@@ -191,6 +203,7 @@ impl Workspace {
                 view.update(cx, ChirpView::save);
                 Self::when_request_clean(&view, window, cx, next);
             }
+            Dirty::Page(id, _) => self.save_surface_then(id, window, cx, next),
         }
     }
 

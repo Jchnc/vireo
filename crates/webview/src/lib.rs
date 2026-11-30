@@ -24,4 +24,6 @@ pub mod engine;
 pub mod recent;
 pub mod route;
 
-pub use engine::{Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Rect, WebView};
+pub use engine::{
+    Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Panel, Rect, WebView,
+};
