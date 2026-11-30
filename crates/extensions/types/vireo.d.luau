@@ -270,6 +270,183 @@ type View = {
 
 type StorageScope = "global" | "workspace"
 
+--- One change a watch hears about.
+type FileChange = {
+	--- Absolute path.
+	path: string,
+	kind: "created" | "changed" | "deleted",
+}
+
+type WatchHandle = {
+	--- Stops hearing about changes.
+	stop: (self: WatchHandle) -> (),
+}
+
+--- The edits to one file of `vireo.workspace.apply_edit`, in positions of the file as it is on disk.
+type FileEdit = {
+	path: string,
+	edits: { TextEdit },
+}
+
+type WorkspaceEdit = {
+	--- What the preview is titled.
+	title: string?,
+	--- Shows the changes and waits for the person to apply them.
+	preview: boolean?,
+	files: { FileEdit },
+}
+
+--- What `apply_edit` answers with; nil instead when the person declined the preview.
+type EditResult = {
+	applied: number,
+	skipped: { { path: string, reason: string } },
+}
+
+type ProgressOptions = {
+	title: string,
+	--- Shows a Cancel button; needs `on_cancel`.
+	cancellable: boolean?,
+	on_cancel: (() -> ())?,
+}
+
+type Progress = {
+	--- `detail` says what it is on, `fraction` (0 to 1) how far it is.
+	update: (self: Progress, fields: { title: string?, detail: string?, fraction: number? }) -> (),
+	--- Takes the notice away.
+	done: (self: Progress) -> (),
+}
+
+--- A mark on a file or folder in the explorer.
+type FileMark = {
+	--- Absolute, or relative to the first folder.
+	path: string,
+	--- One to three characters after the name.
+	badge: string?,
+	tone: Tone?,
+	tooltip: string?,
+}
+
+type GitChange = {
+	path: string,
+	kind: "added" | "modified" | "deleted" | "renamed" | "untracked" | "typechange" | "conflicted",
+	staged: boolean,
+	--- The old path of a rename.
+	from: string?,
+}
+
+type GitStatus = {
+	root: string,
+	branch: string?,
+	detached: boolean,
+	ahead: number,
+	behind: number,
+	changes: { GitChange },
+}
+
+type GitCommit = {
+	id: string,
+	short_id: string,
+	author: string,
+	--- Seconds since the Unix epoch; the history of a file tells `date` as git words it instead.
+	time: number?,
+	date: string?,
+	subject: string,
+}
+
+type GitHunk = {
+	kind: "added" | "modified" | "deleted",
+	old_line: number,
+	old_count: number,
+	new_line: number,
+	new_count: number,
+	removed: { string },
+	added: { string },
+}
+
+type GitBlame = {
+	id: string,
+	short_id: string,
+	author: string,
+	time: number,
+	summary: string,
+}
+
+type TerminalOptions = {
+	--- The tab's name; the extension's by default.
+	name: string?,
+	--- The program, or a command line for the shell; leave out for the shell itself.
+	command: string?,
+	args: { string }?,
+	--- Relative to the first folder; that folder by default.
+	cwd: string?,
+	env: { [string]: string }?,
+	--- Brings the terminal panel to the front; true by default.
+	show: boolean?,
+	--- Lines the program printed, without escape sequences.
+	on_output: ((lines: { string }) -> ())?,
+	--- The program ended, with its exit code when known.
+	on_exit: ((code: number?) -> ())?,
+}
+
+type Terminal = {
+	id: number,
+	--- Types text; a line break presses Enter.
+	send: (self: Terminal, text: string) -> (),
+	--- Closes the terminal, ending its program.
+	close: (self: Terminal) -> (),
+}
+
+type TaskResult = {
+	outcome: "succeeded" | "failed" | "stopped",
+	code: number?,
+}
+
+--- A test or a group of tests; a node with `children` is a group.
+type TestNode = {
+	--- Names the test in runs and results; unique within the provider.
+	id: string?,
+	name: string,
+	file: string?,
+	--- From 1.
+	line: number?,
+	children: { TestNode }?,
+}
+
+type TestResult = {
+	id: string,
+	status: "running" | "passed" | "failed" | "skipped",
+	--- Milliseconds.
+	took: number?,
+	message: string?,
+	file: string?,
+	line: number?,
+}
+
+type TestProvider = {
+	id: string,
+	--- Lists the provider's tests, replacing what it listed before.
+	set: (self: TestProvider, tests: { TestNode }) -> (),
+}
+
+type TestRun = {
+	run: number,
+	--- The tests to run; empty when all.
+	ids: { string },
+	all: boolean,
+	debug: boolean,
+	--- Tells how some tests went, as they finish.
+	report: (self: TestRun, results: TestResult | { TestResult }) -> (),
+}
+
+type TestHandlers = {
+	--- Lists the tests; ends when it returns, and may wait with `vireo.await`.
+	discover: (provider: TestProvider) -> (),
+	--- Runs the tests; ends when it returns.
+	run: (provider: TestProvider, request: TestRun) -> (),
+	--- The person stopped a run.
+	stop: ((provider: TestProvider, run: number) -> ())?,
+}
+
 declare vireo: {
 	--- The extension's own manifest values.
 	extension: {
@@ -327,6 +504,40 @@ declare vireo: {
 		pick: (items: { PickItem }, options: { placeholder: string? }, callback: (index: number?) -> ()) -> (),
 		--- Asks for a line of text; the callback gets it, or nil when dismissed.
 		input: (options: { prompt: string?, placeholder: string?, value: string? }, callback: (text: string?) -> ()) -> (),
+		--- Shows a notice of work that goes on in the status bar.
+		progress: (options: ProgressOptions) -> Progress,
+	},
+	--- Marks on files and folders in the explorer.
+	explorer: {
+		--- Replaces the extension's marks.
+		decorate: (marks: { FileMark }) -> (),
+		clear: () -> (),
+	},
+	--- Read-only questions about the repository of the first folder.
+	git: {
+		status: (callback: (status: GitStatus?, err: string?) -> ()) -> (),
+		--- The name of the current branch.
+		branch: (callback: (name: string?, err: string?) -> ()) -> (),
+		--- The newest commits of HEAD, those after `since` (a tag, branch or commit), or of a file.
+		log: (options: { limit: number?, since: string?, path: string? }?, callback: (commits: { GitCommit }?, err: string?) -> ()) -> (),
+		--- Tag names, newest first.
+		tags: (callback: (tags: { string }?, err: string?) -> ()) -> (),
+		--- The hunks of a file on disk against HEAD.
+		diff: (path: string, callback: (diff: { path: string, hunks: { GitHunk } }?, err: string?) -> ()) -> (),
+		--- The commit that last changed a line (from 1); nil for a line not committed yet.
+		blame: (path: string, line: number, callback: (commit: GitBlame?, err: string?) -> ()) -> (),
+	},
+	--- Sources of tests for the Testing view, declared in extension.toml.
+	testing: {
+		register: (id: string, handlers: TestHandlers) -> (),
+	},
+	--- Calls between extensions: the functions one exports and a dependency offers.
+	extensions: {
+		--- Offers functions to the extensions that list this one under `dependencies`.
+		export: (functions: { [string]: (...any) -> any }) -> (),
+		--- A table whose functions call what the extension exports, each with a callback last;
+		--- nil when it is not installed or not running.
+		get: (id: string) -> { [string]: (...any) -> () }?,
 	},
 	clipboard: {
 		--- The callback gets the text, or nil when the clipboard holds none.
@@ -342,6 +553,18 @@ declare vireo: {
 		read_file: (path: string, callback: (text: string?, err: string?) -> ()) -> (),
 		--- Matches a glob such as `src/**/*.rs`; at most 5000 absolute paths.
 		find_files: (glob: string, callback: (paths: { string }?, err: string?) -> ()) -> (),
+		--- Hears about files that were created, changed or deleted in the open folders, in batches.
+		watch: (globs: string | { string }, handler: (changes: { FileChange }) -> ()) -> WatchHandle,
+		--- Only with the `files:write` permission: writes a file and the folders above it.
+		write_file: (path: string, text: string, callback: (ok: boolean?, err: string?) -> ()) -> (),
+		--- Only with the `files:write` permission.
+		create_dir: (path: string, callback: (ok: boolean?, err: string?) -> ()) -> (),
+		--- Only with the `files:write` permission; refuses to replace what exists.
+		rename: (from: string, to: string, callback: (ok: boolean?, err: string?) -> ()) -> (),
+		--- Only with the `files:write` permission; a folder goes with everything in it.
+		delete: (path: string, callback: (ok: boolean?, err: string?) -> ()) -> (),
+		--- Only with the `files:write` permission: changes several files as one edit.
+		apply_edit: (edit: WorkspaceEdit, callback: (result: EditResult?, err: string?) -> ()) -> (),
 	},
 	settings: {
 		--- The value people set, or the default; an error for a key that is not declared.
@@ -392,6 +615,22 @@ declare vireo: {
 	process: {
 		--- Starts a program without a shell, in the project folder.
 		run: (command: string, args: { string }, options: ProcessOptions?, callback: (result: ProcessResult?, err: string?) -> ()) -> (),
+	}?,
+	--- Calls `handler` once, after `ms` milliseconds; returns a number to cancel it by.
+	set_timeout: (ms: number, handler: () -> ()) -> number,
+	--- Calls `handler` every `ms` milliseconds, at least 50; returns a number to cancel it by.
+	set_interval: (ms: number, handler: () -> ()) -> number,
+	--- Stops a timer.
+	cancel_timer: (id: number) -> (),
+	--- Only with the `process` permission; nil otherwise.
+	terminals: {
+		--- Starts a terminal in the panel, and returns it.
+		open: (options: TerminalOptions) -> Terminal,
+	}?,
+	--- Only with the `process` permission; nil otherwise.
+	tasks: {
+		--- Runs a task of the project, or one of the extension's, and tells how it ended.
+		run: (name: string, callback: ((result: TaskResult?, err: string?) -> ())?) -> (),
 	}?,
 	--- Writes to Vireo's log, prefixed with the extension id.
 	log: (...any) -> (),

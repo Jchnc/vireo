@@ -87,11 +87,17 @@ impl Workspace {
     /// Builds the open settings tab again, for the settings that extensions declare changed: its
     /// rows are made when it opens.
     pub(super) fn rebuild_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_none() {
+        let Some(tab) = &self.settings else {
             return;
-        }
+        };
+        // The new tab opens where the person was, not on the first page.
+        let (page, search) = tab.view.read(cx).place(cx);
         self.flush_settings(cx);
-        self.settings = Some(self.new_settings_tab(window, cx));
+        let rebuilt = self.new_settings_tab(window, cx);
+        rebuilt
+            .view
+            .update(cx, |view, cx| view.show_page(page, &search, window, cx));
+        self.settings = Some(rebuilt);
         self.sync_settings_guard(cx);
         cx.notify();
     }

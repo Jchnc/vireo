@@ -56,6 +56,9 @@ pub enum ExtensionError {
         /// The requested view.
         view: String,
     },
+    /// No registered extension declares the test provider.
+    #[error("unknown test provider `{0}`")]
+    UnknownProvider(String),
     /// The extension's Luau VM or thread could not be started.
     #[error("extension `{extension}`: {message}")]
     Start {

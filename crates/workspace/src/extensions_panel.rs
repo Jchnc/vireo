@@ -13,9 +13,9 @@ use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, actions, div, px, uniform_list,
 };
 use vireo_ui::list::ListRow;
@@ -63,6 +63,8 @@ pub(crate) enum ExtensionsEvent {
     OpenFolder(String),
     /// Choose a `.vireoext` file to install.
     InstallFile,
+    /// Install the `.vireoext` file that was dropped on the list.
+    InstallPackage(std::path::PathBuf),
     /// Choose a folder to install.
     InstallFolder,
     /// Create an extension from a template.
@@ -525,6 +527,7 @@ fn dot(color: gpui::Hsla, filled: bool) -> AnyElement {
 impl Render for ExtensionsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let drop_tint = theme.primary.opacity(0.08);
         let focused = self.focus.contains_focused(window, cx);
         let searching = !self.query(cx).is_empty();
         let body: AnyElement = if self.rows.is_empty() {
@@ -557,6 +560,16 @@ impl Render for ExtensionsPanel {
             .size_full()
             .text_size(zoomed(13.0))
             .text_color(theme.sidebar_foreground)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_tint))
+            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
+                for path in paths
+                    .paths()
+                    .iter()
+                    .filter(|path| vireo_extensions::is_package(path))
+                {
+                    cx.emit(ExtensionsEvent::InstallPackage(path.clone()));
+                }
+            }))
             .child(
                 controls().child(toolbar().child(div().flex_1().min_w_0().child(
                     SearchField::new("extensions-filter", &self.filter).size(FieldSize::Small),

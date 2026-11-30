@@ -1823,7 +1823,8 @@ impl ProjectPanel {
             file_icons::of_name(&row.name, Lucide::File, cx)
         };
         let git = self.git_state(&row);
-        let git_color = git.map(|state| git_color(state, &theme));
+        let mark = crate::extensions::system::file_mark(&row.path, cx);
+        let git_color = marked_color(mark.as_ref(), git, &theme);
         let (text_color, icon_opacity) =
             row_look(&theme, row.ignored, git_color, active || selected, cut);
         let renaming = self.edit.as_ref().filter(
@@ -1858,19 +1859,8 @@ impl ProjectPanel {
         };
         let panel = panel.clone();
         let remote = self.remote.is_some();
-        let badge = git
-            .filter(|_| !row.is_dir)
-            .map(|state| git_badge(state, git_color.unwrap_or(theme.muted_foreground)));
         let comparing = self.compare_source.as_ref() == Some(&path);
-        let trailing = (badge.is_some() || comparing).then(|| {
-            h_flex()
-                .gap_1p5()
-                .items_center()
-                .when(comparing, |el| {
-                    el.child(compare_marker(theme.muted_foreground))
-                })
-                .children(badge)
-        });
+        let trailing = trailing_marks(index, row.is_dir, git, git_color, mark, comparing, &theme);
         let dragged = (!row.is_dir).then(|| DraggedFile {
             path: path.clone(),
             files: self.dragged_with(&path),
@@ -1919,6 +1909,80 @@ fn git_color(state: vireo_git::FileStatus, theme: &Theme) -> Hsla {
         FileStatus::Added | FileStatus::Untracked => theme.success,
         FileStatus::Deleted | FileStatus::Conflicted => theme.danger,
         FileStatus::Renamed => theme.info,
+    }
+}
+
+/// The color an extension's mark draws a name and its badge in.
+fn mark_color(tone: vireo_extensions::Tone, theme: &Theme) -> Hsla {
+    use vireo_extensions::Tone;
+    match tone {
+        Tone::Accent => theme.primary,
+        Tone::Info => theme.info,
+        Tone::Success => theme.success,
+        Tone::Warning => theme.warning,
+        Tone::Error => theme.danger,
+        Tone::Muted => theme.muted_foreground,
+    }
+}
+
+/// What a row shows after its name: the mark of the file picked for a comparison, the badge of
+/// an extension, and the letter of version control. A badge of an extension stands in place of the
+/// letter; a mark with none only tints the name.
+fn trailing_marks(
+    index: usize,
+    is_dir: bool,
+    git: Option<vireo_git::FileStatus>,
+    git_color: Option<Hsla>,
+    mark: Option<crate::extensions::system::ResolvedMark>,
+    comparing: bool,
+    theme: &Theme,
+) -> Option<AnyElement> {
+    let letter = git
+        .filter(|_| !is_dir)
+        .filter(|_| mark.as_ref().is_none_or(|mark| mark.badge.is_none()))
+        .map(|state| git_badge(state, git_color.unwrap_or(theme.muted_foreground)));
+    let badge = mark
+        .filter(|mark| mark.badge.is_some())
+        .map(|mark| mark_badge(index, &mark, theme));
+    (letter.is_some() || comparing || badge.is_some()).then(|| {
+        h_flex()
+            .gap_1p5()
+            .items_center()
+            .when(comparing, |el| {
+                el.child(compare_marker(theme.muted_foreground))
+            })
+            .children(badge)
+            .children(letter)
+            .into_any_element()
+    })
+}
+
+/// The color of a name: what an extension marks it with wins over the state in version control.
+fn marked_color(
+    mark: Option<&crate::extensions::system::ResolvedMark>,
+    git: Option<vireo_git::FileStatus>,
+    theme: &Theme,
+) -> Option<Hsla> {
+    mark.map(|mark| mark_color(mark.tone, theme))
+        .or_else(|| git.map(|state| git_color(state, theme)))
+}
+
+/// The badge an extension puts after a name, with its tip.
+fn mark_badge(
+    index: usize,
+    mark: &crate::extensions::system::ResolvedMark,
+    theme: &Theme,
+) -> AnyElement {
+    let badge = div()
+        .id(("mark-badge", index))
+        .text_size(zoomed(11.0))
+        .text_color(mark_color(mark.tone, theme))
+        .children(mark.badge.clone());
+    match &mark.tooltip {
+        Some(tip) => {
+            vireo_ui::tip::Tipped::new(("mark", index), tip.clone(), badge).into_any_element()
+        }
+        None => badge.into_any_element(),
     }
 }
 
