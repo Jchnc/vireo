@@ -386,6 +386,8 @@ pub(crate) enum BottomPane {
     Problems,
     Terminal,
     DebugConsole,
+    /// A view an extension contributes.
+    Extension(ViewId),
 }
 
 /// Whether a tab that is shown once, such as the settings, is open, and the one showing.
@@ -1453,6 +1455,22 @@ mod tests {
         let json = remembered.to_json().expect("serializes");
         assert!(json.starts_with(r#"{"version":1,"files":["#), "{json}");
         assert_eq!(State::parse(&json), Ok(remembered));
+    }
+
+    #[test]
+    fn a_tab_of_the_panel_that_an_extension_contributes_is_saved_by_its_id() {
+        let tab = BottomPane::Extension(ViewId::new("acme.notes.log"));
+        let json = serde_json::to_string(&tab).expect("serializes");
+        assert_eq!(json, r#"{"extension":"acme.notes.log"}"#);
+        assert_eq!(
+            serde_json::from_str::<BottomPane>(&json).expect("loads"),
+            tab
+        );
+        // A layout saved before panels had extension tabs still reads.
+        assert_eq!(
+            serde_json::from_str::<BottomPane>(r#""debug_console""#).expect("loads"),
+            BottomPane::DebugConsole
+        );
     }
 
     #[test]

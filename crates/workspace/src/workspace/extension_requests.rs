@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use vireo_editor_view::EditorView;
 use vireo_extensions::{
-    CommandContext, Event, Level, MAX_TEXT_BYTES, PickItem, Request, Token, ViewUpdate,
+    CommandContext, Event, Level, MAX_TEXT_BYTES, PickItem, Request, Token, ViewLocation,
+    ViewUpdate,
 };
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
@@ -18,8 +19,9 @@ use vireo_ui::toast::Toast;
 use super::Workspace;
 use super::sidebar::SidebarView;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
+use crate::bottom_tabs::Tab;
 use crate::extension_views::{ExtensionView, ViewId};
-use crate::extensions::{self, RunExtensionCommand};
+use crate::extensions::{self, RunExtensionCommand, ShowPanelView};
 use crate::go_to::CommandId;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -189,6 +191,14 @@ impl Workspace {
         {
             self.sidebar.view = SidebarView::Explorer;
         }
+        // A tab of the panel that is gone gives way too; the panel closes.
+        if let Some(Tab::Extension(id)) = self.bottom
+            && extensions::view_decl(id, cx).is_none()
+            && !changes.fresh
+        {
+            self.bottom = None;
+            self.panel.set_maximized(false);
+        }
         cx.notify();
     }
 
@@ -334,9 +344,19 @@ impl Workspace {
             return;
         }
         // A view is listed with the commands, and is shown instead of run.
-        if let Some(view) = extensions::sidebar_view_named(id, cx) {
-            self.show_sidebar_view(SidebarView::ExtensionView(view), window, cx);
-            return;
+        match extensions::view_named(id, cx) {
+            Some((view, ViewLocation::Sidebar)) => {
+                self.show_sidebar_view(SidebarView::ExtensionView(view), window, cx);
+                return;
+            }
+            Some((view, ViewLocation::Panel)) => {
+                let shown = ShowPanelView {
+                    id: view.as_str().to_owned(),
+                };
+                self.show_panel_view(&shown, window, cx);
+                return;
+            }
+            None => {}
         }
         let context = self
             .active_editor()

@@ -141,7 +141,18 @@ pub struct CommandContribution {
     pub title: String,
 }
 
-/// A view the extension draws, shown in the sidebar.
+/// Where a view is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewLocation {
+    /// In the sidebar, with a button on the view rail.
+    #[default]
+    Sidebar,
+    /// As a tab of the bottom panel, beside the terminal and the problems.
+    Panel,
+}
+
+/// A view the extension draws, shown in the sidebar or the bottom panel.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewContribution {
@@ -149,7 +160,11 @@ pub struct ViewContribution {
     pub id: String,
     /// Title of the view.
     pub title: String,
-    /// Lucide icon name of the view's button, such as `notebook-pen`.
+    /// Where the view is shown; the sidebar when left out.
+    #[serde(default)]
+    pub location: ViewLocation,
+    /// Lucide icon name of the view's button on the rail, such as `notebook-pen`. A view in the
+    /// panel is a tab with no icon.
     #[serde(default)]
     pub icon: Option<String>,
 }

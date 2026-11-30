@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use vireo_extensions::{
-    Children, HandlerId, Input, Node, SelectOption, ViewEvent, ViewState, ViewTree, ViewUpdate,
-    ViewValue,
+    Children, HandlerId, Input, Node, SelectOption, ViewEvent, ViewLocation, ViewState, ViewTree,
+    ViewUpdate, ViewValue,
 };
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
@@ -28,6 +28,7 @@ use super::lines::{self, Line, Memory, RowLine};
 use super::{
     Activate, Collapse, Expand, KEY_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious,
 };
+use crate::bottom_tabs::{self, Tab};
 use crate::extensions;
 use crate::tree_guides;
 
@@ -111,6 +112,10 @@ pub(crate) struct ExtensionView {
     /// The width of the list when every line was last given the height of a row, or nothing
     /// when some has not been.
     hinted_width: Pixels,
+    /// What the header of the bottom panel shows, for a view that is a tab of it: whether the
+    /// panel fills the window's body, and the count of problems the Problems tab carries.
+    maximized: bool,
+    problems: usize,
 }
 
 impl Focusable for ExtensionView {
@@ -136,6 +141,24 @@ impl ExtensionView {
             sent: 0,
             handled: 0,
             hinted_width: Pixels::ZERO,
+            maximized: false,
+            problems: 0,
+        }
+    }
+
+    /// Whether the panel the view is a tab of fills the window's body.
+    pub(crate) fn set_maximized(&mut self, maximized: bool, cx: &mut Context<Self>) {
+        if self.maximized != maximized {
+            self.maximized = maximized;
+            cx.notify();
+        }
+    }
+
+    /// The count of problems the header of the panel shows on the Problems tab.
+    pub(crate) fn set_problem_count(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.problems != count {
+            self.problems = count;
+            cx.notify();
         }
     }
 
@@ -589,6 +612,9 @@ impl Render for ExtensionView {
         // answer shows nothing, and a slow one a quiet spinner in the corner: the view stays
         // as it was and keeps taking input.
         let waiting = self.status == Status::Ready && self.sent > self.handled;
+        let panel = extensions::view_decl(self.id, cx)
+            .is_some_and(|view| view.location == ViewLocation::Panel);
+        let theme = cx.theme().clone();
         v_flex()
             .id(self.id.as_str())
             .key_context(KEY_CONTEXT)
@@ -602,7 +628,13 @@ impl Render for ExtensionView {
             .on_action(cx.listener(Self::activate))
             .size_full()
             .text_size(zoomed(12.5))
-            .text_color(cx.theme().sidebar_foreground)
+            .when(panel, |el| {
+                el.bg(theme.background).text_color(theme.foreground).child(
+                    bottom_tabs::header(Tab::Extension(self.id), self.problems)
+                        .maximized(self.maximized),
+                )
+            })
+            .when(!panel, |el| el.text_color(theme.sidebar_foreground))
             .child(
                 div()
                     .relative()
@@ -610,12 +642,13 @@ impl Render for ExtensionView {
                     .min_h_0()
                     .child(body)
                     .when(waiting, |el| {
-                        // In the header row above the view, which an extension's view gives no tools to
-                        // share it with, so that it covers none of the view's fields.
+                        // In the header row above a view of the sidebar, which gives it no tools
+                        // to share it with, so that it covers none of the view's fields; in the
+                        // corner of a view of the panel, which has its own header.
                         el.child(
                             div()
                                 .absolute()
-                                .top(zoomed(-22.0))
+                                .top(zoomed(if panel { 6.0 } else { -22.0 }))
                                 .right(zoomed(12.0))
                                 .child(after_delay(
                                     div().child(Spinner::new().size(12.0)),

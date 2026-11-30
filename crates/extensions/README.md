@@ -42,6 +42,7 @@ title = "Count Words"          # palette label: "<extension name>: <title>"
 [[views]]
 id = "acme.word-count.stats"   # must start with the extension id and a dot
 title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
+location = "sidebar"           # "sidebar" (the default) or "panel"
 icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when missing
 ```
 
@@ -231,10 +232,11 @@ Settings appear in Vireo's Settings under *Extensions*, in a group named after t
 [[views]]
 id = "acme.word-count.stats"   # must start with the extension id and a dot
 title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
-icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when missing
+location = "panel"             # "sidebar" (the default) or "panel"
+icon = "chart-bar"             # optional Lucide icon name of the rail button; a puzzle piece when missing
 ```
 
-A view is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. The script registers what the view shows with `vireo.views.register`, see [Views](#views). The extension starts the first time the view is shown.
+A view with `location = "sidebar"` is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. One with `location = "panel"` is a tab of the bottom panel, after Problems, Terminal and Debug Console: it has no icon, its badge is the count after its title, and when the panel is too narrow for every tab it goes behind the chevron with the others. The panel remembers which tab it showed. Either way the script registers what the view shows with `vireo.views.register`, see [Views](#views), and the extension starts the first time the view is shown. The palette lists `View: Show <title>` for each view, which shows it and moves the focus into it.
 
 ### Permissions
 
@@ -570,7 +572,7 @@ Scripts run in Luau's sandbox: the standard libraries are read-only, `io`, `debu
 
 ## Views
 
-An extension can add its own views to the sidebar, each with a button on the view rail. It does not draw them: it describes them, in Luau, as a tree of a few elements, and Vireo draws that tree with the widgets of its own views. A view therefore follows the theme and the zoom, scrolls, folds, takes the keyboard and opens its menus exactly like the ones Vireo ships, and a script can never hold up the window: the script runs on its own thread, Vireo draws what it last described, and a view whose script is slow shows a quiet placeholder until it has something to show.
+An extension can add its own views to the sidebar, each with a button on the view rail, or to the bottom panel, each a tab. It does not draw them: it describes them, in Luau, as a tree of a few elements, and Vireo draws that tree with the widgets of its own views. A view therefore follows the theme and the zoom, scrolls, folds, takes the keyboard and opens its menus exactly like the ones Vireo ships, and a script can never hold up the window: the script runs on its own thread, Vireo draws what it last described, and a view whose script is slow shows a quiet placeholder until it has something to show.
 
 A view needs three things: a `[[views]]` entry in `extension.toml`, a render function registered for it, and the elements the function returns.
 

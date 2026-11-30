@@ -41,7 +41,7 @@ pub use host::{
 };
 pub use manifest::{
     Activation, CommandContribution, LanguageContribution, MANIFEST_FILE, Manifest,
-    ServerContribution, ThemeContribution, ViewContribution,
+    ServerContribution, ThemeContribution, ViewContribution, ViewLocation,
 };
 pub use package::{
     PACKAGE_EXTENSION, PackageError, Prepared, is_package, pack, package_name, prepare,

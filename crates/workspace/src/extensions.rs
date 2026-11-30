@@ -22,8 +22,8 @@ use futures::channel::mpsc;
 use serde_json::Value;
 use vireo_extensions::{
     CommandContext, EditorSnapshot, Event, Extension, Folder, Host, MenuPlace, PREFERENCES_FILE,
-    Preferences, Profile, Request, ServerContribution, Severity, Token, ViewEvent, ViewState,
-    ViewUpdate, When, check, script_site,
+    Preferences, Profile, Request, ServerContribution, Severity, Token, ViewEvent, ViewLocation,
+    ViewState, ViewUpdate, When, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -42,8 +42,16 @@ pub(crate) struct ViewDecl {
     pub extension: String,
     pub id: ViewId,
     pub title: String,
+    pub location: ViewLocation,
     /// The Lucide name of its icon.
     pub icon: Option<String>,
+}
+
+/// Shows the view `id` of an extension as a tab of the bottom panel. The tabs carry it.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = extensions, no_json)]
+pub(crate) struct ShowPanelView {
+    pub id: String,
 }
 
 /// Runs the extension command `id`. The key bindings, menu items and status
@@ -920,19 +928,31 @@ fn view_decls(list: &[Extension]) -> Vec<ViewDecl> {
                 extension: extension.manifest.id.clone(),
                 id: ViewId::new(&view.id),
                 title: view.title.clone(),
+                location: view.location,
                 icon: view.icon.clone(),
             })
         })
         .collect()
 }
 
-/// The views the extensions contribute to the sidebar, in the order of their manifests.
-pub(crate) fn sidebar_views(cx: &App) -> Vec<ViewId> {
+/// The views the extensions contribute to `location`, in the order of their manifests.
+fn views_in(location: ViewLocation, cx: &App) -> Vec<ViewId> {
     cx.try_global::<Extensions>()
         .into_iter()
         .flat_map(|extensions| &extensions.views)
+        .filter(|view| view.location == location)
         .map(|view| view.id)
         .collect()
+}
+
+/// The views the extensions contribute to the sidebar, in the order of their manifests.
+pub(crate) fn sidebar_views(cx: &App) -> Vec<ViewId> {
+    views_in(ViewLocation::Sidebar, cx)
+}
+
+/// The views the extensions contribute to the bottom panel, in the order of their manifests.
+pub(crate) fn panel_views(cx: &App) -> Vec<ViewId> {
+    views_in(ViewLocation::Panel, cx)
 }
 
 /// The view `id`, if an extension contributes it.
@@ -943,11 +963,13 @@ pub(crate) fn view_decl(id: ViewId, cx: &App) -> Option<&ViewDecl> {
         .find(|view| view.id == id)
 }
 
-/// The sidebar view that has the id `id`, spelled as in a manifest.
-pub(crate) fn sidebar_view_named(id: &str, cx: &App) -> Option<ViewId> {
-    sidebar_views(cx)
-        .into_iter()
-        .find(|view| view.as_str() == id)
+/// The view that has the id `id`, spelled as in a manifest, and where it is shown.
+pub(crate) fn view_named(id: &str, cx: &App) -> Option<(ViewId, ViewLocation)> {
+    cx.try_global::<Extensions>()?
+        .views
+        .iter()
+        .find(|view| view.id.as_str() == id)
+        .map(|view| (view.id, view.location))
 }
 
 /// The count on the icon of the view `id`, if it has one.

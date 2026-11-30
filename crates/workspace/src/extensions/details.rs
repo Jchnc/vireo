@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use vireo_extensions::{Manifest, MenuPlace, SettingKind, builtin_command};
+use vireo_extensions::{Manifest, MenuPlace, SettingKind, ViewLocation, builtin_command};
 
 /// A kind of thing an extension adds, with one line for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +90,10 @@ pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
             lines: manifest
                 .views
                 .iter()
-                .map(|view| view.title.clone())
+                .map(|view| match view.location {
+                    ViewLocation::Sidebar => view.title.clone(),
+                    ViewLocation::Panel => format!("{} (bottom panel)", view.title),
+                })
                 .collect(),
         });
     }
@@ -233,6 +236,11 @@ file_names = ["Rustfile"]
 id = "acme.x.go"
 title = "Go"
 
+[[views]]
+id = "acme.x.log"
+title = "Log"
+location = "panel"
+
 [[keybindings]]
 key = "alt-g"
 command = "acme.x.go"
@@ -262,6 +270,10 @@ title = "Goal"
                 Group {
                     title: "Commands",
                     lines: vec!["X: Go".to_owned()]
+                },
+                Group {
+                    title: "Views",
+                    lines: vec!["Log (bottom panel)".to_owned()]
                 },
                 Group {
                     title: "Key bindings",

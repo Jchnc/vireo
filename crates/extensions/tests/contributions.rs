@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::json;
 use vireo_extensions::{
-    Condition, ExtensionError, Manifest, MenuPlace, Permission, SettingKind, When,
+    Condition, ExtensionError, Manifest, MenuPlace, Permission, SettingKind, ViewLocation, When,
 };
 
 const HEAD: &str = "id = \"acme.demo\"\nname = \"Demo\"\nversion = \"1.0.0\"\n";
@@ -110,6 +110,27 @@ fn keys_and_status_items_may_name_a_command_of_vireo() {
     )
     .expect_err("refused");
     assert!(own.to_string().contains("command of Vireo's own"), "{own}");
+}
+
+#[test]
+fn a_view_is_in_the_sidebar_unless_it_says_it_is_in_the_panel() {
+    let views = |location: &str| {
+        let extra = format!("[[views]]\nid = \"acme.demo.log\"\ntitle = \"Log\"\n{location}");
+        parse(&extra).map(|manifest| manifest.views[0].location)
+    };
+    assert_eq!(views("").unwrap(), ViewLocation::Sidebar);
+    assert_eq!(
+        views("location = \"sidebar\"\n").unwrap(),
+        ViewLocation::Sidebar
+    );
+    assert_eq!(
+        views("location = \"panel\"\n").unwrap(),
+        ViewLocation::Panel
+    );
+    let wrong = views("location = \"editor\"\n")
+        .expect_err("unknown place")
+        .to_string();
+    assert!(wrong.contains("editor"), "{wrong}");
 }
 
 #[test]
