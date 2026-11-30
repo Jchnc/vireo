@@ -299,6 +299,8 @@ mod tests {
             ("a.md", "Markdown"),
             ("a.markdown", "Markdown"),
             ("a.lua", "Lua"),
+            ("init.luau", "Luau"),
+            (".luaurc", "JSONC"),
         ];
         for (path, name) in cases {
             assert_eq!(detect(path, None).as_deref(), Some(name), "{path}");
@@ -336,6 +338,7 @@ mod tests {
             ("#!/usr/bin/env zsh", "Bash"),
             ("#!/usr/bin/env node", "JavaScript"),
             ("#!/usr/bin/env lua", "Lua"),
+            ("#!/usr/bin/env luau", "Luau"),
         ] {
             assert_eq!(
                 detect("script", Some(line)).as_deref(),
@@ -370,7 +373,7 @@ mod tests {
         let registry = LanguageRegistry::new();
         assert!(registry.names().all(|n| n != "Markdown Inline"));
         assert!(registry.by_name("markdown_inline").is_some());
-        assert_eq!(registry.names().count(), 29);
+        assert_eq!(registry.names().count(), 30);
     }
 
     #[test]
@@ -415,5 +418,7 @@ mod tests {
         assert_eq!(get("markdown").block_comment(), Some(("<!-- ", " -->")));
         assert_eq!(get("python").line_comment(), Some("# "));
         assert_eq!(get("lua").line_comment(), Some("-- "));
+        assert_eq!(get("luau").line_comment(), Some("-- "));
+        assert_eq!(get("luau").block_comment(), Some(("--[[", "]]")));
     }
 }
