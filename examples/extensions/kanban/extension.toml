@@ -3,6 +3,8 @@ name = "Kanban"
 version = "1.0.0"
 api = "1"
 description = "Opens *.board.json files as a board of cards that you drag between columns."
+categories = ["Tools"]
+keywords = ["board", "cards", "tasks", "json"]
 main = "init.luau"
 
 [[pages]]

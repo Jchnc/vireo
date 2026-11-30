@@ -3,6 +3,8 @@ name = "Margin Notes"
 version = "1.0.0"
 api = "1"
 description = "Marks TODO and FIXME notes in the margin, counts them in the status bar and jumps between them."
+categories = ["Productivity"]
+keywords = ["todo", "fixme", "notes"]
 main = "init.luau"
 activation = ["onStartup"]
 

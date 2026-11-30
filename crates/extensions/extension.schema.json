@@ -630,6 +630,14 @@
       },
       "type": "array"
     },
+    "categories": {
+      "default": [],
+      "description": "What kind of extension it is, for browsing a registry: `Themes`,\n`Languages`, `Tools`... Free text; registries list the ones they have.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "commands": {
       "description": "Commands the script may register.",
       "items": {
@@ -656,6 +664,10 @@
       },
       "type": "array"
     },
+    "homepage": {
+      "description": "Address of the extension's website.",
+      "type": "string"
+    },
     "icon_themes": {
       "description": "Contributed icon theme files.",
       "items": {
@@ -671,6 +683,14 @@
       "description": "Key bindings for the extension's commands.",
       "items": {
         "$ref": "#/$defs/KeybindingContribution"
+      },
+      "type": "array"
+    },
+    "keywords": {
+      "default": [],
+      "description": "Words a search of a registry finds the extension by.",
+      "items": {
+        "type": "string"
       },
       "type": "array"
     },
@@ -716,6 +736,10 @@
         "$ref": "#/$defs/Permission"
       },
       "type": "array"
+    },
+    "repository": {
+      "description": "Address of the extension's source code.",
+      "type": "string"
     },
     "settings": {
       "description": "Typed settings shown under the extension in Vireo's settings.",
