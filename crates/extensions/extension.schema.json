@@ -11,6 +11,10 @@
           "description": "`onSave`: When any file is saved."
         },
         {
+          "const": "onTests",
+          "description": "`onTests`: When the Testing view first lists tests."
+        },
+        {
           "description": "`onCommand:<id>`: When the command with this id runs.",
           "pattern": "^onCommand:.+$",
           "type": "string"
@@ -175,11 +179,15 @@
         },
         {
           "const": "files:outside-project",
-          "description": "`files:outside-project`: Read files outside the folders you have open."
+          "description": "`files:outside-project`: Read and change files outside the folders you have open."
         },
         {
           "const": "process",
-          "description": "`process`: Run programs on this computer."
+          "description": "`process`: Run programs on this computer, in terminals and tasks."
+        },
+        {
+          "const": "files:write",
+          "description": "`files:write`: Create, change, move and delete files in the folders you have open."
         }
       ]
     },
@@ -320,6 +328,97 @@
       ],
       "type": "object"
     },
+    "TaskContribution": {
+      "additionalProperties": false,
+      "description": "A task the extension adds to `Tasks: Run Task…`, run in a terminal of the panel with its\noutput read for problems.",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Words added after the command, quoted for the shell.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "description": "The program, or a whole command line for the shell. `${workspaceFolder}` stands for the\nproject's folder.",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "The folder to run in, relative to the project's; the project's when left out.",
+          "type": "string"
+        },
+        "default": {
+          "default": false,
+          "description": "Whether it is the task its group runs without asking.",
+          "type": "boolean"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Environment variables for the program.",
+          "type": "object"
+        },
+        "group": {
+          "$ref": "#/$defs/TaskGroup",
+          "description": "Makes the task one that build or test shortcuts can run."
+        },
+        "name": {
+          "description": "Name shown in the list, after the name of the extension; unique among the extension's tasks.",
+          "type": "string"
+        },
+        "problem_matcher": {
+          "description": "How the output is read for errors and warnings: `rustc`, `cargo`, `tsc`, `eslint`, `gcc`,\n`python`, `generic`, `auto` (the default) or `none`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
+    "TaskGroup": {
+      "description": "What a task is for, which picks the one `Ctrl+Shift+B` and the test command run.",
+      "oneOf": [
+        {
+          "const": "build",
+          "description": "`build`: Builds the project.",
+          "type": "string"
+        },
+        {
+          "const": "test",
+          "description": "`test`: Runs its tests.",
+          "type": "string"
+        }
+      ]
+    },
+    "TestProviderContribution": {
+      "additionalProperties": false,
+      "description": "A source of tests the extension lists and runs, for tools Vireo does not know. Its tests are\nshown in the Testing view beside Vireo's own, under the provider's name.",
+      "properties": {
+        "debug": {
+          "default": false,
+          "description": "Whether the extension handles requests to debug tests: the Testing view then offers\nDebug, and the provider's `run` function is called with `request.debug` set.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Provider id; starts with the extension id followed by `.`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What the provider's tests are grouped under, such as the name of the tool.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
     "ThemeContribution": {
       "additionalProperties": false,
       "description": "A theme file shipped by an extension.",
@@ -421,7 +520,7 @@
   "description": "The manifest of a Vireo extension: what it is and everything it contributes.",
   "properties": {
     "activation": {
-      "description": "Events that start the script. Unset or empty, the script starts when\none of the declared commands runs or one of the declared views is\nopened. After parsing it is never empty when the extension declares\ncommands or views.",
+      "description": "Events that start the script. Unset or empty, the script starts when\none of the declared commands runs, one of the declared views is\nopened or the Testing view lists tests. After parsing it is never empty\nwhen the extension declares commands, views or test providers.",
       "items": {
         "$ref": "#/$defs/Activation"
       },
@@ -443,6 +542,14 @@
       "description": "Commands the script may register.",
       "items": {
         "$ref": "#/$defs/CommandContribution"
+      },
+      "type": "array"
+    },
+    "dependencies": {
+      "default": [],
+      "description": "Ids of extensions this one calls through `vireo.extensions.get`. They start before this\none does and are the only ones it can call.",
+      "items": {
+        "type": "string"
       },
       "type": "array"
     },
@@ -515,6 +622,20 @@
       "description": "Items the extension adds to the status bar.",
       "items": {
         "$ref": "#/$defs/StatusItemContribution"
+      },
+      "type": "array"
+    },
+    "tasks": {
+      "description": "Tasks added to `Tasks: Run Task…`. They run programs, so the extension must list the\n`process` permission.",
+      "items": {
+        "$ref": "#/$defs/TaskContribution"
+      },
+      "type": "array"
+    },
+    "test_providers": {
+      "description": "Sources of tests for the Testing view that the script may register.",
+      "items": {
+        "$ref": "#/$defs/TestProviderContribution"
       },
       "type": "array"
     },

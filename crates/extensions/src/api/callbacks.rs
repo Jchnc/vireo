@@ -14,14 +14,29 @@ use crate::worker::Job;
 pub(crate) struct Env {
     pub context: Arc<ApiContext>,
     pending: Table,
+    listeners: Table,
 }
 
 impl Env {
-    pub(super) fn new(context: &Arc<ApiContext>, pending: &Table) -> Self {
+    pub(crate) fn new(context: &Arc<ApiContext>, pending: &Table, listeners: &Table) -> Self {
         Self {
             context: Arc::clone(context),
             pending: pending.clone(),
+            listeners: listeners.clone(),
         }
+    }
+
+    /// Keeps `value`, a function or a table of functions, for events that come more than once,
+    /// until [`Self::forget`]. The number it returns names it to the interface and the host.
+    pub(super) fn listen(&self, value: impl mlua::IntoLua) -> Result<u64> {
+        let id = self.context.token().id;
+        self.listeners.set(id, value)?;
+        Ok(id)
+    }
+
+    /// Stops keeping what [`Self::listen`] kept under `id`.
+    pub(super) fn forget(&self, id: u64) -> Result<()> {
+        self.listeners.set(id, Value::Nil)
     }
 
     /// Remembers `callback` until the question the returned token names is
@@ -74,6 +89,11 @@ impl Callback {
         };
         self.function.call::<()>(args)
     }
+}
+
+/// What [`Env::listen`] kept under `id`.
+pub(crate) fn listener(registry: &Registry, id: u64) -> Result<Value> {
+    registry.listeners.get(id)
 }
 
 /// Removes and returns the callback that waits for question `id`.

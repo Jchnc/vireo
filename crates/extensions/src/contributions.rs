@@ -19,13 +19,20 @@ pub enum Permission {
     Network,
     /// Reading files outside the open folders with `vireo.workspace`.
     FilesOutsideProject,
-    /// `vireo.process`: starting programs.
+    /// `vireo.process`: starting programs; also terminals, which run them, and tasks.
     Process,
+    /// Creating, changing, moving and deleting files in the open folders.
+    FilesWrite,
 }
 
 impl Permission {
     /// Every permission, in the order they are listed to people.
-    pub const ALL: [Self; 3] = [Self::Network, Self::FilesOutsideProject, Self::Process];
+    pub const ALL: [Self; 4] = [
+        Self::Network,
+        Self::FilesOutsideProject,
+        Self::Process,
+        Self::FilesWrite,
+    ];
 
     /// The name used in `extension.toml`.
     pub fn name(self) -> &'static str {
@@ -33,6 +40,7 @@ impl Permission {
             Self::Network => "network",
             Self::FilesOutsideProject => "files:outside-project",
             Self::Process => "process",
+            Self::FilesWrite => "files:write",
         }
     }
 
@@ -40,8 +48,11 @@ impl Permission {
     pub fn describe(self) -> &'static str {
         match self {
             Self::Network => "Send and receive data over the network.",
-            Self::FilesOutsideProject => "Read files outside the folders you have open.",
-            Self::Process => "Run programs on this computer.",
+            Self::FilesOutsideProject => "Read and change files outside the folders you have open.",
+            Self::Process => "Run programs on this computer, in terminals and tasks.",
+            Self::FilesWrite => {
+                "Create, change, move and delete files in the folders you have open."
+            }
         }
     }
 }

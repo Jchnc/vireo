@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use mlua::{Error, Function, Lua, LuaOptions, Result, StdLib, Table, VmState};
 use serde_json::Value;
+use vireo_fs::PathChange;
 
-use crate::api::{self, ApiContext, Registry};
+use crate::api::{self, ApiContext, Call, Registry};
 use crate::extension::Extension;
 use crate::host::{CommandContext, Event, EventKind, Interest, Limits, Request, RequestSink};
 use crate::profile::Profiler;
 use crate::snapshot::Shared;
+use crate::system::{TerminalEvent, TestRequest};
 use crate::ui::ViewEvent;
 
 /// Work queued for an extension's thread.
@@ -37,6 +39,27 @@ pub(crate) enum Job {
     Answer {
         id: u64,
         answer: std::result::Result<Value, String>,
+    },
+    /// A timer of the script is due.
+    Timer {
+        id: u64,
+        repeat: bool,
+    },
+    /// Files of the open folders changed.
+    Files(Arc<Vec<PathChange>>),
+    /// A terminal the script started printed lines or ended.
+    Terminal {
+        id: u64,
+        event: TerminalEvent,
+    },
+    /// The person cancelled a progress notice.
+    Cancel(u64),
+    /// Another extension calls a function this one exports.
+    Call(Call),
+    /// The Testing view asks a provider of this extension for something.
+    Test {
+        provider: String,
+        request: TestRequest,
     },
     /// Ends the thread; the queue stays open while the VM can still send to itself.
     Stop,
@@ -87,15 +110,24 @@ pub(crate) fn run(
             Job::View { view, event, seq } => vm.run_view_event(&view, event, seq),
             Job::Setting { key, value } => vm.dispatch_setting(&key, &value),
             Job::Answer { id, answer } => vm.deliver(id, answer),
+            Job::Timer { id, repeat } => vm.run_timer(id, repeat),
+            Job::Files(changes) => vm.run_files(&changes),
+            Job::Terminal { id, event } => vm.run_terminal(id, event),
+            Job::Cancel(id) => vm.run_cancel(id),
+            Job::Call(call) => vm.run_call(call),
+            Job::Test { provider, request } => vm.run_test(&provider, request),
             Job::Stop => break,
         }
         vm.flush_views();
     }
+    vm.registry.timers.close();
 }
 
 struct Vm {
     lua: Lua,
     registry: Registry,
+    env: api::Env,
+    shared: Arc<Shared>,
     budget: Arc<Budget>,
     extension: Extension,
     sink: RequestSink,
@@ -122,6 +154,7 @@ impl Vm {
 
         let context = Arc::new(ApiContext::new(&spec));
         let registry = api::install(&lua, &context, &spec.interest)?;
+        let env = api::Env::new(&context, &registry.pending, &registry.listeners);
         lua.sandbox(true)?;
 
         let budget = Arc::new(Budget::new(spec.cancel));
@@ -131,6 +164,8 @@ impl Vm {
         Ok(Self {
             lua,
             registry,
+            env,
+            shared: spec.shared,
             budget,
             extension: spec.extension,
             sink: spec.sink,
@@ -227,6 +262,110 @@ impl Vm {
                 return Ok(());
             };
             callback.call(&self.lua, answer)
+        });
+    }
+
+    /// Calls the function that waits under `id`, which a timer or a notice kept.
+    fn run_listener(
+        &self,
+        what: &str,
+        id: u64,
+        forget: bool,
+        arg: impl FnOnce(&Lua) -> Result<mlua::MultiValue>,
+    ) {
+        self.call(what, || {
+            let mlua::Value::Function(function) = api::listener(&self.registry, id)? else {
+                return Ok(());
+            };
+            if forget {
+                self.registry.listeners.set(id, mlua::Value::Nil)?;
+            }
+            function.call::<()>(arg(&self.lua)?)
+        });
+    }
+
+    fn run_timer(&self, id: u64, repeat: bool) {
+        if repeat {
+            self.registry.timers.taken(id);
+        }
+        self.run_listener("a timer", id, !repeat, |_| Ok(mlua::MultiValue::new()));
+    }
+
+    fn run_cancel(&self, id: u64) {
+        self.run_listener("a cancel handler", id, false, |_| {
+            Ok(mlua::MultiValue::new())
+        });
+    }
+
+    /// Tells every watch the changes that match its globs.
+    fn run_files(&self, changes: &[PathChange]) {
+        let folders = self.shared.folder_list();
+        let watches: Vec<u64> = self
+            .registry
+            .watches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        for id in watches {
+            let matching: Vec<&PathChange> = self
+                .registry
+                .watches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .find(|(watch, _)| *watch == id)
+                .map(|(_, watch)| watch.matching(&folders, changes))
+                .unwrap_or_default();
+            if matching.is_empty() {
+                continue;
+            }
+            self.run_listener("a file watcher", id, false, |lua| {
+                let list = lua.create_table()?;
+                for change in matching {
+                    let entry = lua.create_table()?;
+                    entry.set("path", change.path.display().to_string())?;
+                    entry.set("kind", api::kind_name(change.kind))?;
+                    list.push(entry)?;
+                }
+                Ok(mlua::MultiValue::from_iter([mlua::Value::Table(list)]))
+            });
+        }
+    }
+
+    fn run_terminal(&self, id: u64, event: TerminalEvent) {
+        self.call("a terminal handler", || {
+            let mlua::Value::Table(handlers) = api::listener(&self.registry, id)? else {
+                return Ok(());
+            };
+            match event {
+                TerminalEvent::Output(lines) => {
+                    if let Some(function) = handlers.get::<Option<Function>>("output")? {
+                        function.call::<()>(lines)?;
+                    }
+                }
+                TerminalEvent::Exited(code) => {
+                    self.registry.listeners.set(id, mlua::Value::Nil)?;
+                    if let Some(function) = handlers.get::<Option<Function>>("exit")? {
+                        function.call::<()>(code)?;
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+
+    fn run_call(&self, call: Call) {
+        let id = &self.extension.manifest.id;
+        self.call("an exported function", || {
+            api::serve_call(&self.lua, &self.registry, id, call)
+        });
+    }
+
+    fn run_test(&self, provider: &str, request: TestRequest) {
+        self.call(&format!("test provider `{provider}`"), || {
+            api::serve_test(&self.lua, &self.env, &self.registry, provider, request)
         });
     }
 

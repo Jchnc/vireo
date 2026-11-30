@@ -48,8 +48,10 @@ fn an_unsupported_api_is_refused_with_a_clear_message() {
 
 #[test]
 fn permissions_are_known_names_listed_once() {
-    let manifest =
-        parse("permissions = [\"network\", \"files:outside-project\", \"process\"]\n").unwrap();
+    let manifest = parse(
+        "permissions = [\"network\", \"files:outside-project\", \"process\", \"files:write\"]\n",
+    )
+    .unwrap();
     assert_eq!(manifest.permissions, Permission::ALL);
     assert!(manifest.has_permission(Permission::Process));
     assert!(!parse("").unwrap().has_permission(Permission::Network));
@@ -341,4 +343,65 @@ fn bad_settings_are_rejected_with_the_key_in_the_message() {
     }
     let twice = "[[settings]]\nkey = \"a\"\ntype = \"bool\"\n\n[[settings]]\nkey = \"a\"\ntype = \"bool\"\n";
     assert!(error_text(twice).contains("declared twice"));
+}
+
+#[test]
+fn tasks_are_declared_with_the_process_permission() {
+    let manifest = parse(
+        "permissions = [\"process\"]\n\n[[tasks]]\nname = \"Check\"\ncommand = \"mdbook\"\n\
+         args = [\"test\"]\ncwd = \"docs\"\ngroup = \"test\"\ndefault = true\n\
+         problem_matcher = \"generic\"\nenv = { BOOK = \"1\" }\n",
+    )
+    .unwrap();
+    let task = &manifest.tasks[0];
+    assert_eq!(
+        (task.name.as_str(), task.command.as_str()),
+        ("Check", "mdbook")
+    );
+    assert_eq!(task.args, ["test"]);
+    assert!(task.default);
+    assert_eq!(task.env["BOOK"], "1");
+
+    let without = error_text("\n[[tasks]]\nname = \"Check\"\ncommand = \"mdbook\"\n");
+    assert!(without.contains("`process` permission"), "{without}");
+    let twice = error_text(
+        "permissions = [\"process\"]\n\n[[tasks]]\nname = \"A\"\ncommand = \"x\"\n\n\
+         [[tasks]]\nname = \"A\"\ncommand = \"y\"\n",
+    );
+    assert!(twice.contains("declared twice"), "{twice}");
+    let matcher = error_text(
+        "permissions = [\"process\"]\n\n[[tasks]]\nname = \"A\"\ncommand = \"x\"\n\
+         problem_matcher = \"perl\"\n",
+    );
+    assert!(matcher.contains("expected one of"), "{matcher}");
+    let outside = error_text(
+        "permissions = [\"process\"]\n\n[[tasks]]\nname = \"A\"\ncommand = \"x\"\ncwd = \"../x\"\n",
+    );
+    assert!(outside.contains("relative path"), "{outside}");
+}
+
+#[test]
+fn test_providers_and_dependencies_are_checked() {
+    let manifest = parse(
+        "dependencies = [\"acme.lib\"]\n\n[[test_providers]]\nid = \"acme.demo.checks\"\n\
+         name = \"Checks\"\ndebug = true\n",
+    )
+    .unwrap();
+    assert!(manifest.test_providers[0].debug);
+    assert_eq!(manifest.dependencies, ["acme.lib"]);
+    // Listing providers starts the extension when the Testing view lists tests.
+    assert!(
+        manifest
+            .activation
+            .iter()
+            .any(|event| event.to_string() == "onTests")
+    );
+
+    assert!(
+        error_text("[[test_providers]]\nid = \"other.checks\"\nname = \"x\"\n")
+            .contains("must start with `acme.demo.`")
+    );
+    assert!(error_text("dependencies = [\"acme.demo\"]\n").contains("cannot depend on itself"));
+    assert!(error_text("dependencies = [\"acme.lib\", \"acme.lib\"]\n").contains("listed twice"));
+    assert!(error_text("dependencies = [\"Not Valid\"]\n").contains("is invalid"));
 }

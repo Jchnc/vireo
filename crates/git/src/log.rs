@@ -58,7 +58,13 @@ impl Repository {
     pub fn tags(&self, limit: usize) -> Result<Vec<String>, GitError> {
         let out = run_checked(
             self.target(),
-            &["tag", "--sort=-creatordate", "--list"],
+            // The last key sorts first; tags made in one second are told apart by their names.
+            &[
+                "tag",
+                "--sort=-version:refname",
+                "--sort=-creatordate",
+                "--list",
+            ],
             None,
             true,
         )?;

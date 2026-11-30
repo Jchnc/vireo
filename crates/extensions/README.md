@@ -15,7 +15,8 @@ description = "..."            # optional
 authors = ["..."]              # optional
 main = "init.luau"             # optional entry script, inside the extension folder
 activation = ["onStartup", "onCommand:acme.word-count.count", "onLanguage:Rust", "onSave"]
-permissions = ["network", "files:outside-project", "process"]   # optional, see Permissions
+permissions = ["network", "files:outside-project", "process", "files:write"]   # optional, see Permissions
+dependencies = ["acme.other"]  # optional: extensions this one calls, started before it
 
 [[themes]]                     # path to a Vireo theme, relative, must exist, .toml
 path = "themes/dusk.toml"
@@ -47,6 +48,21 @@ icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when 
 tools = [                      # optional buttons in the header, up to 8
 	{ icon = "refresh-cw", tooltip = "Refresh", command = "acme.word-count.count" },
 ]
+
+[[tasks]]                      # needs the "process" permission
+name = "Check docs"            # listed as "<extension name>: Check docs"
+command = "mdbook"
+args = ["test"]
+cwd = "docs"
+env = { RUST_LOG = "info" }
+group = "test"                 # "build" or "test"; optional
+default = false                # the task its group runs without asking
+problem_matcher = "auto"       # rustc, cargo, tsc, eslint, gcc, python, generic, auto or none
+
+[[test_providers]]
+id = "acme.word-count.suite"   # must start with the extension id and a dot
+name = "Word count tests"      # what its tests are grouped under
+debug = false                  # true when the provider handles requests to debug
 ```
 
 `permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders) and `process` (run programs). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
@@ -64,6 +80,7 @@ Unknown keys are errors. Errors name the file and, when it can be found, the lin
 | `onLanguage:<name>` | a file in that language (case-insensitive) is opened or saved |
 | `onSave` | any file is saved |
 | `onView:<id>` | the view is shown for the first time |
+| `onTests` | the Testing view first lists tests; the default for an extension with `[[test_providers]]` |
 
 What the manifest declares below is known without running the script, so key bindings, menus and status bar items exist before the extension starts. Running one starts it.
 
@@ -244,6 +261,10 @@ tools = [                      # optional buttons in the header, up to 8
 
 A view with `location = "sidebar"` is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. One with `location = "panel"` is a tab of the bottom panel, after Problems, Terminal and Debug Console: it has no icon, its badge is the count after its title, and when the panel is too narrow for every tab it goes behind the chevron with the others. The panel remembers which tab it showed. Either way the script registers what the view shows with `vireo.views.register`, see [Views](#views), and the extension starts the first time the view is shown. The palette lists `View: Show <title>` for each view, which shows it and moves the focus into it. The `tools` are the small icon buttons of the view's header, beside its title; each runs a command, one of the extension's or one of Vireo's, see [Header tools and badges](#header-tools-and-badges).
 
+### Tasks
+
+A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension name>: <name>` beside the tasks found in the project, and runs it in a terminal of the panel with its output read for problems, exactly as the project's own tasks in `.vireo/tasks.json` do (see its template for what `cwd`, `group`, `default` and `problem_matcher` mean). `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. A task runs programs, so the extension must list the `process` permission or its manifest is refused. It needs no script: the task is there before the extension ever runs, and `vireo.tasks.run` starts it from one.
+
 ### Permissions
 
 `permissions` lists what the extension asks to be allowed to do. The API behind a permission does not exist without it: `vireo.http` is `nil` unless `"network"` is listed.
@@ -251,8 +272,9 @@ A view with `location = "sidebar"` is drawn in the sidebar, with a button on the
 | Permission | Allows |
 | --- | --- |
 | `network` | `vireo.http`: requests to servers on the network |
-| `files:outside-project` | `vireo.workspace.read_file` on files outside the open folders |
-| `process` | `vireo.process`: starting programs |
+| `files:outside-project` | `vireo.workspace` reading, and with `files:write` changing, files outside the open folders |
+| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]` |
+| `files:write` | `vireo.workspace.write_file`, `create_dir`, `rename`, `delete` and `apply_edit`: changing files in the open folders |
 
 `Manifest::permissions` and `Permission::describe` give the list and a sentence for each, for the screen that asks before an extension is installed.
 
@@ -293,6 +315,10 @@ The interface tells the host what scripts may read, and answers their questions:
 | `set_storage_dir(PathBuf)` | where `vireo.storage` keeps its files, one folder per extension; without it nothing is kept between runs |
 | `view_event(view_id, ViewEvent, seq)` | what people do with a view: `Show` when it comes on screen (which starts the extension if need be), `Run` with a handler id from the tree when they use an element, `Expand` when a lazy row opens or closes. `seq` numbers the events; the update that reflects one carries it back |
 | `emit(Event)` | `Opened`, `Saved`, `Changed`, `ActiveEditorChanged`, `SelectionChanged` |
+| `files_changed(Vec<PathChange>)` | what changed in the open folders, once for a burst; woken only for the extensions that watch |
+| `terminal_event(id, terminal, TerminalEvent)` | what a terminal a script started printed, or that it ended |
+| `cancel_progress(id, notice)` | the person cancelled a progress notice |
+| `test_request(provider, TestRequest)` | asks a test provider to list its tests, run some or stop a run; it answers with `TestsListed`, `TestResults` and `TestJobEnded` |
 | `profile(id)`, `profiles()` | what a running extension has cost: activation time, calls, total and longest call time, memory |
 
 Views arrive as `Request::ViewUpdate`: an `Arc<ViewTree>` (the same `Arc` while nothing changed) or the message of a failure. `Request::ViewBadge` sets or clears the count on a view's icon.
@@ -568,6 +594,230 @@ vireo.process.run("git", { "rev-parse", "--short", "HEAD" }, function(result)
 end)
 ```
 
+### Timers
+
+```lua
+vireo.set_timeout(ms, handler)    -- returns a number
+vireo.set_interval(ms, handler)   -- returns a number
+vireo.cancel_timer(id)
+```
+`set_timeout` calls `handler` once after `ms` milliseconds, `set_interval` every `ms` milliseconds (at least 50), both on the extension's thread like any other handler, each call with its own time budget. `cancel_timer` stops either; a timer that already fired is not affected. An extension has at most 256 timers at once, and none can be set for longer than a day. One thread keeps the clock for an extension, started when the script sets its first timer, and it sleeps until the next is due: a timer costs nothing while it waits. If a run of an interval is still queued when the next is due, that one is skipped, so a script that is busy is not flooded.
+
+```lua
+local ticks = 0
+local timer
+timer = vireo.set_interval(1000, function()
+	ticks += 1
+	vireo.window.set_status("clock", `{ticks}s`)
+	if ticks == 60 then vireo.cancel_timer(timer) end
+end)
+```
+
+### Changing files (permission `files:write`)
+
+```lua
+vireo.workspace.write_file(path, text, callback)   -- callback(ok, err)
+vireo.workspace.create_dir(path, callback)
+vireo.workspace.rename(from, to, callback)
+vireo.workspace.delete(path, callback)
+```
+These exist only for an extension that lists `files:write`. Paths are as for `read_file`: relative ones start at the first folder, and files outside the open folders also need `files:outside-project`. A path on a network share (`\\host\share`) is refused before anything looks at it. Changes go through the file system of the folder that holds the path, so a folder on another machine is changed over its own connection. `write_file` writes the text as it is, with the folders above the file made as needed, replacing what is there; the file is written whole or not at all. `rename` refuses to replace a file and `delete` takes a folder with everything in it for good; neither touches an open folder or one that holds an open folder. An open editor that has no unsaved changes follows what is written to its file, as with any other program.
+
+```lua
+vireo.async(function()
+	local ok, err = vireo.await(vireo.workspace.write_file, "docs/CHANGES.md", "# Changes\n")
+	if not ok then vireo.window.show_message(err, "error") end
+end)
+```
+
+```lua
+vireo.workspace.apply_edit(edit, callback)   -- callback(result, err)
+```
+Changes several files as one edit. `edit` is `{ title = "...", preview = true, files = { { path = "Cargo.toml", edits = { ... } } } }`, each edit as for `vireo.editor.edit` (`from`, `to` and `text`, positions counted from 1) but in the positions of the file as it is on disk. A file that is open in an editor changes there, as **one undo step** of that editor, and stays unsaved; one that is not open is written through its folder's file system. With `preview = true` the person sees every change first, file by file and line by line, and may decline. The callback gets `{ applied = <files changed>, skipped = { { path, reason } } }`, or nil when the person declined. A file is skipped, and the rest still changed, when it has unsaved changes (the positions would not mean what the script read), is not text, or the edits do not fit it (a position outside the file, or edits that overlap). An edit holds at most 1 000 files and 50 000 changes.
+
+```lua
+vireo.workspace.apply_edit({
+	title = "Bump the version to 1.2.0",
+	preview = true,
+	files = {
+		{ path = "Cargo.toml", edits = { { from = { line = 3, col = 12 }, to = { line = 3, col = 17 }, text = "1.2.0" } } },
+	},
+}, function(result)
+	if result then vireo.window.show_message(`Changed {result.applied} files`) end
+end)
+```
+
+### Watching files
+
+```lua
+local handle = vireo.workspace.watch(globs, function(changes) end)
+handle:stop()
+```
+Calls the handler when files of the open folders are created, changed or deleted by anything: Vireo, another program, a checkout. `globs` is a glob or a table of them, matched against paths from each folder as `find_files` does. The handler gets a list of `{ path, kind }` with `path` absolute and `kind` one of `"created"`, `"changed"` and `"deleted"`; one call covers a burst of changes, which Vireo gathers for a moment, with one change for each path (a file that appears and goes within a burst is not told at all). Matching is done on the extension's own thread, and an extension that does not watch is never woken. On a folder of another machine changes are found by looking at the files that are open and the folders that are shown, so they arrive later and only for those.
+
+```lua
+vireo.workspace.watch({ "**/*.toml", "src/**/*.rs" }, function(changes)
+	for _, change in changes do print(change.kind, change.path) end
+end)
+```
+
+### Terminals and tasks (permission `process`)
+
+```lua
+local terminal = vireo.terminals.open(options)
+terminal:send(text)
+terminal:close()
+```
+Starts a terminal in the bottom panel. `options` is `{ name, command, args, cwd, env, show, on_output, on_exit }`: `name` is the tab's, `command` a program, or a command line for the shell, and left out it is the shell itself; `args` are added after it, quoted for the shell; `cwd` is relative to the first folder, which is where it starts by default; `env` adds environment variables; `show = false` leaves the panel as it is. `on_output(lines)` hears what the program prints, in batches and without escape sequences, as the screen shows it, and `on_exit(code)` when it ends, with its exit code when known. `send` types text, a line break pressing Enter, and `close` ends the program and closes the tab. A terminal on a folder of another machine runs there.
+
+```lua
+local build = vireo.terminals.open{
+	name = "Docs", command = "mdbook", args = { "serve" },
+	on_output = function(lines)
+		for _, line in lines do
+			if line:find("Serving on") then vireo.window.set_status("docs", "serving") end
+		end
+	end,
+	on_exit = function() vireo.window.set_status("docs", nil) end,
+}
+```
+
+```lua
+vireo.tasks.run(name, callback)   -- callback(result, err)
+```
+Runs a task and tells how it ended. `name` is one the extension declares in `[[tasks]]` (as `"Run checks"`, without the extension's name) or the label of any task of the project as the task list shows it (`"cargo: build"`). It runs in the terminal panel with its output read for problems, as when the person runs it. `result` is `{ outcome = "succeeded" | "failed" | "stopped", code = <exit code or nil> }`; `err` says that there is no such task.
+
+```lua
+vireo.async(function()
+	local result = vireo.await(vireo.tasks.run, "cargo: test")
+	if result and result.outcome == "failed" then vireo.window.show_message("The tests fail.", "error") end
+end)
+```
+
+### Progress
+
+```lua
+local progress = vireo.window.progress(options)
+progress:update(fields)
+progress:done()
+```
+Shows work that goes on as a notice in the status bar, with a spinner. `options` is `{ title, cancellable, on_cancel }`. `update` takes `{ detail, fraction, title }`: what it is on, how far it is from 0 to 1 (without one the notice only says that work goes on), and a new title. A `cancellable` notice shows that a click cancels it, and calls `on_cancel` then; the script ends its work and calls `done`, which takes the notice away. A notice is also taken away when its extension is stopped or reloaded.
+
+```lua
+local progress = vireo.window.progress{ title = "Releasing", cancellable = true, on_cancel = function() cancelled = true end }
+progress:update{ detail = "Bumping versions", fraction = 0.25 }
+progress:done()
+```
+
+### Git (read-only)
+
+```lua
+vireo.git.status(callback)            -- callback(status, err)
+vireo.git.branch(callback)            -- callback(name, err)
+vireo.git.log(options, callback)      -- callback(commits, err)
+vireo.git.tags(callback)              -- callback(names, err)
+vireo.git.diff(path, callback)        -- callback(diff, err)
+vireo.git.blame(path, line, callback) -- callback(commit, err)
+```
+Questions about the repository of the first folder, or of the file given. They run off the extension's thread, change nothing, and work for a folder on another machine whose git runs there. `err` says when there is no repository.
+
+`status` gives `{ root, branch, detached, ahead, behind, changes }`, `changes` being `{ path, kind, staged, from }` with `kind` one of `"added"`, `"modified"`, `"deleted"`, `"renamed"`, `"untracked"`, `"typechange"` and `"conflicted"` (a file changed both staged and unstaged is listed twice). `branch` is the branch's short name, or the abbreviated commit when `HEAD` is detached. `log` takes `{ limit, since, path }` (`limit` 50 by default and at most 500; `since` is a tag, branch or commit, which lists what came after it; `path` lists the commits that changed a file instead) and gives `{ id, short_id, author, time, subject }`, newest first (a file's history has `date`, as git words it, in place of `time`). `tags` gives up to 200 names, newest first. `diff` compares a file on disk with `HEAD` and gives `{ path, hunks }`, each hunk `{ kind, old_line, old_count, new_line, new_count, removed, added }` with the lines themselves. `blame` gives `{ id, short_id, author, time, summary }` for the commit that last changed the line (from 1), or nil for a line that is not committed yet.
+
+```lua
+vireo.git.log({ since = "v1.2.0" }, function(commits)
+	vireo.window.show_message(`{#commits} commits since v1.2.0`)
+end)
+```
+
+### Marks in the explorer
+
+```lua
+vireo.explorer.decorate(marks)
+vireo.explorer.clear()
+```
+Puts a badge and a color on files and folders in the explorer. `marks` is a table of `{ path, badge, tone, tooltip }`: `path` absolute or relative to the first folder, `badge` up to three characters drawn after the name (without one only the name is tinted), `tone` as for decorations, `tooltip` shown when the pointer rests on the row. Setting replaces the extension's marks, so keep one table and set it again when things change; Vireo keeps the marks and looks them up as it draws a row, without asking the script, so the explorer scrolls as fast as ever. A mark wins over the color the explorer gives a file for its git status. At most 50 000 marks.
+
+```lua
+vireo.explorer.decorate({
+	{ path = "Cargo.toml", badge = "v", tone = "info", tooltip = "Version 1.2.0" },
+	{ path = "crates/core", tone = "warning" },
+})
+```
+
+### Test providers
+
+A provider adds tests of a tool Vireo does not know to the Testing view. Declare it in `extension.toml` and register it from the script:
+
+```toml
+[[test_providers]]
+id = "acme.lua-tests.suite"   # starts with the extension id and a dot
+name = "Lua tests"            # what its tests are grouped under
+debug = false                 # true when `run` handles requests to debug
+```
+
+```lua
+vireo.testing.register(id, { discover = function(provider) end, run = function(provider, request) end, stop = function(provider, run) end })
+```
+`discover` lists the tests with `provider:set(tests)`, a table of nodes `{ id, name, file, line }`; a node with `children` is a group and has no `id`. `run` runs the tests `request.ids` names (`request.all` is true when it is all of them) and tells how each went with `request:report(results)`, a result or a table of them as `{ id, status, took, message, file, line }` where `status` is `"running"`, `"passed"`, `"failed"` or `"skipped"`, `took` is milliseconds and `file` and `line` place a failure. A listing and a run end when their function returns, and run as `vireo.async` runs a function, so they can wait with `vireo.await` for programs and files; an error ends them and is shown in the Testing view or as a notice. `request.debug` is set when the person chose Debug (the Debug button shows for providers with `debug = true`). `stop` is told when the person stops a run. Results reach the view as they are reported, so a long run fills in. The extension starts when the Testing view first lists tests (`onTests`, the default for an extension with providers); the tests are listed with those of the first folder.
+
+```lua
+vireo.testing.register("acme.lua-tests.suite", {
+	discover = function(provider)
+		local files = vireo.await(vireo.workspace.find_files, "tests/**/*_test.lua")
+		local tests = {}
+		for _, path in files do
+			table.insert(tests, { id = path, name = path:match("[^/\\]+$"), file = path })
+		end
+		provider:set(tests)
+	end,
+	run = function(provider, request)
+		for _, id in request.ids do
+			local result = vireo.await(vireo.process.run, "lua", { id })
+			request:report{ id = id, status = result.code == 0 and "passed" or "failed", message = result.stderr }
+		end
+	end,
+})
+```
+
+### Calls between extensions
+
+An extension offers functions to others, and one that needs them lists it under `dependencies`:
+
+```toml
+dependencies = ["acme.word-count"]   # started before this extension, and the only ones it may call
+```
+
+```lua
+vireo.extensions.export(functions)
+```
+Offers a table of functions. They run on the exporting extension's own thread, under its time budget, and may wait with `vireo.await` as a command does; what they return is what the caller gets.
+
+```lua
+-- in acme.word-count
+vireo.extensions.export({
+	count = function(text) return select(2, text:gsub("%S+", "")) end,
+})
+```
+
+```lua
+local other = vireo.extensions.get(id)
+other.name(arguments..., callback)
+```
+Returns a table for the extension `id`, which must be among the `dependencies`, or nil when it is not installed, switched off or failed to start. Every name in the table is a function that calls the export of that name: the arguments, with a callback last that gets `(result, err)`. The two extensions have a VM each, so the call is queued for the other thread, and arguments and results cross as data: text, numbers, booleans and tables of those, never functions. An error in the function, a name that is not exported, and the exporter stopping before it answers all reach the callback as `err`.
+
+```lua
+local counter = vireo.extensions.get("acme.word-count")
+if counter then
+	counter.count("one two three", function(words) vireo.window.set_status("words", `{words}`) end)
+end
+```
+
+An extension cannot set the badge or tools of another's view, since `vireo.views` only names the views of its own manifest. To let others do it, export a function that does:
+
+```lua
+vireo.extensions.export({ set_badge = function(count) vireo.views.set_badge("acme.inbox.main", count) end })
+```
+
 ### Icons
 
 An `icon` is the name of a Lucide icon in kebab case, such as `list-todo`, `bug` or `triangle-alert`: any icon of the [Lucide](https://lucide.dev/icons) catalog. A name that is not one draws nothing.
@@ -835,7 +1085,10 @@ An element is a plain table: no styles, colors, sizes or custom drawing, so ever
 | `vireo.storage` | 1 MiB per scope, keys up to 128 bytes |
 | `ctx.text` | omitted above 1 MiB |
 | Script or module file | 4 MiB |
-| Requests in flight (files, network, programs), all extensions together | 16 |
+| Requests in flight (files, network, programs, git), all extensions together | 16 |
+| Timers | 256 per extension, none shorter than 50 ms when repeating, none longer than a day |
+| One `apply_edit` | 1 000 files, 50 000 changes |
+| Marks on files | 50 000 per call |
 
 The first two can be changed with `Host::with_limits`. When the time budget runs out the VM raises an error that `pcall` cannot swallow for long: every later check fails too. A native call that never returns to the VM, such as a pathological `string.find`, is not interrupted. Hitting the memory limit raises an out-of-memory error and the heap is collected afterwards. Either way the host sends `Request::ScriptError` and the extension handles the next job normally.
 

@@ -1,9 +1,7 @@
 //! `vireo.workspace`: folders, files and the work that waits for the disk.
 
 use std::collections::VecDeque;
-use std::fs;
-use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,10 +14,12 @@ use mlua::{Error, Function, Lua, Result, Table};
 use serde_json::Value as Json;
 use vireo_fs::{FileKind, Fs};
 
-use super::Env;
+use super::access::Access;
+use super::{Env, Registry, files};
 use crate::contributions::Permission;
-use crate::host::Request;
+use crate::host::{Interest, Request};
 use crate::snapshot::Folder;
+use std::sync::Arc;
 
 /// Largest file `read_file` returns.
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -80,7 +80,12 @@ pub(super) fn run_blocking(
     Ok(())
 }
 
-pub(super) fn workspace_table(lua: &Lua, env: &Env) -> Result<Table> {
+pub(super) fn workspace_table(
+    lua: &Lua,
+    env: &Env,
+    registry: &Registry,
+    interest: &Arc<Interest>,
+) -> Result<Table> {
     let open = {
         let env = env.clone();
         lua.create_function(move |_, path: String| {
@@ -130,123 +135,15 @@ pub(super) fn workspace_table(lua: &Lua, env: &Env) -> Result<Table> {
     table.set("folders", folders)?;
     table.set("read_file", read_file)?;
     table.set("find_files", find_files)?;
+    files::install_watch(lua, env, registry, interest, &table)?;
+    if env.context.manifest.has_permission(Permission::FilesWrite) {
+        files::install_writes(lua, env, &table)?;
+    }
     table.set_readonly(true);
     Ok(table)
 }
 
-/// Which files a script may read: those inside the open folders, and any
-/// with the `files:outside-project` permission.
-struct Access {
-    folders: Vec<Folder>,
-    anywhere: bool,
-}
-
-impl Access {
-    fn of(env: &Env) -> Self {
-        Self {
-            folders: env.context.shared.folder_list(),
-            anywhere: env
-                .context
-                .manifest
-                .has_permission(Permission::FilesOutsideProject),
-        }
-    }
-
-    /// The file system that holds `path` and its absolute path there, relative ones taken from
-    /// the first folder. A file of a folder on another machine is read through that folder's
-    /// own file system, and only by its path under the folder: it has no disk here to look at.
-    fn resolve(&self, path: &str) -> std::result::Result<(Arc<dyn Fs>, PathBuf), String> {
-        let given = Path::new(path);
-        let full = if given.is_absolute() {
-            given.to_owned()
-        } else {
-            self.folders
-                .first()
-                .ok_or("no folder is open; pass an absolute path")?
-                .root
-                .join(given)
-        };
-        if let Some(folder) = self
-            .folders
-            .iter()
-            .find(|folder| !folder.fs.is_local() && full.starts_with(&folder.root))
-        {
-            if full
-                .components()
-                .any(|part| matches!(part, Component::ParentDir))
-            {
-                return Err(format!("{path} leaves the folder it starts in"));
-            }
-            return Ok((Arc::clone(&folder.fs), full));
-        }
-        if is_network(&full) && !self.lexically_inside_local(&full) {
-            return Err(format!(
-                "{path} is a network path outside the open folders; extensions cannot read it"
-            ));
-        }
-        let full = fs::canonicalize(&full).map_err(|error| format!("{path}: {error}"))?;
-        let inside = self.folders.iter().any(|folder| {
-            folder.fs.is_local()
-                && fs::canonicalize(&folder.root).is_ok_and(|root| full.starts_with(root))
-        });
-        if inside || self.anywhere {
-            Ok((vireo_fs::local(), full))
-        } else {
-            Err(format!(
-                "{path} is outside the open folders; the extension needs the \
-                 `files:outside-project` permission"
-            ))
-        }
-    }
-
-    /// Whether `path` lies under an open local folder by its spelling alone, with no `..`.
-    fn lexically_inside_local(&self, path: &Path) -> bool {
-        !path
-            .components()
-            .any(|part| matches!(part, Component::ParentDir))
-            && self
-                .folders
-                .iter()
-                .any(|folder| folder.fs.is_local() && path.starts_with(&folder.root))
-    }
-}
-
-/// Whether `path` names a share on another machine (`\\host\share`). Such a path is refused
-/// before anything looks at it: on Windows even resolving one connects to the host and offers
-/// it the user's credentials.
-fn is_network(path: &Path) -> bool {
-    use std::path::Prefix;
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
-    )
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_share_on_another_machine_is_a_network_path() {
-        assert!(is_network(Path::new(r"\\host\share\file.txt")));
-        assert!(is_network(Path::new(r"\\?\UNC\host\share\file.txt")));
-        assert!(!is_network(Path::new(r"C:\project\file.txt")));
-        assert!(!is_network(Path::new(r"\\?\C:\project\file.txt")));
-    }
-
-    #[test]
-    fn a_network_path_outside_the_folders_is_refused_unresolved() {
-        let access = Access {
-            folders: Vec::new(),
-            anywhere: true,
-        };
-        let refused = access.resolve(r"\\vireo-qa-unreachable\share\secret.txt");
-        assert!(refused.is_err_and(|error| error.contains("network path")));
-    }
-}
-
-fn read_text(fs: &dyn Fs, path: &Path) -> std::result::Result<String, String> {
+pub(super) fn read_text(fs: &dyn Fs, path: &Path) -> std::result::Result<String, String> {
     let facts = block_on(fs.metadata(path)).map_err(|error| error.to_string())?;
     if facts.kind != FileKind::File {
         return Err(format!("{} is not a file", path.display()));

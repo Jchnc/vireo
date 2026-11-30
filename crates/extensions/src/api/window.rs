@@ -27,8 +27,83 @@ pub(super) fn window_table(lua: &Lua, env: &Env) -> Result<Table> {
     table.set("set_status", set_status(lua, env)?)?;
     table.set("pick", pick(lua, env)?)?;
     table.set("input", input(lua, env)?)?;
+    table.set("progress", progress(lua, env)?)?;
     table.set_readonly(true);
     Ok(table)
+}
+
+/// `progress{ title, cancellable, on_cancel }`: shows a notice of work that goes on and returns
+/// its handle, `{ update(self, { detail, fraction }), done(self) }`. `fraction` is from 0 to 1;
+/// without one the notice only says that work goes on. A `cancellable` notice has a Cancel button
+/// and calls `on_cancel` when it is pressed; the script then ends its work and calls `done`.
+fn progress(lua: &Lua, env: &Env) -> Result<Function> {
+    let env = env.clone();
+    lua.create_function(move |lua, options: Table| {
+        let title: String = options
+            .get::<Option<String>>("title")?
+            .filter(|title| !title.trim().is_empty())
+            .ok_or_else(|| Error::runtime("`progress` needs a `title`"))?;
+        let cancellable = options.get::<Option<bool>>("cancellable")?.unwrap_or(false);
+        let on_cancel: Option<Function> = options.get("on_cancel")?;
+        if cancellable && on_cancel.is_none() {
+            return Err(Error::runtime(
+                "a `cancellable` progress needs an `on_cancel` function",
+            ));
+        }
+        let id = env.listen(on_cancel.map_or(Value::Nil, Value::Function))?;
+        let send = {
+            let env = env.clone();
+            move |title: String, detail, percent, done: bool| {
+                env.context.send(Request::Progress {
+                    extension: env.context.id.clone(),
+                    id,
+                    title,
+                    detail,
+                    percent,
+                    cancellable,
+                    done,
+                });
+            }
+        };
+        send(title.clone(), None, None, false);
+        let update = {
+            let send = send.clone();
+            lua.create_function(move |_, (_, fields): (Value, Table)| {
+                let detail: Option<String> = fields.get("detail")?;
+                let fraction = fields
+                    .get::<Option<f64>>("fraction")?
+                    .filter(|fraction| fraction.is_finite())
+                    .map(|fraction| fraction.clamp(0.0, 1.0));
+                let title = fields
+                    .get::<Option<String>>("title")?
+                    .unwrap_or_else(|| title.clone());
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a fraction between 0 and 1 as a percent"
+                )]
+                send(
+                    title,
+                    detail,
+                    fraction.map(|fraction| (fraction * 100.0).round() as u8),
+                    false,
+                );
+                Ok(())
+            })?
+        };
+        let done = {
+            let env = env.clone();
+            lua.create_function(move |_, _: Value| {
+                send(String::new(), None, None, true);
+                env.forget(id)
+            })?
+        };
+        let handle = lua.create_table()?;
+        handle.set("update", update)?;
+        handle.set("done", done)?;
+        handle.set_readonly(true);
+        Ok(handle)
+    })
 }
 
 /// `show_message(text, options?, callback?)`: `options` is a level name or
