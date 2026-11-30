@@ -34,7 +34,9 @@ use crate::actions::{
     TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
     ToggleTerminal, ToggleWordWrap, ZoomIn, ZoomOut,
 };
-use crate::actions::{ClearCommandHistory, ExportSettings, ImportSettings, ResetSettings};
+use crate::actions::{
+    ClearCommandHistory, ExportSettings, ImportSettings, ResetDismissedNotices, ResetSettings,
+};
 use crate::actions::{
     DevelopExtension, ExportRemoteConnections, ImportRemoteConnections, InstallExtensionFromFile,
     InstallExtensionFromFolder, NewExtension, NewRemoteConnection, RemoteDisconnect,
@@ -269,6 +271,7 @@ const PREFERENCES: &[Node] = &[
         "Clear Command, Tool and File History…",
         ClearCommandHistory
     )),
+    Node::Item(command!("Reset Dismissed Notices", ResetDismissedNotices)),
 ];
 
 const EDIT: &[Node] = &[

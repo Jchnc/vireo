@@ -16,7 +16,7 @@ use super::project::{Project, ProjectSource};
 use super::sidebar::SidebarView;
 use super::tasks::notify;
 use super::{Workspace, is_markdown};
-use crate::actions::ClearCommandHistory;
+use crate::actions::{ClearCommandHistory, ResetDismissedNotices};
 use crate::bookmarks::Bookmarks;
 use crate::bottom_tabs::Tab;
 use crate::go_to::frecency::{Ranked, Spot};
@@ -86,6 +86,30 @@ impl Workspace {
     /// Whether the user turned the notice `name` off with "Don't Show Again".
     pub(super) fn hint_dismissed(&self, name: &str) -> bool {
         self.remembered_state().hints.is_dismissed(name)
+    }
+
+    /// Brings back every notice that was turned off with "Don't Show Again".
+    pub(super) fn reset_dismissed_notices(
+        &mut self,
+        _: &ResetDismissedNotices,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let brought_back = self.remembered_state().hints.reset();
+        if brought_back == 0 {
+            notify(window, cx, "No notice is turned off.");
+            return;
+        }
+        self.remembered.unsaved = true;
+        self.remember_soon(cx);
+        notify(
+            window,
+            cx,
+            &match brought_back {
+                1 => "1 notice will show again.".to_owned(),
+                count => format!("{count} notices will show again."),
+            },
+        );
     }
 
     /// Turns the notice `name` off in every window and every run, to be written soon.

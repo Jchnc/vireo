@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use ropey::Rope;
@@ -12,6 +13,7 @@ use vireo_fs::Fs;
 
 use crate::languages::Providers;
 use crate::storage::{Storage, WorkspaceKey};
+use crate::worker::Job;
 
 /// A place in a document. Both parts count from zero; `column` counts
 /// characters, not bytes.
@@ -130,6 +132,8 @@ pub(crate) struct Shared {
     pub(crate) storage: Storage,
     /// The language providers the scripts registered.
     pub(crate) providers: Providers,
+    /// The queue of each running extension, by id, which calls from another extension go to.
+    mailboxes: RwLock<HashMap<String, Sender<Job>>>,
 }
 
 impl Shared {
@@ -182,6 +186,36 @@ impl Shared {
             Some(file) => Some(WorkspaceKey::of_file(&file)),
             None => WorkspaceKey::of_folders(&self.folders()),
         }
+    }
+
+    pub(crate) fn add_mailbox(&self, extension: &str, jobs: Sender<Job>) {
+        self.mailboxes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(extension.to_owned(), jobs);
+    }
+
+    pub(crate) fn remove_mailbox(&self, extension: &str) {
+        self.mailboxes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(extension);
+    }
+
+    pub(crate) fn clear_mailboxes(&self) {
+        self.mailboxes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The queue of the running extension `extension`.
+    pub(crate) fn mailbox(&self, extension: &str) -> Option<Sender<Job>> {
+        self.mailboxes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(extension)
+            .cloned()
     }
 
     pub(crate) fn setting(&self, extension: &str, key: &str) -> Option<Value> {

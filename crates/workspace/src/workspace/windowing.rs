@@ -130,9 +130,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<PathBuf> {
-        let (folders, files): (Vec<_>, Vec<_>) = paths
+        // An extension package is installed, after the question the install asks.
+        let (packages, paths): (Vec<_>, Vec<_>) = paths
             .iter()
             .cloned()
+            .partition(|path| vireo_extensions::is_package(path));
+        for package in packages {
+            Self::install_extension(package, window, cx);
+        }
+        let (folders, files): (Vec<_>, Vec<_>) = paths
+            .into_iter()
             .partition(|path| path.is_dir() || is_workspace_file(path));
         for (index, folder) in folders.into_iter().enumerate() {
             self.place_folder_or_workspace(&folder, (index > 0).then_some(true), window, cx);

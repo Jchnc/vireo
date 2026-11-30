@@ -448,7 +448,10 @@ pub(crate) fn provide(lua: &Lua, registry: &Registry, job: ProvideJob) -> Result
         reply,
         ..
     } = job;
-    let Some(function) = registry.providers.get::<Option<Function>>(provider)? else {
+    let Some(function) = registry
+        .language_providers
+        .get::<Option<Function>>(provider)?
+    else {
         let _ = reply.send(Err("the provider is no longer registered".to_owned()));
         return Ok(());
     };

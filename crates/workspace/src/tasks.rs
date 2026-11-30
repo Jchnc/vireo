@@ -18,6 +18,7 @@ pub(crate) mod ansi;
 pub mod cargo_task;
 pub(crate) mod config;
 pub(crate) mod detect;
+pub(crate) mod extension;
 pub(crate) mod matcher;
 pub(crate) mod merge;
 pub(crate) mod pick;
@@ -51,6 +52,8 @@ pub(crate) enum Source {
     Run,
     /// The Test Explorer.
     Test,
+    /// A task or a terminal an extension adds.
+    Extension,
 }
 
 impl Source {
@@ -66,6 +69,7 @@ impl Source {
             Self::Just => "just",
             Self::Run => "run",
             Self::Test => "tests",
+            Self::Extension => "extension",
         }
     }
 }
@@ -119,7 +123,11 @@ impl Task {
 
     /// The name in lists: `cargo: build`.
     pub fn label(&self) -> String {
-        format!("{}: {}", self.source.label(), self.name)
+        match self.source {
+            // Named after its extension already: `Release Helper: Run checks`.
+            Source::Extension => self.name.clone(),
+            _ => format!("{}: {}", self.source.label(), self.name),
+        }
     }
 
     /// The command line for a shell of `kind`, as the lists show it.

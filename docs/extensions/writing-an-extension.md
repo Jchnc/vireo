@@ -90,6 +90,25 @@ vireo.languages.register_hover("markdown", function(ctx)
 end)
 ```
 
+## Working with the project
+
+An extension can do more than answer commands. With the right permissions it can change files and watch them, start terminals and run tasks, read the git history, mark files in the explorer, show progress, keep timers and offer tests to the Testing view, and it can call functions another extension exports. What each needs and does:
+
+| You want to | Use | Permission |
+| --- | --- | --- |
+| write, rename or delete files, or change many files at once with a preview | [`vireo.workspace.write_file` and `apply_edit`](../../crates/extensions/README.md#changing-files-permission-fileswrite) | `files:write` |
+| hear that files changed | [`vireo.workspace.watch`](../../crates/extensions/README.md#watching-files) | none |
+| start a terminal and read what it prints | [`vireo.terminals.open`](../../crates/extensions/README.md#terminals-and-tasks-permission-process) | `process` |
+| add a task to the task list, or run one | `[[tasks]]` and [`vireo.tasks.run`](../../crates/extensions/README.md#terminals-and-tasks-permission-process) | `process` |
+| read the status, log, diff or blame of the repository | [`vireo.git`](../../crates/extensions/README.md#git-read-only) | none |
+| mark files in the explorer | [`vireo.explorer.decorate`](../../crates/extensions/README.md#marks-in-the-explorer) | none |
+| show work that goes on | [`vireo.window.progress`](../../crates/extensions/README.md#progress) | none |
+| run something later or repeatedly | [`vireo.set_timeout` and `set_interval`](../../crates/extensions/README.md#timers) | none |
+| list and run the tests of a tool Vireo does not know | `[[test_providers]]` and [`vireo.testing.register`](../../crates/extensions/README.md#test-providers) | none |
+| use what another extension offers | `dependencies` and [`vireo.extensions`](../../crates/extensions/README.md#calls-between-extensions) | none |
+
+Everything here waits without holding anything up: the work runs on other threads and a callback, or `vireo.await` inside `vireo.async`, hears the answer. An extension that does not use a feature costs nothing for it.
+
 ## The development loop
 
 1. **Extensions: Develop Extension from Folder…** loads a folder in place. It appears under *In development* in the Extensions view and is remembered until you choose *Stop Developing* on it.
@@ -124,7 +143,7 @@ An extension names what it needs in `permissions` in its manifest:
 permissions = ["network"]
 ```
 
-Without a permission the API behind it does not exist, so a script cannot reach for more than it declared. Installing an extension that asks for permissions shows them in plain words and waits for your answer; the extension's page lists them afterwards. The permissions and what each allows are in [Permissions](../../crates/extensions/README.md#permissions).
+Without a permission the API behind it does not exist, so a script cannot reach for more than it declared. Installing an extension that asks for permissions shows them in plain words and waits for your answer; the extension's page lists them afterwards. The permissions (`network`, `process`, `files:write` and `files:outside-project`) and what each allows are in [Permissions](../../crates/extensions/README.md#permissions).
 
 ## Switching and removing
 
@@ -150,6 +169,24 @@ Each extension in the Extensions view has buttons to disable, reload and open it
 
 To make your own, create an extension, list the language in `activation`, and register one provider at a time; the page of the extension in the Extensions view lists the features it provides and what it costs.
 
+
+### A release helper
+
+`examples/extensions/release-helper` prepares a release with most of the workspace API in about 300 lines of Luau. Its manifest asks for `process` (the checks run as a task) and `files:write` (the version changes), declares a `Run checks` task, a view, a status bar item and two settings. The interesting parts of `init.luau`:
+
+- **One edit, many files, confirmed.** It finds the line of the version in each file that has one (`find_version`) and hands every change to `vireo.workspace.apply_edit` with `preview = true`. Vireo shows each changed line and applies the lot as one undo step per open editor only when you say so; the callback gets `nil` when you decline, so declining costs nothing to handle.
+
+  ```lua
+  local result = vireo.await(vireo.workspace.apply_edit, { title = "Bump to 1.5.0", preview = true, files = files })
+  ```
+
+- **A task that reports back.** `vireo.await(vireo.tasks.run, "Run checks")` runs the declared task in the terminal panel, with its output read for problems like any task, and returns how it ended, so the next step can depend on it.
+- **Git as data.** `vireo.git.tags`, `log` with `since` and `status` give the commits since the last tag and the changed files; none of them runs on the script's thread.
+- **Marks that cost nothing to draw.** `vireo.explorer.decorate` hands Vireo the whole set of badges, which it looks up per row; the script sets them again when the working tree changes, a second after the files stop changing (`vireo.workspace.watch` and `vireo.set_timeout`).
+- **Honest progress.** `vireo.window.progress` with `cancellable` shows work in the status bar and stops waiting when the person cancels.
+
+It starts the first time its view is shown or a command runs; nothing of it runs before that.
+
 ## Examples
 
-[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), a language tool for `.env` files with a dozen providers (`env-guard`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
+[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), an extension that edits files, runs tasks and reads git to prepare a release (`release-helper`), a language tool for `.env` files with a dozen providers (`env-guard`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.

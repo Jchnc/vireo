@@ -5,28 +5,40 @@
 //! on the extension's own thread. [`PRELUDE`] adds `vireo.async` and
 //! `vireo.await`, which turn a chain of callbacks into straight-line code.
 
+mod access;
 mod callbacks;
 mod convert;
 mod editor;
+mod explorer;
+mod extensions;
+mod files;
+mod git;
 mod languages;
 mod net;
 mod storage;
+mod terminals;
+mod testing;
+mod timers;
 mod window;
 mod workspace;
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 use mlua::{Error, Function, Lua, Result, Table, Value, Variadic};
 use serde_json::Value as Json;
 
-pub(crate) use self::callbacks::{Env, take_callback};
+pub(crate) use self::callbacks::{Env, listener, take_callback};
 pub(crate) use self::convert::json_to_lua;
+pub(crate) use self::extensions::{Call, serve as serve_call};
+pub(crate) use self::files::{Watch, kind_name};
 pub(crate) use self::languages::{ProvideJob, provide};
+pub(crate) use self::testing::serve as serve_test;
+pub(crate) use self::timers::Timers;
 use crate::contributions::Permission;
 use crate::host::{EventKind, Interest, Request, RequestSink, Token};
 use crate::manifest::Manifest;
@@ -40,15 +52,36 @@ const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 /// `vireo.async` and `vireo.await`, written in Luau: the one place a
 /// coroutine is needed, so it lives here rather than in every extension.
 const PRELUDE: &str = r##"
+-- Runs of `call` that wait for their function to finish: thread -> done(ok, result).
+local completions = {}
+
 local function step(thread, ...)
-	local ok, err = coroutine.resume(thread, ...)
+	local ok, result = coroutine.resume(thread, ...)
+	local done = completions[thread]
 	if not ok then
-		error(err, 0)
+		completions[thread] = nil
+		if done then
+			done(false, tostring(result))
+			return
+		end
+		error(result, 0)
+	end
+	if done and coroutine.status(thread) == "dead" then
+		completions[thread] = nil
+		done(true, result)
 	end
 end
 
 local function async(fn, ...)
 	step(coroutine.create(fn), ...)
+end
+
+-- Runs `fn` as `vireo.async` does and tells `done(ok, result)` how it ended: when it returns,
+-- or when it fails, however many callbacks it waited for in between.
+local function call(fn, done, ...)
+	local thread = coroutine.create(fn)
+	completions[thread] = done
+	step(thread, ...)
 end
 
 local function await(start, ...)
@@ -68,21 +101,16 @@ end
 -- Runs a provider so that it may wait with `await`: what it returns, or the error it raises,
 -- is its answer. Not part of the API scripts see.
 local function provide(fn, ctx, reply, finish, fail)
-	local thread = coroutine.create(function()
-		local ok, value = pcall(fn, ctx, reply)
+	call(fn, function(ok, result)
 		if ok then
-			finish(value)
+			finish(result)
 		else
-			fail(tostring(value))
+			fail(result)
 		end
-	end)
-	local ok, err = coroutine.resume(thread)
-	if not ok then
-		fail(tostring(err))
-	end
+	end, ctx, reply)
 end
 
-return async, await, provide
+return async, await, call, provide
 "##;
 
 /// Everything the Lua-facing functions need to know about their extension.
@@ -151,9 +179,22 @@ pub(crate) struct Registry {
     pub views: ViewRuntime,
     /// Question id → callback waiting for its answer.
     pub pending: Table,
-    /// Provider id → the function registered with `vireo.languages`.
+    /// Id → what answers an event that comes more than once: timers, terminals, progress
+    /// notices.
+    pub listeners: Table,
+    /// Watch id → globs of the files it hears about.
+    pub watches: Arc<Mutex<Vec<(u64, Watch)>>>,
+    /// The table of functions the script exports to other extensions.
+    pub exports: Table,
+    /// Test provider id → the provider's table of functions.
     pub providers: Table,
-    /// Runs a provider; see [`PRELUDE`].
+    /// `vireo.call`, which runs a function as `vireo.async` does and says how it ended.
+    pub runner: Function,
+    /// What keeps the clock for `vireo.set_timeout` and `vireo.set_interval`.
+    pub timers: Arc<Timers>,
+    /// Provider id → the function registered with `vireo.languages`.
+    pub language_providers: Table,
+    /// Runs a language provider; see [`PRELUDE`].
     pub provide: Function,
     /// What the script's functions know about their extension.
     pub context: Arc<ApiContext>,
@@ -206,7 +247,7 @@ pub(crate) fn install(
     };
     globals.set("print", log.clone())?;
 
-    let (run_async, run_await, run_provider): (Function, Function, Function) =
+    let (run_async, run_await, runner, run_provider): (Function, Function, Function, Function) =
         lua.load(PRELUDE).eval()?;
     let registry = Registry {
         commands: lua.create_table()?,
@@ -217,7 +258,13 @@ pub(crate) fn install(
             Arc::clone(&context.sink),
         ),
         pending: lua.create_table()?,
+        listeners: lua.create_table()?,
+        watches: Arc::default(),
+        exports: lua.create_table()?,
         providers: lua.create_table()?,
+        runner,
+        timers: Arc::new(Timers::new(context.jobs.clone())),
+        language_providers: lua.create_table()?,
         provide: run_provider,
         context: Arc::clone(context),
     };
@@ -225,7 +272,7 @@ pub(crate) fn install(
         registry.handlers.set(kind.name(), lua.create_table()?)?;
     }
     registry.handlers.set("setting", lua.create_table()?)?;
-    let env = Env::new(context, &registry.pending);
+    let env = Env::new(context, &registry.pending, &registry.listeners);
 
     let vireo = lua.create_table()?;
     vireo.set("log", log)?;
@@ -242,10 +289,21 @@ pub(crate) fn install(
     vireo.set("decorations", editor::decorations_table(lua, &env)?)?;
     vireo.set(
         "languages",
-        languages::languages_table(lua, &env, &registry.providers)?,
+        languages::languages_table(lua, &env, &registry.language_providers)?,
     )?;
     vireo.set("diagnostics", languages::diagnostics_table(lua, &env)?)?;
-    vireo.set("workspace", workspace::workspace_table(lua, &env)?)?;
+    vireo.set(
+        "workspace",
+        workspace::workspace_table(lua, &env, &registry, interest)?,
+    )?;
+    vireo.set("explorer", explorer::explorer_table(lua, &env)?)?;
+    vireo.set("git", git::git_table(lua, &env)?)?;
+    vireo.set("testing", testing::testing_table(lua, &env, &registry)?)?;
+    vireo.set(
+        "extensions",
+        extensions::extensions_table(lua, &env, &registry)?,
+    )?;
+    timers::install(lua, &env, &registry.timers, &vireo)?;
     vireo.set("settings", settings_table(lua, context)?)?;
     vireo.set("storage", storage::storage_table(lua, &env)?)?;
     vireo.set("ui", ui::ui_table(lua)?)?;
@@ -256,6 +314,8 @@ pub(crate) fn install(
     }
     if context.permitted(Permission::Process) {
         vireo.set("process", net::process_table(lua, &env)?)?;
+        vireo.set("terminals", terminals::terminals_table(lua, &env)?)?;
+        vireo.set("tasks", terminals::tasks_table(lua, &env)?)?;
     }
     vireo.set_readonly(true);
     globals.set("vireo", vireo)?;

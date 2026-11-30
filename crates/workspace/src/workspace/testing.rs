@@ -5,6 +5,8 @@
 //! Each folder of the window has its own tests, listed and shown in a section
 //! of its own; one run goes on at a time, in one folder.
 
+mod providers;
+
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,7 @@ use crate::actions::{
 use crate::tasks::Task;
 use crate::tasks::status::Outcome;
 use crate::testing::model::{Event, TestCase};
+use crate::testing::provider;
 use crate::testing::runner::{self, Batch, Detected, Error, Selection};
 use crate::testing_panel::{self, Listing, Problem, RunRequest, TestEvent, TestPanel};
 
@@ -47,6 +50,16 @@ pub(super) struct Testing {
     running_in: Option<PathBuf>,
     /// A run button that waits for the tests to be listed.
     pub(super) waiting: Option<super::tasks::Waiting>,
+    /// The run a provider of an extension is doing, if one is.
+    provider_run: Option<ProviderRun>,
+    /// The number the last run of a provider had.
+    next_run: u64,
+}
+
+/// A run asked of a provider, whose results are told by its number.
+struct ProviderRun {
+    provider: String,
+    run: u64,
 }
 
 /// The tests of one folder, and the panel that shows them.
@@ -257,6 +270,13 @@ impl Workspace {
         project.tests.listing = Some(Arc::clone(&stop));
         let (root, panel) = (root.to_path_buf(), project.tests.panel.clone());
         panel.update(cx, TestPanel::listing);
+        if self
+            .projects
+            .first()
+            .is_some_and(|first| first.root == root)
+        {
+            self.request_provider_listings(cx);
+        }
         cx.spawn(async move |this, cx| {
             let (at, flag) = (root.clone(), Arc::clone(&stop));
             let listing = cx
@@ -273,10 +293,12 @@ impl Workspace {
                     .is_some_and(|current| Arc::ptr_eq(current, &stop));
                 if current {
                     project.tests.listing = None;
-                    project
-                        .tests
-                        .panel
-                        .update(cx, |panel, cx| panel.discovered(listing, cx));
+                    project.tests.panel.update(cx, |panel, cx| {
+                        let mut listing = listing;
+                        // What providers listed is theirs to list again.
+                        listing.cases.extend(panel.provider_cases());
+                        panel.discovered(listing, cx);
+                    });
                     this.sync_run_states(cx);
                 }
             });
@@ -336,17 +358,30 @@ impl Workspace {
             return;
         };
         let (cases, whole, everything) = {
-            let panel = panel.read(cx);
-            let indices = panel.cases_of(request);
-            let batches = runner::batches(panel.suite(), &indices);
+            let read = panel.read(cx);
+            let indices = read.cases_of(request);
+            let batches = runner::batches(read.suite(), &indices);
             let [batch] = batches.as_slice() else {
                 notify(window, cx, "Debug the tests of one tool at a time.");
                 return;
             };
+            if provider::debuggable(batch.runner) {
+                let batch = Batch {
+                    runner: batch.runner,
+                    project: batch.project.clone(),
+                    cases: batch.cases.clone(),
+                    whole: batch.whole,
+                    everything: batch.everything,
+                };
+                self.testing.running_in = Some(root.to_path_buf());
+                panel.update(cx, |panel, cx| panel.run_started(&batch.cases, cx));
+                self.start_provider_batch(&batch, true, window, cx);
+                return;
+            }
             let cases: Vec<TestCase> = batch
                 .cases
                 .iter()
-                .map(|index| panel.suite().cases()[*index].clone())
+                .map(|index| read.suite().cases()[*index].clone())
                 .collect();
             (cases, batch.whole, batch.everything)
         };
@@ -379,6 +414,10 @@ impl Workspace {
             self.end_test_run(cx);
             return;
         };
+        if provider::is_provider(batch.runner) {
+            self.start_provider_batch(&batch, false, window, cx);
+            return;
+        }
         let (Some(root), Some(runner), Some(panel)) = (
             self.testing.running_in.clone(),
             runner::by_id(batch.runner),
@@ -424,6 +463,9 @@ impl Workspace {
 
     /// Ends the run that is going on, and those that wait behind it.
     fn stop_tests(&mut self, cx: &mut Context<Self>) {
+        if self.stop_provider_run(cx) {
+            return;
+        }
         self.testing.queue.clear();
         let task = self
             .testing

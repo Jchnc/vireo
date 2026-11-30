@@ -70,6 +70,23 @@ fn bound_groups(manifest: &Manifest) -> Vec<Group> {
             .map(|setting| format!("{} ({})", setting.title, kind_name(&setting.kind)))
             .collect(),
     );
+    add(
+        "Tasks",
+        manifest
+            .tasks
+            .iter()
+            .map(|task| format!("{}: {}", manifest.name, task.name))
+            .collect(),
+    );
+    add(
+        "Test providers",
+        manifest
+            .test_providers
+            .iter()
+            .map(|provider| provider.name.clone())
+            .collect(),
+    );
+    add("Depends on", manifest.dependencies.clone());
     groups
 }
 

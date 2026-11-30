@@ -719,6 +719,7 @@ impl Workspace {
             self.update_index(root, cx);
         }
         self.project_files_changed(changes, window, cx);
+        crate::extensions::system::files_changed(changes, cx);
         // Chips that point at files that were made or deleted look at them again.
         if changes
             .iter()

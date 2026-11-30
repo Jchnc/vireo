@@ -184,6 +184,13 @@ impl Workspace {
         self.schedule_problems_refresh(cx);
     }
 
+    /// Takes away everything every extension reported.
+    pub(super) fn clear_all_extension_diagnostics(&mut self, cx: &mut Context<Self>) {
+        for owner in self.extension_diagnostics_owners() {
+            self.clear_extension_diagnostics(&owner, cx);
+        }
+    }
+
     /// Takes away everything the extension `extension` reported.
     pub(super) fn clear_extension_diagnostics(&mut self, extension: &str, cx: &mut Context<Self>) {
         let collections: Vec<String> = self

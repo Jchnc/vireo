@@ -10,6 +10,7 @@
 pub(crate) mod catalog;
 pub(crate) mod details;
 mod develop;
+pub(crate) mod system;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use vireo_extensions::{
     CommandContext, EditorSnapshot, Event, Extension, Folder, Host, MenuPlace, PREFERENCES_FILE,
     Preferences, Profile, ProviderInfo, ProviderKind, ProviderRequest, Provision, Request,
     ServerContribution, Severity, Snippet, Token, ToolAction, ViewEvent, ViewLocation, ViewState,
-    ViewTool, ViewUpdate, When, check, script_site,
+    ViewTool, ViewUpdate, When, builtin_command, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -110,6 +111,8 @@ pub(crate) struct Extensions {
     preferences: Preferences,
     /// What each extension's script last failed with, by id.
     failures: HashMap<String, String>,
+    /// The marks extensions draw on files in the explorer, and what each path is marked with.
+    pub(crate) file_marks: system::FileMarks,
     /// Folders whose themes and icon themes the registries hold.
     contributed: Contributed,
     /// What is wrong in the folders under development, by key of the extension.
@@ -300,6 +303,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
         entries,
         preferences,
         failures: HashMap::new(),
+        file_marks: system::FileMarks::default(),
         contributed,
         problems: HashMap::new(),
     });
@@ -779,31 +783,75 @@ fn check_develop_folders(cx: &mut App) {
         })
         .unwrap_or_default();
     for (key, dir) in folders {
-        cx.spawn(async move |cx| {
-            let report = cx
-                .background_spawn({
-                    let dir = dir.clone();
-                    async move { check(&dir) }
-                })
-                .await;
-            let found: Vec<Problem> = report
-                .findings
-                .into_iter()
-                .map(|finding| Problem {
-                    file: dir.join(&finding.file),
-                    line: finding.line,
-                    error: finding.severity == Severity::Error,
-                    message: finding.message,
-                })
-                .collect();
-            cx.update(|cx| {
-                if let Some(state) = state_mut(cx) {
-                    state.problems.insert(key, found);
-                }
-                announce(Changes::default(), cx);
-            });
-        })
-        .detach();
+        check_folder(key, dir, cx);
+    }
+}
+
+/// Checks the extension folder `dir` off the interface thread, as `vireo ext check` does, and
+/// keeps what it finds under `key` as problems, replacing what was found before.
+fn check_folder(key: String, dir: PathBuf, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let report = cx
+            .background_spawn({
+                let dir = dir.clone();
+                async move { check(&dir) }
+            })
+            .await;
+        let found: Vec<Problem> = report
+            .findings
+            .into_iter()
+            .map(|finding| Problem {
+                file: dir.join(&finding.file),
+                line: finding.line,
+                error: finding.severity == Severity::Error,
+                message: finding.message,
+            })
+            .collect();
+        cx.update(|cx| {
+            if let Some(state) = state_mut(cx) {
+                state.problems.insert(key, found);
+            }
+            announce(Changes::default(), cx);
+        });
+    })
+    .detach();
+}
+
+/// The folder of the extension that the file `path` belongs to: the closest folder above it
+/// with an `extension.toml`, for the files of an extension a person edits.
+pub(crate) fn extension_folder_of(path: &Path) -> Option<PathBuf> {
+    let edited = path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("toml") || extension.eq_ignore_ascii_case("luau")
+    });
+    if !edited {
+        return None;
+    }
+    path.ancestors()
+        .skip(1)
+        .take(MAX_EXTENSION_DEPTH)
+        .find(|folder| folder.join(vireo_extensions::MANIFEST_FILE).is_file())
+        .map(Path::to_path_buf)
+}
+
+/// How far above a file its extension's folder is looked for.
+const MAX_EXTENSION_DEPTH: usize = 6;
+
+/// Checks the extension a file that was opened or saved belongs to, whether or not it is one
+/// under development, so that its mistakes show in its files. Does nothing for other files.
+pub(crate) fn check_extension_of(path: &Path, cx: &mut App) {
+    let Some(dir) = extension_folder_of(path) else {
+        return;
+    };
+    let key = dir.display().to_string();
+    // The folders under development are checked as they reload.
+    let developing = cx.try_global::<Extensions>().is_some_and(|state| {
+        state
+            .entries
+            .iter()
+            .any(|entry| entry.origin == Origin::Develop && key_of(entry) == key)
+    });
+    if !developing {
+        check_folder(key, dir, cx);
     }
 }
 
@@ -917,15 +965,17 @@ fn status_specs(extension: &Extension) -> impl Iterator<Item = StatusSpec> + '_ 
 
 fn menu_specs(extension: &Extension) -> impl Iterator<Item = MenuSpec> + '_ {
     extension.manifest.menus.iter().filter_map(|menu| {
-        let command = extension
+        let title = extension
             .manifest
             .commands
             .iter()
-            .find(|command| command.id == menu.command)?;
+            .find(|command| command.id == menu.command)
+            .map(|command| command.title.clone())
+            .or_else(|| builtin_command(&menu.command).map(|builtin| builtin.title.to_owned()))?;
         Some(MenuSpec {
             place: menu.place,
             command: menu.command.clone(),
-            title: command.title.clone(),
+            title,
             when: menu.when.clone(),
         })
     })
@@ -939,6 +989,24 @@ pub(crate) fn run_command(id: &str, context: CommandContext, cx: &App) -> Result
         .host
         .run_command(id, context)
         .map_err(|err| err.to_string())
+}
+
+/// The tasks the extensions that are switched on declare, for the project at `root`.
+pub(crate) fn tasks_for(root: Option<&(String, PathBuf)>, cx: &App) -> Vec<crate::tasks::Task> {
+    let (Some((_, root)), Some(state)) = (root, cx.try_global::<Extensions>()) else {
+        return Vec::new();
+    };
+    state
+        .list
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .manifest
+                .tasks
+                .iter()
+                .map(|task| crate::tasks::extension::task_of(&extension.manifest.name, task, root))
+        })
+        .collect()
 }
 
 /// Whether any extension is installed. Without one there is nothing to tell.
@@ -1237,6 +1305,14 @@ fn carry_out(request: Request, cx: &mut App) {
         }
         return;
     }
+    if let Request::DecorateFiles { extension, marks } = &request {
+        if system::set_file_marks(extension, marks, cx) {
+            for target in crate::windows::all(cx) {
+                target.update(cx, |workspace, _, cx| workspace.explorer_marks_changed(cx));
+            }
+        }
+        return;
+    }
     if let Request::ViewUpdate(update) = &request {
         for target in crate::windows::all(cx) {
             target.update(cx, |workspace, _, cx| {
@@ -1258,6 +1334,20 @@ mod tests {
     use vireo_extensions::Level;
 
     use super::*;
+
+    #[test]
+    fn the_folder_of_an_extension_is_found_above_its_files() {
+        let root = tempfile::tempdir().expect("a folder");
+        let extension = root.path().join("acme.demo");
+        std::fs::create_dir_all(extension.join("lib")).expect("folders");
+        std::fs::write(extension.join(vireo_extensions::MANIFEST_FILE), "").expect("manifest");
+        let found = |relative: &str| extension_folder_of(&extension.join(relative));
+        assert_eq!(found("extension.toml"), Some(extension.clone()));
+        assert_eq!(found("lib/util.luau"), Some(extension.clone()));
+        // Only what an extension is written in is checked.
+        assert_eq!(found("README.md"), None);
+        assert_eq!(extension_folder_of(&root.path().join("other.toml")), None);
+    }
 
     fn update(view: &str, handled: u64) -> Request {
         Request::ViewUpdate(ViewUpdate {

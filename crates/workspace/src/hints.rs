@@ -33,6 +33,13 @@ impl Hints {
         self.dismissed.len() < MAX_HINTS && self.dismissed.insert(name.to_owned())
     }
 
+    /// Turns every notice back on; how many were off.
+    pub(crate) fn reset(&mut self) -> usize {
+        let count = self.dismissed.len();
+        self.dismissed.clear();
+        count
+    }
+
     /// Drops what a file kept beyond the most that are kept.
     pub(crate) fn truncate(&mut self) {
         while self.dismissed.len() > MAX_HINTS {
@@ -56,6 +63,16 @@ mod tests {
             "turning it off twice changes nothing"
         );
         assert!(!hints.is_dismissed("other"));
+    }
+
+    #[test]
+    fn resetting_brings_every_notice_back_and_counts_them() {
+        let mut hints = Hints::default();
+        hints.dismiss("a");
+        hints.dismiss("b");
+        assert_eq!(hints.reset(), 2);
+        assert!(hints.is_empty());
+        assert_eq!(hints.reset(), 0);
     }
 
     #[test]

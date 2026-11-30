@@ -28,6 +28,7 @@ mod ext_format;
 mod ext_inline;
 mod ext_language;
 mod extension_develop;
+mod extension_edits;
 mod extension_manager;
 mod extension_requests;
 mod extension_schema;
@@ -717,6 +718,9 @@ impl Workspace {
         if !self.extensions_ui.raw_problems.is_empty() {
             self.apply_extension_diagnostics(&view, cx);
         }
+        if let Some(path) = view.read(cx).path().map(Path::to_path_buf) {
+            crate::extensions::check_extension_of(&path, cx);
+        }
         self.restore_file_state(&view, cx);
         self.apply_task_diagnostics(&view, cx);
         self.apply_run_states(&view, cx);
@@ -781,6 +785,7 @@ impl Workspace {
             self.scratch_note_saved(&path, cx);
             self.tests_file_saved(&path, window, cx);
             self.debug_file_saved(&path, cx);
+            crate::extensions::check_extension_of(&path, cx);
             self.apply_view_settings(window, cx);
         }
         self.emit_extension_event(editor, true, cx);
@@ -1791,6 +1796,7 @@ impl Workspace {
             .on_action(cx.listener(Self::import_settings))
             .on_action(cx.listener(Self::reset_settings))
             .on_action(cx.listener(Self::clear_command_history))
+            .on_action(cx.listener(Self::reset_dismissed_notices))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::go_to_symbol_in_file))
             .on_action(cx.listener(Self::go_to_symbol_in_workspace))

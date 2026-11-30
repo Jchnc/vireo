@@ -48,7 +48,9 @@ use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
     PreviousBookmark, ShowBookmarks, ToggleBookmark,
 };
-use crate::actions::{ClearCommandHistory, ExportSettings, ImportSettings, ResetSettings};
+use crate::actions::{
+    ClearCommandHistory, ExportSettings, ImportSettings, ResetDismissedNotices, ResetSettings,
+};
 use crate::extensions::RunExtensionCommand;
 use crate::file_icons;
 use crate::go_to::habits::{Habits, Kind};
@@ -225,7 +227,7 @@ fn remote_commands() -> Vec<Command> {
     ]
 }
 
-/// Installing, writing and managing extensions.
+/// Installing, writing and managing extensions, and bringing back notices that were turned off.
 fn extension_commands() -> Vec<Command> {
     vec![
         command!("Extensions: Show Extensions", ShowExtensions),
@@ -241,6 +243,10 @@ fn extension_commands() -> Vec<Command> {
         ),
         command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),
         command!("Extensions: Reload Extensions", ReloadExtensions),
+        command!(
+            "Preferences: Reset Dismissed Notices",
+            ResetDismissedNotices
+        ),
     ]
 }
 
