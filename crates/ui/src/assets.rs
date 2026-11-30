@@ -5,10 +5,10 @@
 //! list renders blank, which the test below catches.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use gpui_kit::assets::{Assets as ComponentAssets, icon_assets};
+use gpui_kit::assets::{AllAssets, Assets as ComponentAssets, IconName, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
 
 icon_assets!(
@@ -251,8 +251,40 @@ icon_assets!(
         ShieldAlert,
         Terminal,
         HardDriveUpload,
+        Bell,
+        ClipboardList,
+        Cog,
+        Flag,
+        Inbox,
+        ListChecks,
+        ListTree,
+        Notebook,
+        NotebookText,
+        Puzzle,
+        StickyNote,
+        Tags,
     ]
 );
+
+/// The icons of a name an extension asked for, which are looked for once.
+static BY_NAME: Mutex<Option<HashMap<String, Option<IconName>>>> = Mutex::new(None);
+
+/// The Lucide icon called `name` in kebab case, such as `folder-open`. Extensions name their
+/// icons this way, and any icon of the catalog will do.
+pub fn lucide(name: &str) -> Option<IconName> {
+    let mut known = BY_NAME.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = known.get_or_insert_with(HashMap::new);
+    if let Some(found) = known.get(name) {
+        return *found;
+    }
+    let path = format!("icons/{name}.svg");
+    let found = IconName::ALL
+        .iter()
+        .copied()
+        .find(|icon| icon.path() == path.as_str());
+    known.insert(name.to_owned(), found);
+    found
+}
 
 /// The SVG files of the icon themes, by the path they are served at.
 static THEME_SVGS: RwLock<BTreeMap<Arc<str>, Arc<[u8]>>> = RwLock::new(BTreeMap::new());
@@ -274,8 +306,16 @@ fn theme_svg(path: &str) -> Option<Cow<'static, [u8]>> {
     served.get(path).map(|content| Cow::Owned(content.to_vec()))
 }
 
-/// The component library's icons plus the ones Vireo adds, and the SVG files
-/// of the icon themes.
+/// The icons Vireo draws itself: the component library's plus the ones listed above.
+fn curated(path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+    match AppIcons.load(path)? {
+        Some(data) => Ok(Some(data)),
+        None => ComponentAssets.load(path),
+    }
+}
+
+/// The component library's icons plus the ones Vireo adds, the SVG files of the icon themes,
+/// and, for the icons extensions name, the rest of the Lucide catalog.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Assets;
 
@@ -284,10 +324,11 @@ impl AssetSource for Assets {
         if path.starts_with(vireo_theme::ICON_ASSET_DIR) {
             return Ok(theme_svg(path));
         }
-        match AppIcons.load(path)? {
-            Some(data) => Ok(Some(data)),
-            None => ComponentAssets.load(path),
+        // What the catalog lacks is an error from either, which is the one reported.
+        if let Ok(Some(data)) = curated(path) {
+            return Ok(Some(data));
         }
+        AllAssets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -380,6 +421,19 @@ mod tests {
     }
 
     #[test]
+    fn extensions_name_the_icons_that_are_bundled() {
+        assert_eq!(lucide("folder-open"), Some(IconName::FolderOpen));
+        assert_eq!(lucide("puzzle"), Some(IconName::Puzzle));
+        // Any icon of the catalog, whether or not Vireo draws it itself.
+        assert_eq!(lucide("accessibility"), Some(IconName::Accessibility));
+        assert!(matches!(
+            Assets.load("icons/accessibility.svg"),
+            Ok(Some(_))
+        ));
+        assert_eq!(lucide("not-an-icon"), None);
+    }
+
+    #[test]
     fn paths_follow_the_file_names() {
         assert_eq!(icon_path("GitCompare"), "icons/git-compare.svg");
         assert_eq!(icon_path("Undo2"), "icons/undo-2.svg");
@@ -394,7 +448,7 @@ mod tests {
             .iter()
             // Component-only aliases resolve to other files inside the library.
             .filter(|name| !matches!(name.as_str(), "Close"))
-            .filter(|name| !matches!(Assets.load(&icon_path(name)), Ok(Some(_))))
+            .filter(|name| !matches!(curated(&icon_path(name)), Ok(Some(_))))
             .collect();
         assert!(
             missing.is_empty(),

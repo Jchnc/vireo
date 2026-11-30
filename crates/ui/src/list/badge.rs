@@ -3,9 +3,11 @@
 use crate::zoom::zoomed;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
+use gpui_kit::{
+    App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
+};
 
-/// A count in a pill, as at the end of a file's row in the problems list or
+/// A count or a short word in a pill, as at the end of a file's row in the problems list or
 /// of a section header in source control.
 ///
 /// ```ignore
@@ -13,15 +15,20 @@ use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Wi
 /// ```
 #[derive(IntoElement)]
 pub struct CountBadge {
-    count: usize,
+    label: SharedString,
     quiet: bool,
 }
 
 impl CountBadge {
     /// A pill showing `count`.
     pub fn new(count: usize) -> Self {
+        Self::text(count.to_string())
+    }
+
+    /// A pill showing a short `label`.
+    pub fn text(label: impl Into<SharedString>) -> Self {
         Self {
-            count,
+            label: label.into(),
             quiet: false,
         }
     }
@@ -44,6 +51,6 @@ impl RenderOnce for CountBadge {
             .when(!self.quiet, |el| el.bg(theme.secondary))
             .text_size(zoomed(11.0))
             .text_color(theme.muted_foreground)
-            .child(self.count.to_string())
+            .child(self.label)
     }
 }
