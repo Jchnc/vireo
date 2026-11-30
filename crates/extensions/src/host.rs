@@ -719,6 +719,12 @@ impl Host {
         self.shared.providers.find(kind, language, path)
     }
 
+    /// What the running extension `extension` provides, each kind with the languages and
+    /// patterns it is for, in the order it registered them.
+    pub fn provided_by(&self, extension: &str) -> Vec<(ProviderKind, String)> {
+        self.shared.providers.of(extension)
+    }
+
     /// Whether any running extension registered a provider of `kind`.
     pub fn has_providers(&self, kind: ProviderKind) -> bool {
         self.shared.providers.any(kind)

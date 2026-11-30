@@ -494,3 +494,24 @@ fn a_command_run_by_a_lens_gets_its_args() {
     .unwrap();
     assert_eq!(collector.wait_messages(1), ["n2"]);
 }
+
+#[test]
+fn what_an_extension_provides_is_listed_with_what_it_is_for() {
+    let (host, _, _root) = start(
+        r#"
+        vireo.languages.register_hover({ languages = { "toml" }, patterns = { ".env*" } },
+            function() return "x" end)
+        vireo.languages.register_folding("markdown", function() return {} end)
+        "#,
+        "",
+    );
+    provider(&host, ProviderKind::Folding);
+    assert_eq!(
+        host.provided_by(ID),
+        [
+            (ProviderKind::Hover, "toml, .env*".to_owned()),
+            (ProviderKind::Folding, "markdown".to_owned()),
+        ]
+    );
+    assert_eq!(host.provided_by("acme.other"), []);
+}

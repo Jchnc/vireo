@@ -103,6 +103,8 @@ pub struct Selector {
     names: Option<GlobSet>,
     /// Patterns with a `/`, matched against the whole path, written with `/`.
     paths: Option<GlobSet>,
+    /// What the selector selects, in words.
+    shown: String,
 }
 
 impl Selector {
@@ -115,7 +117,15 @@ impl Selector {
         if languages.is_empty() && patterns.is_empty() {
             return Err("a selector needs a language or a pattern".to_owned());
         }
-        let mut selector = Self::default();
+        let mut selector = Self {
+            shown: languages
+                .iter()
+                .chain(patterns)
+                .map(|text| text.trim())
+                .collect::<Vec<_>>()
+                .join(", "),
+            ..Self::default()
+        };
         for language in languages {
             let language = language.trim();
             if language.is_empty() {
@@ -147,6 +157,11 @@ impl Selector {
             selector.paths = Some(build(paths)?);
         }
         Ok(selector)
+    }
+
+    /// What the selector selects, as its languages and patterns written one after the other.
+    pub fn describe(&self) -> &str {
+        &self.shown
     }
 
     /// Whether a document in `language` at `path` is selected.

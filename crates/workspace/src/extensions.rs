@@ -542,7 +542,14 @@ pub(crate) fn page_data(key: &str, cx: &App) -> Option<crate::extension_page::Pa
         activation: manifest
             .map(|m| m.activation.iter().map(ToString::to_string).collect())
             .unwrap_or_default(),
-        groups: manifest.map(details::contributions).unwrap_or_default(),
+        groups: manifest
+            .map(details::contributions)
+            .unwrap_or_default()
+            .into_iter()
+            .chain(details::language_features(
+                &state.host.provided_by(&item.id),
+            ))
+            .collect(),
         permissions: manifest.map(details::permissions).unwrap_or_default(),
         cost: state.host.profile(&item.id),
         item,

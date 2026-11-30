@@ -199,6 +199,17 @@ impl Providers {
         kinds.store(mask, Ordering::Release);
     }
 
+    /// What `extension` provides, each kind with what it is for in words.
+    pub(crate) fn of(&self, extension: &str) -> Vec<(ProviderKind, String)> {
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|entry| entry.info.extension == extension)
+            .map(|entry| (entry.info.kind, entry.selector.describe().to_owned()))
+            .collect()
+    }
+
     pub(crate) fn any(&self, kind: ProviderKind) -> bool {
         self.kinds.load(Ordering::Acquire) & kind.bit() != 0
     }
