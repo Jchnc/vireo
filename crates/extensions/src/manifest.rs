@@ -13,6 +13,7 @@ use crate::contributions::{
     StatusItemContribution, check_keystrokes,
 };
 use crate::error::ExtensionError;
+use crate::language::LanguageContribution;
 
 /// File name of the manifest inside an extension folder.
 pub const MANIFEST_FILE: &str = "extension.toml";
@@ -50,7 +51,7 @@ pub struct Manifest {
     /// Contributed icon theme files.
     #[serde(default)]
     pub icon_themes: Vec<IconThemeContribution>,
-    /// Contributed language associations.
+    /// Contributed languages: their file rules, editing rules, grammar and queries.
     #[serde(default)]
     pub languages: Vec<LanguageContribution>,
     /// Contributed language servers.
@@ -112,23 +113,6 @@ pub struct IconThemeContribution {
     /// Path of the `.json` icon theme, relative to the extension folder. The
     /// SVG files it names are read from beside it.
     pub path: String,
-}
-
-/// File associations for a language Vireo already highlights.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LanguageContribution {
-    /// Language name as Vireo shows it.
-    pub name: String,
-    /// File extensions without the leading dot.
-    #[serde(default)]
-    pub extensions: Vec<String>,
-    /// Exact file names, such as `Justfile`.
-    #[serde(default)]
-    pub file_names: Vec<String>,
-    /// Overrides the line comment marker.
-    #[serde(default)]
-    pub line_comment: Option<String>,
 }
 
 /// A language server the extension asks Vireo to run.
@@ -368,7 +352,9 @@ impl Manifest {
             }
         }
         for language in &self.languages {
-            check_language(language).map_err(|message| fail(&language.name, message))?;
+            language
+                .validate(&self.language_servers)
+                .map_err(|message| fail(&language.name, message))?;
         }
         for server in &self.language_servers {
             for (field, value) in [
@@ -765,41 +751,6 @@ fn check_relative(path: &str, what: &str) -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-
-fn check_language(language: &LanguageContribution) -> Result<(), String> {
-    let name = &language.name;
-    if name.trim().is_empty() {
-        return Err("language `name` must not be empty".into());
-    }
-    if language.extensions.is_empty()
-        && language.file_names.is_empty()
-        && language.line_comment.is_none()
-    {
-        return Err(format!(
-            "language `{name}` declares nothing: set `extensions`, `file_names` or `line_comment`"
-        ));
-    }
-    for extension in &language.extensions {
-        if extension.is_empty() || extension.starts_with('.') || extension.contains(['/', '\\']) {
-            return Err(format!(
-                "extension `{extension}` of language `{name}` must be non-empty, without a leading dot"
-            ));
-        }
-    }
-    for file_name in &language.file_names {
-        if file_name.is_empty() || file_name.contains(['/', '\\']) {
-            return Err(format!(
-                "file name `{file_name}` of language `{name}` must be a plain, non-empty name"
-            ));
-        }
-    }
-    if language.line_comment.as_deref().is_some_and(str::is_empty) {
-        return Err(format!(
-            "`line_comment` of language `{name}` must not be empty"
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) fn has_extension(path: &str, extension: &str) -> bool {

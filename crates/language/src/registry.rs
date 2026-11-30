@@ -5,36 +5,63 @@ use std::{
     sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
-use crate::language::{DEFS, Def, Language};
+use crate::{bundled, language::Language, spec::LanguageSpec};
+
+/// What an extension adds to the languages: a language of its own, or more for
+/// one that exists, whether Vireo ships it or another extension adds it.
+#[derive(Clone, Debug)]
+pub struct Contribution {
+    /// Id of the extension, for messages.
+    pub owner: String,
+    /// The language. With the name of one that exists it extends that one.
+    pub spec: LanguageSpec,
+}
+
+struct State {
+    /// Every language, bundled ones first, in the order of
+    /// [`LanguageRegistry::names`].
+    languages: Vec<Arc<Language>>,
+    /// The languages in the order their rules are tried: the ones extensions
+    /// added or extended come first, so what an extension associates wins
+    /// over what Vireo does.
+    priority: Vec<Arc<Language>>,
+}
+
+impl State {
+    fn bundled() -> Self {
+        let languages: Vec<Arc<Language>> = bundled::specs()
+            .into_iter()
+            .map(|spec| Arc::new(Language::new(spec)))
+            .collect();
+        Self {
+            priority: languages.clone(),
+            languages,
+        }
+    }
+}
 
 pub(crate) struct RegistryInner {
-    languages: Vec<Arc<Language>>,
+    state: RwLock<State>,
 }
 
 impl RegistryInner {
     pub(crate) fn by_name(&self, name: &str) -> Option<Arc<Language>> {
-        self.languages
+        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        state
+            .priority
             .iter()
-            .find(|l| {
-                let def = l.def();
-                def.name.eq_ignore_ascii_case(name)
-                    || def.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
-            })
+            .find(|language| answers_to(language.spec(), name))
             .cloned()
     }
 }
 
-/// File names and extensions added at run time, such as by extensions;
-/// they are checked before the bundled rules.
-struct Association {
-    language: Arc<Language>,
-    extensions: Vec<String>,
-    file_names: Vec<String>,
-}
-
-fn associations() -> &'static RwLock<Vec<Association>> {
-    static ASSOCIATIONS: OnceLock<RwLock<Vec<Association>>> = OnceLock::new();
-    ASSOCIATIONS.get_or_init(|| RwLock::new(Vec::new()))
+/// Whether `name` is the name of the language or one of its aliases.
+fn answers_to(spec: &LanguageSpec, name: &str) -> bool {
+    spec.name.eq_ignore_ascii_case(name)
+        || spec
+            .aliases
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(name))
 }
 
 /// The languages are built once per process so that injections can find
@@ -42,18 +69,15 @@ fn associations() -> &'static RwLock<Vec<Association>> {
 pub(crate) fn global() -> &'static RegistryInner {
     static INNER: OnceLock<RegistryInner> = OnceLock::new();
     INNER.get_or_init(|| RegistryInner {
-        languages: DEFS
-            .iter()
-            .map(|def| Arc::new(Language::new(def)))
-            .collect(),
+        state: RwLock::new(State::bundled()),
     })
 }
 
-/// The bundled languages and the rules that pick one for a file.
+/// The languages and the rules that pick one for a file: the ones Vireo
+/// ships, and the ones extensions add.
 ///
-/// Cheap to build: grammars are plain function pointers and queries compile
-/// the first time a language is used. All registries share the same
-/// [`Language`] values.
+/// Cheap to build: grammars load and queries compile the first time a
+/// language is used. All registries share the same [`Language`] values.
 pub struct LanguageRegistry {
     inner: &'static RegistryInner,
 }
@@ -73,42 +97,15 @@ impl LanguageRegistry {
     /// Picks the language of a file.
     ///
     /// Tries the file name, then the extension (both case-insensitive), then
-    /// the `#!` line given as `first_line`. Returns `None` for plain text.
+    /// the interpreter in a `#!` line, then the patterns languages give for
+    /// the first line, all against `first_line`. Returns `None` for plain text.
     pub fn for_path(&self, path: &Path, first_line: Option<&str>) -> Option<Arc<Language>> {
         let file_name = path.file_name().and_then(|n| n.to_str());
         let extension = path.extension().and_then(|e| e.to_str());
 
-        {
-            let added = associations()
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let matches = |names: &[String], candidate: Option<&str>, pattern: bool| {
-                candidate.is_some_and(|candidate| {
-                    names.iter().any(|name| {
-                        if pattern {
-                            name_matches(name, candidate)
-                        } else {
-                            name.eq_ignore_ascii_case(candidate)
-                        }
-                    })
-                })
-            };
-            if let Some(found) = added
-                .iter()
-                .find(|a| matches(&a.file_names, file_name, true))
-                .or_else(|| {
-                    added
-                        .iter()
-                        .find(|a| matches(&a.extensions, extension, false))
-                })
-            {
-                return Some(Arc::clone(&found.language));
-            }
-        }
-
         if let Some(name) = file_name
-            && let Some(found) = self.find(|d| {
-                d.file_names
+            && let Some(found) = self.find(|spec| {
+                spec.file_names
                     .iter()
                     .any(|pattern| name_matches(pattern, name))
             })
@@ -116,42 +113,81 @@ impl LanguageRegistry {
             return Some(found);
         }
         if let Some(ext) = extension
-            && let Some(found) = self.find(|d| {
-                d.extensions
+            && let Some(found) = self.find(|spec| {
+                spec.extensions
                     .iter()
                     .any(|candidate| candidate.eq_ignore_ascii_case(ext))
             })
         {
             return Some(found);
         }
-        let interpreter = interpreter(first_line?)?;
-        self.find(|d| d.interpreters.contains(&interpreter.as_str()))
+        let first_line = first_line?;
+        if let Some(interpreter) = interpreter(first_line)
+            && let Some(found) = self.find(|spec| {
+                spec.interpreters
+                    .iter()
+                    .any(|candidate| *candidate == interpreter)
+            })
+        {
+            return Some(found);
+        }
+        self.find_language(|language| language.matches_first_line(first_line))
     }
 
-    /// Opens files with these extensions (without the dot) or exact names
-    /// as `language`, ahead of the bundled rules. Returns false when no
-    /// such language exists.
-    pub fn associate(&self, language: &str, extensions: &[String], file_names: &[String]) -> bool {
-        let Some(language) = self.by_name(language) else {
-            return false;
+    /// Takes what extensions contribute, in place of what was contributed
+    /// before. A contribution that names a language that exists extends it:
+    /// its associations and queries come after the ones it has, and its
+    /// comment delimiters and typing rules replace them where it sets them.
+    /// Any other is a language of its own.
+    ///
+    /// A language whose description and files did not change keeps its value,
+    /// and with it the grammar and queries it compiled; the others are made
+    /// anew, so a document that holds one has to take the new one.
+    pub fn set_contributions(&self, contributions: Vec<Contribution>) {
+        let mut state = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut specs: Vec<(LanguageSpec, bool)> = bundled::specs()
+            .into_iter()
+            .map(|spec| (spec, false))
+            .collect();
+        for Contribution { spec, .. } in contributions {
+            match specs
+                .iter_mut()
+                .find(|(have, _)| answers_to(have, &spec.name))
+            {
+                Some((have, touched)) => {
+                    have.extend(spec);
+                    *touched = true;
+                }
+                None => specs.push((spec, true)),
+            }
+        }
+        let languages: Vec<Arc<Language>> = specs
+            .iter()
+            .map(|(spec, _)| {
+                let old = state
+                    .languages
+                    .iter()
+                    .find(|old| old.name() == spec.name && old.is_current(spec));
+                old.map_or_else(|| Arc::new(Language::new(spec.clone())), Arc::clone)
+            })
+            .collect();
+        let (touched, rest): (Vec<_>, Vec<_>) = languages
+            .iter()
+            .zip(&specs)
+            .partition(|(_, (_, touched))| *touched);
+        let priority = touched
+            .into_iter()
+            .chain(rest)
+            .map(|(language, _)| Arc::clone(language))
+            .collect();
+        *state = State {
+            languages,
+            priority,
         };
-        associations()
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Association {
-                language,
-                extensions: extensions.to_vec(),
-                file_names: file_names.to_vec(),
-            });
-        true
-    }
-
-    /// Forgets every association added with [`LanguageRegistry::associate`].
-    pub fn clear_associations(&self) {
-        associations()
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
     }
 
     /// Finds a language by display name or alias, ignoring case.
@@ -160,19 +196,42 @@ impl LanguageRegistry {
     }
 
     /// Display names of the languages a user can pick, in registration order.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.inner
-            .languages
+    pub fn names(&self) -> Vec<String> {
+        self.languages()
             .iter()
-            .filter(|l| !l.def().hidden)
-            .map(|l| l.name())
+            .map(|language| language.name().to_owned())
+            .collect()
     }
 
-    fn find(&self, matches: impl Fn(&Def) -> bool) -> Option<Arc<Language>> {
-        self.inner
+    /// The languages a user can pick, in registration order.
+    pub fn languages(&self) -> Vec<Arc<Language>> {
+        let state = self
+            .inner
+            .state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        state
             .languages
             .iter()
-            .find(|l| !l.def().hidden && matches(l.def()))
+            .filter(|language| !language.spec().hidden)
+            .cloned()
+            .collect()
+    }
+
+    fn find(&self, matches: impl Fn(&LanguageSpec) -> bool) -> Option<Arc<Language>> {
+        self.find_language(|language| matches(language.spec()))
+    }
+
+    fn find_language(&self, matches: impl Fn(&Language) -> bool) -> Option<Arc<Language>> {
+        let state = self
+            .inner
+            .state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        state
+            .priority
+            .iter()
+            .find(|language| !language.spec().hidden && matches(language))
             .cloned()
     }
 }
@@ -217,32 +276,10 @@ fn basename(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn associations_win_over_bundled_rules() {
-        let registry = LanguageRegistry::new();
-        assert!(
-            registry
-                .for_path(Path::new("a.vireotestrs"), None)
-                .is_none()
-        );
-        assert!(registry.associate("Rust", &["vireotestrs".to_owned()], &[]));
-        assert!(registry.associate("Rust", &[], &["vireo-test-*.cfg".to_owned()]));
-        assert_eq!(
-            registry
-                .for_path(Path::new("Vireo-Test-1.cfg"), None)
-                .map(|l| l.name().to_owned())
-                .as_deref(),
-            Some("Rust")
-        );
-        assert!(!registry.associate("No Such Language", &[], &[]));
-        let found = registry
-            .for_path(Path::new("A.VIREOTESTRS"), None)
-            .expect("associated");
-        assert_eq!(found.name(), "Rust");
-    }
+    use std::borrow::Cow;
 
     use super::*;
+    use crate::spec::Source;
 
     fn detect(path: &str, first_line: Option<&str>) -> Option<String> {
         LanguageRegistry::new()
@@ -371,9 +408,9 @@ mod tests {
     #[test]
     fn internal_grammars_are_not_selectable() {
         let registry = LanguageRegistry::new();
-        assert!(registry.names().all(|n| n != "Markdown Inline"));
+        assert!(registry.names().iter().all(|n| n != "Markdown Inline"));
         assert!(registry.by_name("markdown_inline").is_some());
-        assert_eq!(registry.names().count(), 30);
+        assert_eq!(registry.names().len(), 30);
     }
 
     #[test]
@@ -420,5 +457,135 @@ mod tests {
         assert_eq!(get("lua").line_comment(), Some("-- "));
         assert_eq!(get("luau").line_comment(), Some("-- "));
         assert_eq!(get("luau").block_comment(), Some(("--[[", "]]")));
+    }
+
+    fn named(name: &'static str) -> LanguageSpec {
+        LanguageSpec {
+            name: Cow::Borrowed(name),
+            ..LanguageSpec::default()
+        }
+    }
+
+    /// A registry of its own with `contributions`: the shared one is used by
+    /// every test of the process, which must not see them.
+    fn contributed(contributions: Vec<Contribution>) -> LanguageRegistry {
+        let inner: &'static RegistryInner = Box::leak(Box::new(RegistryInner {
+            state: RwLock::new(State::bundled()),
+        }));
+        let registry = LanguageRegistry { inner };
+        registry.set_contributions(contributions);
+        registry
+    }
+
+    fn contribution(owner: &str, spec: LanguageSpec) -> Contribution {
+        Contribution {
+            owner: owner.to_owned(),
+            spec,
+        }
+    }
+
+    #[test]
+    fn a_contribution_with_a_new_name_is_a_language_of_its_own() {
+        let mut spec = named("Vireotest Alpha");
+        spec.extensions.push(Cow::Borrowed("vtalpha"));
+        spec.file_names.push(Cow::Borrowed("vt-alpha-*.cfg"));
+        spec.aliases.push(Cow::Borrowed("vta"));
+        let registry = contributed(vec![contribution("test.alpha", spec)]);
+        assert_eq!(
+            registry
+                .for_path(Path::new("A.VTALPHA"), None)
+                .map(|l| l.name().to_owned())
+                .as_deref(),
+            Some("Vireotest Alpha")
+        );
+        assert!(
+            registry
+                .for_path(Path::new("Vt-Alpha-1.cfg"), None)
+                .is_some()
+        );
+        assert!(registry.by_name("VTA").is_some());
+        assert!(registry.names().iter().any(|n| n == "Vireotest Alpha"));
+        let added = registry.by_name("vireotest alpha").expect("added");
+        assert!(!added.has_grammar());
+        assert!(added.warm_up().is_ok());
+    }
+
+    #[test]
+    fn removing_the_contributions_removes_the_languages() {
+        let mut spec = named("Vireotest Beta");
+        spec.extensions.push(Cow::Borrowed("vtbeta"));
+        let registry = contributed(vec![contribution("test.beta", spec)]);
+        assert!(registry.for_path(Path::new("a.vtbeta"), None).is_some());
+        registry.set_contributions(Vec::new());
+        assert!(registry.for_path(Path::new("a.vtbeta"), None).is_none());
+        assert!(registry.by_name("Vireotest Beta").is_none());
+    }
+
+    #[test]
+    fn a_contribution_with_the_name_of_a_bundled_language_extends_it() {
+        let mut spec = named("makefile");
+        spec.extensions.push(Cow::Borrowed("vtmake"));
+        spec.queries
+            .highlights
+            .push(Source::Static("(variable_reference) @constant"));
+        let registry = contributed(vec![contribution("test.make", spec)]);
+        let found = registry
+            .for_path(Path::new("a.vtmake"), None)
+            .expect("associated");
+        assert_eq!(found.name(), "Makefile");
+        assert!(found.has_grammar());
+        // The bundled rules and queries are still there, and the new query is added.
+        assert!(registry.for_path(Path::new("rules.mk"), None).is_some());
+        assert_eq!(
+            found.queries().highlights.last(),
+            Some(&Source::Static("(variable_reference) @constant"))
+        );
+        assert!(found.warm_up().is_ok());
+    }
+
+    #[test]
+    fn contributed_rules_win_over_bundled_ones() {
+        let mut spec = named("Vireotest Gamma");
+        spec.extensions.push(Cow::Borrowed("rs"));
+        let registry = contributed(vec![contribution("test.gamma", spec)]);
+        assert_eq!(
+            registry
+                .for_path(Path::new("main.rs"), None)
+                .map(|l| l.name().to_owned())
+                .as_deref(),
+            Some("Vireotest Gamma")
+        );
+    }
+
+    #[test]
+    fn the_first_line_can_decide_the_language() {
+        let mut spec = named("Vireotest Delta");
+        spec.first_line = Some(Cow::Borrowed(r"^//\s*vtdelta\b"));
+        let registry = contributed(vec![contribution("test.delta", spec)]);
+        let detect = |line| {
+            registry
+                .for_path(Path::new("notes"), Some(line))
+                .map(|l| l.name().to_owned())
+        };
+        assert_eq!(detect("// vtdelta v2").as_deref(), Some("Vireotest Delta"));
+        assert_eq!(detect("// something else"), None);
+    }
+
+    #[test]
+    fn an_unchanged_contribution_keeps_its_language() {
+        let mut spec = named("Vireotest Epsilon");
+        spec.extensions.push(Cow::Borrowed("vteps"));
+        let registry = contributed(vec![contribution("test.epsilon", spec.clone())]);
+        let first = registry.by_name("Vireotest Epsilon").expect("added");
+        registry.set_contributions(vec![contribution("test.epsilon", spec.clone())]);
+        let second = registry.by_name("Vireotest Epsilon").expect("still there");
+        assert!(Arc::ptr_eq(&first, &second));
+        // The bundled languages are not made again either.
+        let bundled = registry.by_name("rust").expect("bundled");
+        registry.set_contributions(vec![contribution("test.epsilon", spec)]);
+        assert!(Arc::ptr_eq(
+            &bundled,
+            &registry.by_name("rust").expect("bundled")
+        ));
     }
 }

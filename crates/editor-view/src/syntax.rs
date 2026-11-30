@@ -15,14 +15,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ropey::Rope;
-use vireo_editor_core::{Buffer, TextChange};
+use vireo_editor_core::{Buffer, Editor, TextChange};
 use vireo_language::{
-    HighlightSpan, Language, LanguageRegistry, MAX_PARSE_BYTES, Runnable, Syntax, Window, scan,
+    HighlightSpan, Language, LanguageRegistry, MAX_PARSE_BYTES, OutlineItem, Runnable, Syntax,
+    Window, scan,
 };
 use vireo_ui::gpui::{App, AppContext as _, Context, Global, Task};
 
+use crate::actions::Newline;
 use crate::geometry::MAX_COLORED_BYTES;
 use crate::view::EditorView;
+
+/// The longest first line that is read to tell what language a file is.
+const FIRST_LINE_BYTES: usize = 256;
 
 // Up to this size an edit is reparsed synchronously, within a frame.
 const SYNC_REPARSE_BYTES: usize = 128 * 1024;
@@ -301,17 +306,51 @@ fn map_back(mut offset: usize, changes: &[TextChange]) -> usize {
 
 impl EditorView {
     /// Picks the language from the file name, or from the first line for
-    /// scripts without an extension, and parses the document with it.
+    /// files without a telling name, and parses the document with it.
     pub(crate) fn detect_language(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
-        let language = path.and_then(|path| {
-            let buffer = self.editor.buffer();
-            let first_line = (buffer.line_count() > 0)
-                .then(|| buffer.line(0).to_string())
-                .filter(|line| line.starts_with("#!"));
-            let registry = &cx.global::<Languages>().0;
-            registry.for_path(path, first_line.as_deref())
-        });
+        let language = path.and_then(|path| self.language_of(path, cx));
         self.set_language(language, cx);
+    }
+
+    /// The language the registry gives the file at `path`, going by its name and by the start
+    /// of the text.
+    fn language_of(&self, path: &Path, cx: &App) -> Option<Arc<Language>> {
+        let buffer = self.editor.buffer();
+        // Only the start of the line is read: a minified file is one line of megabytes.
+        let first_line = (buffer.line_count() > 0).then(|| {
+            let line = buffer.rope().line(0);
+            let end = line.len_bytes().min(FIRST_LINE_BYTES);
+            let end = line.char_to_byte(line.byte_to_char(end));
+            line.byte_slice(..end).to_string()
+        });
+        cx.global::<Languages>()
+            .0
+            .for_path(path, first_line.as_deref())
+    }
+
+    /// Takes the language the registry has now for the document, after the languages of extensions
+    /// changed: the one of the same name, so that a language picked by hand stays, or else the one
+    /// the file's name gives. Parses again only when it is not the value already held, and says
+    /// whether it was.
+    pub fn refresh_language(&mut self, cx: &mut Context<Self>) -> bool {
+        let named = self
+            .syntax
+            .language
+            .as_ref()
+            .and_then(|held| cx.global::<Languages>().0.by_name(held.name()));
+        let wanted = named.or_else(|| {
+            let path = self.path.clone()?;
+            self.language_of(&path, cx)
+        });
+        let same = match (&wanted, &self.syntax.language) {
+            (Some(wanted), Some(held)) => Arc::ptr_eq(wanted, held),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.set_language(wanted, cx);
+        }
+        !same
     }
 
     /// Sets the language and parses the whole document anew.
@@ -331,6 +370,11 @@ impl EditorView {
 
     /// Takes `language`, whose tree is yet to come.
     fn forget_syntax(&mut self, language: Option<Arc<Language>>) {
+        self.editor.settings_mut().typing = language
+            .as_deref()
+            .and_then(Language::typing)
+            .cloned()
+            .unwrap_or_default();
         let state = &mut self.syntax;
         state.cancel_pending();
         state.language = language;
@@ -361,6 +405,42 @@ impl EditorView {
     /// The document's language, if it has one.
     pub fn language(&self) -> Option<&Arc<Language>> {
         self.syntax.language()
+    }
+
+    /// The items of the file that the language's outline query selects, in file
+    /// order and with their nesting; empty while the tree is yet to come or when
+    /// the language has no such query. The items are those of the text the tree was
+    /// parsed from, the second value.
+    pub fn outline_items(&self) -> Option<(Vec<OutlineItem>, Rope)> {
+        let (syntax, rope, _) = self.syntax.snapshot()?;
+        syntax
+            .language()
+            .has_outline()
+            .then(|| (syntax.outline(&rope), rope))
+    }
+
+    /// Breaks the lines at the cursors. A language with an indent query says how
+    /// deep the new lines are, from the tree of the text as it is; without one,
+    /// or while the tree is behind the text, they are indented from the line
+    /// above.
+    pub(crate) fn newline(
+        &mut self,
+        _: &Newline,
+        window: &mut vireo_ui::gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_width = self.editor.settings().tab_width;
+        let version = self.editor.buffer().version();
+        let current = self
+            .syntax
+            .snapshot()
+            .filter(|(syntax, _, parsed)| *parsed == version && syntax.language().has_indents());
+        match current {
+            Some((syntax, rope, _)) => self.apply(window, cx, |editor: &mut Editor| {
+                editor.newline_with(|offset| syntax.indent_column(&rope, offset, tab_width));
+            }),
+            None => self.apply(window, cx, Editor::newline),
+        }
     }
 
     /// Brings the tree up to date with the buffer. Cheap when it already is.

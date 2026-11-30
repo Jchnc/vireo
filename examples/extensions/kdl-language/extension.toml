@@ -1,0 +1,24 @@
+id = "vireo.kdl-language"
+name = "KDL Language"
+version = "1.0.0"
+api = "1"
+description = "KDL documents: colors, folds, an outline and indentation, from a grammar built to WebAssembly."
+authors = ["Vireo"]
+
+[[languages]]
+name = "KDL"
+extensions = ["kdl"]
+first_line = '^/-\s*kdl-version\b'
+line_comment = "// "
+block_comment = ["/*", "*/"]
+brackets = [["{", "}"], ["(", ")"]]
+quotes = ["\""]
+
+[languages.grammar]
+wasm = "grammar/kdl.wasm"
+
+[languages.queries]
+highlights = "queries/highlights.scm"
+folds = "queries/folds.scm"
+indents = "queries/indents.scm"
+outline = "queries/outline.scm"

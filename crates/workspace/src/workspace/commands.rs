@@ -648,7 +648,7 @@ impl Workspace {
             .read(cx)
             .language()
             .map(|language| language.name().to_owned());
-        let mut names: Vec<String> = registry.names().map(str::to_owned).collect();
+        let mut names = registry.names();
         names.sort_by_key(|name| name.to_lowercase());
         names.insert(0, "Plain Text".to_owned());
         let (items, highlighted) = items_with_current(names.iter().map(|name| {

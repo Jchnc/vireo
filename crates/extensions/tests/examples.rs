@@ -25,6 +25,7 @@ fn examples_load_without_errors() {
         [
             "vireo.dusk-theme",
             "vireo.harbor-light",
+            "vireo.kdl-language",
             "vireo.margin-notes",
             "vireo.release-helper",
             "vireo.session-files",
@@ -251,4 +252,11 @@ fn release_helper_previews_a_bump_across_the_files_that_have_a_version() {
     let package = &files[1].edits[0];
     assert_eq!((package.start.line, package.start.column), (2, 14));
     host.deactivate_all();
+}
+
+#[test]
+fn the_kdl_language_pack_has_nothing_to_report() {
+    // Loads the grammar and compiles each query, as `vireo ext check` does.
+    let report = vireo_extensions::check(&examples().join("kdl-language"));
+    assert_eq!(report.findings, []);
 }

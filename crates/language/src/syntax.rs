@@ -18,8 +18,12 @@ use crate::{
     expand,
     folds::{self, FoldRange},
     highlight::{HighlightSpan, RawSpan, flatten},
-    language::{InjectionQuery, Language},
+    indents,
+    language::Language,
+    outline::{self, OutlineItem},
+    query::InjectionQuery,
     runnables::{self, Runnable},
+    wasm,
 };
 
 /// Largest text that is parsed, in bytes. Beyond it [`Syntax::parse`]
@@ -38,8 +42,18 @@ const MAX_INJECTION_DEPTH: u8 = 2;
 /// every keystroke reparse thousands of paragraphs.
 const MAX_LAYERS: usize = 2048;
 
+/// The parser of a thread, and whether it has been given what grammars built
+/// to WebAssembly need to run.
+struct ThreadParser {
+    parser: ts::Parser,
+    wasm: bool,
+}
+
 thread_local! {
-    static PARSER: RefCell<ts::Parser> = RefCell::new(ts::Parser::new());
+    static PARSER: RefCell<ThreadParser> = RefCell::new(ThreadParser {
+        parser: ts::Parser::new(),
+        wasm: false,
+    });
     static CURSOR: RefCell<ts::QueryCursor> = RefCell::new(ts::QueryCursor::new());
 }
 
@@ -91,7 +105,7 @@ impl Syntax {
                 (tree, prev.layers.is_empty(), changes)
             });
         let tree = run_parser(
-            language.grammar(),
+            &language,
             rope,
             &[],
             edited.as_ref().map(|(tree, ..)| tree),
@@ -195,7 +209,30 @@ impl Syntax {
     /// from runs of comments and imports. `rope` must be the text this syntax
     /// was parsed from.
     pub fn fold_ranges(&self, rope: &Rope) -> Vec<FoldRange> {
-        folds::from_tree(&self.tree, rope)
+        match self.language.fold_query() {
+            Ok(Some(query)) => folds::from_query(query, &self.tree, rope),
+            _ => folds::from_tree(&self.tree, rope),
+        }
+    }
+
+    /// The items of the file the language's outline query selects, in the order
+    /// they appear, each after the item that holds it; empty when the language
+    /// has no such query. `rope` must be the text this syntax was parsed from.
+    pub fn outline(&self, rope: &Rope) -> Vec<OutlineItem> {
+        match self.language.outline_query() {
+            Ok(Some(query)) => outline::items(query, &self.tree, rope),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The column, counted in spaces, that a line starting at `offset` is
+    /// indented to according to the language's indent query, or `None` when it
+    /// has none or the text there is not inside anything that indents. The tab
+    /// stops are `tab_width` wide. `rope` must be the text this syntax was
+    /// parsed from.
+    pub fn indent_column(&self, rope: &Rope, offset: usize, tab_width: usize) -> Option<usize> {
+        let query = self.language.indent_query().ok()??;
+        indents::column(query, &self.tree, rope, offset, tab_width)
     }
 
     /// The programs, tests and groups of tests the file declares, in file
@@ -240,7 +277,7 @@ fn capture_layer(
     raw: &mut Vec<RawSpan>,
 ) {
     // A query that failed to compile was reported once when it was built.
-    let Ok(compiled) = language.highlight_query() else {
+    let Ok(Some(compiled)) = language.highlight_query() else {
         return;
     };
     cursor.set_byte_range(range.clone());
@@ -265,14 +302,27 @@ fn capture_layer(
 }
 
 /// Runs the thread's parser over `rope`, restricted to `ranges` when not empty.
+/// Returns `None` when cancelled, and when the language has no grammar that loads.
 fn run_parser(
-    grammar: &ts::Language,
+    language: &Language,
     rope: &Rope,
     ranges: &[ts::Range],
     old_tree: Option<&ts::Tree>,
     cancel: &AtomicBool,
 ) -> Option<ts::Tree> {
-    PARSER.with_borrow_mut(|parser| {
+    let grammar = language.grammar()?;
+    PARSER.with_borrow_mut(|this| {
+        let ThreadParser {
+            parser,
+            wasm: attached,
+        } = this;
+        if language.is_wasm() && !*attached {
+            if let Err(error) = wasm::attach(parser) {
+                tracing::error!(%error, "no WebAssembly runtime for this parser");
+                return None;
+            }
+            *attached = true;
+        }
         if let Err(error) = parser.set_language(grammar) {
             tracing::error!(%error, "grammar rejected by the parser");
             return None;
@@ -334,7 +384,7 @@ fn collect_layers(
             tracing::debug!("injection limit reached, remaining regions stay unhighlighted");
             break;
         }
-        let layer_tree = run_parser(language.grammar(), rope, &ranges, None, cancel)?;
+        let layer_tree = run_parser(&language, rope, &ranges, None, cancel)?;
         collect_layers(&language, &layer_tree, rope, depth + 1, cancel, out)?;
         out.push(Layer {
             bounds: ranges[0].start_byte..ranges[ranges.len() - 1].end_byte,
@@ -461,9 +511,9 @@ fn input_edit(change: &TextChange) -> ts::InputEdit {
 }
 
 /// Node text for query predicates, read from the rope without copying it whole.
-struct RopeText<'a>(&'a Rope);
+pub(crate) struct RopeText<'a>(pub(crate) &'a Rope);
 
-struct NodeChunks<'a>(Option<Chunks<'a>>);
+pub(crate) struct NodeChunks<'a>(Option<Chunks<'a>>);
 
 impl<'a> Iterator for NodeChunks<'a> {
     type Item = &'a [u8];

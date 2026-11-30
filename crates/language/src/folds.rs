@@ -4,7 +4,9 @@
 use std::cmp::Reverse;
 
 use ropey::{Rope, RopeSlice};
-use tree_sitter as ts;
+use tree_sitter::{self as ts, StreamingIterator};
+
+use crate::{query::FoldQuery, syntax::RopeText};
 
 /// What the lines of a [`FoldRange`] hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,7 +122,7 @@ fn range(start: usize, end: usize, kind: FoldKind) -> FoldRange {
 
 /// Display width of the leading whitespace of `line`, or `None` when the line
 /// is blank.
-fn indentation(line: RopeSlice<'_>, tab_width: usize) -> Option<usize> {
+pub(crate) fn indentation(line: RopeSlice<'_>, tab_width: usize) -> Option<usize> {
     let mut column = 0;
     for ch in line.chars() {
         match ch {
@@ -210,6 +212,53 @@ pub(crate) fn from_tree(tree: &ts::Tree, rope: &Rope) -> Vec<FoldRange> {
     }
     // Of the nodes that open on one line, the one that closes first is the
     // block the line opens; the rest also take in what follows it.
+    found.sort_by_key(|range| (range.start, range.end));
+    found.dedup_by_key(|range| range.start);
+    normalize(found, rope.len_lines(), |line| is_blank(rope.line(line)))
+}
+
+/// Ranges from the nodes `query` captures: each one that spans lines folds,
+/// and so do runs of comment or import captures on consecutive lines, which a
+/// query can only select one line at a time.
+pub(crate) fn from_query(query: &FoldQuery, tree: &ts::Tree, rope: &Rope) -> Vec<FoldRange> {
+    let mut found = Vec::new();
+    // The captures that fill one line each, by kind, to be joined into runs.
+    let mut lines: Vec<(FoldKind, usize)> = Vec::new();
+    let mut cursor = ts::QueryCursor::new();
+    let mut captures = cursor.captures(&query.query, tree.root_node(), RopeText(rope));
+    while let Some((matched, index)) = captures.next() {
+        let capture = matched.captures()[*index];
+        let Some(kind) = query.kinds[capture.index as usize] else {
+            continue;
+        };
+        let (start, end) = rows(capture.node);
+        if start != end {
+            found.push(range(start, end, kind));
+        } else if matches!(kind, FoldKind::Comment | FoldKind::Imports)
+            && starts_line(rope, capture.node)
+        {
+            lines.push((kind, start));
+        }
+    }
+    lines.sort_unstable_by_key(|(_, line)| *line);
+    lines.dedup();
+    let mut run: Option<(FoldKind, usize, usize)> = None;
+    for (kind, line) in lines {
+        run = match run {
+            Some((was, first, last)) if was == kind && line == last + 1 => Some((was, first, line)),
+            finished => {
+                if let Some((was, first, last)) = finished.filter(|(_, first, last)| last > first) {
+                    found.push(range(first, last, was));
+                }
+                Some((kind, line, line))
+            }
+        };
+    }
+    if let Some((kind, first, last)) = run.filter(|(_, first, last)| last > first) {
+        found.push(range(first, last, kind));
+    }
+    // Of the ranges that open on one line, the one that closes first is the
+    // block the line opens, as for the ranges of the tree.
     found.sort_by_key(|range| (range.start, range.end));
     found.dedup_by_key(|range| range.start);
     normalize(found, rope.len_lines(), |line| is_blank(rope.line(line)))
