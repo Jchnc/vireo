@@ -1250,6 +1250,28 @@ pub(crate) fn run_command_with(
     run_command(id, context, cx)
 }
 
+/// Whether the extension `id` asked for `permission`.
+pub(crate) fn has_permission(id: &str, permission: vireo_extensions::Permission, cx: &App) -> bool {
+    cx.try_global::<Extensions>().is_some_and(|extensions| {
+        extensions.list.iter().any(|extension| {
+            extension.manifest.id == id && extension.manifest.has_permission(permission)
+        })
+    })
+}
+
+/// The name of the extension `id` as people read it; its id when it is not loaded.
+pub(crate) fn extension_name_of(id: &str, cx: &App) -> String {
+    cx.try_global::<Extensions>()
+        .and_then(|extensions| {
+            extensions
+                .list
+                .iter()
+                .find(|extension| extension.manifest.id == id)
+                .map(|extension| extension.manifest.name.clone())
+        })
+        .unwrap_or_else(|| id.to_owned())
+}
+
 /// Gives the script the answer to a question it asked.
 pub(crate) fn answer(token: &Token, answer: Result<Value, String>, cx: &App) {
     if let Some(extensions) = cx.try_global::<Extensions>() {

@@ -143,6 +143,12 @@ impl Workspace {
         self.schedule_inlay_hints(editor, Duration::ZERO, window, cx);
         self.schedule_fold_ranges(editor, Duration::ZERO, window, cx);
         self.schedule_code_lens(editor, Duration::ZERO, window, cx);
+        // The characters whose typing asks the signature providers of the document.
+        let triggers: Vec<char> = providers_for(ProviderKind::SignatureHelp, editor, cx)
+            .into_iter()
+            .flat_map(|provider| provider.triggers)
+            .collect();
+        editor.update(cx, |view, _| view.set_signature_triggers(triggers));
     }
 
     /// The text of `editor` changed: a completion list that was only some of the matches is
@@ -290,6 +296,8 @@ pub(super) fn place_of(
 
 /// What an answer says and who gave it.
 pub(super) struct Answer {
+    /// Id of the extension.
+    pub extension: String,
     /// What it answered.
     pub provided: Provided,
 }
@@ -389,7 +397,10 @@ impl Round {
         let mut collected = Collected::default();
         for (extension, answer) in join_all(waits).await.into_iter().flatten() {
             match answer {
-                Ok(provided) => collected.answers.push(Answer { provided }),
+                Ok(provided) => collected.answers.push(Answer {
+                    extension,
+                    provided,
+                }),
                 Err(message) => collected.failures.push((extension, message)),
             }
         }

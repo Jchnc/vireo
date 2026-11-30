@@ -983,7 +983,7 @@ end)
 vireo.languages.register_code_actions(selector, provider)
 ```
 
-Called when the cursor rests (it lights the lightbulb) and when Ctrl+. or the bulb opens the list. `ctx.range` is the selection. Returns actions: `{ title, kind, edits, command, args, preferred }`. `kind` is `"quickfix"` (the default), `"refactor"` or `"source"`. `edits` are made together as one undo step, in the text the question was asked about; if it changed meanwhile, nothing is made. `command` is a command of the extension that runs after the edits and gets `args` as `ctx.args`. An action needs `edits` or a `command`.
+Called when the cursor rests (it lights the lightbulb) and when Ctrl+. or the bulb opens the list. `ctx.range` is the selection. Returns actions: `{ title, kind, edits, files, command, args, preferred }`. `kind` is `"quickfix"` (the default), `"refactor"` or `"source"`. `edits` are made together as one undo step, in the text the question was asked about; if it changed meanwhile, nothing is made. `files` changes other files, `{ path, edits }` for each, with the edits in the positions of the file as it is on disk: it needs the `files:write` permission, the person sees every change in a preview before anything is made, an open file with unsaved changes is left out and said so, and the document the action was asked for is changed with `edits`, not here. Open files change in their editors, one undo step each. `command` is a command of the extension that runs after the edits and gets `args` as `ctx.args`. An action needs `edits`, `files` or a `command`.
 
 ```lua
 vireo.languages.register_code_actions("markdown", function(ctx)
@@ -1110,7 +1110,7 @@ end)
 vireo.languages.register_signature_help(selector, provider)
 ```
 
-Asked after `(` and `,`. Returns the signature of the call around the cursor: a string, or `{ label, parameters, active }` where `parameters` lists the parts of `label` and `active` (from 1) is the one being typed, which is drawn bold.
+Asked after `(` and `,`, and after each of the `triggers` it names, such as `{ triggers = { "<" } }`. Returns the signature of the call around the cursor: a string, or `{ label, parameters, active }` where `parameters` lists the parts of `label` and `active` (from 1) is the one being typed, which is drawn bold.
 
 ```lua
 vireo.languages.register_signature_help("markdown", function(ctx)
@@ -1124,7 +1124,7 @@ end)
 vireo.languages.register_inline_completion(selector, provider, { trigger = "typing", delay_ms = 250 })
 ```
 
-Ghost text after the cursor: Tab writes it, Escape or any edit or move takes it away. Return text, or `{ text }`; a suggestion of several lines shows its first line and an ellipsis, and Tab writes all of it. By default it is asked after a pause in typing (`delay_ms`); with `trigger = "manual"` only when the key is pressed (Alt+\, Editor: Show Inline Suggestion). `ctx.automatic` tells which. Nothing is asked while the completion list is open or with several cursors. A provider that fetches suggestions from a service should use `vireo.await` and ask for a longer `timeout_ms`.
+Ghost text after the cursor: Tab writes it, Escape or any edit or move takes it away. Return text, or `{ text }`; a suggestion of several lines shows its first line and how many more there are (`… +2 lines`), because the editor has no room between its lines to draw them, and Tab writes all of it. By default it is asked after a pause in typing (`delay_ms`); with `trigger = "manual"` only when the key is pressed (Alt+\, Editor: Show Inline Suggestion). `ctx.automatic` tells which. Nothing is asked while the completion list is open or with several cursors. A provider that fetches suggestions from a service should use `vireo.await` and ask for a longer `timeout_ms`.
 
 ```lua
 vireo.languages.register_inline_completion("markdown", function(ctx)

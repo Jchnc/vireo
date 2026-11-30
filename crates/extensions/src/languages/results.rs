@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::kind::ProviderKind;
 use crate::host::TextEdit;
 use crate::snapshot::Position;
+use crate::system::FileEdits;
 
 /// The most items, edits or other entries one answer may hold; the rest is dropped.
 pub const MAX_ENTRIES: usize = 5_000;
@@ -241,6 +242,9 @@ pub struct CodeAction {
     pub kind: String,
     /// Edits to the document, made together as one step.
     pub edits: Vec<TextEdit>,
+    /// Edits to other files, each in the positions of the file as it is on disk. They need
+    /// the `files:write` permission and are shown to the person before they are made.
+    pub files: Vec<FileEdits>,
     /// A command of the extension to run after the edits.
     pub command: Option<String>,
     /// What the command gets as `ctx.args`.
@@ -697,17 +701,39 @@ fn actions(value: &Value) -> Result<Vec<CodeAction>, String> {
             None | Some(Value::Null) => Vec::new(),
             Some(list) => edits(list, &format!("{what}: an edit"))?,
         };
+        let files = match item.get("files") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(list) => action_files(list, &what)?,
+        };
         let command = text(item, "command", &what)?;
-        if edits.is_empty() && command.is_none() {
-            return Err(format!("{what} needs `edits` or a `command`"));
+        if edits.is_empty() && files.is_empty() && command.is_none() {
+            return Err(format!("{what} needs `edits`, `files` or a `command`"));
         }
         found.push(CodeAction {
             title: short(&required(item, "title", &what)?),
             kind: text(item, "kind", &what)?.unwrap_or_else(|| "quickfix".to_owned()),
             edits,
+            files,
             command,
             args: item.get("args").filter(|args| !args.is_null()).cloned(),
             preferred: flag(item, "preferred", &what)?,
+        });
+    }
+    Ok(found)
+}
+
+/// The `files` of a code action: `{ path = "...", edits = { ... } }` for each.
+fn action_files(value: &Value, what: &str) -> Result<Vec<FileEdits>, String> {
+    let mut found = Vec::new();
+    for (index, file) in entries(value, "files")?.iter().enumerate() {
+        let label = format!("{what}: file {}", index + 1);
+        let file = object(file, &label)?;
+        found.push(FileEdits {
+            path: required(file, "path", &label)?,
+            edits: edits(
+                file.get("edits").unwrap_or(&Value::Null),
+                &format!("{label}: an edit"),
+            )?,
         });
     }
     Ok(found)
@@ -1008,7 +1034,7 @@ mod tests {
     #[test]
     fn a_code_action_needs_edits_or_a_command() {
         let error = parse(ProviderKind::CodeActions, &json!([{ "title": "Fix" }])).unwrap_err();
-        assert!(error.contains("`edits` or a `command`"), "{error}");
+        assert!(error.contains("`edits`, `files` or a `command`"), "{error}");
         let Provided::Actions(found) = parse(
             ProviderKind::CodeActions,
             &json!([{ "title": "Run", "command": "x.run", "args": { "n": 1 } }]),
@@ -1018,6 +1044,26 @@ mod tests {
         };
         assert_eq!(found[0].kind, "quickfix");
         assert_eq!(found[0].args, Some(json!({ "n": 1 })));
+    }
+
+    #[test]
+    fn a_code_action_may_change_other_files() {
+        let at = json!({ "line": 2, "col": 1 });
+        let answer = json!([{
+            "title": "Move it",
+            "files": [{ "path": "src/lib.rs", "edits": [{ "from": at, "text": "x" }] }],
+        }]);
+        let Provided::Actions(found) = parse(ProviderKind::CodeActions, &answer).unwrap() else {
+            panic!("not actions");
+        };
+        assert_eq!(found[0].files[0].path, "src/lib.rs");
+        assert_eq!(found[0].files[0].edits[0].start, Position::new(1, 0));
+        let broken = json!([{ "title": "t", "files": [{ "edits": [] }] }]);
+        let error = parse(ProviderKind::CodeActions, &broken).unwrap_err();
+        assert!(
+            error.contains("code action 1: file 1") && error.contains("`path`"),
+            "{error}"
+        );
     }
 
     #[test]

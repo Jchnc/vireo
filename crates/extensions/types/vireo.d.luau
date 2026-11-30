@@ -389,6 +389,9 @@ type CodeAction = {
 	kind: string?,
 	--- Edits to the document, made together as one undo step.
 	edits: { TextEdit }?,
+	--- Edits to other files, each in the positions of the file as it is on disk. Needs the
+	--- `files:write` permission; the person sees the changes before they are made.
+	files: { { path: string, edits: { TextEdit } } }?,
 	--- A command of the extension to run after the edits; it gets `args` as `ctx.args`.
 	command: string?,
 	args: any?,

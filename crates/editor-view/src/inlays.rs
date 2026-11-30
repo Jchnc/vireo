@@ -133,12 +133,18 @@ struct Ghost {
 
 impl LineHint {
     /// The suggestion `text` shown after the cursor, at byte `column` of its line: its first
-    /// line, with a mark when there is more.
+    /// line, and how many more there are. The rows below are the text's own, so the rest of
+    /// the suggestion is not drawn there; Tab writes all of it.
     fn of_ghost(text: &str, column: usize) -> Self {
         let first = text.lines().next().unwrap_or_default();
         let mut shown: String = first.chars().take(MAX_GHOST_CHARS).collect();
-        if first.chars().count() > MAX_GHOST_CHARS || text.trim_end().lines().count() > 1 {
-            shown.push('…');
+        if first.chars().count() > MAX_GHOST_CHARS {
+            shown.push('\u{2026}');
+        }
+        let more = text.trim_end().lines().count().saturating_sub(1);
+        if more > 0 {
+            let lines = if more == 1 { "line" } else { "lines" };
+            shown = format!("{shown} \u{2026} +{more} {lines}");
         }
         Self {
             column,
@@ -804,9 +810,11 @@ ef [z](<w>)
     }
 
     #[test]
-    fn a_suggestion_of_several_lines_shows_the_first_and_says_there_is_more() {
-        let line = LineHint::of_ghost("one\ntwo\n", 0);
-        assert_eq!(line.text, "one\u{2026}");
+    fn a_suggestion_of_several_lines_shows_the_first_and_counts_the_rest() {
+        let line = LineHint::of_ghost("one\ntwo\nthree\n", 0);
+        assert_eq!(line.text, "one \u{2026} +2 lines");
+        let one_more = LineHint::of_ghost("one\ntwo\n", 0);
+        assert_eq!(one_more.text, "one \u{2026} +1 line");
         let single = LineHint::of_ghost("one\n", 0);
         assert_eq!(single.text, "one");
     }

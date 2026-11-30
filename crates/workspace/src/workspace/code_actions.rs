@@ -3,13 +3,14 @@
 //! a question asked once the cursor has rested lights.
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 use vireo_editor_core::Edit;
 use vireo_editor_view::{CodeActionItem, EditorView, Fix, LightbulbKind};
-use vireo_extensions::{Provided, ProviderKind, Query};
+use vireo_extensions::{FileEdits, Permission, Provided, ProviderKind, Query};
 use vireo_lsp::{LanguageServer, LspError, lsp_types};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{Context, Entity, EntityId, Window};
@@ -17,6 +18,7 @@ use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::ext_language::{Answer as Reply, GRACE, Round, offset_at, position_at};
+use super::extension_edits::EditRequest;
 use super::extension_requests::command_context;
 use crate::extensions;
 
@@ -27,11 +29,15 @@ const BULB_DELAY: Duration = Duration::from_millis(350);
 /// An action a provider of an extension offered, in the terms of the document it was asked
 /// about.
 pub(super) struct ProvidedAction {
+    /// Id of the extension that offered it.
+    extension: String,
     title: String,
     kind: String,
     preferred: bool,
     /// The edits, as byte ranges of the text at buffer `version`.
     edits: Vec<Edit>,
+    /// Edits to other files, as the extension gave them.
+    files: Vec<FileEdits>,
     version: u64,
     /// The command of the extension to run after the edits, with what it gets as `ctx.args`.
     command: Option<(String, Option<Value>)>,
@@ -59,11 +65,17 @@ fn provided_actions(answers: Vec<Reply>, rope: &ropey::Rope, version: u64) -> Ve
     answers
         .into_iter()
         .filter_map(|answer| match answer.provided {
-            Provided::Actions(actions) => Some(actions),
+            Provided::Actions(actions) => Some((answer.extension, actions)),
             _ => None,
         })
-        .flatten()
-        .map(|action| ProvidedAction {
+        .flat_map(|(extension, actions)| {
+            actions
+                .into_iter()
+                .map(move |action| (extension.clone(), action))
+        })
+        .map(|(extension, action)| ProvidedAction {
+            extension,
+            files: action.files,
             title: action.title,
             kind: action.kind,
             preferred: action.preferred,
@@ -292,7 +304,7 @@ impl Workspace {
             && position < provided.len()
         {
             let action = provided.swap_remove(position);
-            Self::run_provided_action(editor, action, window, cx);
+            self.run_provided_action(editor, action, window, cx);
             return;
         }
         if index >= actions.len() {
@@ -328,11 +340,25 @@ impl Workspace {
 
     /// Makes the edits of an action a provider offered, as one undo step, and runs its command.
     fn run_provided_action(
+        &mut self,
         editor: &Entity<EditorView>,
         action: ProvidedAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Other files are changed only by an extension that may, and the person sees how.
+        if !action.files.is_empty()
+            && !extensions::has_permission(&action.extension, Permission::FilesWrite, cx)
+        {
+            let name = extensions::extension_name_of(&action.extension, cx);
+            window.push_notification(
+                Toast::error(format!(
+                    "{name} needs the files:write permission to change other files."
+                )),
+                cx,
+            );
+            return;
+        }
         if !action.edits.is_empty() {
             let applied = editor.update(cx, |view, cx| {
                 view.editor().buffer().version() == action.version
@@ -345,6 +371,26 @@ impl Workspace {
                 );
                 return;
             }
+        }
+        if !action.files.is_empty() {
+            let current = editor.read(cx).path().map(Path::to_path_buf);
+            let roots: Vec<PathBuf> = self
+                .projects
+                .iter()
+                .map(|project| project.root.clone())
+                .collect();
+            let (files, skipped) = action_files(action.files, current.as_deref(), &roots);
+            self.apply_extension_edits(
+                EditRequest {
+                    title: Some(action.title),
+                    preview: true,
+                    files,
+                    skipped,
+                    token: None,
+                },
+                window,
+                cx,
+            );
         }
         if let Some((command, args)) = action.command {
             let context = command_context(editor, cx);
@@ -418,6 +464,40 @@ impl Workspace {
         });
         self.lsp.bulb_tasks.insert(id, task);
     }
+}
+
+/// The files of an action as the edit machinery takes them, and those left out with the reason.
+/// A relative path is of the first open folder; a path must lie in an open folder, and the
+/// document the action was asked for is changed with `edits`, not here.
+fn action_files(
+    files: Vec<FileEdits>,
+    current: Option<&Path>,
+    roots: &[PathBuf],
+) -> (Vec<FileEdits>, Vec<(PathBuf, String)>) {
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    for file in files {
+        let mut path = PathBuf::from(&file.path);
+        if path.is_relative()
+            && let Some(root) = roots.first()
+        {
+            path = root.join(path);
+        }
+        if Some(path.as_path()) == current {
+            skipped.push((
+                path,
+                "the document itself is changed with `edits`".to_owned(),
+            ));
+        } else if !roots.iter().any(|root| path.starts_with(root)) {
+            skipped.push((path, "it is outside the open folders".to_owned()));
+        } else {
+            kept.push(FileEdits {
+                path: path.display().to_string(),
+                edits: file.edits,
+            });
+        }
+    }
+    (kept, skipped)
 }
 
 /// What the lightbulb says of the `actions` the server offered and the `fixes` tasks suggested:
@@ -513,6 +593,8 @@ mod tests {
 
     fn provided(kind: &str, preferred: bool) -> ProvidedAction {
         ProvidedAction {
+            extension: "a.b".into(),
+            files: Vec::new(),
             title: "Do".into(),
             kind: kind.into(),
             preferred,
@@ -540,9 +622,11 @@ bé c
 ",
         );
         let answer = Reply {
+            extension: "a.b".to_owned(),
             provided: Provided::Actions(vec![vireo_extensions::CodeAction {
                 title: "Fix".to_owned(),
                 kind: "quickfix".to_owned(),
+                files: Vec::new(),
                 edits: vec![vireo_extensions::TextEdit {
                     start: vireo_extensions::Position::new(1, 2),
                     end: vireo_extensions::Position::new(1, 3),
@@ -561,6 +645,36 @@ bé c
             actions[0].command.as_ref().map(|c| c.0.as_str()),
             Some("a.b.run")
         );
+    }
+
+    #[test]
+    fn the_files_of_an_action_are_of_the_open_folders_and_never_the_document() {
+        let roots = [PathBuf::from("/work/app")];
+        let file = |path: &str| FileEdits {
+            path: path.to_owned(),
+            edits: Vec::new(),
+        };
+        let (kept, skipped) = action_files(
+            vec![
+                file("src/lib.rs"),
+                file("/work/app/src/main.rs"),
+                file("/elsewhere/x.rs"),
+                file("/work/app/src/current.rs"),
+            ],
+            Some(Path::new("/work/app/src/current.rs")),
+            &roots,
+        );
+        let kept: Vec<_> = kept.iter().map(|file| Path::new(&file.path)).collect();
+        assert_eq!(
+            kept,
+            [
+                Path::new("/work/app/src/lib.rs"),
+                Path::new("/work/app/src/main.rs")
+            ]
+        );
+        assert_eq!(skipped.len(), 2);
+        assert!(skipped[0].1.contains("outside"), "{skipped:?}");
+        assert!(skipped[1].1.contains("`edits`"), "{skipped:?}");
     }
 
     #[test]

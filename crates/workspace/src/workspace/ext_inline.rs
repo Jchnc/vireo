@@ -287,12 +287,14 @@ mod tests {
     fn lenses_of_one_line_are_one_entry_with_a_click_for_each_title() {
         let answers = vec![
             Answer {
+                extension: "a.b".to_owned(),
                 provided: Provided::Lenses(vec![
                     lens(4, "2 uses", None),
                     lens(1, "Run", Some("a.run")),
                 ]),
             },
             Answer {
+                extension: "a.b".to_owned(),
                 provided: Provided::Lenses(vec![lens(4, "Docs", Some("a.docs"))]),
             },
         ];
@@ -319,12 +321,15 @@ mod tests {
     fn the_first_suggestion_wins() {
         let answers = vec![
             Answer {
+                extension: "a.b".to_owned(),
                 provided: Provided::Inline(None),
             },
             Answer {
+                extension: "a.b".to_owned(),
                 provided: Provided::Inline(Some("one".to_owned())),
             },
             Answer {
+                extension: "a.b".to_owned(),
                 provided: Provided::Inline(Some("two".to_owned())),
             },
         ];
