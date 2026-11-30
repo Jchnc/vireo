@@ -13,6 +13,8 @@ use crate::actions::{
     CloseBottomPanel, NewTerminal, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal,
 };
 use crate::bottom_tabs::Tab;
+use crate::extension_views::ViewId;
+use crate::extensions::{self, ShowPanelView};
 use crate::problems_panel::{Problem, ProblemsEvent, ProblemsPanel, counts};
 use crate::roots;
 use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
@@ -281,8 +283,29 @@ impl Workspace {
         }
     }
 
+    /// Shows the view of an extension that is a tab of the panel, and moves the focus into it.
+    pub(super) fn show_panel_view(
+        &mut self,
+        action: &ShowPanelView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = ViewId::new(&action.id);
+        if extensions::view_decl(view, cx).is_none() {
+            return;
+        }
+        self.ensure_extension_view(view, cx);
+        self.bottom = Some(Tab::Extension(view));
+        self.focus_bottom(window, cx);
+        cx.notify();
+    }
+
     /// The bottom panel's content, when it is open.
-    pub(super) fn bottom_view(&self) -> Option<AnyElement> {
+    pub(super) fn bottom_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(Tab::Extension(view)) = self.bottom {
+            // A view the panel came back with is made once its extension has loaded.
+            self.ensure_extension_view(view, cx);
+        }
         match self.bottom? {
             Tab::Terminal => self
                 .terminal
@@ -290,6 +313,7 @@ impl Workspace {
                 .map(|(terminal, _)| fills_parent(terminal)),
             Tab::Problems => Some(fills_parent(&self.problems.0)),
             Tab::DebugConsole => Some(fills_parent(&self.debug.console)),
+            Tab::Extension(view) => self.sidebar.extension_views.get(&view).map(fills_parent),
         }
     }
 
@@ -321,6 +345,9 @@ impl Workspace {
         self.debug
             .console
             .update(cx, |console, cx| console.set_problem_count(count, cx));
+        for view in self.sidebar.extension_views.values() {
+            view.update(cx, |view, cx| view.set_problem_count(count, cx));
+        }
     }
 }
 

@@ -30,7 +30,7 @@ type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 /// One tool of a [`ToolStrip`]: an icon, a name and what it does.
 #[derive(Clone)]
 pub struct Tool {
-    id: &'static str,
+    id: SharedString,
     icon: IconName,
     label: SharedString,
     keys: Option<SharedString>,
@@ -40,9 +40,13 @@ pub struct Tool {
 
 impl Tool {
     /// A tool called `label`, drawn as `icon`. `id` tells it from the others of the strip.
-    pub fn new(id: &'static str, icon: IconName, label: impl Into<SharedString>) -> Self {
+    pub fn new(
+        id: impl Into<SharedString>,
+        icon: IconName,
+        label: impl Into<SharedString>,
+    ) -> Self {
         Self {
-            id,
+            id: id.into(),
             icon,
             label: label.into(),
             keys: None,
@@ -94,7 +98,7 @@ impl Tool {
 
     /// The tool as an icon button, for a header that draws its own row of them.
     pub fn button(&self) -> IconButton {
-        let button = IconButton::new(self.id, self.icon)
+        let button = IconButton::new(self.id.clone(), self.icon)
             .size(FieldSize::Small)
             .tooltip(self.tip())
             .disabled(self.disabled);

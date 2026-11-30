@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use vireo_extensions::{Manifest, MenuPlace, SettingKind};
+use vireo_extensions::{Manifest, MenuPlace, SettingKind, ViewLocation, builtin_command};
 
 /// A kind of thing an extension adds, with one line for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,10 +26,9 @@ fn bound_groups(manifest: &Manifest) -> Vec<Group> {
             .commands
             .iter()
             .find(|declared| declared.id == command)
-            .map_or_else(
-                || command.to_owned(),
-                |declared| manifest.palette_title(declared),
-            )
+            .map(|declared| manifest.palette_title(declared))
+            .or_else(|| builtin_command(command).map(|builtin| builtin.title.to_owned()))
+            .unwrap_or_else(|| command.to_owned())
     };
     add(
         "Key bindings",
@@ -91,8 +90,26 @@ pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
             lines: manifest
                 .views
                 .iter()
-                .map(|view| view.title.clone())
+                .map(|view| match view.location {
+                    ViewLocation::Sidebar => view.title.clone(),
+                    ViewLocation::Panel => format!("{} (bottom panel)", view.title),
+                })
                 .collect(),
+        });
+    }
+    let tools: Vec<String> = manifest
+        .views
+        .iter()
+        .flat_map(|view| {
+            view.tools
+                .iter()
+                .map(|tool| format!("{}: {}", view.title, tool.tooltip))
+        })
+        .collect();
+    if !tools.is_empty() {
+        groups.push(Group {
+            title: "View tools",
+            lines: tools,
         });
     }
     groups.extend(bound_groups(manifest));
@@ -234,9 +251,19 @@ file_names = ["Rustfile"]
 id = "acme.x.go"
 title = "Go"
 
+[[views]]
+id = "acme.x.log"
+title = "Log"
+location = "panel"
+tools = [{ icon = "refresh-cw", tooltip = "Refresh", command = "acme.x.go" }]
+
 [[keybindings]]
 key = "alt-g"
 command = "acme.x.go"
+
+[[keybindings]]
+key = "alt-s"
+command = "vireo.file.save-all"
 
 [[menus]]
 place = "tab"
@@ -261,8 +288,19 @@ title = "Goal"
                     lines: vec!["X: Go".to_owned()]
                 },
                 Group {
+                    title: "Views",
+                    lines: vec!["Log (bottom panel)".to_owned()]
+                },
+                Group {
+                    title: "View tools",
+                    lines: vec!["Log: Refresh".to_owned()]
+                },
+                Group {
                     title: "Key bindings",
-                    lines: vec!["alt-g: X: Go".to_owned()]
+                    lines: vec![
+                        "alt-g: X: Go".to_owned(),
+                        "alt-s: File: Save All".to_owned()
+                    ]
                 },
                 Group {
                     title: "Menu items",

@@ -6,6 +6,7 @@ use std::path::Path;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
+use crate::builtin::builtin_command;
 use crate::contributions::{
     API_VERSION, KeybindingContribution, MenuContribution, Permission, SettingContribution,
     StatusItemContribution, check_keystrokes,
@@ -143,7 +144,18 @@ pub struct CommandContribution {
     pub title: String,
 }
 
-/// A view the extension draws, shown in the sidebar.
+/// Where a view is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewLocation {
+    /// In the sidebar, with a button on the view rail.
+    #[default]
+    Sidebar,
+    /// As a tab of the bottom panel, beside the terminal and the problems.
+    Panel,
+}
+
+/// A view the extension draws, shown in the sidebar or the bottom panel.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewContribution {
@@ -151,10 +163,32 @@ pub struct ViewContribution {
     pub id: String,
     /// Title of the view.
     pub title: String,
-    /// Lucide icon name of the view's button, such as `notebook-pen`.
+    /// Where the view is shown; the sidebar when left out.
+    #[serde(default)]
+    pub location: ViewLocation,
+    /// Lucide icon name of the view's button on the rail, such as `notebook-pen`. A view in the
+    /// panel is a tab with no icon.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Buttons in the header of the view. A script may set others in their place.
+    #[serde(default)]
+    pub tools: Vec<ToolContribution>,
 }
+
+/// A small icon button in the header of a view that runs a command.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolContribution {
+    /// Lucide icon name, such as `refresh-cw`.
+    pub icon: String,
+    /// What the button does, as its tip says.
+    pub tooltip: String,
+    /// The command it runs: one the extension declares, or one of Vireo's.
+    pub command: String,
+}
+
+/// The most tools a view's header may hold.
+pub const MAX_VIEW_TOOLS: usize = 8;
 
 /// An event that starts an extension's script.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -351,9 +385,17 @@ impl Manifest {
                 ))
             }
         };
+        // Where a command of Vireo's own does as well as one the extension declares.
+        let runnable = |command: &str, what: &str| {
+            if builtin_command(command).is_some() {
+                Ok(())
+            } else {
+                declared(command, what)
+            }
+        };
         for binding in &self.keybindings {
             check_keystrokes(&binding.key).map_err(|message| fail(&binding.key, message))?;
-            declared(&binding.command, "a key binding")?;
+            runnable(&binding.command, "a key binding")?;
         }
         for menu in &self.menus {
             declared(&menu.command, "a menu item")?;
@@ -368,7 +410,7 @@ impl Manifest {
                 ));
             }
             if let Some(command) = &item.command {
-                declared(command, "a status item")?;
+                runnable(command, "a status item")?;
             }
         }
         let mut keys = HashSet::new();
@@ -400,6 +442,12 @@ impl Manifest {
         let mut seen = HashSet::new();
         for command in &self.commands {
             let id = command.id.as_str();
+            if builtin_command(id).is_some() {
+                return Err(fail(
+                    id,
+                    format!("`{id}` is the id of a command of Vireo's own; pick another"),
+                ));
+            }
             let suffix = id.strip_prefix(&prefix).unwrap_or_default();
             if suffix.is_empty() {
                 return Err(fail(
@@ -429,6 +477,7 @@ impl Manifest {
         let mut seen = HashSet::new();
         for view in &self.views {
             let id = view.id.as_str();
+            self.validate_tools(view, fail)?;
             if id.strip_prefix(&prefix).unwrap_or_default().is_empty() {
                 return Err(fail(
                     id,
@@ -448,6 +497,43 @@ impl Manifest {
             }
             if !seen.insert(id) {
                 return Err(fail(id, format!("view `{id}` is declared twice")));
+            }
+        }
+        Ok(())
+    }
+
+    /// The tools in the header of `view`: each has an icon, a tip and a command that exists.
+    fn validate_tools(
+        &self,
+        view: &ViewContribution,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        let id = view.id.as_str();
+        if view.tools.len() > MAX_VIEW_TOOLS {
+            return Err(fail(
+                id,
+                format!("view `{id}` has more than {MAX_VIEW_TOOLS} tools"),
+            ));
+        }
+        for tool in &view.tools {
+            for (field, value) in [("icon", &tool.icon), ("tooltip", &tool.tooltip)] {
+                if value.trim().is_empty() {
+                    return Err(fail(
+                        id,
+                        format!("a tool of view `{id}` needs a non-empty `{field}`"),
+                    ));
+                }
+            }
+            let command = tool.command.as_str();
+            if builtin_command(command).is_none()
+                && !self.commands.iter().any(|declared| declared.id == command)
+            {
+                return Err(fail(
+                    command,
+                    format!(
+                        "a tool of view `{id}` refers to `{command}`, which is not a declared command"
+                    ),
+                ));
             }
         }
         Ok(())

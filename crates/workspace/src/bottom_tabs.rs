@@ -1,6 +1,7 @@
-//! The header of the bottom panel: tabs switching between problems and the
-//! terminal, and the buttons that maximize and close it. In a panel too narrow for all the tabs
-//! the ones that do not fit go behind a chevron, which lists them as a menu.
+//! The header of the bottom panel: tabs switching between the problems, the terminal, the debug
+//! console and the views extensions put here, and the buttons that maximize and close it. In a
+//! panel too narrow for all the tabs the ones that do not fit go behind a chevron, which lists
+//! them as a menu.
 
 // The derive of `IntoElement` expands to `gpui::...` paths.
 use vireo_ui::form::{FieldSize, IconButton};
@@ -19,6 +20,8 @@ use vireo_ui::zoom::{crisp, unscale, zoomed};
 use crate::actions::{
     CloseBottomPanel, ToggleDebugConsole, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal,
 };
+use crate::extension_views::ViewId;
+use crate::extensions::{self, ShowPanelView};
 use crate::keybindings::with_shortcut;
 
 pub(crate) const HEIGHT: f32 = 30.0;
@@ -37,41 +40,56 @@ const BUTTON: f32 = FieldSize::Small.height();
 pub(crate) const AROUND: f32 = 2.0 * 8.0 + 2.0 * BUTTON + 2.0 + 2.0 * GAP;
 
 /// Which view of the bottom panel is showing.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
     Problems,
     Terminal,
     DebugConsole,
+    /// A view an extension puts in the panel.
+    Extension(ViewId),
 }
 
 impl Tab {
-    /// The tabs, in the order they are shown.
-    const ALL: [Self; 3] = [Self::Problems, Self::Terminal, Self::DebugConsole];
+    /// The tabs, in the order they are shown: Vireo's own, then the views of extensions, in the
+    /// order of their manifests.
+    fn all(cx: &App) -> Vec<Self> {
+        let mut tabs = vec![Self::Problems, Self::Terminal, Self::DebugConsole];
+        tabs.extend(extensions::panel_views(cx).into_iter().map(Self::Extension));
+        tabs
+    }
 
     fn id(self) -> &'static str {
         match self {
             Self::Problems => "bottom-problems",
             Self::Terminal => "bottom-terminal",
             Self::DebugConsole => "bottom-debug-console",
+            Self::Extension(view) => view.as_str(),
         }
     }
 
-    /// The label of the tab; the Problems tab counts what it lists.
-    fn label(self, problems: usize) -> String {
+    /// The label of the tab; the Problems tab counts what it lists, and a view its badge.
+    fn label(self, problems: usize, cx: &App) -> String {
         match self {
             Self::Problems if problems > 0 => format!("Problems {problems}"),
             Self::Problems => "Problems".to_owned(),
             Self::Terminal => "Terminal".to_owned(),
             Self::DebugConsole => "Debug Console".to_owned(),
+            Self::Extension(view) => {
+                let title = extensions::view_title(view, cx);
+                match extensions::view_badge(view, cx) {
+                    Some(count) if count > 0 => format!("{title} {count}"),
+                    _ => title.to_string(),
+                }
+            }
         }
     }
 
     /// The label of the tab when the room is too short for its own: the Debug Console is the
     /// Console, which the other tabs are not long enough to need.
-    fn short_label(self, problems: usize) -> String {
+    fn short_label(self, problems: usize, cx: &App) -> String {
         match self {
             Self::DebugConsole => "Console".to_owned(),
-            other => other.label(problems),
+            other => other.label(problems, cx),
         }
     }
 
@@ -81,6 +99,9 @@ impl Tab {
             Self::Problems => Box::new(ToggleProblems),
             Self::Terminal => Box::new(ToggleTerminal),
             Self::DebugConsole => Box::new(ToggleDebugConsole),
+            Self::Extension(view) => Box::new(ShowPanelView {
+                id: view.as_str().to_owned(),
+            }),
         }
     }
 }
@@ -177,15 +198,16 @@ impl RenderOnce for Header {
             );
             unscale(text) + PILL_CHROME
         };
-        let mut widths: Vec<f32> = Tab::ALL
+        let all = Tab::all(cx);
+        let mut widths: Vec<f32> = all
             .iter()
-            .map(|tab| width_of(&tab.label(problems)))
+            .map(|tab| width_of(&tab.label(problems, cx)))
             .collect();
-        let showing = Tab::ALL.iter().position(|tab| *tab == active).unwrap_or(0);
+        let showing = all.iter().position(|tab| *tab == active).unwrap_or(0);
         let room = known - AROUND - self.reserve;
         let short = squeezed(&widths, showing, room);
         if short {
-            widths[showing] = width_of(&active.short_label(problems));
+            widths[showing] = width_of(&active.short_label(problems, cx));
         }
         let shown = drawn(&widths, showing, room);
         let theme = cx.theme();
@@ -194,9 +216,9 @@ impl RenderOnce for Header {
             TabItem::new(tab.id())
                 .shape(TabShape::Pill)
                 .label(if selected && short {
-                    tab.short_label(problems)
+                    tab.short_label(problems, cx)
                 } else {
-                    tab.label(problems)
+                    tab.label(problems, cx)
                 })
                 .selected(selected)
                 .on_click(move |_, window, cx| {
@@ -205,7 +227,7 @@ impl RenderOnce for Header {
                     }
                 })
         };
-        let left_out: Vec<Tab> = Tab::ALL
+        let left_out: Vec<Tab> = all
             .iter()
             .zip(&shown)
             .filter(|(_, shown)| !**shown)
@@ -231,14 +253,15 @@ impl RenderOnce for Header {
                     .gap_1()
                     .items_center()
                     .children(
-                        Tab::ALL
-                            .iter()
+                        all.iter()
                             .zip(&shown)
                             .filter(|(_, shown)| **shown)
                             .map(|(each, _)| tab(*each)),
                     ),
             )
-            .when(!left_out.is_empty(), |row| row.child(more_tabs(&left_out)))
+            .when(!left_out.is_empty(), |row| {
+                row.child(more_tabs(&left_out, cx))
+            })
             // What the panel adds shares the rest of the row and gives way before the buttons,
             // keeping the room the panel said it cannot do without.
             .child(
@@ -298,14 +321,17 @@ fn panel_buttons(maximized: bool, cx: &App) -> impl IntoElement {
 }
 
 /// The chevron that lists the tabs that did not fit, and shows the one that is chosen.
-fn more_tabs(left_out: &[Tab]) -> impl IntoElement + use<> {
-    let left_out = left_out.to_vec();
+fn more_tabs(left_out: &[Tab], cx: &App) -> impl IntoElement + use<> {
+    let items: Vec<(String, Tab)> = left_out
+        .iter()
+        .map(|tab| (tab.label(0, cx), *tab))
+        .collect();
     IconButton::new("bottom-more-tabs", IconName::ChevronDown)
         .size(FieldSize::Small)
         .tooltip("More Tabs")
         .dropdown("bottom-more-tabs-menu", move |_, _| {
-            left_out.iter().fold(Menu::new(), |menu, tab| {
-                menu.item(MenuItem::dispatch(tab.label(0), tab.show()))
+            items.iter().fold(Menu::new(), |menu, (label, tab)| {
+                menu.item(MenuItem::dispatch(label.clone(), tab.show()))
             })
         })
 }

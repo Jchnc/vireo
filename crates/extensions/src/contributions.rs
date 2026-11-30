@@ -156,13 +156,13 @@ impl TryFrom<String> for When {
     }
 }
 
-/// A key combination that runs one of the extension's commands.
+/// A key combination that runs one of the extension's commands, or one of Vireo's.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeybindingContribution {
     /// Keystrokes as Vireo writes them: `ctrl-alt-w`, or `ctrl-k ctrl-w` for a chord.
     pub key: String,
-    /// Id of a command the extension declares.
+    /// Id of a command the extension declares, or of one of Vireo's, such as `vireo.file.save`.
     pub command: String,
     /// Limits where the binding applies.
     #[serde(default)]
@@ -213,7 +213,7 @@ pub struct StatusItemContribution {
     /// Shown while the pointer rests on the item.
     #[serde(default)]
     pub tooltip: Option<String>,
-    /// Id of a command the extension declares, run when the item is clicked.
+    /// Id of a command the extension declares, or of one of Vireo's, run when the item is clicked.
     #[serde(default)]
     pub command: Option<String>,
     /// Limits when the item is listed.

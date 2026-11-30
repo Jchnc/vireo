@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use vireo_editor_view::EditorView;
 use vireo_extensions::{
-    CommandContext, Event, Level, MAX_TEXT_BYTES, PickItem, Request, Token, ViewUpdate,
+    CommandContext, Event, Level, MAX_TEXT_BYTES, PickItem, Request, Token, ViewLocation,
+    ViewUpdate,
 };
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
@@ -18,8 +19,10 @@ use vireo_ui::toast::Toast;
 use super::Workspace;
 use super::sidebar::SidebarView;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
+use crate::bottom_tabs::Tab;
 use crate::extension_views::{ExtensionView, ViewId};
-use crate::extensions::{self, RunExtensionCommand};
+use crate::extensions::{self, RunExtensionCommand, ShowPanelView};
+use crate::go_to::CommandId;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
 impl Workspace {
@@ -81,7 +84,7 @@ impl Workspace {
                 self.open_path(path, window, cx);
             }
             // Updates of views reach every window, through `apply_view_update`.
-            Request::ViewUpdate(_) | Request::ViewBadge { .. } => {}
+            Request::ViewUpdate(_) | Request::ViewBadge { .. } | Request::ViewTools { .. } => {}
             Request::Decorate {
                 extension,
                 file,
@@ -188,6 +191,14 @@ impl Workspace {
         {
             self.sidebar.view = SidebarView::Explorer;
         }
+        // A tab of the panel that is gone gives way too; the panel closes.
+        if let Some(Tab::Extension(id)) = self.bottom
+            && extensions::view_decl(id, cx).is_none()
+            && !changes.fresh
+        {
+            self.bottom = None;
+            self.panel.set_maximized(false);
+        }
         cx.notify();
     }
 
@@ -209,6 +220,11 @@ impl Workspace {
         .title(extension_name(extension, cx));
         // Without a callback to hear the choice a button would do nothing.
         if let Some(token) = token {
+            // A notification that goes without a button pressed answers with nothing. The
+            // script has heard a button already when this is a late second answer, and the
+            // host drops it.
+            let dismissed = token.clone();
+            note = note.on_close(move |_, cx| extensions::answer(&dismissed, Ok(Value::Null), cx));
             for (index, label) in actions.iter().enumerate() {
                 let token = token.clone();
                 let kind = if index == 0 {
@@ -322,10 +338,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A view is listed with the commands, and is shown instead of run.
-        if let Some(view) = extensions::sidebar_view_named(id, cx) {
-            self.show_sidebar_view(SidebarView::ExtensionView(view), window, cx);
+        // A command of Vireo's, which a status item or a view tool of an extension can name.
+        if let Some(builtin) = vireo_extensions::builtin_command(id) {
+            self.run_command(&CommandId::Builtin(builtin.title), window, cx);
             return;
+        }
+        // A view is listed with the commands, and is shown instead of run.
+        match extensions::view_named(id, cx) {
+            Some((view, ViewLocation::Sidebar)) => {
+                self.show_sidebar_view(SidebarView::ExtensionView(view), window, cx);
+                return;
+            }
+            Some((view, ViewLocation::Panel)) => {
+                let shown = ShowPanelView {
+                    id: view.as_str().to_owned(),
+                };
+                self.show_panel_view(&shown, window, cx);
+                return;
+            }
+            None => {}
         }
         let context = self
             .active_editor()

@@ -12,6 +12,7 @@ mod draw;
 mod id;
 mod inline;
 mod lines;
+mod selection;
 mod view;
 
 // The derive inside `actions!` expands to `gpui::...` paths.
@@ -19,7 +20,7 @@ use vireo_ui::gpui;
 use vireo_ui::gpui::{App, KeyBinding, actions};
 
 pub(crate) use id::ViewId;
-pub(crate) use view::ExtensionView;
+pub(crate) use view::{ExtensionView, tools};
 
 pub(crate) const KEY_CONTEXT: &str = "ExtensionView";
 
@@ -32,7 +33,10 @@ actions!(
         SelectLast,
         Expand,
         Collapse,
-        Activate
+        Activate,
+        ExtendPrevious,
+        ExtendNext,
+        SelectAll
     ]
 );
 
@@ -48,5 +52,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("left", Collapse, context),
         KeyBinding::new("enter", Activate, context),
         KeyBinding::new("space", Activate, context),
+        KeyBinding::new("shift-up", ExtendPrevious, context),
+        KeyBinding::new("shift-down", ExtendNext, context),
+        KeyBinding::new("ctrl-a", SelectAll, context),
     ]);
 }

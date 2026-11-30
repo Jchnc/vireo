@@ -2,13 +2,15 @@
 //! the interface pushes to the host when it changes.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use ropey::Rope;
 use serde_json::{Map, Value};
+use vireo_fs::Fs;
 
-use crate::storage::Storage;
+use crate::storage::{Storage, WorkspaceKey};
 
 /// A place in a document. Both parts count from zero; `column` counts
 /// characters, not bytes.
@@ -85,11 +87,42 @@ impl EditorSnapshot {
     }
 }
 
+/// A folder open in the window, and the file system its files are on: the local disk, or the
+/// machine of a remote folder, whose paths are only meaningful to that file system.
+#[derive(Clone)]
+pub struct Folder {
+    /// The folder, as the window names it.
+    pub root: PathBuf,
+    /// Where the files under it are read from.
+    pub fs: Arc<dyn Fs>,
+}
+
+impl Folder {
+    /// A folder on this computer.
+    pub fn local(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            fs: vireo_fs::local(),
+        }
+    }
+}
+
+impl fmt::Debug for Folder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Folder")
+            .field("root", &self.root)
+            .field("local", &self.fs.is_local())
+            .finish()
+    }
+}
+
 /// State shared by the interface and every extension thread.
 #[derive(Default)]
 pub(crate) struct Shared {
     editor: RwLock<Option<Arc<EditorSnapshot>>>,
-    folders: RwLock<Vec<PathBuf>>,
+    folders: RwLock<Vec<Folder>>,
+    /// The file the open workspace is saved in, if it is.
+    workspace_file: RwLock<Option<PathBuf>>,
     /// Setting values people have set, by extension id.
     settings: RwLock<HashMap<String, Map<String, Value>>>,
     /// What extensions remember between runs.
@@ -108,15 +141,44 @@ impl Shared {
         *self.editor.write().unwrap_or_else(PoisonError::into_inner) = snapshot.map(Arc::new);
     }
 
-    pub(crate) fn folders(&self) -> Vec<PathBuf> {
+    /// The open folders, the project first.
+    pub(crate) fn folder_list(&self) -> Vec<Folder> {
         self.folders
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    pub(crate) fn set_folders(&self, folders: Vec<PathBuf>) {
+    /// The paths of the open folders.
+    pub(crate) fn folders(&self) -> Vec<PathBuf> {
+        self.folder_list()
+            .into_iter()
+            .map(|folder| folder.root)
+            .collect()
+    }
+
+    pub(crate) fn set_folders(&self, folders: Vec<Folder>) {
         *self.folders.write().unwrap_or_else(PoisonError::into_inner) = folders;
+    }
+
+    pub(crate) fn set_workspace_file(&self, file: Option<PathBuf>) {
+        *self
+            .workspace_file
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = file;
+    }
+
+    /// Names the open workspace for the stores kept for it; none while nothing is open.
+    pub(crate) fn workspace_key(&self) -> Option<WorkspaceKey> {
+        let file = self
+            .workspace_file
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match file {
+            Some(file) => Some(WorkspaceKey::of_file(&file)),
+            None => WorkspaceKey::of_folders(&self.folders()),
+        }
     }
 
     pub(crate) fn setting(&self, extension: &str, key: &str) -> Option<Value> {

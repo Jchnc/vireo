@@ -114,6 +114,7 @@ use vireo_ui::confirm::alert;
 use vireo_ui::{Press, ResizeHandle};
 
 use self::browser_tab::BrowserTab;
+pub(crate) use self::commands::builtin_action;
 pub(crate) use self::connections::RemoteBadge;
 use self::documents::{Closed, Documents};
 pub(crate) use self::empty_space::open_on_double_click;
@@ -1836,7 +1837,7 @@ impl Render for Workspace {
         let main = self.render_main(window, cx);
         let (body, _) = panel::body_of(window.viewport_size().height.as_f32());
         let bottom = self
-            .bottom_view()
+            .bottom_view(cx)
             .map(|view| self.render_panel(view, body, cx));
         let dragging = self.dragged_edge();
         let fills = self.panel_fills();

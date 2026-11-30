@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::json;
 use vireo_extensions::{
-    Condition, ExtensionError, Manifest, MenuPlace, Permission, SettingKind, When,
+    Condition, ExtensionError, Manifest, MenuPlace, Permission, SettingKind, ViewLocation, When,
 };
 
 const HEAD: &str = "id = \"acme.demo\"\nname = \"Demo\"\nversion = \"1.0.0\"\n";
@@ -86,6 +86,96 @@ fn keybindings_name_a_declared_command_and_valid_keys() {
         ));
         assert!(text.contains("key binding"), "{key}: {text}");
     }
+}
+
+#[test]
+fn keys_and_status_items_may_name_a_command_of_vireo() {
+    let manifest = parse(
+        "[[keybindings]]\nkey = \"ctrl-alt-s\"\ncommand = \"vireo.file.save-all\"\n\n\
+         [[status_items]]\nid = \"go\"\ntext = \"Go\"\ncommand = \"vireo.go.to-line\"\n",
+    )
+    .unwrap();
+    assert_eq!(manifest.keybindings[0].command, "vireo.file.save-all");
+    let unknown =
+        error_text("[[keybindings]]\nkey = \"ctrl-w\"\ncommand = \"vireo.file.explode\"\n");
+    assert!(unknown.contains("not a declared command"), "{unknown}");
+    // A menu item takes its title from a command the extension declares.
+    assert!(
+        error_text("[[menus]]\nplace = \"tab\"\ncommand = \"vireo.file.save\"\n")
+            .contains("not a declared command")
+    );
+    let own = Manifest::parse(
+        &format!("{HEAD}\n[[commands]]\nid = \"vireo.file.save\"\ntitle = \"Save\"\n"),
+        Path::new("extension.toml"),
+    )
+    .expect_err("refused");
+    assert!(own.to_string().contains("command of Vireo's own"), "{own}");
+}
+
+#[test]
+fn a_view_is_in_the_sidebar_unless_it_says_it_is_in_the_panel() {
+    let views = |location: &str| {
+        let extra = format!("[[views]]\nid = \"acme.demo.log\"\ntitle = \"Log\"\n{location}");
+        parse(&extra).map(|manifest| manifest.views[0].location)
+    };
+    assert_eq!(views("").unwrap(), ViewLocation::Sidebar);
+    assert_eq!(
+        views("location = \"sidebar\"\n").unwrap(),
+        ViewLocation::Sidebar
+    );
+    assert_eq!(
+        views("location = \"panel\"\n").unwrap(),
+        ViewLocation::Panel
+    );
+    let wrong = views("location = \"editor\"\n")
+        .expect_err("unknown place")
+        .to_string();
+    assert!(wrong.contains("editor"), "{wrong}");
+}
+
+#[test]
+fn a_view_declares_tools_that_run_a_command() {
+    let view = |tools: &str| {
+        parse(&format!(
+            "[[views]]\nid = \"acme.demo.log\"\ntitle = \"Log\"\ntools = {tools}\n"
+        ))
+    };
+    let manifest = view(
+        "[{ icon = \"refresh-cw\", tooltip = \"Refresh\", command = \"acme.demo.run\" }, \
+         { icon = \"save\", tooltip = \"Save all\", command = \"vireo.file.save-all\" }]",
+    )
+    .unwrap();
+    let tools = &manifest.views[0].tools;
+    assert_eq!(tools.len(), 2);
+    assert_eq!(
+        (tools[0].icon.as_str(), tools[0].tooltip.as_str()),
+        ("refresh-cw", "Refresh")
+    );
+    assert_eq!(tools[1].command, "vireo.file.save-all");
+
+    let unknown = view("[{ icon = \"x\", tooltip = \"y\", command = \"acme.demo.other\" }]")
+        .expect_err("a command that is not there")
+        .to_string();
+    assert!(unknown.contains("not a declared command"), "{unknown}");
+    let tip = view("[{ icon = \"x\", tooltip = \" \", command = \"acme.demo.run\" }]")
+        .expect_err("no tip")
+        .to_string();
+    assert!(tip.contains("non-empty `tooltip`"), "{tip}");
+    let many = format!(
+        "[{}]",
+        ["{ icon = \"x\", tooltip = \"y\", command = \"acme.demo.run\" }"; 9].join(", ")
+    );
+    assert!(
+        view(&many)
+            .expect_err("too many")
+            .to_string()
+            .contains("more than 8 tools")
+    );
+    let stray =
+        view("[{ icon = \"x\", tooltip = \"y\", command = \"acme.demo.run\", on_click = 1 }]")
+            .expect_err("an unknown key")
+            .to_string();
+    assert!(stray.contains("on_click"), "{stray}");
 }
 
 #[test]

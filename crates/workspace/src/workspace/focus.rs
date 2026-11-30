@@ -135,6 +135,11 @@ impl Workspace {
                 .map(|(terminal, _)| terminal.focus_handle(cx)),
             Tab::Problems => Some(self.problems.0.focus_handle(cx)),
             Tab::DebugConsole => Some(self.debug.console.focus_handle(cx)),
+            Tab::Extension(view) => self
+                .sidebar
+                .extension_views
+                .get(&view)
+                .map(|view| view.focus_handle(cx)),
         }
     }
 }

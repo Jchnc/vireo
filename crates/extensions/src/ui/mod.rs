@@ -18,9 +18,9 @@ use std::sync::Arc;
 pub(crate) use api::{ui_table, views_table};
 pub(crate) use runtime::ViewRuntime;
 pub use tree::{
-    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
+    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, Link, List, MAX_DEPTH,
     MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
-    ViewTree, count_nodes,
+    ToolAction, ViewTool, ViewTree, count_nodes,
 };
 
 /// What the interface tells an extension about one of its views.
@@ -49,10 +49,26 @@ pub enum ViewEvent {
 pub enum ViewValue {
     /// None: a button was pressed.
     None,
-    /// The text of a field, the value of a choice, or the key of a row.
+    /// The text of a field, or the value of a choice.
     Text(String),
     /// The state of a switch.
     Bool(bool),
+    /// A row was used: its key, and the keys of every row that is selected with it.
+    Keys {
+        /// The row the person used.
+        key: String,
+        /// The selected rows, in the order of the list; just `key` when one is.
+        keys: Vec<String>,
+    },
+    /// Rows were dragged to another place of their list.
+    Move {
+        /// The keys of the rows dragged, in the order of the list.
+        keys: Vec<String>,
+        /// The key of the row they were dropped on.
+        target: String,
+        /// Whether they go after that row; before it otherwise.
+        after: bool,
+    },
 }
 
 /// What the interface has to show of a view.

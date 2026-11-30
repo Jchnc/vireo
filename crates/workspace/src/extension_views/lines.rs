@@ -70,6 +70,18 @@ pub(super) enum Branch {
     Loading,
 }
 
+/// What a list says that holds for all of its rows.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ListInfo {
+    pub id: String,
+    /// Whether several rows can be selected at once.
+    pub multiple: bool,
+    /// Runs with the key of the row, and of those selected with it, when the selection changes.
+    pub select: Option<HandlerId>,
+    /// Runs when rows are dragged to another place of the list.
+    pub on_move: Option<HandlerId>,
+}
+
 /// A row of a list, with where it stands in it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct RowLine {
@@ -78,8 +90,8 @@ pub(super) struct RowLine {
     pub branch: Branch,
     /// Whether the list has rows with children, so that rows without keep the chevron's room.
     pub in_tree: bool,
-    /// Runs with the key of the row when the selection moves onto it.
-    pub select: Option<HandlerId>,
+    /// The list the row is in.
+    pub list: Arc<ListInfo>,
 }
 
 /// The lines of `nodes`, top to bottom.
@@ -112,7 +124,13 @@ fn push_nodes(nodes: &[Node], memory: &Memory, lines: &mut Vec<Line>) {
                     .rows
                     .iter()
                     .any(|row| !matches!(row.children, Children::None));
-                push_rows(&list.rows, 0, (in_tree, &list.on_select), memory, lines);
+                let info = Arc::new(ListInfo {
+                    id: list.id.clone(),
+                    multiple: list.multiple,
+                    select: list.on_select.clone(),
+                    on_move: list.on_move.clone(),
+                });
+                push_rows(&list.rows, 0, (in_tree, &info), memory, lines);
             }
             other => lines.push(Line::Block(other.clone())),
         }
@@ -122,7 +140,7 @@ fn push_nodes(nodes: &[Node], memory: &Memory, lines: &mut Vec<Line>) {
 fn push_rows(
     rows: &[Arc<Row>],
     depth: usize,
-    list: (bool, &Option<HandlerId>),
+    list: (bool, &Arc<ListInfo>),
     memory: &Memory,
     lines: &mut Vec<Line>,
 ) {
@@ -139,7 +157,7 @@ fn push_rows(
             depth,
             branch,
             in_tree: list.0,
-            select: list.1.clone(),
+            list: Arc::clone(list.1),
         }));
         if let (Children::Loaded(children), true) = (&row.children, open) {
             push_rows(children, depth + 1, list, memory, lines);
@@ -199,6 +217,36 @@ pub(super) fn step_row(lines: &[Line], from: Option<usize>, by: isize) -> Option
     rows.get(target).copied()
 }
 
+/// The ids of the rows from the line `from` to the line `to`, both included, in either order,
+/// that are in the list the first of them is in.
+pub(super) fn rows_between(lines: &[Line], from: usize, to: usize) -> Vec<String> {
+    let (top, bottom) = (from.min(to), from.max(to));
+    let Some(within) = row_at(lines, from).map(|row| Arc::clone(&row.list)) else {
+        return Vec::new();
+    };
+    lines[top..=bottom.min(lines.len().saturating_sub(1))]
+        .iter()
+        .filter_map(|line| match line {
+            Line::Row(row) if row.list.id == within.id => Some(row.row.id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ids of the rows of the list the row at `index` is in, top to bottom.
+pub(super) fn rows_of_list(lines: &[Line], index: usize) -> Vec<String> {
+    let Some(list) = row_at(lines, index).map(|row| Arc::clone(&row.list)) else {
+        return Vec::new();
+    };
+    lines
+        .iter()
+        .filter_map(|line| match line {
+            Line::Row(row) if row.list.id == list.id => Some(row.row.id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The row the row at `index` is a child of.
 pub(super) fn parent_row(lines: &[Line], index: usize) -> Option<usize> {
     let depth = row_at(lines, index)?.depth.checked_sub(1)?;
@@ -240,6 +288,8 @@ mod tests {
             rows,
             selected: None,
             on_select: None,
+            multiple: false,
+            on_move: None,
         })
     }
 
@@ -363,6 +413,33 @@ mod tests {
         assert_eq!(step_row(&lines, Some(4), 1), Some(4));
         assert_eq!(step_row(&lines, Some(1), -1), Some(1));
         assert_eq!(step_row(&flatten(&[], &Memory::default()), None, 1), None);
+    }
+
+    #[test]
+    fn a_range_stays_in_the_list_of_the_row_it_starts_at() {
+        let named = |id: &str, rows: Vec<Arc<Row>>| {
+            Node::List(List {
+                id: id.to_owned(),
+                rows,
+                selected: None,
+                on_select: None,
+                multiple: true,
+                on_move: None,
+            })
+        };
+        let nodes = [
+            named("one", vec![leaf("a"), leaf("b"), leaf("c")]),
+            Node::Divider(vireo_extensions::Divider { id: "d".to_owned() }),
+            named("two", vec![leaf("x"), leaf("y")]),
+        ];
+        let lines = flatten(&nodes, &Memory::default());
+        assert_eq!(ids(&lines), ["a", "b", "c", "d", "x", "y"]);
+        assert_eq!(rows_between(&lines, 0, 2), ["a", "b", "c"]);
+        assert_eq!(rows_between(&lines, 2, 1), ["b", "c"]);
+        // Reaching into the other list takes only what is in the first.
+        assert_eq!(rows_between(&lines, 1, 5), ["b", "c"]);
+        assert_eq!(rows_of_list(&lines, 4), ["x", "y"]);
+        assert_eq!(rows_of_list(&lines, 3), Vec::<String>::new());
     }
 
     #[test]

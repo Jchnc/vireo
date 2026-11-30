@@ -116,6 +116,9 @@ impl Workspace {
         self.debug
             .console
             .update(cx, |console, cx| console.set_maximized(maximized, cx));
+        for view in self.sidebar.extension_views.values() {
+            view.update(cx, |view, cx| view.set_maximized(maximized, cx));
+        }
     }
 
     /// Registers the commands and pointer listeners of the sidebar, the
@@ -125,6 +128,7 @@ impl Workspace {
         root.on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_problems))
+            .on_action(cx.listener(Self::show_panel_view))
             .on_action(cx.listener(Self::close_bottom_panel))
             .on_action(cx.listener(Self::toggle_maximized_panel))
             .on_action(cx.listener(Self::focus_active_editor))

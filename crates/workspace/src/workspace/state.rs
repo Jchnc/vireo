@@ -411,6 +411,7 @@ impl Workspace {
                 Tab::Problems => BottomPane::Problems,
                 Tab::Terminal => BottomPane::Terminal,
                 Tab::DebugConsole => BottomPane::DebugConsole,
+                Tab::Extension(view) => BottomPane::Extension(view),
             }),
             bottom_height: self.panel.height,
             bottom_maximized: self.bottom.is_some() && self.panel.maximized,
@@ -601,6 +602,8 @@ impl Workspace {
             }
             Some(BottomPane::Problems) => self.bottom = Some(Tab::Problems),
             Some(BottomPane::DebugConsole) => self.bottom = Some(Tab::DebugConsole),
+            // The view is made when the panel is drawn, once the extension has loaded.
+            Some(BottomPane::Extension(view)) => self.bottom = Some(Tab::Extension(view)),
             None => {}
         }
         self.panel

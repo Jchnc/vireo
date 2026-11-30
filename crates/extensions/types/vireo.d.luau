@@ -39,7 +39,7 @@ type MessageLevel = "info" | "warning" | "error"
 
 type MessageOptions = {
 	level: MessageLevel?,
-	--- Up to four buttons; the callback gets the number of the one pressed.
+	--- Up to four buttons; the callback gets the number of the one pressed, or nil when none was.
 	actions: { string }?,
 }
 
@@ -109,16 +109,17 @@ type RowAction = {
 	--- A Lucide icon name in kebab case.
 	icon: string,
 	tooltip: string,
-	--- A row's action gets the key of the row.
-	on_click: ((key: string) -> ())?,
+	--- A row's action gets the key of the row and the keys of every row selected with it.
+	on_click: ((key: string, keys: { string }) -> ())?,
 }
 
---- An entry of a row's context menu, or "-" for a separator.
+--- An entry of a row's context menu, or "-" for a separator. It gets the key of the row and the
+--- keys of every row selected with it.
 type RowMenuEntry = "-" | {
 	label: string,
 	icon: string?,
 	danger: boolean?,
-	on_click: ((key: string) -> ())?,
+	on_click: ((key: string, keys: { string }) -> ())?,
 }
 
 type SectionProps = {
@@ -145,8 +146,9 @@ type RowProps = {
 	badge: (string | number)?,
 	--- Leave out for the color of the text around it.
 	tone: ("plain" | Tone)?,
-	--- Runs when the row is clicked or Enter is pressed on it.
-	on_click: ((key: string) -> ())?,
+	--- Runs when the row is clicked or Enter is pressed on it, with its key and the keys of every
+	--- row selected with it (just its own unless the list is `multiple`).
+	on_click: ((key: string, keys: { string }) -> ())?,
 	actions: { RowAction }?,
 	menu: { RowMenuEntry }?,
 	--- Rows below this one; a function is called only when the row is opened.
@@ -160,7 +162,13 @@ type ListProps = {
 	key: (string | number)?,
 	--- The key of the row that starts selected.
 	selected: string?,
-	on_select: ((key: string) -> ())?,
+	--- Ctrl and Shift select several rows, and Ctrl+A all of them.
+	multiple: boolean?,
+	--- The selection changed: the key of the row the cursor is on, and the keys of all selected.
+	on_select: ((key: string, keys: { string }) -> ())?,
+	--- Rows were dragged onto another row: their keys, the key of that row and "before" or "after".
+	--- A list without it cannot be reordered.
+	on_move: ((keys: { string }, target: string, place: "before" | "after") -> ())?,
 	--- The rows, when not given as the array part.
 	rows: { Element }?,
 }
@@ -178,6 +186,15 @@ type ButtonProps = {
 	label: string,
 	icon: string?,
 	style: ("primary" | "secondary" | "ghost")?,
+	disabled: boolean?,
+	on_click: (() -> ())?,
+}
+
+type LinkProps = {
+	key: (string | number)?,
+	label: string,
+	--- A Lucide icon name in kebab case.
+	icon: string?,
 	disabled: boolean?,
 	on_click: (() -> ())?,
 }
@@ -227,6 +244,17 @@ type EmptyProps = {
 	action: { label: string, icon: string?, on_click: (() -> ())? }?,
 }
 
+--- A button in the header of a view: give `on_click` to run a function, or `command` to run
+--- a command of the extension or of Vireo.
+type ViewTool = {
+	--- A Lucide icon name in kebab case.
+	icon: string,
+	tooltip: string,
+	on_click: (() -> ())?,
+	command: string?,
+	disabled: boolean?,
+}
+
 --- The table a view's render function receives.
 type View = {
 	id: string,
@@ -236,6 +264,8 @@ type View = {
 	render: (self: View, tree: Child | { Child }) -> (),
 	--- Puts a count on the view's icon on the rail; nil takes it away.
 	set_badge: (self: View, count: number?) -> (),
+	--- Sets the buttons in the header of the view; nil puts back those the manifest declares.
+	set_tools: (self: View, tools: { ViewTool }?) -> (),
 }
 
 type StorageScope = "global" | "workspace"
@@ -251,7 +281,8 @@ declare vireo: {
 		--- Implements a command declared in extension.toml. Registering an
 		--- undeclared id, or the same id twice, raises an error.
 		register: (id: string, handler: (ctx: CommandContext) -> ()) -> (),
-		--- Runs a command: the palette label of a built-in one, or the id of an extension's.
+		--- Runs a command: the id of one of Vireo's (`vireo.go.to-line`), its palette label, or the id
+		--- of an extension's.
 		run: (id: string) -> (),
 	},
 	--- Subscribes to an event. Handlers read the state with `vireo.editor`.
@@ -286,8 +317,9 @@ declare vireo: {
 		clear: (path: string?) -> (),
 	},
 	window: {
-		--- Shows a notification. With a callback it gets the number of the button pressed.
-		show_message: (text: string, options: (MessageLevel | MessageOptions)?, callback: ((choice: number) -> ())?) -> (),
+		--- Shows a notification. With a callback it gets the number of the button pressed, or nil when
+		--- the notification was dismissed without one.
+		show_message: (text: string, options: (MessageLevel | MessageOptions)?, callback: ((choice: number?) -> ())?) -> (),
 		--- Sets a status bar item: the `id` of one the manifest declares, or a name of your own.
 		--- Text, a table, or nil to hide it.
 		set_status: (key: string, status: (string | StatusTable)?) -> (),
@@ -320,6 +352,10 @@ declare vireo: {
 		--- Says what a view shows: the function returns its elements, and is called when the
 		--- view is shown and after anything done in it.
 		register: (id: string, render: (view: View) -> (Child | { Child } | nil)) -> (),
+		--- Puts a count on the icon of a view, even before it is drawn; nil takes it away.
+		set_badge: (id: string, count: number?) -> (),
+		--- Sets the buttons in the header of a view, up to 8; nil puts back those the manifest declares.
+		set_tools: (id: string, tools: { ViewTool }?) -> (),
 	},
 	--- Helpers that build the elements of a view.
 	ui: {
@@ -328,6 +364,7 @@ declare vireo: {
 		row: (props: RowProps) -> Element,
 		text: ((content: string) -> Element) & ((props: TextProps) -> Element),
 		button: (props: ButtonProps) -> Element,
+		link: (props: LinkProps) -> Element,
 		input: (props: InputProps) -> Element,
 		toggle: (props: ToggleProps) -> Element,
 		select: (props: SelectProps) -> Element,

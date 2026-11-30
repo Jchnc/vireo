@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod api;
+mod builtin;
 mod check;
 pub mod cli;
 mod contributions;
@@ -27,6 +28,7 @@ mod types;
 mod ui;
 mod worker;
 
+pub use builtin::{BUILTIN_COMMANDS, BuiltinCommand, builtin_command};
 pub use check::{Finding, README_FILE, Report, Severity, check};
 pub use contributions::{
     API_VERSION, Condition, KeybindingContribution, MenuContribution, MenuPlace, Permission,
@@ -40,7 +42,7 @@ pub use host::{
 };
 pub use manifest::{
     Activation, CommandContribution, LanguageContribution, MANIFEST_FILE, Manifest,
-    ServerContribution, ThemeContribution, ViewContribution,
+    ServerContribution, ThemeContribution, ToolContribution, ViewContribution, ViewLocation,
 };
 pub use package::{
     PACKAGE_EXTENSION, PackageError, Prepared, is_package, pack, package_name, prepare,
@@ -51,10 +53,10 @@ pub use profile::Profile;
 pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
 pub use schema::{SCHEMA_FILE, json_schema};
 pub use site::{ScriptSite, script_site};
-pub use snapshot::{EditorSnapshot, Position, Selection};
+pub use snapshot::{EditorSnapshot, Folder, Position, Selection};
 pub use types::{API_TYPES, TYPES_FILE};
 pub use ui::{
-    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
+    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, Link, List, MAX_DEPTH,
     MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
-    ViewEvent, ViewState, ViewTree, ViewUpdate, ViewValue, count_nodes,
+    ToolAction, ViewEvent, ViewState, ViewTool, ViewTree, ViewUpdate, ViewValue, count_nodes,
 };

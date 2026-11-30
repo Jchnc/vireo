@@ -42,6 +42,8 @@ pub enum Node {
     Text(Text),
     /// A button.
     Button(Button),
+    /// An action in a line of its own, drawn as a link.
+    Link(Link),
     /// A text field.
     Input(Input),
     /// An on/off switch.
@@ -64,6 +66,7 @@ impl Node {
             Self::List(node) => &node.id,
             Self::Text(node) => &node.id,
             Self::Button(node) => &node.id,
+            Self::Link(node) => &node.id,
             Self::Input(node) => &node.id,
             Self::Toggle(node) => &node.id,
             Self::Select(node) => &node.id,
@@ -72,6 +75,28 @@ impl Node {
             Self::Divider(node) => &node.id,
         }
     }
+}
+
+/// A small icon button in the header of a view, beside the title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewTool {
+    /// Lucide icon name.
+    pub icon: String,
+    /// What the button does, as its tip says.
+    pub tooltip: String,
+    /// Whether it ignores presses.
+    pub disabled: bool,
+    /// What it runs.
+    pub action: ToolAction,
+}
+
+/// What a tool of a view's header runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolAction {
+    /// The command with this id: one of the extension's, or one of Vireo's.
+    Command(String),
+    /// A function of the script, named by the id the interface sends back.
+    Handler(HandlerId),
 }
 
 /// A button shown on the header of a section or the row of a list.
@@ -115,8 +140,15 @@ pub struct List {
     pub rows: Vec<Arc<Row>>,
     /// The id of the row that starts selected.
     pub selected: Option<String>,
-    /// Runs with the id of the row when the selection moves.
+    /// Runs with the key of the row, and the keys of every row selected, when the selection
+    /// changes.
     pub on_select: Option<HandlerId>,
+    /// Whether several rows can be selected at once, with the Ctrl and Shift keys.
+    pub multiple: bool,
+    /// Runs when rows are dragged to another place of the list: with the keys of the rows, the
+    /// key of the row they were dropped on, and whether they go before or after it. A list
+    /// without one cannot be reordered.
+    pub on_move: Option<HandlerId>,
 }
 
 /// A row of a list.
@@ -238,6 +270,21 @@ pub struct Input {
     pub on_change: Option<HandlerId>,
     /// Runs with the text when Enter is pressed.
     pub on_submit: Option<HandlerId>,
+}
+
+/// An action in a line of its own, drawn as a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// Unique id.
+    pub id: String,
+    /// The text.
+    pub label: String,
+    /// Lucide icon name before the text.
+    pub icon: Option<String>,
+    /// Whether it ignores presses.
+    pub disabled: bool,
+    /// Runs when it is pressed.
+    pub on_click: Option<HandlerId>,
 }
 
 /// An on/off switch.
@@ -365,6 +412,8 @@ mod tests {
                 rows: vec![Arc::new(parent), Arc::new(leaf("d"))],
                 selected: None,
                 on_select: None,
+                multiple: false,
+                on_move: None,
             })],
         };
         assert_eq!(count_nodes(&tree), 5);

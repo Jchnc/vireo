@@ -63,10 +63,10 @@
     },
     "KeybindingContribution": {
       "additionalProperties": false,
-      "description": "A key combination that runs one of the extension's commands.",
+      "description": "A key combination that runs one of the extension's commands, or one of Vireo's.",
       "properties": {
         "command": {
-          "description": "Id of a command the extension declares.",
+          "description": "Id of a command the extension declares, or of one of Vireo's, such as `vireo.file.save`.",
           "type": "string"
         },
         "key": {
@@ -290,7 +290,7 @@
       "description": "An item of the status bar that exists as soon as Vireo starts, before the\nscript does.",
       "properties": {
         "command": {
-          "description": "Id of a command the extension declares, run when the item is clicked.",
+          "description": "Id of a command the extension declares, or of one of Vireo's, run when the item is clicked.",
           "type": "string"
         },
         "icon": {
@@ -334,21 +334,56 @@
       ],
       "type": "object"
     },
+    "ToolContribution": {
+      "additionalProperties": false,
+      "description": "A small icon button in the header of a view that runs a command.",
+      "properties": {
+        "command": {
+          "description": "The command it runs: one the extension declares, or one of Vireo's.",
+          "type": "string"
+        },
+        "icon": {
+          "description": "Lucide icon name, such as `refresh-cw`.",
+          "type": "string"
+        },
+        "tooltip": {
+          "description": "What the button does, as its tip says.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "icon",
+        "tooltip",
+        "command"
+      ],
+      "type": "object"
+    },
     "ViewContribution": {
       "additionalProperties": false,
-      "description": "A view the extension draws, shown in the sidebar.",
+      "description": "A view the extension draws, shown in the sidebar or the bottom panel.",
       "properties": {
         "icon": {
-          "description": "Lucide icon name of the view's button, such as `notebook-pen`.",
+          "description": "Lucide icon name of the view's button on the rail, such as `notebook-pen`. A view in the\npanel is a tab with no icon.",
           "type": "string"
         },
         "id": {
           "description": "View id; starts with the extension id followed by `.`.",
           "type": "string"
         },
+        "location": {
+          "$ref": "#/$defs/ViewLocation",
+          "description": "Where the view is shown; the sidebar when left out."
+        },
         "title": {
           "description": "Title of the view.",
           "type": "string"
+        },
+        "tools": {
+          "description": "Buttons in the header of the view. A script may set others in their place.",
+          "items": {
+            "$ref": "#/$defs/ToolContribution"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -356,6 +391,21 @@
         "title"
       ],
       "type": "object"
+    },
+    "ViewLocation": {
+      "description": "Where a view is shown.",
+      "oneOf": [
+        {
+          "const": "sidebar",
+          "description": "`sidebar`: In the sidebar, with a button on the view rail.",
+          "type": "string"
+        },
+        {
+          "const": "panel",
+          "description": "`panel`: As a tab of the bottom panel, beside the terminal and the problems.",
+          "type": "string"
+        }
+      ]
     },
     "When": {
       "description": "Where the contribution applies: `editor` (a text editor has the focus)                 and `language:<name>` (the file is in that language), joined with `&&`.",

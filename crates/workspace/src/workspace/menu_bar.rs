@@ -90,10 +90,11 @@ impl Workspace {
                 SidebarView::ExtensionView(_) => None,
             })
             .flatten();
-        let panel = self.bottom.map(|tab| match tab {
-            Tab::Terminal => Mark::Terminal,
-            Tab::Problems => Mark::Problems,
-            Tab::DebugConsole => Mark::DebugConsole,
+        let panel = self.bottom.and_then(|tab| match tab {
+            Tab::Terminal => Some(Mark::Terminal),
+            Tab::Problems => Some(Mark::Problems),
+            Tab::DebugConsole => Some(Mark::DebugConsole),
+            Tab::Extension(_) => None,
         });
         let holding = [
             (self.active_editor().is_some(), When::Editor),

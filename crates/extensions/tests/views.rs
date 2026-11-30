@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use vireo_extensions::{
-    Children, Extension, ExtensionError, Host, Node, Request, ViewEvent, ViewState, ViewTree,
-    ViewUpdate, ViewValue,
+    Children, Extension, ExtensionError, Host, Node, Request, ToolAction, ViewEvent, ViewState,
+    ViewTree, ViewUpdate, ViewValue,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -431,4 +431,171 @@ fn a_view_can_set_and_clear_the_count_on_its_icon() {
     })
     .collect();
     assert_eq!(counts, [Some(3), None]);
+}
+
+#[test]
+fn a_badge_and_tools_can_be_set_before_the_view_is_drawn() {
+    let rig = rig(r#"
+        local pressed = 0
+        vireo.views.set_badge("acme.notes.main", 4)
+        vireo.views.set_tools("acme.notes.main", {
+            { icon = "refresh-cw", tooltip = "Refresh", on_click = function() pressed += 1 end },
+            { icon = "plus", tooltip = "Add", command = "acme.notes.add", disabled = true },
+        })
+        vireo.views.register("acme.notes.main", function()
+            return vireo.ui.text("pressed " .. pressed)
+        end)
+        "#);
+    rig.show();
+    let (mut badge, mut tools) = (None, None);
+    loop {
+        match rig.updates.recv_timeout(WAIT).expect("a request") {
+            Request::ViewBadge { count, .. } => badge = count,
+            Request::ViewTools { tools: set, .. } => tools = set,
+            Request::ViewUpdate(_) => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(badge, Some(4));
+    let tools = tools.expect("tools were set");
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool.tooltip.as_str())
+            .collect::<Vec<_>>(),
+        ["Refresh", "Add"]
+    );
+    assert!(!tools[0].disabled && tools[1].disabled);
+    assert!(matches!(&tools[1].action, ToolAction::Command(id) if id == "acme.notes.add"));
+    let ToolAction::Handler(handler) = &tools[0].action else {
+        panic!("a function");
+    };
+    // The function of a tool runs like any other, and the view is drawn again.
+    rig.click(handler, ViewValue::None, 2);
+    let update = rig.update();
+    assert_eq!(update.handled, 2);
+    let ViewState::Ready(tree) = update.state else {
+        panic!("view failed");
+    };
+    assert!(matches!(&tree.nodes[0], Node::Text(text) if text.content == "pressed 1"));
+}
+
+#[test]
+fn tools_are_checked_and_nil_brings_back_the_declared_ones() {
+    let rig = rig(r#"
+        local _, undeclared = pcall(vireo.views.set_tools, "acme.other.view", {})
+        local _, both = pcall(vireo.views.set_tools, "acme.notes.main", {
+            { icon = "x", tooltip = "y", command = "a.b", on_click = function() end },
+        })
+        local _, neither = pcall(vireo.views.set_tools, "acme.notes.main", { { icon = "x", tooltip = "y" } })
+        local _, silent = pcall(vireo.views.set_tools, "acme.notes.main", { { icon = "x", tooltip = "" , command = "a.b" } })
+        vireo.views.set_tools("acme.notes.main", nil)
+        vireo.views.register("acme.notes.main", function()
+            return vireo.ui.text(table.concat({ tostring(undeclared), tostring(both), tostring(neither), tostring(silent) }, "|"))
+        end)
+        "#);
+    rig.show();
+    let mut reset = false;
+    let tree = loop {
+        match rig.updates.recv_timeout(WAIT).expect("a request") {
+            Request::ViewTools { tools: None, .. } => reset = true,
+            Request::ViewUpdate(update) => match update.state {
+                ViewState::Ready(tree) => break tree,
+                ViewState::Failed(message) => panic!("view failed: {message}"),
+            },
+            _ => {}
+        }
+    };
+    assert!(reset, "nil puts back the tools of the manifest");
+    let Node::Text(text) = &tree.nodes[0] else {
+        panic!("a paragraph");
+    };
+    assert!(
+        text.content
+            .contains("view `acme.other.view` is not declared"),
+        "{}",
+        text.content
+    );
+    assert_eq!(
+        text.content
+            .matches("needs an `on_click` function or a `command`")
+            .count(),
+        2
+    );
+    assert!(
+        text.content.contains("`tooltip` must be a string"),
+        "{}",
+        text.content
+    );
+}
+
+#[test]
+fn a_row_hears_the_rows_selected_with_it_and_a_list_hears_where_rows_were_moved() {
+    let rig = rig(r#"
+        local ui = vireo.ui
+        local seen = "nothing"
+        vireo.views.register("acme.notes.main", function()
+            return {
+                ui.list{
+                    multiple = true,
+                    on_move = function(keys, target, place)
+                        seen = table.concat(keys, "+") .. ">" .. target .. " " .. place
+                    end,
+                    ui.row{ key = "a", label = seen, on_click = function(key, keys)
+                        seen = key .. ":" .. table.concat(keys, ",")
+                    end },
+                    ui.row{ key = "b", label = "B" },
+                },
+                ui.link{ label = "Docs", icon = "book-open", on_click = function() seen = "linked" end },
+            }
+        end)
+        "#);
+    rig.show();
+    let tree = rig.tree();
+    let list = list_of(&tree);
+    assert!(list.multiple);
+    let keys = vec!["a".to_owned(), "b".to_owned()];
+    let click = list.rows[0].on_click.clone().unwrap();
+    rig.click(
+        &click,
+        ViewValue::Keys {
+            key: "a".to_owned(),
+            keys: keys.clone(),
+        },
+        2,
+    );
+    let ViewState::Ready(tree) = rig.update().state else {
+        panic!("view failed");
+    };
+    assert_eq!(list_of(&tree).rows[0].label, "a:a,b");
+
+    let moved = list.on_move.clone().unwrap();
+    for (after, seq, said) in [(true, 3, "a+b>b after"), (false, 4, "a+b>b before")] {
+        rig.click(
+            &moved,
+            ViewValue::Move {
+                keys: keys.clone(),
+                target: "b".to_owned(),
+                after,
+            },
+            seq,
+        );
+        let ViewState::Ready(tree) = rig.update().state else {
+            panic!("view failed");
+        };
+        assert_eq!(list_of(&tree).rows[0].label, said);
+    }
+
+    let Node::Link(link) = &tree.nodes[1] else {
+        panic!("a link");
+    };
+    assert_eq!(
+        (link.label.as_str(), link.icon.as_deref()),
+        ("Docs", Some("book-open"))
+    );
+    rig.click(&link.on_click.clone().unwrap(), ViewValue::None, 5);
+    let ViewState::Ready(tree) = rig.update().state else {
+        panic!("view failed");
+    };
+    assert_eq!(list_of(&tree).rows[0].label, "linked");
 }

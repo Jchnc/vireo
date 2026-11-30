@@ -1,7 +1,7 @@
 //! A view's lines as the widgets every view of the sidebar is made of.
 
 use vireo_extensions::{
-    Action, ButtonKind, Empty, Input, MenuEntry, Node, Progress, Select, Text, Toggle, Tone,
+    Action, ButtonKind, Empty, Input, Link, MenuEntry, Node, Progress, Select, Text, Toggle, Tone,
     ViewValue,
 };
 use vireo_ui::form::{
@@ -11,19 +11,21 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, WeakEntity, Window, div, relative,
+    AnyElement, AppContext as _, ClickEvent, Context, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity, Window, div, relative,
 };
 use vireo_ui::list::{CountBadge, Disclosure, ListRow};
 use vireo_ui::loading::Loading;
-use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
+use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::sidebar::{EmptyState, INSET, LinkButton, ROW_INSET, SectionHeader, toolbar};
 use vireo_ui::zoom::zoomed;
 
 use super::inline::{self, Style};
-use super::lines::{Branch, Header, Line, RowLine};
+use super::lines::{self, Branch, Header, Line, RowLine};
+use super::selection::DraggedRows;
 use super::view::ExtensionView;
+use crate::drag::DragChip;
 use crate::tree_guides;
 
 /// How tall the bar of a progress is, at a zoom of one.
@@ -62,12 +64,12 @@ impl ExtensionView {
         div().w_full().px_1().child(title).into_any_element()
     }
 
-    /// The buttons of `actions`; each one runs its function, with the key of its row if it is
-    /// on one.
+    /// The buttons of `actions`; each one runs its function, with the key of its row and of
+    /// those selected with it if it is on one.
     fn action_buttons(
         ix: usize,
         actions: &[Action],
-        key: Option<&str>,
+        row: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Vec<IconButton> {
         actions
@@ -76,15 +78,14 @@ impl ExtensionView {
             .filter_map(|(at, action)| {
                 let icon = vireo_ui::lucide(&action.icon)?;
                 let handler = action.on_click.clone();
-                let key = key.map(str::to_owned);
+                let row = row.map(str::to_owned);
                 Some(
                     IconButton::new(("ext-action", (ix * 8 + at) as u64), icon)
                         .tooltip(action.tooltip.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(handler) = &handler {
-                                let value = key.clone().map_or(ViewValue::None, ViewValue::Text);
-                                this.run(handler, value, cx);
-                            }
+                        .on_click(cx.listener(move |this, _, _, cx| match (&handler, &row) {
+                            (Some(handler), Some(row)) => this.run_row(handler, row, cx),
+                            (Some(handler), None) => this.run(handler, ViewValue::None, cx),
+                            (None, _) => {}
                         })),
                 )
             })
@@ -99,10 +100,10 @@ impl ExtensionView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row = &line.row;
-        let selected = self.selected.as_deref() == Some(row.id.as_str());
+        let selected = self.chosen.contains(&row.id) || self.selected.as_deref() == Some(&row.id);
         let focused = self.focus_handle_contains(window, cx);
-        let (click, disclose, select) = (row.id.clone(), row.id.clone(), row.id.clone());
-        let actions = Self::action_buttons(ix, &row.actions, Some(&row.key), cx);
+        let (click, disclose, press) = (row.id.clone(), row.id.clone(), row.id.clone());
+        let actions = Self::action_buttons(ix, &row.actions, Some(&row.id), cx);
         let guides = (line.in_tree && line.depth > 0)
             .then(|| tree_guides::guides(ix, line.depth, self.scope.as_ref(), cx))
             .flatten();
@@ -128,20 +129,59 @@ impl ExtensionView {
                 item.trailing(CountBadge::text(badge))
             })
             .actions(actions)
-            .on_click(cx.listener(move |this, _, window, cx| this.click_row(&click, window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.click_row(&click, event.modifiers(), window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| this.select(&select, cx)),
+                cx.listener(move |this, _, _, cx| this.press_row_menu(&press, cx)),
             );
-        let item = if row.menu.is_empty() {
-            item.into_any_element()
-        } else {
-            let weak = cx.weak_entity();
-            let (entries, key) = (row.menu.clone(), row.key.clone());
-            item.context_menu(move |_, _| menu_of(&weak, &entries, &key))
-                .into_any_element()
+        let item = match (&line.list.on_move, self.dragged_by(&row.id)) {
+            (Some(_), Some(dragged)) => Self::draggable(item, dragged, &row.id, cx),
+            _ => item.into_any_element(),
         };
         div().w_full().px_1().child(item).into_any_element()
+    }
+
+    /// `item`, which can be picked up and dropped on another row of its list.
+    fn draggable(
+        item: ListRow,
+        dragged: DraggedRows,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (view, list) = (dragged.view, dragged.list.clone());
+        let target = id.to_owned();
+        let highlight = cx.theme().list_active;
+        let accent = cx.theme().primary;
+        item.on_drag(dragged, |dragged, _, _, cx| {
+            cx.new(|_| DragChip::new(dragged.label.clone()))
+        })
+        .drag_over::<DraggedRows>(move |style, from, _, _| {
+            if from.view == view && from.list == list {
+                style.bg(highlight).border_color(accent)
+            } else {
+                style
+            }
+        })
+        .on_drop(cx.listener(move |this, from: &DraggedRows, _, cx| {
+            this.drop_rows(from, &target, cx);
+        }))
+        .into_any_element()
+    }
+
+    /// The menu of the row the pointer pressed or the cursor is on, which the context menu of
+    /// the view opens. Its entries run their functions with the key of the row and of those
+    /// selected with it. Nothing when no row asked for it, or the row has no entries.
+    pub(super) fn row_menu(&mut self, cx: &mut Context<Self>) -> Menu {
+        let Some(id) = self.menu_row.take() else {
+            return Menu::new();
+        };
+        let entries = lines::find_row(&self.lines, &id)
+            .and_then(|at| lines::row_at(&self.lines, at))
+            .map(|line| line.row.menu.clone())
+            .unwrap_or_default();
+        menu_of(&cx.weak_entity(), &entries, &id)
     }
 
     fn focus_handle_contains(&self, window: &Window, cx: &Context<Self>) -> bool {
@@ -160,6 +200,7 @@ impl ExtensionView {
             Node::Button(button) => toolbar()
                 .child(Self::button(ix, button, cx))
                 .into_any_element(),
+            Node::Link(link) => toolbar().child(Self::link(ix, link, cx)).into_any_element(),
             Node::Input(input) => self.input_block(ix, input, window, cx),
             Node::Toggle(toggle) => Self::toggle_block(ix, toggle, cx),
             Node::Select(select) => self.select_block(ix, select, window, cx),
@@ -191,6 +232,21 @@ impl ExtensionView {
                 button.icon.as_deref().and_then(vireo_ui::lucide),
                 Button::icon,
             )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(handler) = &handler {
+                    this.run(handler, ViewValue::None, cx);
+                }
+            }))
+    }
+
+    fn link(ix: usize, link: &Link, cx: &mut Context<Self>) -> LinkButton {
+        let handler = link.on_click.clone();
+        LinkButton::new(("ext-link", ix), link.label.clone())
+            .when_some(
+                link.icon.as_deref().and_then(vireo_ui::lucide),
+                LinkButton::icon,
+            )
+            .disabled(link.disabled)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(handler) = &handler {
                     this.run(handler, ViewValue::None, cx);
@@ -400,8 +456,9 @@ fn bar(progress: &Progress, cx: &Context<ExtensionView>) -> AnyElement {
         .into_any_element()
 }
 
-/// The menu of a row: its entries, each running its function with the row's key.
-fn menu_of(weak: &WeakEntity<ExtensionView>, entries: &[MenuEntry], key: &str) -> Menu {
+/// The menu of the row `row`: its entries, each running its function with the row's key and
+/// those of the rows selected with it.
+fn menu_of(weak: &WeakEntity<ExtensionView>, entries: &[MenuEntry], row: &str) -> Menu {
     entries.iter().fold(Menu::new(), |menu, entry| match entry {
         MenuEntry::Separator => menu.separator(),
         MenuEntry::Item {
@@ -411,7 +468,7 @@ fn menu_of(weak: &WeakEntity<ExtensionView>, entries: &[MenuEntry], key: &str) -
             on_click,
         } => {
             let handler = on_click.clone();
-            let key = key.to_owned();
+            let row = row.to_owned();
             let item = icon
                 .as_deref()
                 .and_then(vireo_ui::lucide)
@@ -420,7 +477,7 @@ fn menu_of(weak: &WeakEntity<ExtensionView>, entries: &[MenuEntry], key: &str) -
                 .disabled(handler.is_none())
                 .on_view(weak, move |this, _, cx| {
                     if let Some(handler) = &handler {
-                        this.run(handler, ViewValue::Text(key.clone()), cx);
+                        this.run_row(handler, &row, cx);
                     }
                 });
             menu.item(if *danger { item.danger() } else { item })

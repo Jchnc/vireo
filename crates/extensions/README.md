@@ -42,7 +42,11 @@ title = "Count Words"          # palette label: "<extension name>: <title>"
 [[views]]
 id = "acme.word-count.stats"   # must start with the extension id and a dot
 title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
+location = "sidebar"           # "sidebar" (the default) or "panel"
 icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when missing
+tools = [                      # optional buttons in the header, up to 8
+	{ icon = "refresh-cw", tooltip = "Refresh", command = "acme.word-count.count" },
+]
 ```
 
 `permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders) and `process` (run programs). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
@@ -68,11 +72,119 @@ What the manifest declares below is known without running the script, so key bin
 ```toml
 [[keybindings]]
 key = "alt-n"                      # modifiers ctrl, alt, shift, cmd, win; "ctrl-k ctrl-w" is a chord
-command = "acme.word-count.count"  # a command the extension declares
+command = "acme.word-count.count"  # a command the extension declares, or one of Vireo's
 when = "editor && language:Rust"   # optional
 ```
 
 `when` joins terms with `&&`; API version 1 has two: `editor` (a text editor has the focus) and `language:<name>` (the file is in that language, ignoring case; it implies `editor`). People can rebind or remove these keys in their own `keybindings.json`.
+
+### Commands of Vireo
+
+A key binding, a status bar item and a view tool may name a command of Vireo itself where they name one of the extension's, and `vireo.commands.run` runs one. These ids do not change, whatever the command is called in the palette. A binding to one is that command's own binding, so people can remove or replace it in their `keybindings.json` like any other, and an extension cannot declare a command with one of these ids. Menu items take their title from a command the extension declares, so they do not take these.
+
+```toml
+[[keybindings]]
+key = "ctrl-alt-s"
+command = "vireo.file.save-all"
+when = "editor"
+```
+
+| Id | In the palette |
+| --- | --- |
+| `vireo.file.new` | File: New File |
+| `vireo.file.open` | File: Open File… |
+| `vireo.file.open-folder` | File: Open Folder… |
+| `vireo.file.save` | File: Save |
+| `vireo.file.save-as` | File: Save As… |
+| `vireo.file.save-all` | File: Save All |
+| `vireo.file.toggle-auto-save` | File: Toggle Auto Save |
+| `vireo.file.close-folder` | File: Close Folder |
+| `vireo.window.new` | Window: New Window |
+| `vireo.window.close` | Window: Close Window |
+| `vireo.go.back` | Go Back |
+| `vireo.go.forward` | Go Forward |
+| `vireo.go.to-file` | Go to File… |
+| `vireo.go.to-line` | Go to Line… |
+| `vireo.go.to-symbol` | Go to Symbol in Editor… |
+| `vireo.go.to-definition` | Go to Definition |
+| `vireo.go.next-problem` | Go to Next Problem |
+| `vireo.go.previous-problem` | Go to Previous Problem |
+| `vireo.go.next-change` | Go to Next Change |
+| `vireo.go.previous-change` | Go to Previous Change |
+| `vireo.editor.find` | Find… |
+| `vireo.editor.replace` | Replace… |
+| `vireo.editor.undo` | Editor: Undo |
+| `vireo.editor.redo` | Editor: Redo |
+| `vireo.editor.select-all` | Editor: Select All |
+| `vireo.editor.toggle-line-comment` | Editor: Toggle Line Comment |
+| `vireo.editor.toggle-block-comment` | Editor: Toggle Block Comment |
+| `vireo.editor.expand-selection` | Editor: Expand Selection |
+| `vireo.editor.shrink-selection` | Editor: Shrink Selection |
+| `vireo.editor.join-lines` | Editor: Join Lines |
+| `vireo.editor.sort-lines-ascending` | Editor: Sort Lines Ascending |
+| `vireo.editor.sort-lines-descending` | Editor: Sort Lines Descending |
+| `vireo.editor.duplicate-lines` | Editor: Duplicate Lines |
+| `vireo.editor.delete-lines` | Editor: Delete Lines |
+| `vireo.editor.move-lines-up` | Editor: Move Lines Up |
+| `vireo.editor.move-lines-down` | Editor: Move Lines Down |
+| `vireo.editor.add-cursor-above` | Editor: Add Cursor Above |
+| `vireo.editor.add-cursor-below` | Editor: Add Cursor Below |
+| `vireo.editor.format-document` | Format Document |
+| `vireo.editor.format-selection` | Format Selection |
+| `vireo.editor.rename-symbol` | Rename Symbol |
+| `vireo.editor.find-references` | Find All References |
+| `vireo.editor.quick-fix` | Quick Fix… |
+| `vireo.editor.show-hover` | Editor: Show Hover |
+| `vireo.editor.trigger-suggestions` | Editor: Trigger Suggestions |
+| `vireo.editor.fold` | Fold |
+| `vireo.editor.unfold` | Unfold |
+| `vireo.editor.toggle-fold` | Toggle Fold |
+| `vireo.editor.fold-all` | Fold All |
+| `vireo.editor.unfold-all` | Unfold All |
+| `vireo.tabs.close` | Tabs: Close Tab |
+| `vireo.tabs.close-others` | Tabs: Close Other Tabs |
+| `vireo.tabs.close-all` | Tabs: Close All Tabs |
+| `vireo.tabs.next` | Tabs: Next Tab |
+| `vireo.tabs.previous` | Tabs: Previous Tab |
+| `vireo.tabs.reopen-closed` | Tabs: Reopen Closed Tab |
+| `vireo.view.toggle-sidebar` | View: Toggle Sidebar |
+| `vireo.view.toggle-terminal` | View: Toggle Terminal |
+| `vireo.view.toggle-problems` | View: Toggle Problems |
+| `vireo.view.toggle-maximized-panel` | View: Toggle Maximized Panel |
+| `vireo.view.close-panel` | View: Close Panel |
+| `vireo.view.show-explorer` | View: Show Explorer |
+| `vireo.view.show-search` | View: Search in Folder |
+| `vireo.view.show-source-control` | View: Source Control |
+| `vireo.view.zoom-in` | View: Zoom In |
+| `vireo.view.zoom-out` | View: Zoom Out |
+| `vireo.view.reset-zoom` | View: Reset Zoom |
+| `vireo.view.toggle-word-wrap` | View: Toggle Word Wrap |
+| `vireo.view.toggle-minimap` | View: Toggle Minimap |
+| `vireo.view.split-right` | View: Split Editor Right |
+| `vireo.view.split-down` | View: Split Editor Down |
+| `vireo.view.focus-editor` | View: Focus Active Editor |
+| `vireo.view.focus-terminal` | View: Focus Terminal |
+| `vireo.terminal.new` | Terminal: New Terminal |
+| `vireo.git.fetch` | Git: Fetch |
+| `vireo.git.pull` | Git: Pull |
+| `vireo.git.push` | Git: Push |
+| `vireo.git.sync` | Git: Sync |
+| `vireo.git.checkout` | Git: Checkout to… |
+| `vireo.tasks.run` | Tasks: Run Task… |
+| `vireo.tasks.run-build` | Tasks: Run Build Task |
+| `vireo.tasks.run-test` | Tasks: Run Test Task |
+| `vireo.debug.start` | Debug: Start Debugging |
+| `vireo.debug.stop` | Debug: Stop Debugging |
+| `vireo.debug.step-over` | Debug: Step Over |
+| `vireo.debug.step-into` | Debug: Step Into |
+| `vireo.debug.step-out` | Debug: Step Out |
+| `vireo.debug.toggle-breakpoint` | Debug: Toggle Breakpoint |
+| `vireo.testing.run-all` | Testing: Run All Tests |
+| `vireo.bookmarks.toggle` | Bookmarks: Toggle Bookmark |
+| `vireo.bookmarks.next` | Bookmarks: Next Bookmark |
+| `vireo.bookmarks.previous` | Bookmarks: Previous Bookmark |
+| `vireo.preferences.settings` | Preferences: Settings |
+| `vireo.preferences.keyboard-shortcuts` | Preferences: Keyboard Shortcuts |
 
 ### Menu items
 
@@ -93,7 +205,7 @@ id = "count"                       # update it from the script with set_status("
 text = "Words"                     # shown until the script sets another
 icon = "type"                      # optional Lucide icon, see Icons
 tooltip = "Words in this file"     # optional
-command = "acme.word-count.count"  # optional; run when the item is clicked
+command = "acme.word-count.count"  # optional; run when the item is clicked; may be one of Vireo's
 when = "language:Markdown"         # optional
 ```
 
@@ -123,10 +235,14 @@ Settings appear in Vireo's Settings under *Extensions*, in a group named after t
 [[views]]
 id = "acme.word-count.stats"   # must start with the extension id and a dot
 title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
-icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when missing
+location = "panel"             # "sidebar" (the default) or "panel"
+icon = "chart-bar"             # optional Lucide icon name of the rail button; a puzzle piece when missing
+tools = [                      # optional buttons in the header, up to 8
+	{ icon = "refresh-cw", tooltip = "Refresh", command = "acme.word-count.count" },
+]
 ```
 
-A view is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. The script registers what the view shows with `vireo.views.register`, see [Views](#views). The extension starts the first time the view is shown.
+A view with `location = "sidebar"` is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. One with `location = "panel"` is a tab of the bottom panel, after Problems, Terminal and Debug Console: it has no icon, its badge is the count after its title, and when the panel is too narrow for every tab it goes behind the chevron with the others. The panel remembers which tab it showed. Either way the script registers what the view shows with `vireo.views.register`, see [Views](#views), and the extension starts the first time the view is shown. The palette lists `View: Show <title>` for each view, which shows it and moves the focus into it. The `tools` are the small icon buttons of the view's header, beside its title; each runs a command, one of the extension's or one of Vireo's, see [Header tools and badges](#header-tools-and-badges).
 
 ### Permissions
 
@@ -170,7 +286,8 @@ The interface tells the host what scripts may read, and answers their questions:
 | Call | Purpose |
 | --- | --- |
 | `set_editor(Option<EditorSnapshot>)` | the active editor; the text is a shared rope, so this is cheap. Call it before emitting the event that reports the change |
-| `set_folders(Vec<PathBuf>)` | the open folders, the first being the project |
+| `set_folders(Vec<Folder>)` | the open folders, the first being the project; a `Folder` is its path and the `vireo_fs::Fs` its files are read through, which for a folder on another machine is that machine's |
+| `set_workspace_file(Option<PathBuf>)` | the file the open workspace is saved in; what `vireo.storage` keeps for the workspace follows it |
 | `set_settings(id, values)` | what people set for an extension's settings; changed keys reach the script as `setting` events |
 | `answer(&Token, Result<Value, String>)` | the answer to a `Request` that carries a `Token` (a notification with actions, `Pick`, `Input`, `ReadClipboard`, `Edit` with a callback) |
 | `set_storage_dir(PathBuf)` | where `vireo.storage` keeps its files, one folder per extension; without it nothing is kept between runs |
@@ -212,10 +329,10 @@ end)
 ```lua
 vireo.commands.run(id)
 ```
-Runs any command: the palette label of a built-in one, or the id of an extension's.
+Runs any command: the id of a command of Vireo ([Commands of Vireo](#commands-of-vireo)), its palette label, or the id of an extension's.
 
 ```lua
-vireo.commands.run("Go to Line")
+vireo.commands.run("vireo.go.to-line")
 ```
 
 ### Events
@@ -315,11 +432,11 @@ vireo.decorations.set(nil, {
 ```lua
 vireo.window.show_message(text, options?, callback?)
 ```
-Shows a notification. `options` is a level (`"info"`, the default, `"warning"` or `"error"`) or `{ level = "warning", actions = { "Open", "Later" } }`; up to four actions become buttons. With a callback, it is called with the number of the button pressed. A message dismissed without a choice never calls it.
+Shows a notification. `options` is a level (`"info"`, the default, `"warning"` or `"error"`) or `{ level = "warning", actions = { "Open", "Later" } }`; up to four actions become buttons. With a callback, it is called with the number of the button pressed, or with `nil` when the notification went without one: closed, or faded after a few seconds when it has no buttons.
 
 ```lua
 vireo.window.show_message("Build finished.", { actions = { "Open log" } }, function(choice)
-	if choice == 1 then vireo.workspace.open("build.log") end
+	if choice == 1 then vireo.workspace.open("build.log") end -- nil: it was dismissed
 end)
 ```
 
@@ -370,6 +487,8 @@ vireo.workspace.find_files(glob, callback)  -- callback(paths, err)
 ```
 `read_file` reads a UTF-8 text file of up to 8 MiB; a relative path is relative to the first folder. It only reads inside the open folders unless the extension has the `files:outside-project` permission. `find_files` matches a glob such as `src/**/*.rs` against paths relative to each folder, skipping hidden files and what `.gitignore` excludes, and returns at most 5 000 absolute paths. Both run off the extension's thread.
 
+**Folders on another machine** (an SSH or SFTP project) work the same way: `folders()` lists them with the paths Vireo uses for them, which `read_file`, `find_files`, `open` and the `file` of the events understand and no other program does. Their files are read through the folder's own connection, so a read waits for the network and may fail with its error. A path in such a folder can only be read inside it (`..` is refused), and `files:outside-project` does not reach other machines. On a remote folder `find_files` skips hidden files and what the `.gitignore` at the top of the folder excludes, and no other `.gitignore`; it lists one directory at a time, so a big tree takes longer than a local one and stops, like any search, after 5 seconds or 5 000 files. `vireo.process` always runs on this computer, in the first folder that is on it.
+
 ```lua
 vireo.workspace.read_file("Cargo.toml", function(text, err)
 	if text then vireo.window.show_message(#text .. " bytes") end
@@ -391,7 +510,7 @@ vireo.storage.get(key, scope?)          -- the value, or nil
 vireo.storage.set(key, value, scope?)   -- nil removes the key
 ```
 
-What an extension remembers between runs. `scope` is `"global"` (the default: kept for the person, whatever folder is open) or `"workspace"` (kept for the first open folder only). Values are anything JSON can hold: text, numbers, booleans, and tables that are lists or have text keys. Functions, tables that hold themselves and keys that are neither numbers from 1 nor text are errors, in the script's words.
+What an extension remembers between runs. `scope` is `"global"` (the default: kept for the person, whatever folder is open) or `"workspace"` (kept for the open workspace). Values are anything JSON can hold: text, numbers, booleans, and tables that are lists or have text keys. Functions, tables that hold themselves and keys that are neither numbers from 1 nor text are errors, in the script's words.
 
 Neither call waits for the disk: a store is read once, the first time it is used, and `set` changes it in memory and has a thread of its own write the file a moment after the last change, whole and in a way a crash cannot half do. Each scope of an extension holds at most 1 MiB, and a key is at most 128 bytes; a `set` that would go over is refused and the old value stays. `"workspace"` without an open folder is an error on `set` and nil on `get`.
 
@@ -400,6 +519,8 @@ local pins = vireo.storage.get("pinned", "workspace") or {}
 table.insert(pins, "src/main.rs")
 vireo.storage.set("pinned", pins, "workspace")
 ```
+
+A workspace is the file it is saved in, when it is saved to one: its folders can come and go and the values stay. Otherwise it is its folder, or, with several folders, the set of them in any order, so adding a folder to an unsaved workspace starts a store of its own, and so does saving the workspace to a file. A window with nothing open has no workspace.
 
 The files are in `extension-data/<extension id>/` in Vireo's configuration folder.
 
@@ -439,7 +560,7 @@ end)
 ```lua
 vireo.process.run(command, args, options?, callback)
 ```
-Starts a program, without a shell, in the project folder. `options` is `{ cwd, stdin, timeout }`. The callback gets `{ code, stdout, stderr }` (output cut at 8 MiB each) or `nil, err` when it could not start or outlived the timeout, in which case it is killed.
+Starts a program, without a shell, in the project folder (the first folder that is on this computer). `options` is `{ cwd, stdin, timeout }`. The callback gets `{ code, stdout, stderr }` (output cut at 8 MiB each) or `nil, err` when it could not start or outlived the timeout, in which case it is killed.
 
 ```lua
 vireo.process.run("git", { "rev-parse", "--short", "HEAD" }, function(result)
@@ -457,7 +578,7 @@ Scripts run in Luau's sandbox: the standard libraries are read-only, `io`, `debu
 
 ## Views
 
-An extension can add its own views to the sidebar, each with a button on the view rail. It does not draw them: it describes them, in Luau, as a tree of a few elements, and Vireo draws that tree with the widgets of its own views. A view therefore follows the theme and the zoom, scrolls, folds, takes the keyboard and opens its menus exactly like the ones Vireo ships, and a script can never hold up the window: the script runs on its own thread, Vireo draws what it last described, and a view whose script is slow shows a quiet placeholder until it has something to show.
+An extension can add its own views to the sidebar, each with a button on the view rail, or to the bottom panel, each a tab. It does not draw them: it describes them, in Luau, as a tree of a few elements, and Vireo draws that tree with the widgets of its own views. A view therefore follows the theme and the zoom, scrolls, folds, takes the keyboard and opens its menus exactly like the ones Vireo ships, and a script can never hold up the window: the script runs on its own thread, Vireo draws what it last described, and a view whose script is slow shows a quiet placeholder until it has something to show.
 
 A view needs three things: a `[[views]]` entry in `extension.toml`, a render function registered for it, and the elements the function returns.
 
@@ -500,6 +621,31 @@ end)
 view:set_badge(#unread)
 ```
 
+### Header tools and badges
+
+The header of a view holds its title, and beside it a few icon buttons, which are the tools of the view. The manifest declares tools that run a command; a script can set others in their place, which run its own functions. A view in the sidebar shows them where Vireo's own views show theirs, and a view in the panel before the buttons that maximize and close it; the ones that do not fit go behind a `…` menu.
+
+```lua
+vireo.views.set_tools(id, tools)
+```
+Sets the tools of the view `id`, a table of up to 8 of `{ icon, tooltip, on_click, disabled }`. Give `on_click` to run a function, or `command` to run a command, one of the extension's or one of Vireo's; `disabled` dims the button. `nil` puts back the tools the manifest declares. A function runs like that of a button in the view, so the view is drawn again after it. `view:set_tools(tools)` does the same for the view it is called on.
+
+```lua
+vireo.views.set_tools("acme.clicker.main", {
+	{ icon = "refresh-cw", tooltip = "Refresh", on_click = function() scan() end },
+	{ icon = "trash-2", tooltip = "Clear", command = "acme.clicker.clear", disabled = #items == 0 },
+})
+```
+
+```lua
+vireo.views.set_badge(id, count)
+```
+Puts `count` on the icon of the view `id` on the rail, or after the title of its tab in the panel; `nil` takes it away. It needs no render function and no view on screen, so an extension that starts with `onStartup` can show what is waiting before anyone opens the view:
+
+```lua
+vireo.views.set_badge("acme.inbox.main", #unread)
+```
+
 ### Elements
 
 Every element is made by a helper of `vireo.ui`, which takes one table and returns it. Fields a script leaves out take their default. What an element holds goes in its array part, or in the field named below, whichever reads better. A string among the elements is a paragraph, and `false` leaves a place empty, so `show_hint and ui.text("...")` works. An element without a `key` is keyed by its position; give a `key` to every element that can come and go.
@@ -510,6 +656,7 @@ Every element is made by a helper of `vireo.ui`, which takes one table and retur
 | `ui.list` and `ui.row` | rows, flat or nested as a tree |
 | `ui.text` | a paragraph |
 | `ui.button` | something to press |
+| `ui.link` | an action in a line of its own, drawn as a link |
 | `ui.input` | a text field, or a search field |
 | `ui.toggle` | an on/off switch |
 | `ui.select` | a choice of one among a few values |
@@ -519,9 +666,9 @@ Every element is made by a helper of `vireo.ui`, which takes one table and retur
 
 ```lua
 vireo.ui.section(props)   vireo.ui.list(props)     vireo.ui.row(props)
-vireo.ui.text(props)      vireo.ui.button(props)   vireo.ui.input(props)
-vireo.ui.toggle(props)    vireo.ui.select(props)   vireo.ui.progress(props)
-vireo.ui.empty(props)     vireo.ui.divider()
+vireo.ui.text(props)      vireo.ui.button(props)   vireo.ui.link(props)
+vireo.ui.input(props)     vireo.ui.toggle(props)   vireo.ui.select(props)
+vireo.ui.progress(props)  vireo.ui.empty(props)    vireo.ui.divider()
 ```
 
 A view returns one element or a table of them, top to bottom. Icons are Lucide names such as `"file"` or `"folder-open"`, any icon of [lucide.dev](https://lucide.dev/icons); a name that is not one draws nothing.
@@ -546,7 +693,9 @@ The header shows the title, the count at its end, and the `actions` as buttons w
 ui.list{
 	key = "files",
 	selected = "src/main.rs",            -- the key of the row that starts selected
-	on_select = function(key) end,       -- the selection moved onto the row with this key
+	multiple = true,                     -- Ctrl and Shift select several rows
+	on_select = function(key, keys) end, -- the selection changed; the cursor is on the row `key`
+	on_move = function(keys, target, place) end,  -- rows were dragged; place is "before" or "after"
 	rows = {                             -- or the array part: ui.list{ row_a, row_b }
 		ui.row{
 			key = "src/main.rs",             -- unique in the list, at any depth
@@ -555,12 +704,12 @@ ui.list{
 			icon = "file",
 			badge = "2",                     -- a short word or number in a pill
 			tone = "warning",                -- "plain" "accent" "info" "success" "warning" "error" "muted"
-			on_click = function(key) end,    -- clicked, or Enter pressed on it
-			actions = { { icon = "pin", tooltip = "Pin", on_click = function(key) end } },
-			menu = {                         -- a right click; "-" is a separator
-				{ label = "Open", icon = "file", on_click = function(key) end },
+			on_click = function(key, keys) end,  -- clicked, or Enter pressed on it
+			actions = { { icon = "pin", tooltip = "Pin", on_click = function(key, keys) end } },
+			menu = {                         -- a right click, or Shift+F10 or the Menu key; "-" is a separator
+				{ label = "Open", icon = "file", on_click = function(key, keys) end },
 				"-",
-				{ label = "Forget", icon = "x", danger = true, on_click = function(key) end },
+				{ label = "Forget", icon = "x", danger = true, on_click = function(key, keys) end },
 			},
 			children = { ui.row{ ... } },    -- makes the row a branch
 			open = true,                     -- a branch starts open
@@ -570,6 +719,24 @@ ui.list{
 ```
 
 A list is virtualized: ten thousand rows cost what the rows in sight cost. Every function of a row receives the row's `key`, so one function can serve every row. Selecting, opening and closing are done by Vireo with the keys of its other trees: Up and Down move, Right opens a branch or steps into it, Left closes it or steps out, Enter and Space do what a click does.
+
+**Several rows.** A list with `multiple = true` selects several rows the way the explorer does: Ctrl+click adds a row or takes it out, Shift+click and Shift+Up or Down select everything from where the selection started, and Ctrl+A selects the whole list. The second argument of every function of a row is `keys`, the keys of all the rows selected with it, in the order of the list: a menu entry or a button on a selected row acts on all of them, and on any other row, which becomes the selection first, on that row alone. In a list without `multiple`, `keys` holds the one key. A Ctrl or Shift click only changes the selection, it is not a click on the row, and so does not run `on_click`.
+
+```lua
+menu = { { label = "Forget", danger = true, on_click = function(key, keys)
+	for _, each in keys do forget(each) end
+end } }
+```
+
+**The context menu** of a row opens with a right click, and with Shift+F10 or the Menu key on the row the cursor is on, under that row, with its first entry selected.
+
+**Moving rows.** A list with an `on_move` function can be reordered by dragging: rows, and all the rows selected with the one picked up, are dropped on another row of the same list, and the function is called with their keys, the key of the row they were dropped on and `"after"` when they came from above it, `"before"` when from below. It is the script that reorders its data and describes the list again; nothing moves until it does.
+
+```lua
+on_move = function(keys, target, place)
+	order = reorder(order, keys, target, place == "after")
+end
+```
 
 `children` is a table of rows, or a function that returns one. A function is called **only when the row is opened**, and the row shows a spinner until its rows arrive, so a huge tree can be read as it is explored:
 
@@ -595,6 +762,14 @@ ui.button{ label = "Scan", icon = "refresh-cw", style = "primary", disabled = sc
 ```
 
 `style` is `"primary"` (the one thing to do), `"secondary"` (the default) or `"ghost"`.
+
+#### ui.link
+
+```lua
+ui.link{ label = "Open the log", icon = "scroll-text", disabled = not has_log, on_click = open_log }
+```
+
+An action in a line of its own, drawn as a link with the accent color: for what leads somewhere, where a button says what to do. To run a command of Vireo, call `vireo.commands.run` in `on_click`.
 
 #### ui.input
 

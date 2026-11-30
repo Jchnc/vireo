@@ -14,11 +14,12 @@ use std::time::Duration;
 use vireo_editor_core::Edit;
 use vireo_editor_view::{Adornment, AdornmentKind, AdornmentTone, EditorView};
 use vireo_extensions::{
-    Decoration, DecorationKind, EditorSnapshot, Event, Position, Selection, TextEdit, Tone,
+    Decoration, DecorationKind, EditorSnapshot, Event, Folder, Position, Selection, TextEdit, Tone,
 };
 use vireo_ui::gpui::{App, Context, Entity, SharedString, Task, Window};
 
 use super::Workspace;
+use super::project::ProjectSource;
 use crate::extensions::{self, icon_path};
 use crate::settings::extension as extension_settings;
 use crate::status_bar::ExtraStatus;
@@ -161,13 +162,26 @@ impl Workspace {
         }
     }
 
-    /// Gives extensions the active editor and the open folders.
+    /// Gives extensions the active editor, the open folders, each with the file system its files
+    /// are on, and the file the workspace is saved in.
     pub(super) fn publish_to_extensions(&self, cx: &Context<Self>) {
         let editor = self
             .active_editor()
             .filter(|_| !self.is_visiting_welcome())
             .map(|editor| Self::snapshot_of(editor.read(cx)));
-        extensions::publish(editor, self.local_folders(), cx);
+        let folders = self
+            .projects
+            .iter()
+            .map(|project| Folder {
+                root: project.root.clone(),
+                fs: match &project.source {
+                    ProjectSource::Local => vireo_fs::local(),
+                    ProjectSource::Remote { fs, .. } => Arc::clone(fs),
+                },
+            })
+            .collect();
+        let file = self.saved_as.as_ref().map(|saved| saved.file.clone());
+        extensions::publish(editor, folders, file, cx);
     }
 
     /// Forgets what extensions that no longer run had put on screen: the status items their

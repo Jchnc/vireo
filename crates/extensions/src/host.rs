@@ -13,8 +13,8 @@ use crate::error::ExtensionError;
 use crate::extension::Extension;
 use crate::manifest::Activation;
 use crate::profile::{Profile, Profiler};
-use crate::snapshot::{EditorSnapshot, Position, Shared};
-use crate::ui::{ViewEvent, ViewUpdate};
+use crate::snapshot::{EditorSnapshot, Folder, Position, Shared};
+use crate::ui::{ViewEvent, ViewTool, ViewUpdate};
 use crate::worker::{self, Job, WorkerSpec};
 
 /// Largest document sent to a command as `ctx.text`; bigger ones are omitted.
@@ -74,7 +74,7 @@ pub struct PickItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// Show a notification. Answer with the number of the action chosen, from
-    /// 0; a notification dismissed without a choice is not answered.
+    /// 0, or with `null` when it went without one: closed, or faded.
     ShowMessage {
         /// Extension id.
         extension: String,
@@ -143,6 +143,16 @@ pub enum Request {
         view: String,
         /// The count to show.
         count: Option<u32>,
+    },
+    /// Set the buttons in the header of a view, or with `None` put back those the manifest
+    /// declares.
+    ViewTools {
+        /// Extension id.
+        extension: String,
+        /// Id of the view.
+        view: String,
+        /// The tools, in order.
+        tools: Option<Vec<ViewTool>>,
     },
     /// Replace the marks this extension draws in `file`; none removes them.
     Decorate {
@@ -621,9 +631,17 @@ impl Host {
     }
 
     /// Tells extensions which folders are open, the first one being the
-    /// project root.
-    pub fn set_folders(&self, folders: Vec<PathBuf>) {
+    /// project root, and the file system each is on.
+    pub fn set_folders(&self, folders: Vec<Folder>) {
         self.shared.set_folders(folders);
+    }
+
+    /// Tells extensions which file the open workspace is saved in, if it is. What they keep
+    /// for the workspace (`vireo.storage` with the `"workspace"` scope) is kept for this
+    /// file, so it stays as folders are added and removed; without one, it is kept for the
+    /// open folder, or for the set of open folders.
+    pub fn set_workspace_file(&self, file: Option<PathBuf>) {
+        self.shared.set_workspace_file(file);
     }
 
     /// Keeps what extensions store (`vireo.storage`) in `dir`, one folder for each. Without

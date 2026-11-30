@@ -30,7 +30,7 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 pub(crate) enum Scope {
     /// Kept for the person, whatever folder is open.
     Global,
-    /// Kept for the folder that is open.
+    /// Kept for the workspace that is open, see [`WorkspaceKey`].
     Workspace,
 }
 
@@ -42,6 +42,31 @@ impl Scope {
             "workspace" => Some(Self::Workspace),
             _ => None,
         }
+    }
+}
+
+/// Which workspace a store belongs to, which names its file.
+///
+/// A workspace saved to a file is that file, so its folders may come and go. One that is not
+/// is its folder when it has one, and otherwise the set of its folders, in any order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WorkspaceKey(u64);
+
+impl WorkspaceKey {
+    /// The workspace saved in `file`.
+    pub(crate) fn of_file(file: &Path) -> Self {
+        Self(hash(format!("file:{}", file.to_string_lossy()).bytes()))
+    }
+
+    /// The workspace of `folders` alone; none when there is no folder.
+    pub(crate) fn of_folders(folders: &[PathBuf]) -> Option<Self> {
+        let mut names: Vec<_> = folders
+            .iter()
+            .map(|folder| folder.to_string_lossy())
+            .collect();
+        names.sort();
+        // One folder hashes as its own path, as the key of a folder always did.
+        (!names.is_empty()).then(|| Self(hash(names.join("\n").bytes())))
     }
 }
 
@@ -162,8 +187,13 @@ impl Storage {
         self.writer.flush();
     }
 
-    /// Where the store of `extension` in `scope` is, for `folder` when it is a workspace's.
-    fn path(&self, extension: &str, scope: Scope, folder: Option<&Path>) -> Option<PathBuf> {
+    /// Where the store of `extension` in `scope` is, for `workspace` when it is a workspace's.
+    fn path(
+        &self,
+        extension: &str,
+        scope: Scope,
+        workspace: Option<WorkspaceKey>,
+    ) -> Option<PathBuf> {
         let dir = self
             .dir
             .lock()
@@ -171,7 +201,7 @@ impl Storage {
             .clone()?;
         let name = match scope {
             Scope::Global => "global.json".to_owned(),
-            Scope::Workspace => format!("workspace-{:016x}.json", hash(folder?)),
+            Scope::Workspace => format!("workspace-{:016x}.json", workspace?.0),
         };
         Some(dir.join(extension).join(name))
     }
@@ -181,10 +211,10 @@ impl Storage {
         &self,
         extension: &str,
         scope: Scope,
-        folder: Option<&Path>,
+        workspace: Option<WorkspaceKey>,
         key: &str,
     ) -> Option<Value> {
-        let path = self.path(extension, scope, folder)?;
+        let path = self.path(extension, scope, workspace)?;
         self.with_store(&path, |values| values.get(key).cloned())
     }
 
@@ -193,7 +223,7 @@ impl Storage {
         &self,
         extension: &str,
         scope: Scope,
-        folder: Option<&Path>,
+        workspace: Option<WorkspaceKey>,
         key: &str,
         value: Option<&Value>,
     ) -> Result<(), String> {
@@ -203,7 +233,7 @@ impl Storage {
                 key.len()
             ));
         }
-        let Some(path) = self.path(extension, scope, folder) else {
+        let Some(path) = self.path(extension, scope, workspace) else {
             return Err(match (scope, self.dir_known()) {
                 (Scope::Workspace, true) => "no folder is open to keep this for".to_owned(),
                 _ => "this Vireo keeps nothing between runs".to_owned(),
@@ -262,13 +292,11 @@ fn read_store(path: &Path) -> Map<String, Value> {
     Map::new()
 }
 
-/// A stable number for a folder, which names the file of its store.
-fn hash(path: &Path) -> u64 {
-    path.to_string_lossy()
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        })
+/// A stable number for `bytes`, which names the file of a store.
+fn hash(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 #[cfg(test)]
@@ -283,10 +311,33 @@ mod tests {
         storage
     }
 
+    fn key(folder: &str) -> Option<WorkspaceKey> {
+        WorkspaceKey::of_folders(&[PathBuf::from(folder)])
+    }
+
+    #[test]
+    fn a_workspace_is_its_file_or_its_folders_in_any_order() {
+        let folders = |names: &[&str]| {
+            let folders: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+            WorkspaceKey::of_folders(&folders)
+        };
+        assert_eq!(folders(&["/a", "/b"]), folders(&["/b", "/a"]));
+        assert_ne!(folders(&["/a", "/b"]), folders(&["/a"]));
+        assert_ne!(folders(&["/a"]), folders(&["/b"]));
+        assert_eq!(folders(&[]), None);
+        // Whichever folders come and go, a saved workspace stays itself.
+        let file = WorkspaceKey::of_file(Path::new("/w/app.vireo-workspace"));
+        assert_eq!(
+            file,
+            WorkspaceKey::of_file(Path::new("/w/app.vireo-workspace"))
+        );
+        assert_ne!(Some(file), folders(&["/w/app.vireo-workspace"]));
+    }
+
     #[test]
     fn values_survive_a_restart_in_their_own_scope() {
         let dir = tempfile::tempdir().expect("a folder");
-        let folder = Path::new("/work/a");
+        let folder = key("/work/a");
         {
             let storage = storage(dir.path());
             storage
@@ -296,7 +347,7 @@ mod tests {
                 .set(
                     "acme.x",
                     Scope::Workspace,
-                    Some(folder),
+                    folder,
                     "pins",
                     Some(&json!(["a", "b"])),
                 )
@@ -309,17 +360,12 @@ mod tests {
             Some(json!("dusk"))
         );
         assert_eq!(
-            storage.get("acme.x", Scope::Workspace, Some(folder), "pins"),
+            storage.get("acme.x", Scope::Workspace, folder, "pins"),
             Some(json!(["a", "b"]))
         );
         // Another folder, another extension and the other scope see none of it.
         assert_eq!(
-            storage.get(
-                "acme.x",
-                Scope::Workspace,
-                Some(Path::new("/work/b")),
-                "pins"
-            ),
+            storage.get("acme.x", Scope::Workspace, key("/work/b"), "pins"),
             None
         );
         assert_eq!(storage.get("acme.y", Scope::Global, None, "theme"), None);

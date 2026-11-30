@@ -1,6 +1,6 @@
 # Writing an extension
 
-An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. It can add commands to the command palette, key bindings, menu items, status bar items, settings, views in the sidebar, themes, icon themes, file associations and language servers, and its scripts can read and change the editor and draw marks in it. This guide takes you from nothing to a packaged extension. The reference for the manifest and the `vireo` API is [crates/extensions/README.md](../../crates/extensions/README.md); this page links to it instead of repeating it.
+An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. It can add commands to the command palette, key bindings, menu items, status bar items, settings, views in the sidebar or the bottom panel, themes, icon themes, file associations and language servers, and its scripts can read and change the editor and draw marks in it. This guide takes you from nothing to a packaged extension. The reference for the manifest and the `vireo` API is [crates/extensions/README.md](../../crates/extensions/README.md); this page links to it instead of repeating it.
 
 ## Quick start
 
@@ -69,13 +69,13 @@ luau-lsp lsp --definitions=vireo.d.luau
 
 ## Views
 
-An extension can add a view to the sidebar, with a button on the view rail. A script does not draw it: it describes it, as a tree of sections, lists, fields and buttons, and Vireo draws that with its own widgets, so the view follows the theme and the zoom and never holds up the window. To start from a working one, create the extension with the `view` template:
+An extension can add a view to the sidebar, with a button on the view rail, or to the bottom panel, as a tab beside Problems and Terminal (`location = "panel"` in the `[[views]]` entry). A script does not draw it: it describes it, as a tree of sections, lists, fields and buttons, and Vireo draws that with its own widgets, so the view follows the theme and the zoom and never holds up the window. To start from a working one, create the extension with the `view` template:
 
 ```sh
 vireo ext new acme.tasks --template view
 ```
 
-It declares a `[[views]]` entry in the manifest and registers a render function in `init.luau`; pressing a row checks it, and the number left is the count on the rail button. Save, and the view redraws. The elements, the events, lazy rows for big trees, `vireo.storage` for what the extension remembers between runs and `view:set_badge` for the count are in [Views](../../crates/extensions/README.md#views) and [Storage](../../crates/extensions/README.md#storage). `examples/extensions/session-files` is a larger one. The extension's page lists its views.
+It declares a `[[views]]` entry in the manifest and registers a render function in `init.luau`; pressing a row checks it, and the number left is the count on the rail button. Save, and the view redraws. The elements, the events, lazy rows for big trees, rows that can be selected several at a time and dragged, buttons in the header of the view, `vireo.storage` for what the extension remembers between runs and `vireo.views.set_badge` for the count are in [Views](../../crates/extensions/README.md#views) and [Storage](../../crates/extensions/README.md#storage). A key binding may name one of Vireo's own commands, see [Commands of Vireo](../../crates/extensions/README.md#commands-of-vireo). `examples/extensions/session-files` is a larger one. The extension's page lists its views.
 
 ## The development loop
 
