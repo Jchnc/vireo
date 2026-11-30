@@ -16,6 +16,7 @@ use vireo_editor_core::{Buffer, Point, Selections};
 
 use crate::bookmarks::SavedBookmarks;
 use crate::debug::saved::{SavedBreakpoints, SavedExceptionFilters};
+use crate::extension_views::ViewId;
 use crate::go_to::frecency::Frecency;
 use crate::go_to::habits::Habits;
 use crate::group::SavedGroups;
@@ -374,6 +375,8 @@ pub(crate) enum SidebarPane {
     Requests,
     Remote,
     Extensions,
+    /// A view an extension contributes.
+    ExtensionView(ViewId),
 }
 
 /// The view the bottom panel shows.
@@ -1062,6 +1065,27 @@ mod tests {
         )
         .expect("loads");
         assert_eq!(emptied.views.shown(), DEFAULT_ORDER);
+    }
+
+    #[test]
+    fn a_view_of_an_extension_is_saved_by_its_id() {
+        let view = SidebarPane::ExtensionView(ViewId::new("acme.notes.main"));
+        let mut remembered = State::default();
+        remembered
+            .views
+            .set_extension_views([ViewId::new("acme.notes.main")]);
+        remembered.views.toggle(view);
+        let json = remembered.to_json().expect("serializes");
+        assert!(
+            json.contains(r#""hidden":[{"extension_view":"acme.notes.main"}]"#),
+            "{json}"
+        );
+        // The views the extensions offer are not remembered, only what was done with them.
+        let loaded = State::parse(&json).expect("loads");
+        assert_eq!(
+            loaded.views.arranged().len(),
+            crate::sidebar_views::DEFAULT_ORDER.len()
+        );
     }
 
     #[test]

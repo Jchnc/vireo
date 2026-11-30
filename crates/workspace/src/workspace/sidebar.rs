@@ -11,6 +11,7 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::sidebar::{EmptyState, LinkButton};
 use vireo_ui::{Edge, Press, ResizeHandle};
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use super::Workspace;
@@ -20,6 +21,8 @@ use crate::actions::{
 };
 use crate::bookmarks_panel;
 use crate::chirp;
+use crate::extension_views::{ExtensionView, ViewId};
+use crate::extensions;
 use crate::project_panel::{self, ProjectPanel};
 use crate::scm_panel::{self, ScmEvent, ScmPanel};
 use crate::scratchpad::{self, Library};
@@ -44,6 +47,8 @@ pub(super) enum SidebarView {
     Scratchpad,
     Requests,
     Remote,
+    /// A view an extension contributes.
+    ExtensionView(ViewId),
     Extensions,
 }
 
@@ -59,6 +64,7 @@ impl From<SidebarView> for SidebarPane {
             SidebarView::Scratchpad => Self::Scratchpad,
             SidebarView::Requests => Self::Requests,
             SidebarView::Remote => Self::Remote,
+            SidebarView::ExtensionView(id) => Self::ExtensionView(id),
             SidebarView::Extensions => Self::Extensions,
         }
     }
@@ -76,6 +82,7 @@ impl From<SidebarPane> for SidebarView {
             SidebarPane::Scratchpad => Self::Scratchpad,
             SidebarPane::Requests => Self::Requests,
             SidebarPane::Remote => Self::Remote,
+            SidebarPane::ExtensionView(id) => Self::ExtensionView(id),
             SidebarPane::Extensions => Self::Extensions,
         }
     }
@@ -116,6 +123,8 @@ pub(super) struct Sidebar {
     pub(super) resizing: bool,
     /// Tracks whether the focus is anywhere inside the sidebar.
     pub(super) focus: FocusHandle,
+    /// The views extensions contribute that this window has shown.
+    pub(super) extension_views: HashMap<ViewId, Entity<ExtensionView>>,
 }
 
 impl Sidebar {
@@ -126,6 +135,7 @@ impl Sidebar {
             width: px(SIDEBAR_WIDTH_DEFAULT),
             resizing: false,
             focus: cx.focus_handle(),
+            extension_views: HashMap::new(),
         }
     }
 }
@@ -264,6 +274,9 @@ impl Workspace {
     fn show_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.visible = true;
         self.sidebar.view = view;
+        if let SidebarView::ExtensionView(id) = view {
+            self.ensure_extension_view(id, cx);
+        }
         self.focus_sidebar(window, cx);
         cx.notify();
     }
@@ -307,6 +320,11 @@ impl Workspace {
                     .update(cx, |panel, cx| panel.focus_search(window, cx));
             }
             SidebarView::Remote => self.focus_remote(window, cx),
+            SidebarView::ExtensionView(id) => {
+                if let Some(view) = self.sidebar.extension_views.get(&id) {
+                    window.focus(&view.focus_handle(cx), cx);
+                }
+            }
             SidebarView::Extensions => self.focus_extensions(window, cx),
             SidebarView::Scratchpad => {
                 // Showing it reads the files again, for another window may have changed them.
@@ -391,7 +409,7 @@ impl Workspace {
 
     /// What the header names: the folder over its tree, the workspace over
     /// its folders, or the view.
-    fn sidebar_title(&self) -> SharedString {
+    fn sidebar_title(&self, cx: &App) -> SharedString {
         match (self.sidebar.view, self.projects.as_slice()) {
             (SidebarView::Explorer, [_]) => self
                 .folder_names()
@@ -412,6 +430,7 @@ impl Workspace {
             (SidebarView::Scratchpad, _) => "Scratchpad".into(),
             (SidebarView::Requests, _) => "Requests".into(),
             (SidebarView::Remote, _) => "Remote".into(),
+            (SidebarView::ExtensionView(id), _) => extensions::view_title(id, cx),
             (SidebarView::Extensions, _) => "Extensions".into(),
         }
     }
@@ -420,7 +439,7 @@ impl Workspace {
         let width = self.sidebar_width(window, cx);
         let theme = cx.theme().clone();
         let view = self.sidebar.view;
-        let title = self.sidebar_title();
+        let title = self.sidebar_title(cx);
 
         // With several folders the explorer's tools are on each section's header instead.
         let tools = match (view, self.projects.as_slice()) {
@@ -457,6 +476,7 @@ impl Workspace {
             SidebarView::Scratchpad => self.scratch.panel.clone().into_any_element(),
             SidebarView::Requests => self.requests.panel.clone().into_any_element(),
             SidebarView::Remote => self.remote.panel.clone().into_any_element(),
+            SidebarView::ExtensionView(id) => self.extension_view(id, cx).into_any_element(),
             SidebarView::Extensions => self.extensions_ui.panel.clone().into_any_element(),
             // Source Control reads "no repository" for itself without a folder.
             SidebarView::SourceControl if self.projects.is_empty() => div().into_any_element(),

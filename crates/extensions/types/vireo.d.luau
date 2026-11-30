@@ -98,6 +98,148 @@ type ProcessResult = {
 	stderr: string,
 }
 
+--- An element of a view, made by a helper of `vireo.ui`.
+type Element = { kind: string }
+
+--- What a view holds: elements, a string for a paragraph, or `false` to leave a place empty.
+type Child = Element | string | boolean
+
+--- A button on a section header or a row, shown while the pointer is on it.
+type RowAction = {
+	--- A Lucide icon name in kebab case.
+	icon: string,
+	tooltip: string,
+	--- A row's action gets the key of the row.
+	on_click: ((key: string) -> ())?,
+}
+
+--- An entry of a row's context menu, or "-" for a separator.
+type RowMenuEntry = "-" | {
+	label: string,
+	icon: string?,
+	danger: boolean?,
+	on_click: ((key: string) -> ())?,
+}
+
+type SectionProps = {
+	[number]: Child,
+	key: (string | number)?,
+	title: string,
+	icon: string?,
+	count: number?,
+	--- Starts folded; what the person did wins afterwards.
+	collapsed: boolean?,
+	--- False makes a plain heading.
+	foldable: boolean?,
+	actions: { RowAction }?,
+	--- What the section holds, when not given as the array part.
+	children: { Child }?,
+}
+
+type RowProps = {
+	--- Unique in its list, at any depth.
+	key: (string | number)?,
+	label: string,
+	description: string?,
+	icon: string?,
+	badge: (string | number)?,
+	--- Leave out for the color of the text around it.
+	tone: ("plain" | Tone)?,
+	--- Runs when the row is clicked or Enter is pressed on it.
+	on_click: ((key: string) -> ())?,
+	actions: { RowAction }?,
+	menu: { RowMenuEntry }?,
+	--- Rows below this one; a function is called only when the row is opened.
+	children: ({ Element } | (() -> { Element }))?,
+	--- A row with children starts open.
+	open: boolean?,
+}
+
+type ListProps = {
+	[number]: Element | boolean,
+	key: (string | number)?,
+	--- The key of the row that starts selected.
+	selected: string?,
+	on_select: ((key: string) -> ())?,
+	--- The rows, when not given as the array part.
+	rows: { Element }?,
+}
+
+type TextProps = {
+	key: (string | number)?,
+	content: string,
+	tone: ("plain" | Tone)?,
+	--- Reads `**bold**`, `_italic_` and `` `code` ``.
+	markdown: boolean?,
+}
+
+type ButtonProps = {
+	key: (string | number)?,
+	label: string,
+	icon: string?,
+	style: ("primary" | "secondary" | "ghost")?,
+	disabled: boolean?,
+	on_click: (() -> ())?,
+}
+
+type InputProps = {
+	key: (string | number)?,
+	--- Set it and the script owns the text; leave it out and the field keeps what is typed.
+	value: string?,
+	placeholder: string?,
+	--- Draws a search field.
+	search: boolean?,
+	disabled: boolean?,
+	on_change: ((text: string) -> ())?,
+	--- Runs on Enter.
+	on_submit: ((text: string) -> ())?,
+}
+
+type ToggleProps = {
+	key: (string | number)?,
+	label: string,
+	value: boolean?,
+	disabled: boolean?,
+	on_change: ((on: boolean) -> ())?,
+}
+
+type SelectProps = {
+	key: (string | number)?,
+	value: string?,
+	placeholder: string?,
+	options: { string | { value: string, label: string? } },
+	disabled: boolean?,
+	on_change: ((value: string) -> ())?,
+}
+
+type ProgressProps = {
+	key: (string | number)?,
+	--- 0 to 1; leave it out for work of unknown length.
+	value: number?,
+	label: string?,
+}
+
+type EmptyProps = {
+	key: (string | number)?,
+	icon: string?,
+	title: string,
+	hint: string?,
+	action: { label: string, icon: string?, on_click: (() -> ())? }?,
+}
+
+--- The table a view's render function receives.
+type View = {
+	id: string,
+	--- Runs the render function again.
+	refresh: (self: View) -> (),
+	--- Hands over a tree directly instead of returning it.
+	render: (self: View, tree: Child | { Child }) -> (),
+	--- Puts a count on the view's icon on the rail; nil takes it away.
+	set_badge: (self: View, count: number?) -> (),
+}
+
+type StorageScope = "global" | "workspace"
+
 declare vireo: {
 	--- The extension's own manifest values.
 	extension: {
@@ -172,6 +314,33 @@ declare vireo: {
 	settings: {
 		--- The value people set, or the default; an error for a key that is not declared.
 		get: (key: string) -> any,
+	},
+	--- Views declared in extension.toml.
+	views: {
+		--- Says what a view shows: the function returns its elements, and is called when the
+		--- view is shown and after anything done in it.
+		register: (id: string, render: (view: View) -> (Child | { Child } | nil)) -> (),
+	},
+	--- Helpers that build the elements of a view.
+	ui: {
+		section: (props: SectionProps) -> Element,
+		list: (props: ListProps) -> Element,
+		row: (props: RowProps) -> Element,
+		text: ((content: string) -> Element) & ((props: TextProps) -> Element),
+		button: (props: ButtonProps) -> Element,
+		input: (props: InputProps) -> Element,
+		toggle: (props: ToggleProps) -> Element,
+		select: (props: SelectProps) -> Element,
+		progress: (props: ProgressProps) -> Element,
+		empty: (props: EmptyProps) -> Element,
+		divider: (() -> Element) & ((props: { key: (string | number)? }) -> Element),
+	},
+	--- What the extension remembers between runs.
+	storage: {
+		--- The value kept under `key`, or nil.
+		get: (key: string, scope: StorageScope?) -> any,
+		--- Keeps a value of text, numbers, booleans and tables; nil removes the key.
+		set: (key: string, value: any, scope: StorageScope?) -> (),
 	},
 	--- Runs a function in which `vireo.await` can wait for callbacks in order.
 	async: (body: () -> ()) -> (),

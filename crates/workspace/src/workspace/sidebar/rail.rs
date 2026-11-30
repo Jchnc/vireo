@@ -11,8 +11,8 @@ use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    App, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    div, px,
+    App, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use vireo_ui::zoom::{scale, zoomed};
 
@@ -47,11 +47,12 @@ impl Workspace {
         // The window's accent marks the view showing, which is the accent of the theme without one.
         let mark = self.accent_color(cx).unwrap_or(theme.primary);
         let views: Vec<_> = self
-            .shown_switches()
+            .shown_switches(cx)
             .into_iter()
             .map(|switch| {
                 let shows = self.sidebar.visible && self.sidebar.view == switch.target;
                 let cell = slot(shows, mark).child(switch.button(FieldSize::Large, shows, cx));
+                let cell = switch.with_badge(cell, cx);
                 switch.arrangeable(cell, cx)
             })
             .collect();
@@ -63,6 +64,8 @@ impl Workspace {
             .w(zoomed(WIDTH))
             .pt_1()
             .pb_1p5()
+            // Extensions add views, and a window too short for all of them scrolls the rail.
+            .overflow_y_scroll()
             .bg(theme.title_bar)
             .border_r_1()
             .border_color(theme.sidebar_border)

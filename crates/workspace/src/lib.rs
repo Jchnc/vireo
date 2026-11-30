@@ -28,6 +28,7 @@ mod drag;
 mod explain_panel;
 mod extension_keys;
 mod extension_page;
+mod extension_views;
 mod extensions;
 mod extensions_panel;
 mod file_icons;
@@ -141,6 +142,7 @@ pub fn init(cx: &mut App) {
     group_actions::init(cx);
     tab_bar::init(cx);
     project_panel::init(cx);
+    extension_views::init(cx);
     debug_panel::init(cx);
     go_to::init(cx);
     search_panel::init(cx);

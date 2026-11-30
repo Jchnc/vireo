@@ -39,7 +39,7 @@ pub mod tool_strip;
 pub mod unsaved;
 pub mod zoom;
 
-pub use assets::Assets;
+pub use assets::{Assets, lucide};
 pub use editor_font::{
     EditorFont, editor_font, editor_font_offset, set_editor_font_offset, set_window_fonts,
 };

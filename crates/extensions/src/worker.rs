@@ -14,6 +14,7 @@ use crate::extension::Extension;
 use crate::host::{CommandContext, Event, EventKind, Interest, Limits, Request, RequestSink};
 use crate::profile::Profiler;
 use crate::snapshot::Shared;
+use crate::ui::ViewEvent;
 
 /// Work queued for an extension's thread.
 pub(crate) enum Job {
@@ -22,6 +23,11 @@ pub(crate) enum Job {
         context: CommandContext,
     },
     Event(Arc<Event>),
+    View {
+        view: String,
+        event: ViewEvent,
+        seq: u64,
+    },
     /// A setting changed to this value.
     Setting {
         key: String,
@@ -70,6 +76,7 @@ pub(crate) fn run(
     vm.interest.start();
     vm.profiler.activated(started.elapsed());
     vm.profiler.memory(vm.lua.used_memory());
+    vm.flush_views();
     for job in jobs {
         if vm.budget.cancel.load(Ordering::Relaxed) {
             break;
@@ -77,10 +84,12 @@ pub(crate) fn run(
         match job {
             Job::Command { id, context } => vm.run_command(&id, &context),
             Job::Event(event) => vm.dispatch_event(&event),
+            Job::View { view, event, seq } => vm.run_view_event(&view, event, seq),
             Job::Setting { key, value } => vm.dispatch_setting(&key, &value),
             Job::Answer { id, answer } => vm.deliver(id, answer),
             Job::Stop => break,
         }
+        vm.flush_views();
     }
 }
 
@@ -190,6 +199,23 @@ impl Vm {
                 let table = self.lua.create_table()?;
                 fill(&table)?;
                 handler.call::<()>(table)
+            });
+        }
+    }
+
+    fn run_view_event(&self, view: &str, event: ViewEvent, seq: u64) {
+        self.call(&format!("view `{view}`"), || {
+            self.registry.views.event(view, event, seq)
+        });
+    }
+
+    /// Draws the views that changed and tells the interface. Each view gets
+    /// its own time budget, and a failure is shown by the view itself.
+    fn flush_views(&self) {
+        for id in self.registry.views.due() {
+            self.call(&format!("view `{id}`"), || {
+                self.registry.views.flush(&id);
+                Ok(())
             });
         }
     }
@@ -313,7 +339,7 @@ impl Budget {
 }
 
 /// The message of the innermost error, without Lua's stack traceback.
-fn describe(error: &Error) -> String {
+pub(crate) fn describe(error: &Error) -> String {
     match error {
         Error::CallbackError { cause, .. } | Error::WithContext { cause, .. } => describe(cause),
         Error::RuntimeError(message) => strip_traceback(message).to_owned(),

@@ -1,0 +1,410 @@
+//! A view's tree laid out as the lines it is scrolled through.
+//!
+//! The list that draws a view wants a flat run of lines, each of which it can measure and
+//! draw on its own, so that ten thousand rows cost what the dozens in sight do. Sections
+//! fold away and rows open and close, so what the lines are depends on what the person did,
+//! which [`Memory`] holds. When a new tree arrives only the lines that changed are measured
+//! again, and the scroll position stays.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use vireo_extensions::{Action, Children, HandlerId, Node, Row};
+
+/// What the person did to a view that its tree does not say.
+#[derive(Debug, Default)]
+pub(super) struct Memory {
+    /// Sections folded (`true`) or opened (`false`) by hand, by id.
+    pub folded: HashMap<String, bool>,
+    /// Rows opened (`true`) or closed (`false`) by hand, by id.
+    pub opened: HashMap<String, bool>,
+}
+
+impl Memory {
+    /// Whether the section is folded away: as the person left it, or as it starts.
+    fn is_folded(&self, id: &str, starts_folded: bool) -> bool {
+        self.folded.get(id).copied().unwrap_or(starts_folded)
+    }
+
+    /// Whether the row shows its children: as the person left it, or as it starts.
+    pub(super) fn is_open(&self, id: &str, starts_open: bool) -> bool {
+        self.opened.get(id).copied().unwrap_or(starts_open)
+    }
+}
+
+/// One line of a view.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Line {
+    /// The header of a section.
+    Header(Header),
+    /// A row of a list.
+    Row(RowLine),
+    /// Any other element, drawn as it is.
+    Block(Node),
+}
+
+/// The header of a section: what the section is, without what it holds.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Header {
+    pub id: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub count: Option<usize>,
+    /// Whether the header folds the section.
+    pub foldable: bool,
+    pub open: bool,
+    pub actions: Vec<Action>,
+}
+
+/// What a row's chevron shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Branch {
+    /// No children.
+    Leaf,
+    /// Showing its children.
+    Open,
+    /// Hiding its children.
+    Closed,
+    /// Open, and waiting for its children to be read.
+    Loading,
+}
+
+/// A row of a list, with where it stands in it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct RowLine {
+    pub row: Arc<Row>,
+    pub depth: usize,
+    pub branch: Branch,
+    /// Whether the list has rows with children, so that rows without keep the chevron's room.
+    pub in_tree: bool,
+    /// Runs with the key of the row when the selection moves onto it.
+    pub select: Option<HandlerId>,
+}
+
+/// The lines of `nodes`, top to bottom.
+pub(super) fn flatten(nodes: &[Node], memory: &Memory) -> Vec<Line> {
+    let mut lines = Vec::new();
+    push_nodes(nodes, memory, &mut lines);
+    lines
+}
+
+fn push_nodes(nodes: &[Node], memory: &Memory, lines: &mut Vec<Line>) {
+    for node in nodes {
+        match node {
+            Node::Section(section) => {
+                let open = !section.foldable || !memory.is_folded(&section.id, section.collapsed);
+                lines.push(Line::Header(Header {
+                    id: section.id.clone(),
+                    title: section.title.clone(),
+                    icon: section.icon.clone(),
+                    count: section.count,
+                    foldable: section.foldable,
+                    open,
+                    actions: section.actions.clone(),
+                }));
+                if open {
+                    push_nodes(&section.children, memory, lines);
+                }
+            }
+            Node::List(list) => {
+                let in_tree = list
+                    .rows
+                    .iter()
+                    .any(|row| !matches!(row.children, Children::None));
+                push_rows(&list.rows, 0, (in_tree, &list.on_select), memory, lines);
+            }
+            other => lines.push(Line::Block(other.clone())),
+        }
+    }
+}
+
+fn push_rows(
+    rows: &[Arc<Row>],
+    depth: usize,
+    list: (bool, &Option<HandlerId>),
+    memory: &Memory,
+    lines: &mut Vec<Line>,
+) {
+    for row in rows {
+        let open = memory.is_open(&row.id, row.open);
+        let branch = match (&row.children, open) {
+            (Children::None, _) => Branch::Leaf,
+            (Children::Loaded(_), true) => Branch::Open,
+            (Children::Lazy, true) => Branch::Loading,
+            (Children::Loaded(_) | Children::Lazy, false) => Branch::Closed,
+        };
+        lines.push(Line::Row(RowLine {
+            row: Arc::clone(row),
+            depth,
+            branch,
+            in_tree: list.0,
+            select: list.1.clone(),
+        }));
+        if let (Children::Loaded(children), true) = (&row.children, open) {
+            push_rows(children, depth + 1, list, memory, lines);
+        }
+    }
+}
+
+/// What differs between two runs of lines: the range of `old` that was replaced and the
+/// number of lines that replaced it. Nothing when they are the same. Lines that came first
+/// and last in both are kept, which is what keeps a long list where it was scrolled to.
+pub(super) fn changed(old: &[Line], new: &[Line]) -> Option<(Range<usize>, usize)> {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if head == old.len() && head == new.len() {
+        return None;
+    }
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some((head..old.len() - tail, new.len() - head - tail))
+}
+
+/// The line of the row `id`.
+pub(super) fn find_row(lines: &[Line], id: &str) -> Option<usize> {
+    lines
+        .iter()
+        .position(|line| matches!(line, Line::Row(row) if row.row.id == id))
+}
+
+/// The row line at `index`.
+pub(super) fn row_at(lines: &[Line], index: usize) -> Option<&RowLine> {
+    match lines.get(index)? {
+        Line::Row(row) => Some(row),
+        _ => None,
+    }
+}
+
+/// The row line that is `by` rows from `from` (above when negative); the first or last row
+/// when there is no `from`. Headers and other elements are stepped over.
+pub(super) fn step_row(lines: &[Line], from: Option<usize>, by: isize) -> Option<usize> {
+    let rows = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(at, line)| match line {
+            Line::Row(_) => Some(at),
+            _ => None,
+        });
+    let rows: Vec<usize> = rows.collect();
+    let last = rows.len().checked_sub(1)?;
+    let target = match from.and_then(|from| rows.iter().position(|&at| at == from)) {
+        Some(place) => place.saturating_add_signed(by).min(last),
+        None if by < 0 => last,
+        None => 0,
+    };
+    rows.get(target).copied()
+}
+
+/// The row the row at `index` is a child of.
+pub(super) fn parent_row(lines: &[Line], index: usize) -> Option<usize> {
+    let depth = row_at(lines, index)?.depth.checked_sub(1)?;
+    (0..index)
+        .rev()
+        .find(|&at| row_at(lines, at).is_some_and(|row| row.depth == depth))
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_extensions::{List, Section, Text};
+
+    use super::*;
+
+    fn row(id: &str, children: Children) -> Arc<Row> {
+        Arc::new(Row {
+            id: id.to_owned(),
+            key: id.to_owned(),
+            label: id.to_owned(),
+            description: None,
+            icon: None,
+            badge: None,
+            tone: None,
+            actions: Vec::new(),
+            menu: Vec::new(),
+            on_click: None,
+            children,
+            open: false,
+        })
+    }
+
+    fn leaf(id: &str) -> Arc<Row> {
+        row(id, Children::None)
+    }
+
+    fn list(rows: Vec<Arc<Row>>) -> Node {
+        Node::List(List {
+            id: "list".to_owned(),
+            rows,
+            selected: None,
+            on_select: None,
+        })
+    }
+
+    fn section(id: &str, collapsed: bool, children: Vec<Node>) -> Node {
+        Node::Section(Section {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            icon: None,
+            count: None,
+            collapsed,
+            foldable: true,
+            actions: Vec::new(),
+            children,
+        })
+    }
+
+    fn ids(lines: &[Line]) -> Vec<&str> {
+        lines
+            .iter()
+            .map(|line| match line {
+                Line::Header(header) => header.id.as_str(),
+                Line::Row(row) => row.row.id.as_str(),
+                Line::Block(node) => node.id(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn open_rows_show_their_children_one_level_in() {
+        let dir = row("dir", Children::Loaded(vec![leaf("a"), leaf("b")]));
+        let nodes = [list(vec![dir, leaf("c")])];
+        let mut memory = Memory::default();
+        let closed = flatten(&nodes, &memory);
+        assert_eq!(ids(&closed), ["dir", "c"]);
+        memory.opened.insert("dir".to_owned(), true);
+        let open = flatten(&nodes, &memory);
+        assert_eq!(ids(&open), ["dir", "a", "b", "c"]);
+        let Line::Row(child) = &open[1] else {
+            panic!("a row");
+        };
+        assert_eq!((child.depth, child.branch), (1, Branch::Leaf));
+        assert!(child.in_tree);
+    }
+
+    #[test]
+    fn a_lazy_row_waits_for_its_children_once_opened() {
+        let nodes = [list(vec![row("dir", Children::Lazy)])];
+        let mut memory = Memory::default();
+        let branch = |memory: &Memory| match &flatten(&nodes, memory)[0] {
+            Line::Row(row) => row.branch,
+            _ => panic!("a row"),
+        };
+        assert_eq!(branch(&memory), Branch::Closed);
+        memory.opened.insert("dir".to_owned(), true);
+        assert_eq!(branch(&memory), Branch::Loading);
+    }
+
+    #[test]
+    fn a_list_without_branches_keeps_no_room_for_chevrons() {
+        let lines = flatten(&[list(vec![leaf("a")])], &Memory::default());
+        let Line::Row(row) = &lines[0] else {
+            panic!("a row");
+        };
+        assert!(!row.in_tree);
+    }
+
+    #[test]
+    fn a_folded_section_leaves_out_what_it_holds_and_the_person_wins_over_the_tree() {
+        let nodes = [
+            section("one", true, vec![list(vec![leaf("a")])]),
+            section(
+                "two",
+                false,
+                vec![Node::Text(Text {
+                    id: "t".to_owned(),
+                    content: "words".to_owned(),
+                    tone: None,
+                    markdown: false,
+                })],
+            ),
+        ];
+        let mut memory = Memory::default();
+        assert_eq!(ids(&flatten(&nodes, &memory)), ["one", "two", "t"]);
+        memory.folded.insert("one".to_owned(), false);
+        memory.folded.insert("two".to_owned(), true);
+        assert_eq!(ids(&flatten(&nodes, &memory)), ["one", "a", "two"]);
+    }
+
+    #[test]
+    fn only_the_lines_that_differ_are_replaced() {
+        let lines = |names: &[&str]| {
+            let rows = names.iter().map(|name| leaf(name)).collect();
+            flatten(&[list(rows)], &Memory::default())
+        };
+        let before = lines(&["a", "b", "c", "d"]);
+        assert_eq!(changed(&before, &before), None);
+        assert_eq!(
+            changed(&before, &lines(&["a", "x", "c", "d"])),
+            Some((1..2, 1))
+        );
+        assert_eq!(
+            changed(&before, &lines(&["a", "b", "c", "d", "e"])),
+            Some((4..4, 1))
+        );
+        assert_eq!(changed(&before, &lines(&["a", "d"])), Some((1..3, 0)));
+        assert_eq!(changed(&before, &lines(&[])), Some((0..4, 0)));
+    }
+
+    #[test]
+    fn stepping_skips_what_is_not_a_row() {
+        let nodes = [
+            section("s", false, vec![list(vec![leaf("a"), leaf("b")])]),
+            Node::Divider(vireo_extensions::Divider { id: "d".to_owned() }),
+            list(vec![leaf("c")]),
+        ];
+        let lines = flatten(&nodes, &Memory::default());
+        assert_eq!(ids(&lines), ["s", "a", "b", "d", "c"]);
+        assert_eq!(step_row(&lines, None, 1), Some(1));
+        assert_eq!(step_row(&lines, None, -1), Some(4));
+        assert_eq!(step_row(&lines, Some(2), 1), Some(4));
+        assert_eq!(step_row(&lines, Some(4), 1), Some(4));
+        assert_eq!(step_row(&lines, Some(1), -1), Some(1));
+        assert_eq!(step_row(&flatten(&[], &Memory::default()), None, 1), None);
+    }
+
+    #[test]
+    fn a_child_knows_its_parent() {
+        let dir = row("dir", Children::Loaded(vec![leaf("a")]));
+        let mut memory = Memory::default();
+        memory.opened.insert("dir".to_owned(), true);
+        let lines = flatten(&[list(vec![leaf("x"), dir])], &memory);
+        assert_eq!(ids(&lines), ["x", "dir", "a"]);
+        assert_eq!(parent_row(&lines, 2), Some(1));
+        assert_eq!(parent_row(&lines, 1), None);
+    }
+
+    /// What the window does with a tree of ten thousand rows, which is all it does: the lines of
+    /// the rows in sight are drawn, and a tree that changed in one row measures one line.
+    #[test]
+    #[ignore = "timing"]
+    fn timing_ten_thousand_rows() {
+        use std::time::Instant;
+
+        let rows = |label: &str| -> Vec<Arc<Row>> {
+            (0..10_000)
+                .map(|at| {
+                    let mut row = (*leaf(&format!("r{at}"))).clone();
+                    if at == 5_000 {
+                        label.clone_into(&mut row.label);
+                    }
+                    Arc::new(row)
+                })
+                .collect()
+        };
+        let (before, after) = ([list(rows("a"))], [list(rows("b"))]);
+        let memory = Memory::default();
+        let started = Instant::now();
+        let old = flatten(&before, &memory);
+        let flattened = started.elapsed();
+        let new = flatten(&after, &memory);
+        let started = Instant::now();
+        let replaced = changed(&old, &new);
+        let compared = started.elapsed();
+        println!(
+            "10,000 rows: lay out {flattened:?}, find what changed {compared:?} ({replaced:?})"
+        );
+    }
+}

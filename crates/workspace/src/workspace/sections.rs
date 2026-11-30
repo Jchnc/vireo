@@ -83,7 +83,8 @@ impl Workspace {
             | SidebarView::Scratchpad
             | SidebarView::Requests
             | SidebarView::Remote
-            | SidebarView::Extensions => div().into_any_element(),
+            | SidebarView::Extensions
+            | SidebarView::ExtensionView(_) => div().into_any_element(),
         }
     }
 

@@ -29,6 +29,68 @@ pub(crate) fn json_to_lua(lua: &Lua, value: &Json) -> Result<Value> {
     })
 }
 
+/// The deepest table `lua_to_json` follows, which also stops a table that holds itself.
+const MAX_JSON_DEPTH: usize = 32;
+
+/// A Luau value as JSON, for what a script stores: nil, booleans, finite numbers, strings
+/// and tables. A table of the keys 1 to n is an array, any other with string keys an object.
+pub(crate) fn lua_to_json(value: &Value) -> std::result::Result<Json, String> {
+    lua_to_json_at(value, 0)
+}
+
+fn lua_to_json_at(value: &Value, depth: usize) -> std::result::Result<Json, String> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(format!(
+            "a stored value is nested more than {MAX_JSON_DEPTH} deep, or holds itself"
+        ));
+    }
+    Ok(match value {
+        Value::Nil => Json::Null,
+        Value::Boolean(flag) => Json::Bool(*flag),
+        Value::Integer(number) => Json::from(*number),
+        Value::Number(number) => Json::Number(
+            serde_json::Number::from_f64(*number)
+                .ok_or_else(|| "a stored number must be finite".to_owned())?,
+        ),
+        Value::String(text) => Json::String(
+            text.to_str()
+                .map_err(|_| "a stored string must be text".to_owned())?
+                .to_owned(),
+        ),
+        Value::Table(table) => {
+            let length = table.raw_len();
+            let pairs = table.pairs::<Value, Value>().count();
+            if pairs == length {
+                let items = (1..=length)
+                    .map(|index| {
+                        let item: Value =
+                            table.raw_get(index).map_err(|error| error.to_string())?;
+                        lua_to_json_at(&item, depth + 1)
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Json::Array(items)
+            } else {
+                let mut entries = serde_json::Map::new();
+                for pair in table.pairs::<Value, Value>() {
+                    let (key, item) = pair.map_err(|error| error.to_string())?;
+                    let Value::String(key) = key else {
+                        return Err("a stored table is a list or has only text keys".to_owned());
+                    };
+                    let key = key.to_str().map_err(|_| "keys must be text".to_owned())?;
+                    entries.insert(key.to_owned(), lua_to_json_at(&item, depth + 1)?);
+                }
+                Json::Object(entries)
+            }
+        }
+        other => {
+            return Err(format!(
+                "a {} cannot be stored; use text, numbers, booleans and tables",
+                other.type_name()
+            ));
+        }
+    })
+}
+
 /// A position as the script sees it: `{ line = 1, col = 1 }`, both from 1.
 pub(super) fn position_to_lua(lua: &Lua, position: Position) -> Result<Table> {
     let table = lua.create_table_with_capacity(0, 2)?;

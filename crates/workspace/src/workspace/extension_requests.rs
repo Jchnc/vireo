@@ -5,14 +5,20 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use vireo_editor_view::EditorView;
-use vireo_extensions::{CommandContext, Event, Level, MAX_TEXT_BYTES, PickItem, Request, Token};
+use vireo_extensions::{
+    CommandContext, Event, Level, MAX_TEXT_BYTES, PickItem, Request, Token, ViewUpdate,
+};
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{ClipboardItem, Context, Entity, Window};
+use vireo_ui::gpui::{
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _, Window, div,
+};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::sidebar::SidebarView;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
+use crate::extension_views::{ExtensionView, ViewId};
 use crate::extensions::{self, RunExtensionCommand};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -74,6 +80,8 @@ impl Workspace {
                 };
                 self.open_path(path, window, cx);
             }
+            // Updates of views reach every window, through `apply_view_update`.
+            Request::ViewUpdate(_) | Request::ViewBadge { .. } => {}
             Request::Decorate {
                 extension,
                 file,
@@ -115,6 +123,72 @@ impl Workspace {
                 Self::script_failed(&extension, &name, &message, window, cx);
             }
         }
+    }
+
+    /// Makes the window's copy of the view `id`, which is drawn once the extension has drawn it.
+    pub(super) fn ensure_extension_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        if self.sidebar.extension_views.contains_key(&id) || extensions::view_decl(id, cx).is_none()
+        {
+            return;
+        }
+        let view = cx.new(|cx| ExtensionView::new(id, cx));
+        view.update(cx, ExtensionView::show);
+        self.sidebar.extension_views.insert(id, view);
+    }
+
+    /// The view `id` as the sidebar shows it: nothing while no extension contributes it.
+    pub(super) fn extension_view(&mut self, id: ViewId, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_extension_view(id, cx);
+        match self.sidebar.extension_views.get(&id) {
+            Some(view) => view.clone().into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// Takes in what an extension drew of a view.
+    pub(crate) fn apply_view_update(&mut self, update: &ViewUpdate, cx: &mut Context<Self>) {
+        if let Some(view) = self.sidebar.extension_views.get(&ViewId::new(&update.view)) {
+            view.update(cx, |view, cx| view.apply(update, cx));
+        }
+    }
+
+    /// The extensions changed: the rail offers the views they contribute now. What a view drew
+    /// is forgotten when its script started over, and a view that is no longer there is
+    /// dropped; one of the sidebar that is gone gives way to the explorer.
+    pub(crate) fn extension_views_changed(
+        &mut self,
+        changes: &extensions::Changes,
+        cx: &mut Context<Self>,
+    ) {
+        let offered = extensions::sidebar_views(cx);
+        self.change_views(
+            |prefs| {
+                prefs.set_extension_views(offered);
+                false
+            },
+            cx,
+        );
+        let stale: Vec<ViewId> = self
+            .sidebar
+            .extension_views
+            .keys()
+            .copied()
+            .filter(|id| {
+                changes.fresh
+                    || extensions::view_decl(*id, cx)
+                        .is_none_or(|view| changes.restarted.contains(&view.extension))
+            })
+            .collect();
+        for id in stale {
+            self.sidebar.extension_views.remove(&id);
+        }
+        if let SidebarView::ExtensionView(id) = self.sidebar.view
+            && extensions::view_decl(id, cx).is_none()
+            && !changes.fresh
+        {
+            self.sidebar.view = SidebarView::Explorer;
+        }
+        cx.notify();
     }
 
     /// A notification of an extension, with a button for each action it offers.
@@ -248,6 +322,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A view is listed with the commands, and is shown instead of run.
+        if let Some(view) = extensions::sidebar_view_named(id, cx) {
+            self.show_sidebar_view(SidebarView::ExtensionView(view), window, cx);
+            return;
+        }
         let context = self
             .active_editor()
             .map_or_else(CommandContext::default, |editor| {

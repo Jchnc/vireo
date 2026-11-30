@@ -45,6 +45,17 @@ pub enum ExtensionError {
         /// The requested command.
         command: String,
     },
+    /// No registered extension declares the view.
+    #[error("unknown view `{0}`")]
+    UnknownView(String),
+    /// The view's extension is not running and does not start when the view is shown.
+    #[error("extension `{extension}` is not active and does not activate on view `{view}`")]
+    ViewNotActivated {
+        /// Extension that owns the view.
+        extension: String,
+        /// The requested view.
+        view: String,
+    },
     /// The extension's Luau VM or thread could not be started.
     #[error("extension `{extension}`: {message}")]
     Start {

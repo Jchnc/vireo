@@ -8,6 +8,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use ropey::Rope;
 use serde_json::{Map, Value};
 
+use crate::storage::Storage;
+
 /// A place in a document. Both parts count from zero; `column` counts
 /// characters, not bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,6 +92,8 @@ pub(crate) struct Shared {
     folders: RwLock<Vec<PathBuf>>,
     /// Setting values people have set, by extension id.
     settings: RwLock<HashMap<String, Map<String, Value>>>,
+    /// What extensions remember between runs.
+    pub(crate) storage: Storage,
 }
 
 impl Shared {
