@@ -235,8 +235,18 @@ fn conflicts_follow_the_edits_made_while_there_are_some() {
 
 #[test]
 fn the_conflict_keys_apply_only_while_the_text_has_conflicts() {
-    assert!(editor_context(false).contains(KEY_CONTEXT));
-    assert!(!editor_context(false).contains(CONFLICTS_CONTEXT));
-    assert!(editor_context(true).contains(KEY_CONTEXT));
-    assert!(editor_context(true).contains(CONFLICTS_CONTEXT));
+    assert!(editor_context(false, None).contains(KEY_CONTEXT));
+    assert!(!editor_context(false, None).contains(CONFLICTS_CONTEXT));
+    assert!(editor_context(true, None).contains(KEY_CONTEXT));
+    assert!(editor_context(true, None).contains(CONFLICTS_CONTEXT));
+}
+
+#[test]
+fn the_language_joins_the_key_context_by_its_plain_name() {
+    let context = editor_context(false, Some(language_key("C++")));
+    assert!(context.contains("language"));
+    assert_eq!(language_key("Rust"), "rust");
+    assert_eq!(language_key("C++"), "c");
+    assert_eq!(language_key("Objective-C"), "objective-c");
+    assert_eq!(language_key("Shell Script"), "shell-script");
 }

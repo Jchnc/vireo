@@ -35,6 +35,7 @@ use crate::rows::Visible;
 use crate::syntax::highlight_batches;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
+mod adornments;
 mod bookmarks;
 mod chips;
 mod conflicts;
@@ -48,6 +49,7 @@ mod run;
 mod sticky;
 mod strip;
 
+use adornments::AdornmentMarks;
 use bookmarks::BookmarkMarks;
 use chips::ChipMarks;
 use conflicts::ConflictMarks;
@@ -58,8 +60,8 @@ use lightbulb::BulbMark;
 use marks::FoldMarks;
 pub(crate) use minimap::{Grip, Mark, Minimap, Row};
 use run::RunButtons;
-use sticky::Sticky;
 pub(crate) use sticky::StickyUi;
+use sticky::{Headers, Sticky};
 
 const SELECTION_RADIUS: f32 = 2.0;
 const BAR_RADIUS: f32 = 3.0;
@@ -145,6 +147,8 @@ pub(crate) struct Frame {
     ghost: Option<Ghost>,
     /// Diagnostics written after their lines, and the tints behind them.
     inline: Inline,
+    /// Tints, text, icons and underlines other parts of the program ask for.
+    adornments: AdornmentMarks,
     /// The play buttons in the gutter.
     run: RunButtons,
     /// The dots of breakpoints and the line the program stopped on.
@@ -336,6 +340,7 @@ impl Element for EditorElement {
             window.paint_quad(fill(band, tint));
         }
         frame.inline.paint_bands(window);
+        frame.adornments.paint_bands(window);
         frame.conflicts.paint_bands(window);
 
         let line_height = frame.line_height;
@@ -373,6 +378,7 @@ impl Element for EditorElement {
                 frame.run.paint(window, cx);
                 frame.debug.paint(window, cx);
                 frame.bookmarks.paint(window, cx);
+                frame.adornments.paint_icons(window, cx);
                 frame.bulb.paint(window, cx);
             },
         );
@@ -475,6 +481,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
         paint_line(&ghost.line, ghost.origin, line_height, window, cx);
     }
     frame.inline.paint(line_height, window, cx);
+    frame.adornments.paint_texts(line_height, window, cx);
     frame.conflicts.paint_links(line_height, window, cx);
     for cursor in &frame.cursors {
         window.paint_quad(if frame.hollow_cursors {
@@ -654,12 +661,18 @@ impl EditorView {
         let grid = self.grid(layout, &style, &rows);
         let cursor_mode = self.cursor_mode(focused, style.digit_width);
         let decorations = self.decorations(&rows, &shaped, &grid, cursor_mode);
-        let annotations = self.annotations(&rows, &shaped, &grid, layout, style.digit_width, cx);
+        let mut annotations =
+            self.annotations(&rows, &shaped, &grid, layout, style.digit_width, cx);
         let marks = self.fold_marks(&rows, &shaped, &grid, &style, window, cx);
         self.fold_ui.hits.clone_from(&marks.hits);
         let text = (&rows, &shaped[..]);
         let (run, debug, bookmarks, bulb) = self.gutter_marks(text, &grid, &style, cx);
         let inline = self.inline_messages(&rows, &shaped, &grid, (&style, &bulb), (window, cx));
+        let mut adornments =
+            self.adornment_marks(&rows, &shaped, &grid, &style, (window, cx), |row| {
+                inline.has(row)
+            });
+        annotations.underlines.append(&mut adornments.underlines);
         let ghost = self.blame_ghost(text, &grid, &style, (&inline, &bulb), (window, cx));
         let conflicts = self.conflict_marks(&rows, &shaped, &grid, &style, (window, cx));
         self.changes.hits.clone_from(&annotations.markers.hits);
@@ -667,21 +680,14 @@ impl EditorView {
         let background = to_hsla(colors.editor_background);
         let glyphs = cursor_glyphs(focused, &decorations.glyphs, background, &style, window);
         let selection_color = to_hsla(colors.selection);
-        let numbers = self.number_style(
+        let (numbers, sticky) = self.numbers_and_headers(
+            (&rows, &decorations.cursor_rows),
+            (&grid, &style, layout),
             [
                 to_hsla(colors.editor_line_number),
                 to_hsla(colors.editor_active_line_number),
             ],
-            gutter - layout.folds,
-        );
-        let sticky = self.pin_headers(&grid, &style, &numbers, window, cx);
-        let numbers = line_numbers(
-            &rows,
-            &decorations.cursor_rows,
-            &numbers,
-            &style,
-            &grid,
-            window,
+            (window, cx),
         );
         let bars = self.thumbs(to_hsla(colors.scrollbar_thumb));
         let minimap = self.minimap_frame(cx);
@@ -725,6 +731,7 @@ impl EditorView {
             sticky: sticky.map(|headers| headers.into_sticky(window)),
             ghost,
             inline,
+            adornments,
             run,
             debug,
             bookmarks,
@@ -734,6 +741,21 @@ impl EditorView {
             hint_tips: Vec::new(),
             run_tips: Vec::new(),
         }
+    }
+
+    /// The line numbers of `rows`, drawn in `colors` (other lines, then those with a cursor), and
+    /// the headers pinned over the text, which are set in the style of the numbers.
+    fn numbers_and_headers(
+        &mut self,
+        (rows, cursor_rows): (&Visible, &[usize]),
+        (grid, style, layout): (&Grid, &TextStyle, Layout),
+        colors: [Hsla; 2],
+        (window, cx): (&Window, &Context<Self>),
+    ) -> (Vec<(Point<Pixels>, ShapedLine)>, Option<Headers>) {
+        let numbers = self.number_style(colors, layout.gutter - layout.folds);
+        let headers = self.pin_headers(grid, style, &numbers, window, cx);
+        let lines = line_numbers(rows, cursor_rows, &numbers, style, grid, window);
+        (lines, headers)
     }
 
     /// The pointer over the text: an arrow while a scrollbar is hovered.

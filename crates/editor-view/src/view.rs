@@ -410,6 +410,8 @@ pub struct EditorView {
     /// Where the right-click menu asks what the window around the view knows.
     pub(crate) menu_source: Option<MenuSource>,
     pub(crate) menu_extra: Option<MenuExtra>,
+    /// Marks other parts of the program draw on lines.
+    pub(crate) adorned: crate::adornments::Adorned,
     /// Where the keyboard is opening the menu, for the build that follows.
     pub(crate) menu_origin: Option<Point<Pixels>>,
     pub(crate) find: Option<crate::find::FindBar>,
@@ -510,6 +512,7 @@ impl EditorView {
             inlays: Inlays::default(),
             menu_source: None,
             menu_extra: None,
+            adorned: crate::adornments::Adorned::default(),
             menu_origin: None,
             find: None,
             frame_highlights: Vec::new(),
