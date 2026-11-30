@@ -656,6 +656,7 @@ Every element is made by a helper of `vireo.ui`, which takes one table and retur
 | `ui.list` and `ui.row` | rows, flat or nested as a tree |
 | `ui.text` | a paragraph |
 | `ui.button` | something to press |
+| `ui.link` | an action in a line of its own, drawn as a link |
 | `ui.input` | a text field, or a search field |
 | `ui.toggle` | an on/off switch |
 | `ui.select` | a choice of one among a few values |
@@ -665,9 +666,9 @@ Every element is made by a helper of `vireo.ui`, which takes one table and retur
 
 ```lua
 vireo.ui.section(props)   vireo.ui.list(props)     vireo.ui.row(props)
-vireo.ui.text(props)      vireo.ui.button(props)   vireo.ui.input(props)
-vireo.ui.toggle(props)    vireo.ui.select(props)   vireo.ui.progress(props)
-vireo.ui.empty(props)     vireo.ui.divider()
+vireo.ui.text(props)      vireo.ui.button(props)   vireo.ui.link(props)
+vireo.ui.input(props)     vireo.ui.toggle(props)   vireo.ui.select(props)
+vireo.ui.progress(props)  vireo.ui.empty(props)    vireo.ui.divider()
 ```
 
 A view returns one element or a table of them, top to bottom. Icons are Lucide names such as `"file"` or `"folder-open"`, any icon of [lucide.dev](https://lucide.dev/icons); a name that is not one draws nothing.
@@ -692,7 +693,9 @@ The header shows the title, the count at its end, and the `actions` as buttons w
 ui.list{
 	key = "files",
 	selected = "src/main.rs",            -- the key of the row that starts selected
-	on_select = function(key) end,       -- the selection moved onto the row with this key
+	multiple = true,                     -- Ctrl and Shift select several rows
+	on_select = function(key, keys) end, -- the selection changed; the cursor is on the row `key`
+	on_move = function(keys, target, place) end,  -- rows were dragged; place is "before" or "after"
 	rows = {                             -- or the array part: ui.list{ row_a, row_b }
 		ui.row{
 			key = "src/main.rs",             -- unique in the list, at any depth
@@ -701,12 +704,12 @@ ui.list{
 			icon = "file",
 			badge = "2",                     -- a short word or number in a pill
 			tone = "warning",                -- "plain" "accent" "info" "success" "warning" "error" "muted"
-			on_click = function(key) end,    -- clicked, or Enter pressed on it
-			actions = { { icon = "pin", tooltip = "Pin", on_click = function(key) end } },
-			menu = {                         -- a right click; "-" is a separator
-				{ label = "Open", icon = "file", on_click = function(key) end },
+			on_click = function(key, keys) end,  -- clicked, or Enter pressed on it
+			actions = { { icon = "pin", tooltip = "Pin", on_click = function(key, keys) end } },
+			menu = {                         -- a right click, or Shift+F10 or the Menu key; "-" is a separator
+				{ label = "Open", icon = "file", on_click = function(key, keys) end },
 				"-",
-				{ label = "Forget", icon = "x", danger = true, on_click = function(key) end },
+				{ label = "Forget", icon = "x", danger = true, on_click = function(key, keys) end },
 			},
 			children = { ui.row{ ... } },    -- makes the row a branch
 			open = true,                     -- a branch starts open
@@ -716,6 +719,24 @@ ui.list{
 ```
 
 A list is virtualized: ten thousand rows cost what the rows in sight cost. Every function of a row receives the row's `key`, so one function can serve every row. Selecting, opening and closing are done by Vireo with the keys of its other trees: Up and Down move, Right opens a branch or steps into it, Left closes it or steps out, Enter and Space do what a click does.
+
+**Several rows.** A list with `multiple = true` selects several rows the way the explorer does: Ctrl+click adds a row or takes it out, Shift+click and Shift+Up or Down select everything from where the selection started, and Ctrl+A selects the whole list. The second argument of every function of a row is `keys`, the keys of all the rows selected with it, in the order of the list: a menu entry or a button on a selected row acts on all of them, and on any other row, which becomes the selection first, on that row alone. In a list without `multiple`, `keys` holds the one key. A Ctrl or Shift click only changes the selection, it is not a click on the row, and so does not run `on_click`.
+
+```lua
+menu = { { label = "Forget", danger = true, on_click = function(key, keys)
+	for _, each in keys do forget(each) end
+end } }
+```
+
+**The context menu** of a row opens with a right click, and with Shift+F10 or the Menu key on the row the cursor is on, under that row, with its first entry selected.
+
+**Moving rows.** A list with an `on_move` function can be reordered by dragging: rows, and all the rows selected with the one picked up, are dropped on another row of the same list, and the function is called with their keys, the key of the row they were dropped on and `"after"` when they came from above it, `"before"` when from below. It is the script that reorders its data and describes the list again; nothing moves until it does.
+
+```lua
+on_move = function(keys, target, place)
+	order = reorder(order, keys, target, place == "after")
+end
+```
 
 `children` is a table of rows, or a function that returns one. A function is called **only when the row is opened**, and the row shows a spinner until its rows arrive, so a huge tree can be read as it is explored:
 
@@ -741,6 +762,14 @@ ui.button{ label = "Scan", icon = "refresh-cw", style = "primary", disabled = sc
 ```
 
 `style` is `"primary"` (the one thing to do), `"secondary"` (the default) or `"ghost"`.
+
+#### ui.link
+
+```lua
+ui.link{ label = "Open the log", icon = "scroll-text", disabled = not has_log, on_click = open_log }
+```
+
+An action in a line of its own, drawn as a link with the accent color: for what leads somewhere, where a button says what to do. To run a command of Vireo, call `vireo.commands.run` in `on_click`.
 
 #### ui.input
 

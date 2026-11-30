@@ -7,9 +7,9 @@ use super::runtime::ViewRuntime;
 /// The elements `vireo.ui` makes. Each one is a function that takes the
 /// element's table and returns it marked with its kind, so a script reads as
 /// the interface it describes: `ui.list{ ui.row{ label = "a" } }`.
-const ELEMENTS: [&str; 11] = [
-    "section", "list", "row", "text", "button", "input", "toggle", "select", "progress", "empty",
-    "divider",
+const ELEMENTS: [&str; 12] = [
+    "section", "list", "row", "text", "button", "link", "input", "toggle", "select", "progress",
+    "empty", "divider",
 ];
 
 /// `vireo.ui`: the helpers that build elements.

@@ -109,16 +109,17 @@ type RowAction = {
 	--- A Lucide icon name in kebab case.
 	icon: string,
 	tooltip: string,
-	--- A row's action gets the key of the row.
-	on_click: ((key: string) -> ())?,
+	--- A row's action gets the key of the row and the keys of every row selected with it.
+	on_click: ((key: string, keys: { string }) -> ())?,
 }
 
---- An entry of a row's context menu, or "-" for a separator.
+--- An entry of a row's context menu, or "-" for a separator. It gets the key of the row and the
+--- keys of every row selected with it.
 type RowMenuEntry = "-" | {
 	label: string,
 	icon: string?,
 	danger: boolean?,
-	on_click: ((key: string) -> ())?,
+	on_click: ((key: string, keys: { string }) -> ())?,
 }
 
 type SectionProps = {
@@ -145,8 +146,9 @@ type RowProps = {
 	badge: (string | number)?,
 	--- Leave out for the color of the text around it.
 	tone: ("plain" | Tone)?,
-	--- Runs when the row is clicked or Enter is pressed on it.
-	on_click: ((key: string) -> ())?,
+	--- Runs when the row is clicked or Enter is pressed on it, with its key and the keys of every
+	--- row selected with it (just its own unless the list is `multiple`).
+	on_click: ((key: string, keys: { string }) -> ())?,
 	actions: { RowAction }?,
 	menu: { RowMenuEntry }?,
 	--- Rows below this one; a function is called only when the row is opened.
@@ -160,7 +162,13 @@ type ListProps = {
 	key: (string | number)?,
 	--- The key of the row that starts selected.
 	selected: string?,
-	on_select: ((key: string) -> ())?,
+	--- Ctrl and Shift select several rows, and Ctrl+A all of them.
+	multiple: boolean?,
+	--- The selection changed: the key of the row the cursor is on, and the keys of all selected.
+	on_select: ((key: string, keys: { string }) -> ())?,
+	--- Rows were dragged onto another row: their keys, the key of that row and "before" or "after".
+	--- A list without it cannot be reordered.
+	on_move: ((keys: { string }, target: string, place: "before" | "after") -> ())?,
 	--- The rows, when not given as the array part.
 	rows: { Element }?,
 }
@@ -178,6 +186,15 @@ type ButtonProps = {
 	label: string,
 	icon: string?,
 	style: ("primary" | "secondary" | "ghost")?,
+	disabled: boolean?,
+	on_click: (() -> ())?,
+}
+
+type LinkProps = {
+	key: (string | number)?,
+	label: string,
+	--- A Lucide icon name in kebab case.
+	icon: string?,
 	disabled: boolean?,
 	on_click: (() -> ())?,
 }
@@ -347,6 +364,7 @@ declare vireo: {
 		row: (props: RowProps) -> Element,
 		text: ((content: string) -> Element) & ((props: TextProps) -> Element),
 		button: (props: ButtonProps) -> Element,
+		link: (props: LinkProps) -> Element,
 		input: (props: InputProps) -> Element,
 		toggle: (props: ToggleProps) -> Element,
 		select: (props: SelectProps) -> Element,

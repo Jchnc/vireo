@@ -1,6 +1,6 @@
 //! The state of one extension's view in a window, and what the person does with it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use vireo_extensions::{
@@ -20,13 +20,14 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::Scope;
 use vireo_ui::loading::{SkeletonRows, Spinner, after_delay};
+use vireo_ui::menu::{ContextMenuExt as _, Menu};
 use vireo_ui::scrolled;
 use vireo_ui::sidebar::{EmptyState, LinkButton};
 use vireo_ui::tool_strip::{Tool, ToolStrip};
 use vireo_ui::zoom::{crisp, zoomed};
 
 use super::id::ViewId;
-use super::lines::{self, Line, Memory, RowLine};
+use super::lines::{self, Line, Memory};
 use super::{
     Activate, Collapse, Expand, KEY_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious,
 };
@@ -101,9 +102,16 @@ pub(crate) struct ExtensionView {
     pub(super) lines: Vec<Line>,
     pub(super) memory: Memory,
     pub(super) list: ListState,
-    focus: FocusHandle,
-    /// The row that is selected, by id.
+    pub(super) focus: FocusHandle,
+    /// The row the cursor is on, by id.
     pub(super) selected: Option<String>,
+    /// The rows that are selected, by id, the cursor among them; several only in a list that
+    /// takes several.
+    pub(super) chosen: HashSet<String>,
+    /// The row a selection of several started at, by id.
+    pub(super) anchor: Option<String>,
+    /// The row the context menu that is opening is about, by id.
+    pub(super) menu_row: Option<String>,
     /// The guide that stands out around the selected row.
     pub(super) scope: Option<Scope>,
     pub(super) fields: HashMap<String, Field>,
@@ -137,6 +145,9 @@ impl ExtensionView {
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             focus: cx.focus_handle(),
             selected: None,
+            chosen: HashSet::new(),
+            anchor: None,
+            menu_row: None,
             scope: None,
             fields: HashMap::new(),
             choices: HashMap::new(),
@@ -227,6 +238,19 @@ impl ExtensionView {
         self.lines = next;
         if self.selected.is_none() {
             self.selected = first_selected(&tree.nodes);
+            self.chosen.extend(self.selected.clone());
+        }
+        // Rows that are gone are not selected any more.
+        if self.chosen.len() > 1 {
+            let present: HashSet<&str> = self
+                .lines
+                .iter()
+                .filter_map(|line| match line {
+                    Line::Row(row) => Some(row.row.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            self.chosen.retain(|id| present.contains(id.as_str()));
         }
         self.refresh_scope(cx);
         cx.notify();
@@ -247,7 +271,7 @@ impl ExtensionView {
     }
 
     /// The guide that stands out around the selected row.
-    fn refresh_scope(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_scope(&mut self, cx: &mut Context<Self>) {
         let selected = self
             .selected
             .as_deref()
@@ -260,27 +284,6 @@ impl ExtensionView {
             |ix| lines::row_at(lines, ix).map_or(0, |row| row.depth),
             cx,
         );
-    }
-
-    /// Selects the row `id` and tells the list's function.
-    pub(super) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.selected.as_deref() == Some(id) {
-            return;
-        }
-        self.selected = Some(id.to_owned());
-        self.refresh_scope(cx);
-        if let Some(at) = lines::find_row(&self.lines, id) {
-            self.list.scroll_to_reveal_item(at);
-            if let Some(RowLine {
-                row,
-                select: Some(handler),
-                ..
-            }) = lines::row_at(&self.lines, at).cloned()
-            {
-                self.run(&handler, ViewValue::Text(row.key.clone()), cx);
-            }
-        }
-        cx.notify();
     }
 
     /// Opens or closes the row `id`; a row whose children are read when needed asks for them.
@@ -314,25 +317,6 @@ impl ExtensionView {
             .any(|line| matches!(line, Line::Header(header) if header.id == id && !header.open));
         self.memory.folded.insert(id.to_owned(), !folded);
         self.relayout(cx);
-    }
-
-    /// What a click on the row `id` does: it is selected, a branch opens or closes, and the
-    /// row's own function runs.
-    pub(super) fn click_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        let Some(line) = lines::find_row(&self.lines, id)
-            .and_then(|at| lines::row_at(&self.lines, at))
-            .cloned()
-        else {
-            return;
-        };
-        self.select(id, cx);
-        if line.branch != lines::Branch::Leaf {
-            self.toggle_row(id, cx);
-        }
-        if let Some(handler) = &line.row.on_click {
-            self.run(handler, ViewValue::Text(line.row.key.clone()), cx);
-        }
     }
 
     fn select_at(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
@@ -409,11 +393,8 @@ impl ExtensionView {
     }
 
     /// Does what clicking the selected row does.
-    fn activate(&mut self, _: &Activate, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected.clone() else {
-            return;
-        };
-        self.click_row(&id, window, cx);
+    fn activate(&mut self, _: &Activate, _: &mut Window, cx: &mut Context<Self>) {
+        self.activate_cursor(cx);
     }
 
     /// The text field of `input`, made when the view first draws it. The script's text is set
@@ -650,7 +631,10 @@ impl Render for ExtensionView {
         let panel = extensions::view_decl(self.id, cx)
             .is_some_and(|view| view.location == ViewLocation::Panel);
         let theme = cx.theme().clone();
-        v_flex()
+        // One menu for the whole view: it is about the row the pointer pressed, or about the
+        // cursor when the keyboard asks, and there is none for what is not a row.
+        let (menu, anchor) = (cx.weak_entity(), cx.weak_entity());
+        let root = v_flex()
             .id(self.id.as_str())
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
@@ -661,6 +645,9 @@ impl Render for ExtensionView {
             .on_action(cx.listener(Self::expand))
             .on_action(cx.listener(Self::collapse))
             .on_action(cx.listener(Self::activate))
+            .on_action(cx.listener(Self::extend_previous))
+            .on_action(cx.listener(Self::extend_next))
+            .on_action(cx.listener(Self::select_all))
             .size_full()
             .text_size(zoomed(12.5))
             .when(panel, |el| {
@@ -683,13 +670,11 @@ impl Render for ExtensionView {
                     .min_h_0()
                     .child(body)
                     .when(waiting, |el| {
-                        // In the header row above a view of the sidebar, which gives it no tools
-                        // to share it with, so that it covers none of the view's fields; in the
-                        // corner of a view of the panel, which has its own header.
+                        // In the corner under the rows, where it covers no field of the view.
                         el.child(
                             div()
                                 .absolute()
-                                .top(zoomed(if panel { 6.0 } else { -22.0 }))
+                                .bottom(zoomed(8.0))
                                 .right(zoomed(12.0))
                                 .child(after_delay(
                                     div().child(Spinner::new().size(12.0)),
@@ -697,6 +682,16 @@ impl Render for ExtensionView {
                                 )),
                         )
                     }),
-            )
+            );
+        root.context_menu(move |_, cx| {
+            menu.update(cx, ExtensionView::row_menu)
+                .unwrap_or_else(|_| Menu::new())
+        })
+        .keyboard_anchor(move |_, cx| {
+            anchor
+                .update(cx, |view, _| view.menu_anchor())
+                .ok()
+                .flatten()
+        })
     }
 }

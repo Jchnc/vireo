@@ -381,6 +381,12 @@ fn call_with(function: &Function, value: ViewValue) -> Result<()> {
         ViewValue::None => function.call::<()>(()),
         ViewValue::Text(text) => function.call::<()>(text),
         ViewValue::Bool(flag) => function.call::<()>(flag),
+        ViewValue::Keys { key, keys } => function.call::<()>((key, keys)),
+        ViewValue::Move {
+            keys,
+            target,
+            after,
+        } => function.call::<()>((keys, target, if after { "after" } else { "before" })),
     }
 }
 

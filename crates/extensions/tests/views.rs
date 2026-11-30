@@ -528,3 +528,74 @@ fn tools_are_checked_and_nil_brings_back_the_declared_ones() {
         text.content
     );
 }
+
+#[test]
+fn a_row_hears_the_rows_selected_with_it_and_a_list_hears_where_rows_were_moved() {
+    let rig = rig(r#"
+        local ui = vireo.ui
+        local seen = "nothing"
+        vireo.views.register("acme.notes.main", function()
+            return {
+                ui.list{
+                    multiple = true,
+                    on_move = function(keys, target, place)
+                        seen = table.concat(keys, "+") .. ">" .. target .. " " .. place
+                    end,
+                    ui.row{ key = "a", label = seen, on_click = function(key, keys)
+                        seen = key .. ":" .. table.concat(keys, ",")
+                    end },
+                    ui.row{ key = "b", label = "B" },
+                },
+                ui.link{ label = "Docs", icon = "book-open", on_click = function() seen = "linked" end },
+            }
+        end)
+        "#);
+    rig.show();
+    let tree = rig.tree();
+    let list = list_of(&tree);
+    assert!(list.multiple);
+    let keys = vec!["a".to_owned(), "b".to_owned()];
+    let click = list.rows[0].on_click.clone().unwrap();
+    rig.click(
+        &click,
+        ViewValue::Keys {
+            key: "a".to_owned(),
+            keys: keys.clone(),
+        },
+        2,
+    );
+    let ViewState::Ready(tree) = rig.update().state else {
+        panic!("view failed");
+    };
+    assert_eq!(list_of(&tree).rows[0].label, "a:a,b");
+
+    let moved = list.on_move.clone().unwrap();
+    for (after, seq, said) in [(true, 3, "a+b>b after"), (false, 4, "a+b>b before")] {
+        rig.click(
+            &moved,
+            ViewValue::Move {
+                keys: keys.clone(),
+                target: "b".to_owned(),
+                after,
+            },
+            seq,
+        );
+        let ViewState::Ready(tree) = rig.update().state else {
+            panic!("view failed");
+        };
+        assert_eq!(list_of(&tree).rows[0].label, said);
+    }
+
+    let Node::Link(link) = &tree.nodes[1] else {
+        panic!("a link");
+    };
+    assert_eq!(
+        (link.label.as_str(), link.icon.as_deref()),
+        ("Docs", Some("book-open"))
+    );
+    rig.click(&link.on_click.clone().unwrap(), ViewValue::None, 5);
+    let ViewState::Ready(tree) = rig.update().state else {
+        panic!("view failed");
+    };
+    assert_eq!(list_of(&tree).rows[0].label, "linked");
+}

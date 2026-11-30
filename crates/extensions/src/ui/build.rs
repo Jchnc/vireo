@@ -14,7 +14,7 @@ use mlua::{Error, Function, Result, Table, Value};
 use crate::decoration::Tone;
 
 use super::tree::{
-    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
+    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, Link, List, MAX_DEPTH,
     MAX_NODES, MAX_TEXT_BYTES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text,
     Toggle, ViewTree,
 };
@@ -148,6 +148,7 @@ impl Builder<'_> {
             "list" => Node::List(self.list(table, id, depth)?),
             "text" => Node::Text(text(table, id)?),
             "button" => Node::Button(self.button(table, id)?),
+            "link" => Node::Link(self.link(table, id)?),
             "input" => Node::Input(self.input(table, id)?),
             "toggle" => Node::Toggle(self.toggle(table, id)?),
             "select" => Node::Select(self.select(table, id)?),
@@ -219,6 +220,8 @@ impl Builder<'_> {
     fn list(&mut self, table: &Table, id: String, depth: usize) -> Result<List> {
         self.keys.clear();
         let on_select = self.handler(table, "on_select", &id)?;
+        let on_move = self.handler(table, "on_move", &id)?;
+        let multiple = flag(table, "multiple")?.unwrap_or(false);
         let selected = opt_text(table, "selected")?.map(|key| join(&id, &key));
         let rows = self.rows(&items(table, "rows")?, &id, depth + 1)?;
         self.keys.clear();
@@ -227,6 +230,8 @@ impl Builder<'_> {
             rows,
             selected,
             on_select,
+            multiple,
+            on_move,
         })
     }
 
@@ -369,6 +374,16 @@ impl Builder<'_> {
             label: required(table, "label", "button")?,
             icon: opt_text(table, "icon")?,
             kind,
+            disabled: flag(table, "disabled")?.unwrap_or(false),
+            on_click: self.handler(table, "on_click", &id)?,
+            id,
+        })
+    }
+
+    fn link(&mut self, table: &Table, id: String) -> Result<Link> {
+        Ok(Link {
+            label: required(table, "label", "link")?,
+            icon: opt_text(table, "icon")?,
             disabled: flag(table, "disabled")?.unwrap_or(false),
             on_click: self.handler(table, "on_click", &id)?,
             id,

@@ -54,7 +54,7 @@ pub use site::{ScriptSite, script_site};
 pub use snapshot::{EditorSnapshot, Folder, Position, Selection};
 pub use types::{API_TYPES, TYPES_FILE};
 pub use ui::{
-    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
+    Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, Link, List, MAX_DEPTH,
     MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
     ToolAction, ViewEvent, ViewState, ViewTool, ViewTree, ViewUpdate, ViewValue, count_nodes,
 };
