@@ -16,6 +16,9 @@ pub(super) const LANGUAGE: &str = "Luau";
 /// The page the releases of `luau-lsp` are on.
 const RELEASES: &str = "https://github.com/JohnnyMorganz/luau-lsp/releases";
 
+/// The name the notice about the missing server is turned off by.
+pub(super) const MISSING_SERVER_HINT: &str = "luau-lsp-missing";
+
 /// The file that makes a folder an extension.
 const MANIFEST: &str = "extension.toml";
 
@@ -47,8 +50,8 @@ pub(super) fn definitions_argument(types: &Path) -> String {
     format!("--definitions:@vireo={}", types.display())
 }
 
-/// What the user is told, once, when a Luau file is open and `luau-lsp` is not
-/// installed: Luau files are highlighted and folded without it, so it says
+/// What the user is told, once a run unless they turned it off for good, when a Luau file is open and
+/// `luau-lsp` is not installed: Luau files are highlighted and folded without it, so it says
 /// what the server adds and where to get it.
 pub(super) fn missing_server() -> Toast {
     Toast::info(
@@ -58,6 +61,14 @@ pub(super) fn missing_server() -> Toast {
     .title("No Luau language server")
     .action("Get luau-lsp", ButtonKind::Ghost, |_, cx| {
         cx.open_url(RELEASES);
+    })
+    .action("Don't Show Again", ButtonKind::Ghost, |_, cx| {
+        // The window is being updated while its button is pressed.
+        cx.defer(|cx| {
+            if let Some(target) = crate::windows::last_used(cx) {
+                target.update(cx, |this, _, cx| this.dismiss_hint(MISSING_SERVER_HINT, cx));
+            }
+        });
     })
 }
 

@@ -20,6 +20,7 @@ hello/
   init.luau        the script
   README.md        shown on the extension's page in Vireo
   vireo.d.luau     types of the vireo API, for autocomplete
+  extension.schema.json   the schema of the manifest, for completion
 ```
 
 Edit the message in `init.luau`, save, and run **Hello: Say Hello** from the palette. The new text appears at once. A mistake in the script is reported with its file and line in a notification and in the Problems panel.
@@ -56,6 +57,8 @@ title = "Say Hello"
 
 `api` is the extension API the extension is written for. Every key, the contributions that exist before the script starts (key bindings, menus, status bar items, settings) and the activation events that decide when the script starts are in [Manifest](../../crates/extensions/README.md#manifest). The script stays idle until one of its events happens, so an extension costs nothing before it is used. Errors in the manifest name the line.
 
+In Vireo, `extension.toml` has completion, documentation on hover and validation as you type, wherever the extension lives, once the [taplo](https://taplo.tamasfe.dev) language server is installed. The schema behind it is `extension.schema.json`, written beside the manifest of a new extension and named on its first line, `#:schema ./extension.schema.json`, so other editors that read that line can use it too. It is not part of a package.
+
 ## The API
 
 [Luau API](../../crates/extensions/README.md#luau-api) lists every function with what it does. `vireo.d.luau`, written into each new extension, has the same as types. Point luau-lsp at it for completion and checking:
@@ -78,7 +81,7 @@ It declares a `[[views]]` entry in the manifest and registers a render function 
 
 1. **Extensions: Develop Extension from Folder…** loads a folder in place. It appears under *In development* in the Extensions view and is remembered until you choose *Stop Developing* on it.
 2. Save a file. Vireo waits a moment for the saves to settle and reloads the extension: scripts start over, themes and file associations are read again.
-3. If something is wrong, a notification names the extension and says where, with a *Go to Line* button, and the Problems panel lists the same with the line. Fix it, save, and the entries go away.
+3. If something is wrong, a notification names the extension and says where, with a *Go to Line* button, and the Problems panel lists the same with the line. The line is also underlined in the open file, `extension.toml` or script, as a problem from "extension". Fix it, save, and the entries and the underlines go away.
 
 A folder under development runs as soon as it loads, so a mistake in `main` shows without having to run a command.
 

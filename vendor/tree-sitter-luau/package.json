@@ -1,0 +1,16 @@
+{
+  "name": "tree-sitter-luau",
+  "version": "1.2.0",
+  "description": "Luau grammar for tree-sitter",
+  "license": "MIT",
+  "private": true,
+  "dependencies": {
+    "@muniftanjim/tree-sitter-lua": "0.0.19"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "0.25.10"
+  },
+  "scripts": {
+    "generate": "tree-sitter generate --abi 14"
+  }
+}

@@ -26,6 +26,7 @@ mod explain;
 mod extension_develop;
 mod extension_manager;
 mod extension_requests;
+mod extension_schema;
 mod extension_sync;
 mod focus;
 mod folders;
@@ -696,6 +697,9 @@ impl Workspace {
         self.apply_editor_settings(&view, window, cx);
         self.setup_note_editor(&view, cx);
         self.sync_config_diagnostics(&view, cx);
+        if !self.extensions_ui.raw_problems.is_empty() {
+            self.apply_extension_diagnostics(&view, cx);
+        }
         self.restore_file_state(&view, cx);
         self.apply_task_diagnostics(&view, cx);
         self.apply_run_states(&view, cx);

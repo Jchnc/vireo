@@ -125,7 +125,10 @@ fn handshake_sends_root_and_client_capabilities_then_initialized() {
 fn the_options_a_server_starts_with_go_in_its_handshake() {
     let wiring = Wiring {
         local: true,
-        initialization_options: Some(json!({"bundles": ["java-debug.jar"]})),
+        options: ServerOptions {
+            initialization_options: Some(json!({"bundles": ["java-debug.jar"]})),
+            ..ServerOptions::default()
+        },
         ..Wiring::default()
     };
     let harness = start_wired(FakeOptions::new(json!({})), wiring, ignore);
@@ -137,6 +140,71 @@ fn the_options_a_server_starts_with_go_in_its_handshake() {
     // Without any, the handshake has none.
     let plain = start(json!({}), ignore).finish();
     assert!(plain[0]["params"].get("initializationOptions").is_none());
+}
+
+#[test]
+fn a_request_for_configuration_gets_the_settings_of_its_sections() {
+    let (answered, answer) = mpsc::channel();
+    let wiring = Wiring {
+        local: true,
+        options: ServerOptions {
+            settings: Some(json!({"toml": {"schema": {"enabled": true}}, "other": 1})),
+            ..ServerOptions::default()
+        },
+        ..Wiring::default()
+    };
+    let harness = start_wired(FakeOptions::new(json!({})), wiring, move |message, peer| {
+        if message["method"] == "initialized" {
+            peer.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "workspace/configuration",
+                "params": {"items": [
+                    {"section": "toml"},
+                    {"section": "toml.schema.enabled"},
+                    {"section": "missing"},
+                    {},
+                ]},
+            }));
+        } else if message["id"] == 9 {
+            let _ = answered.send(message["result"].clone());
+        }
+    });
+    let result = answer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("answer");
+    assert_eq!(
+        result,
+        json!([
+            {"schema": {"enabled": true}},
+            true,
+            null,
+            {"toml": {"schema": {"enabled": true}}, "other": 1},
+        ])
+    );
+    harness.finish();
+}
+
+#[test]
+fn a_server_without_settings_is_answered_with_nothing_for_each_section() {
+    let (answered, answer) = mpsc::channel();
+    let harness = start(json!({}), move |message, peer| {
+        if message["method"] == "initialized" {
+            peer.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "workspace/configuration",
+                "params": {"items": [{"section": "a"}, {"section": "b"}]},
+            }));
+        } else if message["id"] == 9 {
+            let _ = answered.send(message["result"].clone());
+        }
+    });
+    let result = answer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("answer");
+    assert_eq!(result, json!([null, null]));
+    harness.finish();
 }
 
 #[test]

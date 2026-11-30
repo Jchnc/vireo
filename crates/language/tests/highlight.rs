@@ -561,6 +561,44 @@ end -- note
 }
 
 #[test]
+fn luau_attributes_const_typeof_access_and_defaults() {
+    let text = "type Pair<A, B = string> = { read first: A, write second: B, read: boolean }
+local copy: typeof(value) = value
+@native
+local function fast(x: number): number
+    return x
+end
+@[checked] function slow() end
+const LIMIT = 10
+const function twice(x: number) return x * 2 end
+local const = 1
+const = const + 1
+";
+    let found = highlighted("luau", text);
+    assert_has(&found, "@native", Highlight::Attribute);
+    assert_has(&found, "@[checked", Highlight::Attribute);
+    assert_has(&found, "typeof", Highlight::Keyword);
+    // A field name that is `read` is a name, and one before a name is a modifier.
+    assert_has(&found, "read", Highlight::Keyword);
+    assert_has(&found, "read", Highlight::Property);
+    assert_has(&found, "write", Highlight::Keyword);
+    assert_has(&found, "second", Highlight::Property);
+    assert_has(&found, "Pair", Highlight::Type);
+    assert_has(&found, "B", Highlight::Type);
+    assert_has(&found, "fast", Highlight::Function);
+    assert_has(&found, "twice", Highlight::Function);
+    assert_has(&found, "LIMIT", Highlight::Constant);
+    // `const` is a keyword before a name and a name everywhere else.
+    assert_has(&found, "const", Highlight::Keyword);
+    assert_has(&found, "const", Highlight::Variable);
+    let keywords = found
+        .iter()
+        .filter(|(text, highlight)| text == "const" && *highlight == Highlight::Keyword)
+        .count();
+    assert_eq!(keywords, 2, "only the declarations: {found:?}");
+}
+
+#[test]
 fn luau_files_are_found_by_extension_and_configuration_is_jsonc() {
     let registry = LanguageRegistry::new();
     let name = |file| registry.for_path(Path::new(file), None);

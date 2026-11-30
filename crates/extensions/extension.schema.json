@@ -1,0 +1,547 @@
+{
+  "$defs": {
+    "Activation": {
+      "anyOf": [
+        {
+          "const": "onStartup",
+          "description": "`onStartup`: When Vireo starts."
+        },
+        {
+          "const": "onSave",
+          "description": "`onSave`: When any file is saved."
+        },
+        {
+          "description": "`onCommand:<id>`: When the command with this id runs.",
+          "pattern": "^onCommand:.+$",
+          "type": "string"
+        },
+        {
+          "description": "`onLanguage:<name>`: When a file in this language is opened or saved.",
+          "pattern": "^onLanguage:.+$",
+          "type": "string"
+        },
+        {
+          "description": "`onView:<id>`: When the view with this id is shown for the first time.",
+          "pattern": "^onView:.+$",
+          "type": "string"
+        }
+      ],
+      "description": "An event that starts the script."
+    },
+    "CommandContribution": {
+      "additionalProperties": false,
+      "description": "A command shown in the palette and implemented by the script.",
+      "properties": {
+        "id": {
+          "description": "Command id; starts with the extension id followed by `.`.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Title shown after the extension name in the palette.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "IconThemeContribution": {
+      "additionalProperties": false,
+      "description": "An icon theme file shipped by an extension.",
+      "properties": {
+        "path": {
+          "description": "Path of the `.json` icon theme, relative to the extension folder. The\nSVG files it names are read from beside it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "KeybindingContribution": {
+      "additionalProperties": false,
+      "description": "A key combination that runs one of the extension's commands, or one of Vireo's.",
+      "properties": {
+        "command": {
+          "description": "Id of a command the extension declares, or of one of Vireo's, such as `vireo.file.save`.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Keystrokes as Vireo writes them: `ctrl-alt-w`, or `ctrl-k ctrl-w` for a chord.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/When",
+          "description": "Limits where the binding applies."
+        }
+      },
+      "required": [
+        "key",
+        "command"
+      ],
+      "type": "object"
+    },
+    "LanguageContribution": {
+      "additionalProperties": false,
+      "description": "File associations for a language Vireo already highlights.",
+      "properties": {
+        "extensions": {
+          "default": [],
+          "description": "File extensions without the leading dot.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "file_names": {
+          "default": [],
+          "description": "Exact file names, such as `Justfile`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "line_comment": {
+          "description": "Overrides the line comment marker.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Language name as Vireo shows it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "MenuContribution": {
+      "additionalProperties": false,
+      "description": "A command added to a context menu, titled as the command is.",
+      "properties": {
+        "command": {
+          "description": "Id of a command the extension declares.",
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/MenuPlace",
+          "description": "The menu the item joins."
+        },
+        "when": {
+          "$ref": "#/$defs/When",
+          "description": "Limits when the item is listed; the language is the one of the file\nthe menu is about."
+        }
+      },
+      "required": [
+        "place",
+        "command"
+      ],
+      "type": "object"
+    },
+    "MenuPlace": {
+      "description": "The places a menu item can be added to.",
+      "oneOf": [
+        {
+          "const": "editor",
+          "description": "`editor`: The menu of the right mouse button in an editor.",
+          "type": "string"
+        },
+        {
+          "const": "explorer-file",
+          "description": "`explorer-file`: The menu of a file in the explorer.",
+          "type": "string"
+        },
+        {
+          "const": "explorer-folder",
+          "description": "`explorer-folder`: The menu of a folder in the explorer.",
+          "type": "string"
+        },
+        {
+          "const": "tab",
+          "description": "`tab`: The menu of a tab.",
+          "type": "string"
+        }
+      ]
+    },
+    "Permission": {
+      "description": "Something the extension must ask for before the API behind it exists.",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "`network`: Send and receive data over the network."
+        },
+        {
+          "const": "files:outside-project",
+          "description": "`files:outside-project`: Read files outside the folders you have open."
+        },
+        {
+          "const": "process",
+          "description": "`process`: Run programs on this computer."
+        }
+      ]
+    },
+    "ServerContribution": {
+      "additionalProperties": false,
+      "description": "A language server the extension asks Vireo to run.",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Arguments passed to the executable.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "description": "Executable to start.",
+          "type": "string"
+        },
+        "language": {
+          "description": "Language the server handles.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name of the server.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
+    "SettingContribution": {
+      "additionalProperties": false,
+      "description": "A typed setting of the extension, edited in Vireo's settings and read by\nthe script.",
+      "properties": {
+        "default": {
+          "description": "Value until the person sets one: `false` for a bool, `0` for a number,\nan empty string for a string and the first option for an enum.",
+          "type": [
+            "boolean",
+            "number",
+            "string"
+          ]
+        },
+        "description": {
+          "default": "",
+          "description": "One line telling what the setting does.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Name in the settings file and for the script: lowercase letters,\ndigits and `_`, starting with a letter.",
+          "type": "string"
+        },
+        "max": {
+          "description": "Largest accepted value of a number.",
+          "type": "number"
+        },
+        "min": {
+          "description": "Smallest accepted value of a number.",
+          "type": "number"
+        },
+        "options": {
+          "default": [],
+          "description": "The accepted values of an enum, in the order they are listed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "Name shown on the row; the key, spelled out, when unset.",
+          "type": "string"
+        },
+        "type": {
+          "description": "What the setting holds: `bool`, `number`, `string` or `enum`.",
+          "oneOf": [
+            {
+              "const": "bool",
+              "description": "`bool`: On or off."
+            },
+            {
+              "const": "number",
+              "description": "`number`: A number; whole when its default and limits are written without a fraction."
+            },
+            {
+              "const": "string",
+              "description": "`string`: Free text."
+            },
+            {
+              "const": "enum",
+              "description": "`enum`: One of the names in `options`."
+            }
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "Setting",
+      "type": "object"
+    },
+    "StatusItemContribution": {
+      "additionalProperties": false,
+      "description": "An item of the status bar that exists as soon as Vireo starts, before the\nscript does.",
+      "properties": {
+        "command": {
+          "description": "Id of a command the extension declares, or of one of Vireo's, run when the item is clicked.",
+          "type": "string"
+        },
+        "icon": {
+          "description": "Name of a Lucide icon drawn before the text.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Name the script updates it by with `vireo.window.set_status`.",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "description": "Text shown until the script sets another.",
+          "type": "string"
+        },
+        "tooltip": {
+          "description": "Shown while the pointer rests on the item.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/When",
+          "description": "Limits when the item is listed."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ThemeContribution": {
+      "additionalProperties": false,
+      "description": "A theme file shipped by an extension.",
+      "properties": {
+        "path": {
+          "description": "Path of the `.toml` theme, relative to the extension folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "ToolContribution": {
+      "additionalProperties": false,
+      "description": "A small icon button in the header of a view that runs a command.",
+      "properties": {
+        "command": {
+          "description": "The command it runs: one the extension declares, or one of Vireo's.",
+          "type": "string"
+        },
+        "icon": {
+          "description": "Lucide icon name, such as `refresh-cw`.",
+          "type": "string"
+        },
+        "tooltip": {
+          "description": "What the button does, as its tip says.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "icon",
+        "tooltip",
+        "command"
+      ],
+      "type": "object"
+    },
+    "ViewContribution": {
+      "additionalProperties": false,
+      "description": "A view the extension draws, shown in the sidebar or the bottom panel.",
+      "properties": {
+        "icon": {
+          "description": "Lucide icon name of the view's button on the rail, such as `notebook-pen`. A view in the\npanel is a tab with no icon.",
+          "type": "string"
+        },
+        "id": {
+          "description": "View id; starts with the extension id followed by `.`.",
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/ViewLocation",
+          "description": "Where the view is shown; the sidebar when left out."
+        },
+        "title": {
+          "description": "Title of the view.",
+          "type": "string"
+        },
+        "tools": {
+          "description": "Buttons in the header of the view. A script may set others in their place.",
+          "items": {
+            "$ref": "#/$defs/ToolContribution"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "ViewLocation": {
+      "description": "Where a view is shown.",
+      "oneOf": [
+        {
+          "const": "sidebar",
+          "description": "`sidebar`: In the sidebar, with a button on the view rail.",
+          "type": "string"
+        },
+        {
+          "const": "panel",
+          "description": "`panel`: As a tab of the bottom panel, beside the terminal and the problems.",
+          "type": "string"
+        }
+      ]
+    },
+    "When": {
+      "description": "Where the contribution applies: `editor` (a text editor has the focus)                 and `language:<name>` (the file is in that language), joined with `&&`.",
+      "examples": [
+        "editor",
+        "editor && language:rust"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The manifest of a Vireo extension: what it is and everything it contributes.",
+  "properties": {
+    "activation": {
+      "description": "Events that start the script. Unset or empty, the script starts when\none of the declared commands runs or one of the declared views is\nopened. After parsing it is never empty when the extension declares\ncommands or views.",
+      "items": {
+        "$ref": "#/$defs/Activation"
+      },
+      "type": "array"
+    },
+    "api": {
+      "description": "Major version of the extension API the extension is written for, such\nas `\"1\"`; a minor part is accepted and ignored. Unset means the\ncurrent version.",
+      "type": "string"
+    },
+    "authors": {
+      "default": [],
+      "description": "Author names.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "commands": {
+      "description": "Commands the script may register.",
+      "items": {
+        "$ref": "#/$defs/CommandContribution"
+      },
+      "type": "array"
+    },
+    "description": {
+      "description": "One-line description.",
+      "type": "string"
+    },
+    "icon_themes": {
+      "description": "Contributed icon theme files.",
+      "items": {
+        "$ref": "#/$defs/IconThemeContribution"
+      },
+      "type": "array"
+    },
+    "id": {
+      "description": "Unique id: lowercase `[a-z0-9-]` segments separated by `.`.",
+      "type": "string"
+    },
+    "keybindings": {
+      "description": "Key bindings for the extension's commands.",
+      "items": {
+        "$ref": "#/$defs/KeybindingContribution"
+      },
+      "type": "array"
+    },
+    "language_servers": {
+      "description": "Contributed language servers.",
+      "items": {
+        "$ref": "#/$defs/ServerContribution"
+      },
+      "type": "array"
+    },
+    "languages": {
+      "description": "Contributed language associations.",
+      "items": {
+        "$ref": "#/$defs/LanguageContribution"
+      },
+      "type": "array"
+    },
+    "main": {
+      "description": "Luau entry script, relative to the extension folder.",
+      "type": "string"
+    },
+    "menus": {
+      "description": "Commands added to context menus.",
+      "items": {
+        "$ref": "#/$defs/MenuContribution"
+      },
+      "type": "array"
+    },
+    "name": {
+      "description": "Display name.",
+      "type": "string"
+    },
+    "permissions": {
+      "description": "What the extension asks to be allowed to do; the APIs behind a\npermission do not exist without it.",
+      "items": {
+        "$ref": "#/$defs/Permission"
+      },
+      "type": "array"
+    },
+    "settings": {
+      "description": "Typed settings shown under the extension in Vireo's settings.",
+      "items": {
+        "$ref": "#/$defs/SettingContribution"
+      },
+      "type": "array"
+    },
+    "status_items": {
+      "description": "Items the extension adds to the status bar.",
+      "items": {
+        "$ref": "#/$defs/StatusItemContribution"
+      },
+      "type": "array"
+    },
+    "themes": {
+      "description": "Contributed theme files.",
+      "items": {
+        "$ref": "#/$defs/ThemeContribution"
+      },
+      "type": "array"
+    },
+    "version": {
+      "description": "`major.minor.patch` with an optional `-pre` suffix.",
+      "type": "string"
+    },
+    "views": {
+      "description": "Views the script may register.",
+      "items": {
+        "$ref": "#/$defs/ViewContribution"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "version"
+  ],
+  "title": "Vireo extension manifest",
+  "type": "object"
+}
