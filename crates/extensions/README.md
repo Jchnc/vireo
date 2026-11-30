@@ -44,6 +44,9 @@ id = "acme.word-count.stats"   # must start with the extension id and a dot
 title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
 location = "sidebar"           # "sidebar" (the default) or "panel"
 icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when missing
+tools = [                      # optional buttons in the header, up to 8
+	{ icon = "refresh-cw", tooltip = "Refresh", command = "acme.word-count.count" },
+]
 ```
 
 `permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders) and `process` (run programs). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
@@ -234,9 +237,12 @@ id = "acme.word-count.stats"   # must start with the extension id and a dot
 title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
 location = "panel"             # "sidebar" (the default) or "panel"
 icon = "chart-bar"             # optional Lucide icon name of the rail button; a puzzle piece when missing
+tools = [                      # optional buttons in the header, up to 8
+	{ icon = "refresh-cw", tooltip = "Refresh", command = "acme.word-count.count" },
+]
 ```
 
-A view with `location = "sidebar"` is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. One with `location = "panel"` is a tab of the bottom panel, after Problems, Terminal and Debug Console: it has no icon, its badge is the count after its title, and when the panel is too narrow for every tab it goes behind the chevron with the others. The panel remembers which tab it showed. Either way the script registers what the view shows with `vireo.views.register`, see [Views](#views), and the extension starts the first time the view is shown. The palette lists `View: Show <title>` for each view, which shows it and moves the focus into it.
+A view with `location = "sidebar"` is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. One with `location = "panel"` is a tab of the bottom panel, after Problems, Terminal and Debug Console: it has no icon, its badge is the count after its title, and when the panel is too narrow for every tab it goes behind the chevron with the others. The panel remembers which tab it showed. Either way the script registers what the view shows with `vireo.views.register`, see [Views](#views), and the extension starts the first time the view is shown. The palette lists `View: Show <title>` for each view, which shows it and moves the focus into it. The `tools` are the small icon buttons of the view's header, beside its title; each runs a command, one of the extension's or one of Vireo's, see [Header tools and badges](#header-tools-and-badges).
 
 ### Permissions
 
@@ -613,6 +619,31 @@ end)
 
 ```lua
 view:set_badge(#unread)
+```
+
+### Header tools and badges
+
+The header of a view holds its title, and beside it a few icon buttons, which are the tools of the view. The manifest declares tools that run a command; a script can set others in their place, which run its own functions. A view in the sidebar shows them where Vireo's own views show theirs, and a view in the panel before the buttons that maximize and close it; the ones that do not fit go behind a `…` menu.
+
+```lua
+vireo.views.set_tools(id, tools)
+```
+Sets the tools of the view `id`, a table of up to 8 of `{ icon, tooltip, on_click, disabled }`. Give `on_click` to run a function, or `command` to run a command, one of the extension's or one of Vireo's; `disabled` dims the button. `nil` puts back the tools the manifest declares. A function runs like that of a button in the view, so the view is drawn again after it. `view:set_tools(tools)` does the same for the view it is called on.
+
+```lua
+vireo.views.set_tools("acme.clicker.main", {
+	{ icon = "refresh-cw", tooltip = "Refresh", on_click = function() scan() end },
+	{ icon = "trash-2", tooltip = "Clear", command = "acme.clicker.clear", disabled = #items == 0 },
+})
+```
+
+```lua
+vireo.views.set_badge(id, count)
+```
+Puts `count` on the icon of the view `id` on the rail, or after the title of its tab in the panel; `nil` takes it away. It needs no render function and no view on screen, so an extension that starts with `onStartup` can show what is waiting before anyone opens the view:
+
+```lua
+vireo.views.set_badge("acme.inbox.main", #unread)
 ```
 
 ### Elements

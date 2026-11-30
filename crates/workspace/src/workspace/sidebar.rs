@@ -460,6 +460,12 @@ impl Workspace {
             (SidebarView::Extensions, _) => {
                 crate::extensions_panel::tools(&self.extensions_ui.panel)
             }
+            (SidebarView::ExtensionView(id), _) => self
+                .sidebar
+                .extension_views
+                .get(&id)
+                .map(|view| crate::extension_views::tools(view, id, cx))
+                .unwrap_or_default(),
             _ => Vec::new(),
         };
         let header = self.render_sidebar_header(title, tools, width, cx);

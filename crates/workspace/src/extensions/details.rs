@@ -97,6 +97,21 @@ pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
                 .collect(),
         });
     }
+    let tools: Vec<String> = manifest
+        .views
+        .iter()
+        .flat_map(|view| {
+            view.tools
+                .iter()
+                .map(|tool| format!("{}: {}", view.title, tool.tooltip))
+        })
+        .collect();
+    if !tools.is_empty() {
+        groups.push(Group {
+            title: "View tools",
+            lines: tools,
+        });
+    }
     groups.extend(bound_groups(manifest));
     let mut add = |title: &'static str, lines: Vec<String>| {
         if !lines.is_empty() {
@@ -240,6 +255,7 @@ title = "Go"
 id = "acme.x.log"
 title = "Log"
 location = "panel"
+tools = [{ icon = "refresh-cw", tooltip = "Refresh", command = "acme.x.go" }]
 
 [[keybindings]]
 key = "alt-g"
@@ -274,6 +290,10 @@ title = "Goal"
                 Group {
                     title: "Views",
                     lines: vec!["Log (bottom panel)".to_owned()]
+                },
+                Group {
+                    title: "View tools",
+                    lines: vec!["Log: Refresh".to_owned()]
                 },
                 Group {
                     title: "Key bindings",

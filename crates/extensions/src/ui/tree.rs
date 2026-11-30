@@ -74,6 +74,28 @@ impl Node {
     }
 }
 
+/// A small icon button in the header of a view, beside the title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewTool {
+    /// Lucide icon name.
+    pub icon: String,
+    /// What the button does, as its tip says.
+    pub tooltip: String,
+    /// Whether it ignores presses.
+    pub disabled: bool,
+    /// What it runs.
+    pub action: ToolAction,
+}
+
+/// What a tool of a view's header runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolAction {
+    /// The command with this id: one of the extension's, or one of Vireo's.
+    Command(String),
+    /// A function of the script, named by the id the interface sends back.
+    Handler(HandlerId),
+}
+
 /// A button shown on the header of a section or the row of a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {

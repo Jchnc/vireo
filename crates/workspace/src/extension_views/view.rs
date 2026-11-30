@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use vireo_extensions::{
-    Children, HandlerId, Input, Node, SelectOption, ViewEvent, ViewLocation, ViewState, ViewTree,
-    ViewUpdate, ViewValue,
+    Children, HandlerId, Input, Node, SelectOption, ToolAction, ViewEvent, ViewLocation, ViewState,
+    ViewTree, ViewUpdate, ViewValue,
 };
+use vireo_ui::form::FieldSize;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::select::{SelectEvent, SelectState};
@@ -21,6 +22,7 @@ use vireo_ui::list::Scope;
 use vireo_ui::loading::{SkeletonRows, Spinner, after_delay};
 use vireo_ui::scrolled;
 use vireo_ui::sidebar::{EmptyState, LinkButton};
+use vireo_ui::tool_strip::{Tool, ToolStrip};
 use vireo_ui::zoom::{crisp, zoomed};
 
 use super::id::ViewId;
@@ -29,7 +31,7 @@ use super::{
     Activate, Collapse, Expand, KEY_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious,
 };
 use crate::bottom_tabs::{self, Tab};
-use crate::extensions;
+use crate::extensions::{self, RunExtensionCommand};
 use crate::tree_guides;
 
 /// How tall a row is, at a zoom of one.
@@ -571,6 +573,39 @@ impl ExtensionView {
     }
 }
 
+/// The tools in the header of the view `id`, which `view` shows: the buttons it declares, or
+/// those its script set. Each runs its command, or its function by way of the view, which
+/// keeps count of what it sent.
+pub(crate) fn tools(
+    view: &Entity<ExtensionView>,
+    id: ViewId,
+    cx: &vireo_ui::gpui::App,
+) -> Vec<Tool> {
+    extensions::view_tools(id, cx)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(at, tool)| {
+            let icon = vireo_ui::lucide(&tool.icon)?;
+            let name = format!("{}-tool-{at}", id.as_str());
+            let action = tool.action;
+            Some(
+                Tool::new(name, icon, tool.tooltip)
+                    .disabled(tool.disabled)
+                    .on_view(view, move |view, window, cx| match &action {
+                        ToolAction::Handler(handler) => view.run(handler, ViewValue::None, cx),
+                        ToolAction::Command(command) => {
+                            let run = RunExtensionCommand {
+                                id: command.clone(),
+                                path: None,
+                            };
+                            window.dispatch_action(Box::new(run), cx);
+                        }
+                    }),
+            )
+        })
+        .collect()
+}
+
 /// The row a list says starts selected, if any.
 fn first_selected(nodes: &[Node]) -> Option<String> {
     nodes.iter().find_map(|node| match node {
@@ -629,8 +664,14 @@ impl Render for ExtensionView {
             .size_full()
             .text_size(zoomed(12.5))
             .when(panel, |el| {
+                let tools = tools(&cx.entity(), self.id, cx);
+                // What the strip needs to show every tool: a button and the gap after it.
+                let count = f32::from(u8::try_from(tools.len()).unwrap_or(u8::MAX));
+                let reserve = count * (FieldSize::Small.height() + 2.0);
+                let strip = ToolStrip::new("extension-view-tools", tools);
                 el.bg(theme.background).text_color(theme.foreground).child(
                     bottom_tabs::header(Tab::Extension(self.id), self.problems)
+                        .extra(strip.into_any_element(), reserve)
                         .maximized(self.maximized),
                 )
             })

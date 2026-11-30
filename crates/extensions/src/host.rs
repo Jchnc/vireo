@@ -14,7 +14,7 @@ use crate::extension::Extension;
 use crate::manifest::Activation;
 use crate::profile::{Profile, Profiler};
 use crate::snapshot::{EditorSnapshot, Folder, Position, Shared};
-use crate::ui::{ViewEvent, ViewUpdate};
+use crate::ui::{ViewEvent, ViewTool, ViewUpdate};
 use crate::worker::{self, Job, WorkerSpec};
 
 /// Largest document sent to a command as `ctx.text`; bigger ones are omitted.
@@ -143,6 +143,16 @@ pub enum Request {
         view: String,
         /// The count to show.
         count: Option<u32>,
+    },
+    /// Set the buttons in the header of a view, or with `None` put back those the manifest
+    /// declares.
+    ViewTools {
+        /// Extension id.
+        extension: String,
+        /// Id of the view.
+        view: String,
+        /// The tools, in order.
+        tools: Option<Vec<ViewTool>>,
     },
     /// Replace the marks this extension draws in `file`; none removes them.
     Decorate {

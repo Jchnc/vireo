@@ -22,8 +22,8 @@ use futures::channel::mpsc;
 use serde_json::Value;
 use vireo_extensions::{
     CommandContext, EditorSnapshot, Event, Extension, Folder, Host, MenuPlace, PREFERENCES_FILE,
-    Preferences, Profile, Request, ServerContribution, Severity, Token, ViewEvent, ViewLocation,
-    ViewState, ViewUpdate, When, check, script_site,
+    Preferences, Profile, Request, ServerContribution, Severity, Token, ToolAction, ViewEvent,
+    ViewLocation, ViewState, ViewTool, ViewUpdate, When, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -45,6 +45,8 @@ pub(crate) struct ViewDecl {
     pub location: ViewLocation,
     /// The Lucide name of its icon.
     pub icon: Option<String>,
+    /// The buttons its header has until the script sets others.
+    pub tools: Vec<ViewTool>,
 }
 
 /// Shows the view `id` of an extension as a tab of the bottom panel. The tabs carry it.
@@ -100,6 +102,8 @@ pub(crate) struct Extensions {
     pub(crate) views: Vec<ViewDecl>,
     /// The counts on the icons of views, by view.
     pub(crate) badges: HashMap<ViewId, u32>,
+    /// The buttons scripts put in the headers of their views, by view, in place of the declared.
+    pub(crate) tools: HashMap<ViewId, Vec<ViewTool>>,
     /// Every folder found, including those that did not load and those switched off.
     entries: Vec<Entry>,
     preferences: Preferences,
@@ -291,6 +295,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
         menus: Vec::new(),
         views: Vec::new(),
         badges: HashMap::new(),
+        tools: HashMap::new(),
         entries,
         preferences,
         failures: HashMap::new(),
@@ -378,6 +383,7 @@ fn apply(reread: bool, cx: &mut App) {
     state.views = view_decls(&list);
     let declared: HashSet<ViewId> = state.views.iter().map(|view| view.id).collect();
     state.badges.retain(|id, _| declared.contains(id));
+    state.tools.retain(|id, _| declared.contains(id));
     state.list = list;
     state.contributed = contributed;
     announce(changes, cx);
@@ -930,6 +936,16 @@ fn view_decls(list: &[Extension]) -> Vec<ViewDecl> {
                 title: view.title.clone(),
                 location: view.location,
                 icon: view.icon.clone(),
+                tools: view
+                    .tools
+                    .iter()
+                    .map(|tool| ViewTool {
+                        icon: tool.icon.clone(),
+                        tooltip: tool.tooltip.clone(),
+                        disabled: false,
+                        action: ToolAction::Command(tool.command.clone()),
+                    })
+                    .collect(),
             })
         })
         .collect()
@@ -975,6 +991,18 @@ pub(crate) fn view_named(id: &str, cx: &App) -> Option<(ViewId, ViewLocation)> {
 /// The count on the icon of the view `id`, if it has one.
 pub(crate) fn view_badge(id: ViewId, cx: &App) -> Option<u32> {
     cx.try_global::<Extensions>()?.badges.get(&id).copied()
+}
+
+/// The buttons in the header of the view `id`: those its script set, or those it declares.
+pub(crate) fn view_tools(id: ViewId, cx: &App) -> Vec<ViewTool> {
+    let Some(extensions) = cx.try_global::<Extensions>() else {
+        return Vec::new();
+    };
+    extensions
+        .tools
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| view_decl(id, cx).map_or_else(Vec::new, |view| view.tools.clone()))
 }
 
 /// The title of the view `id`.
@@ -1080,14 +1108,26 @@ pub(crate) fn run_in_window(id: String, cx: &mut App) {
 /// Does what a script asked, in the window used last. What a view draws goes to every window,
 /// which each show it.
 fn carry_out(request: Request, cx: &mut App) {
-    if let Request::ViewBadge { view, count, .. } = &request {
+    if let Request::ViewBadge { .. } | Request::ViewTools { .. } = &request {
         if cx.has_global::<Extensions>() {
             let extensions = cx.global_mut::<Extensions>();
-            let id = ViewId::new(view);
-            match count {
-                Some(count) => extensions.badges.insert(id, *count),
-                None => extensions.badges.remove(&id),
-            };
+            match &request {
+                Request::ViewBadge { view, count, .. } => {
+                    let id = ViewId::new(view);
+                    match count {
+                        Some(count) => extensions.badges.insert(id, *count),
+                        None => extensions.badges.remove(&id),
+                    };
+                }
+                Request::ViewTools { view, tools, .. } => {
+                    let id = ViewId::new(view);
+                    match tools {
+                        Some(tools) => extensions.tools.insert(id, tools.clone()),
+                        None => extensions.tools.remove(&id),
+                    };
+                }
+                _ => {}
+            }
         }
         for target in crate::windows::all(cx) {
             target.update(cx, |_, _, cx| cx.notify());

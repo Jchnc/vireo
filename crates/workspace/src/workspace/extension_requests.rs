@@ -84,7 +84,7 @@ impl Workspace {
                 self.open_path(path, window, cx);
             }
             // Updates of views reach every window, through `apply_view_update`.
-            Request::ViewUpdate(_) | Request::ViewBadge { .. } => {}
+            Request::ViewUpdate(_) | Request::ViewBadge { .. } | Request::ViewTools { .. } => {}
             Request::Decorate {
                 extension,
                 file,

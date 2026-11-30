@@ -227,6 +227,17 @@ type EmptyProps = {
 	action: { label: string, icon: string?, on_click: (() -> ())? }?,
 }
 
+--- A button in the header of a view: give `on_click` to run a function, or `command` to run
+--- a command of the extension or of Vireo.
+type ViewTool = {
+	--- A Lucide icon name in kebab case.
+	icon: string,
+	tooltip: string,
+	on_click: (() -> ())?,
+	command: string?,
+	disabled: boolean?,
+}
+
 --- The table a view's render function receives.
 type View = {
 	id: string,
@@ -236,6 +247,8 @@ type View = {
 	render: (self: View, tree: Child | { Child }) -> (),
 	--- Puts a count on the view's icon on the rail; nil takes it away.
 	set_badge: (self: View, count: number?) -> (),
+	--- Sets the buttons in the header of the view; nil puts back those the manifest declares.
+	set_tools: (self: View, tools: { ViewTool }?) -> (),
 }
 
 type StorageScope = "global" | "workspace"
@@ -322,6 +335,10 @@ declare vireo: {
 		--- Says what a view shows: the function returns its elements, and is called when the
 		--- view is shown and after anything done in it.
 		register: (id: string, render: (view: View) -> (Child | { Child } | nil)) -> (),
+		--- Puts a count on the icon of a view, even before it is drawn; nil takes it away.
+		set_badge: (id: string, count: number?) -> (),
+		--- Sets the buttons in the header of a view, up to 8; nil puts back those the manifest declares.
+		set_tools: (id: string, tools: { ViewTool }?) -> (),
 	},
 	--- Helpers that build the elements of a view.
 	ui: {

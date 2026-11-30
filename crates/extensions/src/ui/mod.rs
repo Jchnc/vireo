@@ -20,7 +20,7 @@ pub(crate) use runtime::ViewRuntime;
 pub use tree::{
     Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
     MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
-    ViewTree, count_nodes,
+    ToolAction, ViewTool, ViewTree, count_nodes,
 };
 
 /// What the interface tells an extension about one of its views.

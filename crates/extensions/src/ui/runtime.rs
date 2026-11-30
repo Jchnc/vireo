@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mlua::{Error, Function, Lua, Result, Table, Value};
 
 use super::build::{self, Built};
-use super::tree::ViewTree;
+use super::tree::{HandlerId, ToolAction, ViewTool, ViewTree};
 use super::{ViewEvent, ViewState, ViewUpdate, ViewValue};
 use crate::host::{Request, RequestSink};
+use crate::manifest::MAX_VIEW_TOOLS;
 use crate::worker::describe;
 
 /// What the script registered for one view, and what the interface knows of it.
@@ -42,6 +43,9 @@ struct Slot {
 #[derive(Default)]
 struct Shared {
     slots: HashMap<String, Slot>,
+    /// The functions of the tools a script set in the headers of its views, by view and then by
+    /// the id the interface sends back.
+    tools: HashMap<String, HashMap<String, Function>>,
 }
 
 /// The state of an extension's views: shared by the functions of `vireo.views`
@@ -124,24 +128,77 @@ impl ViewRuntime {
         object.set(
             "set_badge",
             lua.create_function(move |_, (_, count): (Table, Option<f64>)| {
-                if count.is_some_and(|count| count.fract() != 0.0 || count < 0.0) {
-                    return Err(Error::runtime(
-                        "`set_badge` takes a whole number from 0, or nil to remove the count",
-                    ));
-                }
-                // The cast keeps a whole number from 0; a larger one is shown as the largest.
-                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let count = count.map(|count| count as u32);
-                (runtime.sink)(Request::ViewBadge {
-                    extension: runtime.extension.to_string(),
-                    view: view.clone(),
-                    count,
-                });
-                Ok(())
+                runtime.set_badge(&view, count)
+            })?,
+        )?;
+        let runtime = self.clone();
+        let view = id.to_owned();
+        object.set(
+            "set_tools",
+            lua.create_function(move |_, (_, tools): (Table, Value)| {
+                runtime.set_tools(&view, &tools)
             })?,
         )?;
         object.set_readonly(true);
         Ok(object)
+    }
+
+    /// Whether the manifest declares the view `id`; the functions that name a view before it
+    /// is drawn say what is wrong when it does not.
+    fn check_declared(&self, id: &str) -> Result<()> {
+        if self.declared.contains(id) {
+            Ok(())
+        } else {
+            Err(Error::runtime(format!(
+                "view `{id}` is not declared in extension.toml"
+            )))
+        }
+    }
+
+    /// `vireo.views.set_badge(id, count)`: the count on the icon of a view, or none with `nil`.
+    /// It needs no render function, so a view can carry one before it is first drawn.
+    pub(crate) fn set_badge(&self, id: &str, count: Option<f64>) -> Result<()> {
+        self.check_declared(id)?;
+        if count.is_some_and(|count| count.fract() != 0.0 || count < 0.0) {
+            return Err(Error::runtime(
+                "`set_badge` takes a whole number from 0, or nil to remove the count",
+            ));
+        }
+        // The cast keeps a whole number from 0; a larger one is shown as the largest.
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = count.map(|count| count as u32);
+        (self.sink)(Request::ViewBadge {
+            extension: self.extension.to_string(),
+            view: id.to_owned(),
+            count,
+        });
+        Ok(())
+    }
+
+    /// `vireo.views.set_tools(id, tools)`: the buttons in the header of a view, in place of
+    /// those the manifest declares, which come back with `nil`.
+    pub(crate) fn set_tools(&self, id: &str, tools: &Value) -> Result<()> {
+        self.check_declared(id)?;
+        let (tools, handlers) = match tools {
+            Value::Nil => (None, HashMap::new()),
+            Value::Table(list) => {
+                let (tools, handlers) = tools_of(list)?;
+                (Some(tools), handlers)
+            }
+            other => {
+                return Err(Error::runtime(format!(
+                    "tools are a table of tables, or nil, not a {}",
+                    other.type_name()
+                )));
+            }
+        };
+        self.lock().tools.insert(id.to_owned(), handlers);
+        (self.sink)(Request::ViewTools {
+            extension: self.extension.to_string(),
+            view: id.to_owned(),
+            tools,
+        });
+        Ok(())
     }
 
     fn with_slot(&self, id: &str, change: impl FnOnce(&mut Slot)) {
@@ -155,6 +212,23 @@ impl ViewRuntime {
     pub(crate) fn event(&self, id: &str, event: ViewEvent, seq: u64) -> Result<()> {
         let call = {
             let mut shared = self.lock();
+            // A tool of the header is a function of the script that no tree names.
+            if let ViewEvent::Run { handler, value } = &event
+                && let Some(function) = shared
+                    .tools
+                    .get(id)
+                    .and_then(|tools| tools.get(handler))
+                    .cloned()
+            {
+                let value = value.clone();
+                if let Some(slot) = shared.slots.get_mut(id) {
+                    slot.handled = seq;
+                    slot.owed = true;
+                    slot.stale = true;
+                }
+                drop(shared);
+                return call_with(&function, value);
+            }
             let Some(slot) = shared.slots.get_mut(id) else {
                 drop(shared);
                 // A view the manifest declares and the script never registered would wait for
@@ -197,14 +271,10 @@ impl ViewRuntime {
                 }
             }
         };
-        if let Some((function, value)) = call {
-            match value {
-                ViewValue::None => function.call::<()>(())?,
-                ViewValue::Text(text) => function.call::<()>(text)?,
-                ViewValue::Bool(flag) => function.call::<()>(flag)?,
-            }
+        match call {
+            Some((function, value)) => call_with(&function, value),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// The views that have something to tell the interface.
@@ -303,4 +373,60 @@ impl ViewRuntime {
         };
         Ok(Some(ViewState::Ready(shared_tree)))
     }
+}
+
+/// Calls the function of an element with what the person did to it.
+fn call_with(function: &Function, value: ViewValue) -> Result<()> {
+    match value {
+        ViewValue::None => function.call::<()>(()),
+        ViewValue::Text(text) => function.call::<()>(text),
+        ViewValue::Bool(flag) => function.call::<()>(flag),
+    }
+}
+
+/// The tools a script describes: tables with an `icon`, a `tooltip` and either an `on_click`
+/// function or a `command`, and the functions by the id the interface names them with.
+fn tools_of(list: &Table) -> Result<(Vec<ViewTool>, HashMap<String, Function>)> {
+    let mut tools = Vec::new();
+    let mut handlers = HashMap::new();
+    for (index, tool) in list.sequence_values::<Table>().enumerate() {
+        let tool = tool?;
+        if tools.len() == MAX_VIEW_TOOLS {
+            return Err(Error::runtime(format!(
+                "a view has at most {MAX_VIEW_TOOLS} tools"
+            )));
+        }
+        let text = |field: &str| -> Result<String> {
+            tool.get::<Option<String>>(field)?
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| {
+                    Error::runtime(format!("tool {}: `{field}` must be a string", index + 1))
+                })
+        };
+        let (icon, tooltip) = (text("icon")?, text("tooltip")?);
+        let action = match (
+            tool.get::<Option<Function>>("on_click")?,
+            tool.get::<Option<String>>("command")?,
+        ) {
+            (Some(function), None) => {
+                let id = format!("tool-{index}");
+                handlers.insert(id.clone(), function);
+                ToolAction::Handler(HandlerId::from(id))
+            }
+            (None, Some(command)) => ToolAction::Command(command),
+            _ => {
+                return Err(Error::runtime(format!(
+                    "tool {} needs an `on_click` function or a `command`, and not both",
+                    index + 1
+                )));
+            }
+        };
+        tools.push(ViewTool {
+            icon,
+            tooltip,
+            disabled: tool.get::<Option<bool>>("disabled")?.unwrap_or(false),
+            action,
+        });
+    }
+    Ok((tools, handlers))
 }

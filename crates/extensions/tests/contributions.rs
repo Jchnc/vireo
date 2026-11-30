@@ -134,6 +134,51 @@ fn a_view_is_in_the_sidebar_unless_it_says_it_is_in_the_panel() {
 }
 
 #[test]
+fn a_view_declares_tools_that_run_a_command() {
+    let view = |tools: &str| {
+        parse(&format!(
+            "[[views]]\nid = \"acme.demo.log\"\ntitle = \"Log\"\ntools = {tools}\n"
+        ))
+    };
+    let manifest = view(
+        "[{ icon = \"refresh-cw\", tooltip = \"Refresh\", command = \"acme.demo.run\" }, \
+         { icon = \"save\", tooltip = \"Save all\", command = \"vireo.file.save-all\" }]",
+    )
+    .unwrap();
+    let tools = &manifest.views[0].tools;
+    assert_eq!(tools.len(), 2);
+    assert_eq!(
+        (tools[0].icon.as_str(), tools[0].tooltip.as_str()),
+        ("refresh-cw", "Refresh")
+    );
+    assert_eq!(tools[1].command, "vireo.file.save-all");
+
+    let unknown = view("[{ icon = \"x\", tooltip = \"y\", command = \"acme.demo.other\" }]")
+        .expect_err("a command that is not there")
+        .to_string();
+    assert!(unknown.contains("not a declared command"), "{unknown}");
+    let tip = view("[{ icon = \"x\", tooltip = \" \", command = \"acme.demo.run\" }]")
+        .expect_err("no tip")
+        .to_string();
+    assert!(tip.contains("non-empty `tooltip`"), "{tip}");
+    let many = format!(
+        "[{}]",
+        ["{ icon = \"x\", tooltip = \"y\", command = \"acme.demo.run\" }"; 9].join(", ")
+    );
+    assert!(
+        view(&many)
+            .expect_err("too many")
+            .to_string()
+            .contains("more than 8 tools")
+    );
+    let stray =
+        view("[{ icon = \"x\", tooltip = \"y\", command = \"acme.demo.run\", on_click = 1 }]")
+            .expect_err("an unknown key")
+            .to_string();
+    assert!(stray.contains("on_click"), "{stray}");
+}
+
+#[test]
 fn when_conditions_are_minimal_and_checked() {
     let when = When::try_from("editor && language:rust".to_owned()).unwrap();
     assert!(when.holds(true, Some("Rust")));

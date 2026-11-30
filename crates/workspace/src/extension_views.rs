@@ -19,7 +19,7 @@ use vireo_ui::gpui;
 use vireo_ui::gpui::{App, KeyBinding, actions};
 
 pub(crate) use id::ViewId;
-pub(crate) use view::ExtensionView;
+pub(crate) use view::{ExtensionView, tools};
 
 pub(crate) const KEY_CONTEXT: &str = "ExtensionView";
 

@@ -167,7 +167,25 @@ pub struct ViewContribution {
     /// panel is a tab with no icon.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Buttons in the header of the view. A script may set others in their place.
+    #[serde(default)]
+    pub tools: Vec<ToolContribution>,
 }
+
+/// A small icon button in the header of a view that runs a command.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolContribution {
+    /// Lucide icon name, such as `refresh-cw`.
+    pub icon: String,
+    /// What the button does, as its tip says.
+    pub tooltip: String,
+    /// The command it runs: one the extension declares, or one of Vireo's.
+    pub command: String,
+}
+
+/// The most tools a view's header may hold.
+pub const MAX_VIEW_TOOLS: usize = 8;
 
 /// An event that starts an extension's script.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -419,6 +437,7 @@ impl Manifest {
         let mut seen = HashSet::new();
         for view in &self.views {
             let id = view.id.as_str();
+            self.validate_tools(view, fail)?;
             if id.strip_prefix(&prefix).unwrap_or_default().is_empty() {
                 return Err(fail(
                     id,
@@ -438,6 +457,43 @@ impl Manifest {
             }
             if !seen.insert(id) {
                 return Err(fail(id, format!("view `{id}` is declared twice")));
+            }
+        }
+        Ok(())
+    }
+
+    /// The tools in the header of `view`: each has an icon, a tip and a command that exists.
+    fn validate_tools(
+        &self,
+        view: &ViewContribution,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        let id = view.id.as_str();
+        if view.tools.len() > MAX_VIEW_TOOLS {
+            return Err(fail(
+                id,
+                format!("view `{id}` has more than {MAX_VIEW_TOOLS} tools"),
+            ));
+        }
+        for tool in &view.tools {
+            for (field, value) in [("icon", &tool.icon), ("tooltip", &tool.tooltip)] {
+                if value.trim().is_empty() {
+                    return Err(fail(
+                        id,
+                        format!("a tool of view `{id}` needs a non-empty `{field}`"),
+                    ));
+                }
+            }
+            let command = tool.command.as_str();
+            if builtin_command(command).is_none()
+                && !self.commands.iter().any(|declared| declared.id == command)
+            {
+                return Err(fail(
+                    command,
+                    format!(
+                        "a tool of view `{id}` refers to `{command}`, which is not a declared command"
+                    ),
+                ));
             }
         }
         Ok(())
