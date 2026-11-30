@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use vireo_editor_core::{Buffer, Point};
+use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_extensions::{MANIFEST_FILE, Template, id_for, scaffold};
 use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types::{Position, Range};
@@ -10,7 +12,7 @@ use vireo_ui::confirm::alert;
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{AppContext as _, Context, PathPromptOptions, Window};
+use vireo_ui::gpui::{AppContext as _, Context, Entity, PathPromptOptions, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
@@ -26,6 +28,55 @@ pub(super) fn problems_by_file(
     found
         .into_iter()
         .map(|(file, problems)| (file, problems.iter().map(problem_of).collect()))
+        .collect()
+}
+
+/// The origin of the diagnostics an extension under development gets in its files, and the
+/// source they are shown with.
+const DIAGNOSTICS_ORIGIN: &str = "extension";
+
+/// The text of the line `row` without the white space around it, as the bytes it spans. `None`
+/// for a line the file does not have and for one with nothing on it.
+fn line_span(buffer: &Buffer, row: usize) -> Option<std::ops::Range<usize>> {
+    if row >= buffer.line_count() {
+        return None;
+    }
+    let line = buffer.line(row).to_string();
+    let line = line.trim_end_matches(['\n', '\r']);
+    let text = line.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let start = line.len() - line.trim_start().len();
+    Some(
+        buffer.point_to_offset(Point { row, column: start })..buffer.point_to_offset(Point {
+            row,
+            column: start + text.len(),
+        }),
+    )
+}
+
+/// What is wrong in a file of an extension under development as an editor shows it: each
+/// problem that has a line underlines that line.
+fn diagnostics_of(problems: &[Problem], buffer: &Buffer) -> Vec<Diagnostic> {
+    problems
+        .iter()
+        .filter_map(|problem| {
+            let range = line_span(buffer, problem.line?.checked_sub(1)?)?;
+            Some(Diagnostic {
+                range,
+                severity: if problem.error {
+                    Severity::Error
+                } else {
+                    Severity::Warning
+                },
+                message: problem.message.clone(),
+                source: Some(DIAGNOSTICS_ORIGIN.to_owned()),
+                code: None,
+                code_url: None,
+                details: DiagnosticDetails::default(),
+            })
+        })
         .collect()
 }
 
@@ -50,6 +101,57 @@ fn problem_of(problem: &Problem) -> problems_panel::Problem {
 }
 
 impl Workspace {
+    /// The problems of the extensions under development in the file at `path`.
+    fn extension_problems_in<'a>(
+        problems: &'a [(PathBuf, Vec<Problem>)],
+        path: &Path,
+    ) -> &'a [Problem] {
+        problems
+            .iter()
+            .find(|(file, _)| file == path)
+            .map_or(&[], |(_, found)| found.as_slice())
+    }
+
+    /// Underlines in `editor` what is wrong in its file of an extension under development: a
+    /// mistake of the manifest or of a script, as `vireo ext check` finds it, or a script that
+    /// failed while it ran. Replaces what the file was marked with before.
+    pub(super) fn apply_extension_diagnostics(
+        &self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+            return;
+        };
+        let problems = Self::extension_problems_in(&self.extensions_ui.raw_problems, &path);
+        editor.update(cx, |view, cx| {
+            let buffer = view.editor().buffer();
+            let version = buffer.version();
+            let diagnostics = diagnostics_of(problems, &buffer);
+            drop(buffer);
+            view.set_diagnostics_from(DIAGNOSTICS_ORIGIN, version, diagnostics, cx);
+        });
+    }
+
+    /// The problems of the extensions under development changed from `before`: the editors with
+    /// a file they touch show what it is now, and lose what it no longer has.
+    pub(super) fn mark_extension_problems(
+        &self,
+        before: &[(PathBuf, Vec<Problem>)],
+        cx: &mut Context<Self>,
+    ) {
+        let editors: Vec<_> = self.hosts().cloned().collect();
+        for editor in &editors {
+            let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
+                continue;
+            };
+            let now = Self::extension_problems_in(&self.extensions_ui.raw_problems, &path);
+            if !now.is_empty() || !Self::extension_problems_in(before, &path).is_empty() {
+                self.apply_extension_diagnostics(editor, cx);
+            }
+        }
+    }
+
     pub(super) fn new_extension(
         &mut self,
         _: &NewExtension,
@@ -293,5 +395,67 @@ impl Workspace {
             });
         }
         window.push_notification(toast, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn problem(line: Option<usize>, error: bool) -> Problem {
+        Problem {
+            file: PathBuf::from("init.luau"),
+            line,
+            error,
+            message: "boom".to_owned(),
+        }
+    }
+
+    fn text(buffer: &Buffer, range: std::ops::Range<usize>) -> String {
+        buffer.slice(range).to_string()
+    }
+
+    #[test]
+    fn a_line_is_underlined_without_the_white_space_around_it() {
+        let buffer = Buffer::new("a = 1\n  \tprint(x)  \r\n\n");
+
+        let span = line_span(&buffer, 1).expect("a span");
+
+        assert_eq!(text(&buffer, span), "print(x)");
+        assert_eq!(
+            line_span(&buffer, 2),
+            None,
+            "an empty line has nothing to underline"
+        );
+        assert_eq!(line_span(&buffer, 9), None, "the file has no such line");
+    }
+
+    #[test]
+    fn a_problem_with_a_line_is_underlined_there_and_one_without_is_left_to_the_panel() {
+        let buffer = Buffer::new("local x = 1\nlocal y = nope(\n");
+        let found = [
+            problem(Some(2), true),
+            problem(Some(1), false),
+            problem(None, true),
+        ];
+
+        let diagnostics = diagnostics_of(&found, &buffer);
+
+        let shown: Vec<_> = diagnostics
+            .iter()
+            .map(|diagnostic| (text(&buffer, diagnostic.range.clone()), diagnostic.severity))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("local y = nope(".to_owned(), Severity::Error),
+                ("local x = 1".to_owned(), Severity::Warning),
+            ]
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.source.as_deref() == Some("extension"))
+        );
     }
 }

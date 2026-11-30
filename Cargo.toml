@@ -220,6 +220,9 @@ strip = "none"
 # The HTTP grammar's binding hands out a `LanguageFn`, so that it does not ask for a
 # release of `tree-sitter` of its own.
 #
+# The Luau grammar reads what its release takes for errors: `typeof` in a type, function
+# attributes, `read` and `write` fields, defaults of generics and `const` locals.
+#
 # The toast stack clips the toasts behind the front one to its height, so
 # that a taller one does not poke out below the collapsed stack.
 #
@@ -228,6 +231,7 @@ strip = "none"
 [patch.crates-io]
 tree-sitter-properties = { path = "vendor/tree-sitter-properties" }
 tree-sitter-http = { path = "vendor/tree-sitter-http" }
+tree-sitter-luau = { path = "vendor/tree-sitter-luau" }
 gpui-base = { path = "vendor/gpui-base" }
 gpui-component = { path = "vendor/gpui-component" }
 alacritty_terminal = { path = "vendor/alacritty_terminal" }

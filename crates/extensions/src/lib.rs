@@ -19,6 +19,7 @@ mod package;
 mod preferences;
 mod profile;
 mod scaffold;
+mod schema;
 mod site;
 mod snapshot;
 mod storage;
@@ -48,6 +49,7 @@ pub use package::{
 pub use preferences::{PREFERENCES_FILE, Preferences};
 pub use profile::Profile;
 pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
+pub use schema::{SCHEMA_FILE, json_schema};
 pub use site::{ScriptSite, script_site};
 pub use snapshot::{EditorSnapshot, Position, Selection};
 pub use types::{API_TYPES, TYPES_FILE};

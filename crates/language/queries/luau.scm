@@ -38,6 +38,9 @@
 (generic_type
   (identifier) @type)
 
+(generic_pack
+  (identifier) @type)
+
 (generic_type_list
   (identifier) @type)
 
@@ -161,6 +164,7 @@
 ; Keywords.
 [
   "local"
+  "const"
   "type"
   "export"
   "function"
@@ -180,6 +184,15 @@
 ] @keyword
 
 [(break_statement) (continue_statement)] @keyword
+
+; The `read` and `write` of a field of an object type.
+(access_modifier) @keyword
+
+; What is written before a function: `@native`, or `@[native, checked]`.
+(function_attribute) @attribute
+
+(function_attribute
+  (identifier) @attribute)
 
 ["and" "or" "not"] @keyword
 

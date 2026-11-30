@@ -2,8 +2,10 @@
 //! permissions, key bindings, menu items, status bar items and settings.
 //! Vireo reads them without running any script.
 
+use std::borrow::Cow;
 use std::fmt;
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
 /// The extension API version this build of Vireo implements.
@@ -41,6 +43,28 @@ impl Permission {
             Self::FilesOutsideProject => "Read files outside the folders you have open.",
             Self::Process => "Run programs on this computer.",
         }
+    }
+}
+
+impl JsonSchema for Permission {
+    fn schema_name() -> Cow<'static, str> {
+        "Permission".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let permissions: Vec<_> = Self::ALL
+            .iter()
+            .map(|permission| {
+                serde_json::json!({
+                    "const": permission.name(),
+                    "description": permission.describe(),
+                })
+            })
+            .collect();
+        json_schema!({
+            "description": "Something the extension must ask for before the API behind it exists.",
+            "oneOf": permissions,
+        })
     }
 }
 
@@ -95,6 +119,20 @@ impl When {
     }
 }
 
+impl JsonSchema for When {
+    fn schema_name() -> Cow<'static, str> {
+        "When".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "Where the contribution applies: `editor` (a text editor has the focus)                 and `language:<name>` (the file is in that language), joined with `&&`.",
+            "examples": ["editor", "editor && language:rust"],
+        })
+    }
+}
+
 impl TryFrom<String> for When {
     type Error = String;
 
@@ -119,7 +157,7 @@ impl TryFrom<String> for When {
 }
 
 /// A key combination that runs one of the extension's commands.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeybindingContribution {
     /// Keystrokes as Vireo writes them: `ctrl-alt-w`, or `ctrl-k ctrl-w` for a chord.
@@ -132,7 +170,7 @@ pub struct KeybindingContribution {
 }
 
 /// The places a menu item can be added to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum MenuPlace {
     /// The menu of the right mouse button in an editor.
@@ -146,7 +184,7 @@ pub enum MenuPlace {
 }
 
 /// A command added to a context menu, titled as the command is.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MenuContribution {
     /// The menu the item joins.
@@ -161,7 +199,7 @@ pub struct MenuContribution {
 
 /// An item of the status bar that exists as soon as Vireo starts, before the
 /// script does.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StatusItemContribution {
     /// Name the script updates it by with `vireo.window.set_status`.
@@ -218,8 +256,9 @@ pub enum SettingKind {
 
 /// A typed setting of the extension, edited in Vireo's settings and read by
 /// the script.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(try_from = "RawSetting")]
+#[schemars(with = "RawSetting")]
 pub struct SettingContribution {
     /// Name in the settings file and for the script: lowercase letters, digits and `_`.
     pub key: String,
@@ -275,24 +314,61 @@ impl SettingContribution {
     }
 }
 
-#[derive(Deserialize)]
+/// A setting as `extension.toml` writes it, which is also what the schema of
+/// the manifest describes.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "Setting")]
 struct RawSetting {
+    /// Name in the settings file and for the script: lowercase letters,
+    /// digits and `_`, starting with a letter.
     key: String,
+    /// What the setting holds: `bool`, `number`, `string` or `enum`.
     #[serde(rename = "type")]
+    #[schemars(schema_with = "setting_type")]
     kind: String,
+    /// Name shown on the row; the key, spelled out, when unset.
     #[serde(default)]
     title: Option<String>,
+    /// One line telling what the setting does.
     #[serde(default)]
     description: String,
+    /// Value until the person sets one: `false` for a bool, `0` for a number,
+    /// an empty string for a string and the first option for an enum.
     #[serde(default)]
+    #[schemars(schema_with = "setting_value")]
     default: Option<toml::Value>,
+    /// Smallest accepted value of a number.
     #[serde(default)]
+    #[schemars(schema_with = "setting_number")]
     min: Option<toml::Value>,
+    /// Largest accepted value of a number.
     #[serde(default)]
+    #[schemars(schema_with = "setting_number")]
     max: Option<toml::Value>,
+    /// The accepted values of an enum, in the order they are listed.
     #[serde(default)]
     options: Vec<String>,
+}
+
+fn setting_type(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "description": "What the setting holds.",
+        "oneOf": [
+            {"const": "bool", "description": "On or off."},
+            {"const": "number", "description": "A number; whole when its default and limits are written without a fraction."},
+            {"const": "string", "description": "Free text."},
+            {"const": "enum", "description": "One of the names in `options`."}
+        ]
+    })
+}
+
+fn setting_value(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": ["boolean", "number", "string"]})
+}
+
+fn setting_number(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "number"})
 }
 
 impl TryFrom<RawSetting> for SettingContribution {

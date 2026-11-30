@@ -51,6 +51,18 @@ pub struct ServerConfig {
     pub language_ids: Vec<String>,
 }
 
+/// What a server is configured with besides how it starts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServerOptions {
+    /// Handed to the server in its handshake: what it is configured with before it starts,
+    /// such as the bundles that the Java server loads.
+    pub initialization_options: Option<Value>,
+    /// The settings of the server by section, which it gets when it asks for them with
+    /// `workspace/configuration`: `{"evenBetterToml": {"schema": {...}}}` answers a request for
+    /// the section `evenBetterToml`, and one for `evenBetterToml.schema` its `schema`.
+    pub settings: Option<Value>,
+}
+
 /// Something the server reported on its own initiative.
 ///
 /// Events are delivered in the order the server sent them, on a background thread.
@@ -278,17 +290,15 @@ impl LanguageServer {
         root: &Path,
         on_event: impl Fn(ServerEvent) + Send + 'static,
     ) -> Result<Self, LspError> {
-        Self::start_with_options(launcher, config, root, None, on_event)
+        Self::start_with_options(launcher, config, root, ServerOptions::default(), on_event)
     }
 
-    /// Like [`start_with`](Self::start_with), handing the server `initialization_options` in
-    /// its handshake: what it is configured with before it starts, such as the bundles that
-    /// the Java server loads.
+    /// Like [`start_with`](Self::start_with), configuring the server with `options`.
     pub fn start_with_options(
         launcher: &dyn Launcher,
         config: &ServerConfig,
         root: &Path,
-        initialization_options: Option<Value>,
+        options: ServerOptions,
         on_event: impl Fn(ServerEvent) + Send + 'static,
     ) -> Result<Self, LspError> {
         // Checked first so a bad root does not leave a process behind.
@@ -307,7 +317,7 @@ impl LanguageServer {
             process: Some((Arc::clone(&process), tail)),
             uri_map,
             local,
-            initialization_options,
+            options,
         };
         Self::connect(
             &config.name,
@@ -338,13 +348,18 @@ impl LanguageServer {
             process,
             uri_map,
             local,
-            initialization_options,
+            options,
         } = wiring;
+        let ServerOptions {
+            initialization_options,
+            settings,
+        } = options;
         let (process, stderr) = process.unzip();
         let handler = EventHandler {
             on_event: Box::new(on_event),
             process: process.clone(),
             stderr,
+            settings,
         };
         let transport = Transport::spawn(name, reader, writer, Box::new(handler), uri_map)?;
         let core = Arc::new(Core {
@@ -1180,6 +1195,7 @@ struct EventHandler {
     on_event: Box<dyn Fn(ServerEvent) + Send>,
     process: Option<SharedProcess>,
     stderr: Option<Arc<StderrTail>>,
+    settings: Option<Value>,
 }
 
 impl Handler for EventHandler {
@@ -1215,6 +1231,12 @@ impl Handler for EventHandler {
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Option<Value> {
+        if method == "workspace/configuration" {
+            return self
+                .settings
+                .as_ref()
+                .map(|settings| configuration(settings, params));
+        }
         if method == "workspace/inlayHint/refresh" {
             (self.on_event)(ServerEvent::InlayHintsStale);
             return Some(Value::Null);
@@ -1240,6 +1262,27 @@ impl Handler for EventHandler {
         let stderr = self.stderr.as_ref().and_then(|tail| tail.text());
         (self.on_event)(ServerEvent::Exited { status, stderr });
     }
+}
+
+/// The answer to a `workspace/configuration` request: for each item the part of `settings`
+/// its section names, `null` for a section they have none for, and all of them for an item
+/// without a section.
+fn configuration(settings: &Value, params: &Value) -> Value {
+    let items = params
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    items
+        .iter()
+        .map(|item| match item.get("section").and_then(Value::as_str) {
+            None => settings.clone(),
+            Some(section) => section
+                .split('.')
+                .try_fold(settings, |value, key| value.get(key))
+                .cloned()
+                .unwrap_or(Value::Null),
+        })
+        .collect()
 }
 
 fn parse<T: DeserializeOwned>(method: &str, params: Value) -> Option<T> {
@@ -1299,8 +1342,8 @@ pub(crate) struct Wiring {
     pub(crate) uri_map: Option<UriMap>,
     /// Whether the server runs on this machine.
     pub(crate) local: bool,
-    /// What the server is configured with in its handshake.
-    pub(crate) initialization_options: Option<Value>,
+    /// What the server is configured with.
+    pub(crate) options: ServerOptions,
 }
 
 /// The last lines a server wrote to its error output.

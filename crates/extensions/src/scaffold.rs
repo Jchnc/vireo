@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::manifest::MANIFEST_FILE;
+use crate::schema::{SCHEMA_FILE, json_schema};
 use crate::types::{API_TYPES, TYPES_FILE};
 
 /// Prefix of the id given to an extension named without one.
@@ -190,11 +191,15 @@ pub fn scaffold(
             .and_then(|()| fs::write(&path, fill(text)));
         result.map_err(|source| ScaffoldError::Io { path, source })
     };
-    write(MANIFEST_FILE, manifest)?;
+    write(
+        MANIFEST_FILE,
+        &format!("#:schema ./{SCHEMA_FILE}\n{manifest}"),
+    )?;
     for (relative, text) in files {
         write(relative, text)?;
     }
     write(TYPES_FILE, API_TYPES)?;
+    write(SCHEMA_FILE, &json_schema())?;
     Ok(Scaffolded {
         entry: dir.join(fill(entry)),
         dir,
@@ -412,6 +417,13 @@ mod tests {
             assert_eq!(made.id, "acme.sample-ext");
             assert!(made.entry.is_file(), "{template}: {:?}", made.entry);
             assert!(made.dir.join(TYPES_FILE).is_file());
+            let manifest_text = fs::read_to_string(made.dir.join(MANIFEST_FILE)).expect("manifest");
+            assert!(
+                manifest_text.starts_with("#:schema ./extension.schema.json\n"),
+                "{template}"
+            );
+            let schema = fs::read_to_string(made.dir.join(SCHEMA_FILE)).expect("schema");
+            assert_eq!(schema, json_schema(), "{template}");
             let report = check(&made.dir);
             assert_eq!(report.findings, [], "{template}");
             let manifest = report.extension.expect("valid").manifest;

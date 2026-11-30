@@ -20,6 +20,7 @@ use crate::extension_views::ViewId;
 use crate::go_to::frecency::Frecency;
 use crate::go_to::habits::Habits;
 use crate::group::SavedGroups;
+use crate::hints::Hints;
 use crate::nav_history::NavHistories;
 use crate::persist;
 use crate::sidebar_views::ViewPrefs;
@@ -819,6 +820,8 @@ pub(crate) struct State {
     pub exception_filters: SavedExceptionFilters,
     /// The views of the sidebar the rail offers, and their order.
     pub views: ViewPrefs,
+    /// The notices the user turned off.
+    pub hints: Hints,
 }
 
 #[derive(Deserialize)]
@@ -850,6 +853,8 @@ struct Document {
     exception_filters: SavedExceptionFilters,
     #[serde(default)]
     views: ViewPrefs,
+    #[serde(default)]
+    hints: Hints,
 }
 
 #[derive(Serialize)]
@@ -875,6 +880,8 @@ struct DocumentRef<'a> {
     exception_filters: &'a SavedExceptionFilters,
     #[serde(skip_serializing_if = "ViewPrefs::is_default")]
     views: &'a ViewPrefs,
+    #[serde(skip_serializing_if = "Hints::is_empty")]
+    hints: &'a Hints,
     files: &'a Files,
 }
 
@@ -923,6 +930,7 @@ impl State {
         document.breakpoints.truncate();
         document.bookmarks.truncate();
         document.exception_filters.truncate();
+        document.hints.truncate();
         Ok(Self {
             files: document.files,
             layout: document.layout.map(Layout::sanitized),
@@ -935,6 +943,7 @@ impl State {
             bookmarks: document.bookmarks,
             exception_filters: document.exception_filters,
             views: document.views.sanitized(),
+            hints: document.hints,
         })
     }
 
@@ -951,6 +960,7 @@ impl State {
             bookmarks: &self.bookmarks,
             exception_filters: &self.exception_filters,
             views: &self.views,
+            hints: &self.hints,
             files: &self.files,
         })
     }
@@ -1065,6 +1075,22 @@ mod tests {
         )
         .expect("loads");
         assert_eq!(emptied.views.shown(), DEFAULT_ORDER);
+    }
+
+    #[test]
+    fn turned_off_notices_are_written_with_the_state_and_older_files_still_load() {
+        let mut remembered = State::default();
+        assert!(remembered.hints.dismiss("luau-lsp"));
+        let json = remembered.to_json().expect("serializes");
+        assert!(json.contains(r#""hints":["luau-lsp"]"#), "{json}");
+        let loaded = State::parse(&json).expect("loads");
+        assert!(loaded.hints.is_dismissed("luau-lsp"));
+        assert_eq!(loaded, remembered);
+        // Without any, nothing is said, and a file without the field loads.
+        let none = State::default().to_json().expect("serializes");
+        assert!(!none.contains("hints"), "{none}");
+        let older = State::parse(r#"{"version":1}"#).expect("loads");
+        assert!(!older.hints.is_dismissed("luau-lsp"));
     }
 
     #[test]

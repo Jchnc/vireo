@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
 use crate::contributions::{
@@ -15,9 +17,10 @@ pub const MANIFEST_FILE: &str = "extension.toml";
 
 const MAX_ID_LEN: usize = 128;
 
-/// Parsed and validated `extension.toml`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// The manifest of a Vireo extension: what it is and everything it contributes.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "Vireo extension manifest")]
 pub struct Manifest {
     /// Major version of the extension API the extension is written for, such
     /// as `"1"`; a minor part is accepted and ignored. Unset means the
@@ -73,16 +76,16 @@ pub struct Manifest {
     /// permission do not exist without it.
     #[serde(default)]
     pub permissions: Vec<Permission>,
-    /// Events that start the script. After parsing it is never empty when the
-    /// extension declares commands or views: an unset or empty list means
-    /// [`Activation::OnCommand`] for every declared command and
-    /// [`Activation::OnView`] for every declared view.
+    /// Events that start the script. Unset or empty, the script starts when
+    /// one of the declared commands runs or one of the declared views is
+    /// opened. After parsing it is never empty when the extension declares
+    /// commands or views.
     #[serde(default)]
     pub activation: Vec<Activation>,
 }
 
 /// A theme file shipped by an extension.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeContribution {
     /// Path of the `.toml` theme, relative to the extension folder.
@@ -90,7 +93,7 @@ pub struct ThemeContribution {
 }
 
 /// An icon theme file shipped by an extension.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IconThemeContribution {
     /// Path of the `.json` icon theme, relative to the extension folder. The
@@ -99,7 +102,7 @@ pub struct IconThemeContribution {
 }
 
 /// File associations for a language Vireo already highlights.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LanguageContribution {
     /// Language name as Vireo shows it.
@@ -116,7 +119,7 @@ pub struct LanguageContribution {
 }
 
 /// A language server the extension asks Vireo to run.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServerContribution {
     /// Language the server handles.
@@ -131,7 +134,7 @@ pub struct ServerContribution {
 }
 
 /// A command shown in the palette and implemented by the script.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CommandContribution {
     /// Command id; starts with the extension id followed by `.`.
@@ -141,7 +144,7 @@ pub struct CommandContribution {
 }
 
 /// A view the extension draws, shown in the sidebar.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewContribution {
     /// View id; starts with the extension id followed by `.`.
@@ -188,6 +191,43 @@ impl TryFrom<String> for Activation {
                 )),
             },
         }
+    }
+}
+
+impl JsonSchema for Activation {
+    fn schema_name() -> Cow<'static, str> {
+        "Activation".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "An event that starts the script.",
+            "anyOf": [
+                {
+                    "const": "onStartup",
+                    "description": "When Vireo starts."
+                },
+                {
+                    "const": "onSave",
+                    "description": "When any file is saved."
+                },
+                {
+                    "type": "string",
+                    "pattern": "^onCommand:.+$",
+                    "description": "`onCommand:<id>`: When the command with this id runs."
+                },
+                {
+                    "type": "string",
+                    "pattern": "^onLanguage:.+$",
+                    "description": "`onLanguage:<name>`: When a file in this language is opened or saved."
+                },
+                {
+                    "type": "string",
+                    "pattern": "^onView:.+$",
+                    "description": "`onView:<id>`: When the view with this id is shown for the first time."
+                }
+            ]
+        })
     }
 }
 

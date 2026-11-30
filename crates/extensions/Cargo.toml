@@ -12,6 +12,7 @@ globset.workspace = true
 ignore.workspace = true
 mlua.workspace = true
 ropey.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

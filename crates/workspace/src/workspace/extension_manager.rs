@@ -31,7 +31,7 @@ pub(super) struct ExtensionsState {
     pages: Vec<PageTab>,
     /// What is wrong in the extensions under development, as the Problems panel lists it.
     pub(super) problems: BTreeMap<PathBuf, Vec<crate::problems_panel::Problem>>,
-    raw_problems: Vec<(PathBuf, Vec<extensions::Problem>)>,
+    pub(super) raw_problems: Vec<(PathBuf, Vec<extensions::Problem>)>,
     _events: Subscription,
 }
 
@@ -113,7 +113,8 @@ impl Workspace {
             self.extensions_ui.problems = super::extension_develop::problems_by_file(found.clone())
                 .into_iter()
                 .collect();
-            self.extensions_ui.raw_problems = found;
+            let before = std::mem::replace(&mut self.extensions_ui.raw_problems, found);
+            self.mark_extension_problems(&before, cx);
             self.schedule_problems_refresh(cx);
         }
         let pages: Vec<(Entity<ExtensionPage>, String)> = self

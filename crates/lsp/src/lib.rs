@@ -40,7 +40,8 @@ pub use position::{
 };
 pub use registry::{LanguageEntry, ServerRegistry, install_hint};
 pub use server::{
-    CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, file_edits,
+    CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, ServerOptions,
+    file_edits,
 };
 pub use symbols::Symbol;
 pub use transport::{Frame, encode_frame, read_frame};

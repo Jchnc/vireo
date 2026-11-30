@@ -701,7 +701,10 @@ fn java_session_with_java_debug() {
         &vireo_lsp::LocalLauncher,
         &config,
         root,
-        Some(java::initialization_options(&plugin)),
+        vireo_lsp::ServerOptions {
+            initialization_options: Some(java::initialization_options(&plugin)),
+            ..vireo_lsp::ServerOptions::default()
+        },
         |_| {},
     )
     .expect("the language server starts");
