@@ -14,6 +14,7 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     AppIcons,
     [
+        Activity,
         AppWindow,
         Archive,
         ArchiveRestore,

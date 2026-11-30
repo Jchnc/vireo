@@ -48,6 +48,7 @@ actions!(
         ConnectToHost,
         ShowRemote,
         ShowExtensions,
+        ShowRunningExtensions,
         InstallExtensionFromFile,
         InstallExtensionFromFolder,
         NewExtension,

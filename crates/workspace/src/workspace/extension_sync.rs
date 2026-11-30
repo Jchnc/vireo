@@ -101,6 +101,33 @@ impl ExtensionState {
     }
 }
 
+/// The quiet warning in the status bar about extensions that keep taking long, which opens the
+/// monitor. Nothing while none was reported or since the monitor was opened.
+fn slow_item(cx: &App) -> Option<ExtraStatus> {
+    let slow = extensions::slow_extensions(cx);
+    let (name, calls) = slow.first()?;
+    let (text, tooltip) = match slow.len() {
+        1 => (
+            format!("{name} is slow"),
+            format!("{name} took long in {calls} calls in the last minute. Click to see what it does."),
+        ),
+        count => (
+            format!("{count} extensions are slow"),
+            "Some extensions took long in several calls in the last minute. Click to see what they do."
+                .to_owned(),
+        ),
+    };
+    Some(ExtraStatus {
+        key: ("vireo".to_owned(), "slow-extension".to_owned()),
+        text,
+        icon: icon_path("triangle-alert"),
+        tooltip: Some(tooltip),
+        command: Some("vireo.extensions.show-running".to_owned()),
+        busy: false,
+        cancel: None,
+    })
+}
+
 impl Workspace {
     /// The status items to draw: the declared ones, with what scripts set
     /// over them, then the scripts' own.
@@ -161,6 +188,7 @@ impl Workspace {
                 });
             }
         }
+        items.extend(slow_item(cx));
         items.extend(
             state
                 .progress
