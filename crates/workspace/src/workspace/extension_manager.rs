@@ -95,7 +95,11 @@ impl Workspace {
     ) {
         for id in &changes.restarted {
             self.clear_extension_marks(id, cx);
+            self.clear_extension_diagnostics(id, cx);
             self.extensions.drop_status_of(id);
+        }
+        if !changes.restarted.is_empty() {
+            self.refresh_ext_features(window, cx);
         }
         // Scripts that start now read which folders are open without waiting for an event.
         self.publish_to_extensions(cx);

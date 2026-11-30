@@ -120,19 +120,19 @@ pub(super) fn word_start(rope: &Rope, offset: usize) -> usize {
 /// The item for one prefix of `snippet`, written with `expansion`, that
 /// replaces `replace` when accepted.
 fn completion(
-    snippet: &UserSnippet,
+    (name, description): (&str, &str),
     prefix: &str,
     expansion: &Expansion,
     replace: Range<usize>,
 ) -> Completion {
-    let detail = if snippet.description.is_empty() {
-        &snippet.name
+    let detail = if description.is_empty() {
+        name
     } else {
-        &snippet.description
+        description
     };
     Completion {
         label: prefix.to_owned(),
-        detail: Some(detail.clone()),
+        detail: Some(detail.to_owned()),
         documentation: None,
         kind: CompletionKind::Snippet,
         filter_text: prefix.to_owned(),
@@ -248,7 +248,48 @@ impl Workspace {
         for snippet in &snippets {
             let expansion = Snippet::parse(&snippet.body).expand_with(&variables);
             for prefix in &snippet.prefixes {
-                let item = completion(snippet, prefix, &expansion, replace.clone());
+                let item = completion(
+                    (&snippet.name, &snippet.description),
+                    prefix,
+                    &expansion,
+                    replace.clone(),
+                );
+                items.push((prefix.clone(), item));
+            }
+        }
+        items
+    }
+
+    /// The items the snippets of extensions add to the completions of `editor`, for the word
+    /// that is `replace`, each with the text it is sorted by.
+    pub(super) fn extension_snippet_completions(
+        &self,
+        editor: &Entity<EditorView>,
+        replace: &Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, Completion)> {
+        let language = editor
+            .read(cx)
+            .language()
+            .map(|language| language.name().to_owned());
+        let snippets = crate::extensions::extension_snippets(language.as_deref(), cx);
+        if snippets.is_empty() {
+            return Vec::new();
+        }
+        let clipboard = snippets
+            .iter()
+            .any(|(_, snippet)| snippet.body.contains("CLIPBOARD"));
+        let variables = self.snippet_variables(editor, clipboard, cx);
+        let mut items = Vec::new();
+        for (_, snippet) in &snippets {
+            let expansion = Snippet::parse(&snippet.body).expand_with(&variables);
+            for prefix in &snippet.prefixes {
+                let item = completion(
+                    (&snippet.name, &snippet.description),
+                    prefix,
+                    &expansion,
+                    replace.clone(),
+                );
                 items.push((prefix.clone(), item));
             }
         }
@@ -545,7 +586,12 @@ mod tests {
             scope: Vec::new(),
         };
         let expansion = Snippet::parse(&snippet.body).expand_with(&Variables::default());
-        let listed = completion(&snippet, "pr", &expansion, 4..6);
+        let listed = completion(
+            (&snippet.name, &snippet.description),
+            "pr",
+            &expansion,
+            4..6,
+        );
         assert_eq!(listed.label, "pr");
         assert_eq!(listed.filter_text, "pr");
         assert_eq!(listed.detail.as_deref(), Some("Print"));
@@ -558,7 +604,7 @@ mod tests {
             description: String::new(),
             ..snippet
         };
-        let listed = completion(&plain, "log", &expansion, 0..0);
+        let listed = completion((&plain.name, &plain.description), "log", &expansion, 0..0);
         assert_eq!(listed.detail.as_deref(), Some("Print a value"));
     }
 

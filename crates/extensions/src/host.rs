@@ -221,6 +221,12 @@ pub enum Request {
         /// Short description without a stack trace.
         message: String,
     },
+    /// A script registered a language provider, so what the interface asked before may now be
+    /// answered.
+    ProvidersChanged {
+        /// Extension id.
+        extension: String,
+    },
     /// Replace what a diagnostics collection reports for `file`; no items clears them.
     Diagnostics {
         /// Extension id.

@@ -198,6 +198,9 @@ fn register(lua: &Lua, env: &Env, providers: &Table, kind: ProviderKind) -> Resu
                 },
                 selector,
             );
+            env.context.send(Request::ProvidersChanged {
+                extension: env.context.id.clone(),
+            });
             Ok(())
         },
     )

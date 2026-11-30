@@ -19,6 +19,7 @@ use vireo_extensions::{
 use vireo_ui::gpui::{App, Context, Entity, SharedString, Task, Window};
 
 use super::Workspace;
+use super::ext_language::offset_at;
 use super::project::ProjectSource;
 use crate::extensions::{self, icon_path};
 use crate::settings::extension as extension_settings;
@@ -211,6 +212,14 @@ impl Workspace {
         for owner in gone {
             self.clear_extension_marks(&owner, cx);
         }
+        let reporting: Vec<String> = self
+            .extension_diagnostics_owners()
+            .into_iter()
+            .filter(|owner| !alive.contains(owner))
+            .collect();
+        for owner in reporting {
+            self.clear_extension_diagnostics(&owner, cx);
+        }
         cx.notify();
     }
 
@@ -397,7 +406,7 @@ impl Workspace {
         let range = {
             let view = editor.read(cx);
             let buffer = view.editor().buffer();
-            byte_offset(buffer.rope(), start)..byte_offset(buffer.rope(), end)
+            offset_at(buffer.rope(), start)..offset_at(buffer.rope(), end)
         };
         editor.update(cx, |view, cx| view.select_range(range, window, cx));
     }
@@ -434,7 +443,7 @@ impl Workspace {
             edits
                 .iter()
                 .map(|edit| Edit {
-                    range: byte_offset(rope, edit.start)..byte_offset(rope, edit.end),
+                    range: offset_at(rope, edit.start)..offset_at(rope, edit.end),
                     text: edit.text.clone(),
                 })
                 .collect::<Vec<_>>()
@@ -444,13 +453,6 @@ impl Workspace {
             .then_some(())
             .ok_or_else(|| "the edits do not fit the document".to_owned())
     }
-}
-
-/// The byte offset of `position` in `rope`, clamped to the text.
-fn byte_offset(rope: &ropey::Rope, position: Position) -> usize {
-    let line = (position.line as usize).min(rope.len_lines().saturating_sub(1));
-    let char = (rope.line_to_char(line) + position.column as usize).min(rope.len_chars());
-    rope.char_to_byte(char)
 }
 
 /// The marks of the editor as the view draws them. Icons Vireo does not

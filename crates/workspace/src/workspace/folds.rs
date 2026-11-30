@@ -9,9 +9,11 @@
 use std::time::Duration;
 
 use vireo_editor_view::{EditorView, FoldKind, FoldRange};
+use vireo_extensions::{Provided, ProviderKind, Query};
 use vireo_ui::gpui::{Context, Entity, Window};
 
 use super::Workspace;
+use super::ext_language::{Answer, GRACE, Round, providers_for};
 use super::lsp::ServerKey;
 
 /// The ranges of a response as the editor takes them.
@@ -31,8 +33,25 @@ fn editor_ranges(ranges: Vec<vireo_lsp::FoldingRange>) -> Vec<FoldRange> {
         .collect()
 }
 
+/// The ranges providers of extensions gave.
+fn provided_ranges(answers: Vec<Answer>) -> Vec<FoldRange> {
+    answers
+        .into_iter()
+        .filter_map(|answer| match answer.provided {
+            Provided::Folds(folds) => Some(folds),
+            _ => None,
+        })
+        .flatten()
+        .map(|fold| FoldRange {
+            start: fold.start as usize,
+            end: fold.end as usize,
+            kind: FoldKind::Other,
+        })
+        .collect()
+}
+
 impl Workspace {
-    /// Asks the server of `editor`'s document for its folding ranges after
+    /// Asks the server of `editor`'s document, and the providers of extensions, for folding ranges after
     /// `delay`, in place of any request still waiting.
     pub(super) fn schedule_fold_ranges(
         &mut self,
@@ -44,7 +63,10 @@ impl Workspace {
         let id = self.doc_id(editor);
         let config = &self.window_settings.editor;
         let wanted = config.folding || config.sticky_scroll;
-        if !wanted || self.document_language(editor).is_none() {
+        if !wanted
+            || (self.document_language(editor).is_none()
+                && providers_for(ProviderKind::Folding, editor, cx).is_empty())
+        {
             self.fold_tasks.remove(&id);
             return;
         }
@@ -56,19 +78,28 @@ impl Workspace {
             let asked = this.update_in(cx, |this, _, cx| {
                 // The server must have the text the ranges are asked for.
                 this.lsp_changed(&editor, cx);
-                let (path, server) = this.document_server(&editor)?;
-                if !server.supports_folding_ranges() {
-                    return None;
-                }
-                let (version, _) = this.document_text(&editor)?;
-                Some((version, server.folding_ranges(&path)))
+                let version = editor.read(cx).editor().buffer().version();
+                let served = this
+                    .document_server(&editor)
+                    .filter(|(_, server)| server.supports_folding_ranges())
+                    .map(|(path, server)| server.folding_ranges(&path));
+                let round = Round::ask(ProviderKind::Folding, &editor, (Query::Document, None), cx);
+                (served, round, version)
             });
-            let Ok(Some((version, request))) = asked else {
+            let Ok((served, round, version)) = asked else {
                 return;
             };
-            let Ok(ranges) = request.await else { return };
-            let ranges = editor_ranges(ranges);
+            if served.is_none() && round.is_none() {
+                return;
+            }
+            let grace = served.is_some().then_some(GRACE);
+            let mut ranges = match served {
+                Some(request) => request.await.map(editor_ranges).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let collected = Round::gather(round, grace, cx.background_executor()).await;
             let _ = this.update_in(cx, |this, _, cx| {
+                ranges.extend(provided_ranges(collected.into_answers(cx)));
                 this.fold_tasks.remove(&this.doc_id(&editor));
                 editor.update(cx, |view, cx| view.set_fold_ranges(version, ranges, cx));
             });

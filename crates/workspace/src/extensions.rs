@@ -22,8 +22,9 @@ use futures::channel::mpsc;
 use serde_json::Value;
 use vireo_extensions::{
     CommandContext, EditorSnapshot, Event, Extension, Folder, Host, MenuPlace, PREFERENCES_FILE,
-    Preferences, Profile, Request, ServerContribution, Severity, Token, ToolAction, ViewEvent,
-    ViewLocation, ViewState, ViewTool, ViewUpdate, When, check, script_site,
+    Preferences, Profile, ProviderInfo, ProviderKind, ProviderRequest, Provision, Request,
+    ServerContribution, Severity, Snippet, Token, ToolAction, ViewEvent, ViewLocation, ViewState,
+    ViewTool, ViewUpdate, When, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -1050,6 +1051,9 @@ fn coalesce(batch: Vec<Request>) -> Vec<Request> {
             Request::ViewUpdate(update) => {
                 seen.insert((update.extension.clone(), update.view.clone()))
             }
+            Request::ProvidersChanged { extension } => {
+                seen.insert((extension.clone(), String::new()))
+            }
             _ => true,
         })
         .collect();
@@ -1077,6 +1081,79 @@ pub(crate) fn set_settings(extension: &str, values: serde_json::Map<String, Valu
     if let Some(extensions) = cx.try_global::<Extensions>() {
         extensions.host.set_settings(extension, values);
     }
+}
+
+/// The language providers of `kind` for a document in `language` at `path`. Reading them runs
+/// no script, so it is cheap to ask on every request.
+pub(crate) fn language_providers(
+    kind: ProviderKind,
+    language: Option<&str>,
+    path: Option<&str>,
+    cx: &App,
+) -> Vec<ProviderInfo> {
+    cx.try_global::<Extensions>()
+        .map_or_else(Vec::new, |extensions| {
+            extensions.host.providers(kind, language, path)
+        })
+}
+
+/// Whether any extension provides `kind` for some document.
+pub(crate) fn has_providers(kind: ProviderKind, cx: &App) -> bool {
+    cx.try_global::<Extensions>()
+        .is_some_and(|extensions| extensions.host.has_providers(kind))
+}
+
+/// Asks a provider; `None` when extensions are not loaded.
+pub(crate) fn ask_provider(
+    provider: &ProviderInfo,
+    request: ProviderRequest,
+    cx: &App,
+) -> Option<Provision> {
+    let extensions = cx.try_global::<Extensions>()?;
+    Some(extensions.host.provide(provider, request))
+}
+
+/// What the providers of an extension said was wrong with them, shown with its other failures
+/// but not as a notice: a provider is asked all the time, and would flood the screen.
+pub(crate) fn provider_failed(id: &str, message: &str, cx: &mut App) {
+    let message = tidy(message, id);
+    let known = cx
+        .try_global::<Extensions>()
+        .is_some_and(|extensions| extensions.failures.get(id) == Some(&message));
+    if !known {
+        tracing::warn!(extension = id, "{message}");
+        record_failure(id, &message, cx);
+    }
+}
+
+/// The snippets extensions ship for `language`, with the name of the extension that ships each.
+pub(crate) fn extension_snippets(language: Option<&str>, cx: &App) -> Vec<(String, Snippet)> {
+    let (Some(language), Some(extensions)) = (language, cx.try_global::<Extensions>()) else {
+        return Vec::new();
+    };
+    extensions
+        .list
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .snippets
+                .iter()
+                .filter(|set| set.language.eq_ignore_ascii_case(language))
+                .flat_map(|set| set.snippets.iter())
+                .map(|snippet| (extension.manifest.name.clone(), snippet.clone()))
+        })
+        .collect()
+}
+
+/// Runs a command of an extension with `args`, which it reads as `ctx.args`.
+pub(crate) fn run_command_with(
+    id: &str,
+    args: Option<Value>,
+    mut context: CommandContext,
+    cx: &App,
+) -> Result<(), String> {
+    context.args = args;
+    run_command(id, context, cx)
 }
 
 /// Gives the script the answer to a question it asked.

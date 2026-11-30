@@ -7,8 +7,9 @@ mod resolve;
 use std::time::Duration;
 
 use ropey::Rope;
-use vireo_editor_core::{Snippet, Variables};
+use vireo_editor_core::{Edit, Snippet, Variables};
 use vireo_editor_view::{Completion, CompletionDocs, CompletionKind, EditorView};
+use vireo_extensions::{ItemKind, Provided, ProviderInfo, ProviderKind, Query};
 use vireo_lsp::lsp_types::{
     self, CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation,
 };
@@ -17,8 +18,10 @@ use vireo_ui::gpui::{Context, Entity, Task, Window};
 
 use self::resolve::{Resolver, Step, additional_edits};
 use super::Workspace;
+use super::ext_language::{Answer, GRACE, Round, offset_at, position_at, providers_for};
 use super::lsp::lsp_range_to_offsets;
 use super::snippets::{arrange, word_start};
+use crate::settings::SnippetSuggestions;
 
 /// How long an item stays selected before the server is asked about it, so
 /// that moving through the list asks about the item it stops on only.
@@ -157,6 +160,77 @@ impl Request<'_> {
     }
 }
 
+/// What the menu draws for a kind of item a provider named.
+fn provided_kind(kind: ItemKind) -> CompletionKind {
+    match kind {
+        ItemKind::Function => CompletionKind::Function,
+        ItemKind::Type => CompletionKind::Type,
+        ItemKind::Module => CompletionKind::Module,
+        ItemKind::Property => CompletionKind::Property,
+        ItemKind::Variable => CompletionKind::Variable,
+        ItemKind::Constant => CompletionKind::Constant,
+        ItemKind::Keyword => CompletionKind::Keyword,
+        ItemKind::Snippet => CompletionKind::Snippet,
+        ItemKind::Other => CompletionKind::Other,
+    }
+}
+
+impl Request<'_> {
+    /// The item a provider offered as the menu shows it, with the text it is sorted by.
+    fn provided(&self, item: vireo_extensions::CompletionItem) -> (String, Completion) {
+        let replace = item.replace.map_or(self.word_start..self.offset, |span| {
+            offset_at(self.rope, span.from)..offset_at(self.rope, span.to)
+        });
+        let written = item.insert.unwrap_or_else(|| item.label.clone());
+        let (insert_text, stops) = if item.snippet {
+            let expansion = Snippet::parse(&written).expand_with(self.variables);
+            (expansion.text, expansion.stops)
+        } else {
+            (written, Vec::new())
+        };
+        let sort = item.sort.unwrap_or_else(|| item.label.clone());
+        let completion = Completion {
+            detail: item.detail,
+            additional_edits: item
+                .edits
+                .iter()
+                .map(|edit| Edit {
+                    range: offset_at(self.rope, edit.start)..offset_at(self.rope, edit.end),
+                    text: edit.text.clone(),
+                })
+                .collect(),
+            filter_text: item.filter.unwrap_or_else(|| item.label.clone()),
+            label: item.label,
+            documentation: item.docs.map(CompletionDocs::Markdown),
+            kind: provided_kind(item.kind),
+            insert_text,
+            replace,
+            stops,
+            resolve: None,
+            preselect: item.preselect,
+        };
+        (sort, completion)
+    }
+}
+
+/// The completion lists the providers answered, and whether any of them is incomplete.
+fn provided_lists(answers: Vec<Answer>) -> (Vec<vireo_extensions::CompletionItem>, bool) {
+    let mut items = Vec::new();
+    let mut incomplete = false;
+    for answer in answers {
+        if let Provided::Completion(list) = answer.provided {
+            incomplete |= list.incomplete;
+            items.extend(list.items);
+        }
+    }
+    (items, incomplete)
+}
+
+/// Whether a provider is asked after `trigger` was typed, or at any time when nothing was.
+fn provider_wants(provider: &ProviderInfo, trigger: Option<char>) -> bool {
+    trigger.is_none_or(|trigger| provider.triggers.contains(&trigger))
+}
+
 /// Whether the server wants completions asked for after `trigger` was typed.
 fn is_trigger(server: &LanguageServer, trigger: char) -> bool {
     server
@@ -166,9 +240,55 @@ fn is_trigger(server: &LanguageServer, trigger: char) -> bool {
         .is_some_and(|triggers| triggers.iter().any(|t| t.starts_with(trigger)))
 }
 
+/// What the completions are asked of: the snippets, the providers of extensions and the
+/// language server of the document with its path.
+type Sources = (
+    Vec<(String, Completion)>,
+    Option<Round>,
+    Option<(std::path::PathBuf, std::sync::Arc<LanguageServer>)>,
+);
+
+/// Everything the menu lists, to be turned into items off the interface thread.
+struct Listing {
+    rope: Rope,
+    encoding: PositionEncoding,
+    /// The cursor.
+    offset: usize,
+    variables: Variables,
+    /// The items of the language server, whose keys count from `first` when `resolvable`.
+    server: Vec<CompletionItem>,
+    first: u64,
+    resolvable: bool,
+    provided: Vec<vireo_extensions::CompletionItem>,
+    snippets: Vec<(String, Completion)>,
+    order: SnippetSuggestions,
+}
+
+impl Listing {
+    /// The items in the order the menu shows them.
+    fn items(self) -> Vec<Completion> {
+        let request = Request {
+            rope: &self.rope,
+            encoding: self.encoding,
+            offset: self.offset,
+            word_start: word_start(&self.rope, self.offset),
+            variables: &self.variables,
+        };
+        let mut items: Vec<(String, Completion)> = self
+            .server
+            .into_iter()
+            .zip(self.first..)
+            .map(|(item, key)| request.completion(item, self.resolvable.then_some(key)))
+            .collect();
+        items.extend(self.provided.into_iter().map(|item| request.provided(item)));
+        arrange(items, self.snippets, self.order)
+    }
+}
+
 impl Workspace {
-    /// Offers what completes the word at `offset` in `editor`: the language
-    /// server's items, if there is a server, and the user's snippets.
+    /// Offers what completes the word at `offset` in `editor`: the language server's items, those
+    /// of the completion providers of extensions, and the snippets of the user and of
+    /// extensions. The list is not held back for a provider once the server has answered.
     pub(super) fn lsp_complete(
         &mut self,
         editor: &Entity<EditorView>,
@@ -187,80 +307,129 @@ impl Workspace {
             let buffer = editor.read(cx).editor().buffer();
             (buffer.rope().clone(), buffer.offset_to_point(offset))
         };
-        // Snippets are for words, not for what is typed after punctuation.
-        let snippets = if trigger.is_none() {
-            let replace = word_start(&rope, offset)..offset;
-            self.snippet_completions(editor, &replace, cx)
-        } else {
-            Vec::new()
-        };
+        let (snippets, round, server) =
+            self.completion_sources(editor, (&rope, offset), trigger, cx);
         let order = self.window_settings.editor.snippet_suggestions;
-        let Some((path, server)) = self.document_server(editor) else {
+        if server.is_none() && round.is_none() {
             if !snippets.is_empty() {
                 let items = arrange(Vec::new(), snippets, order);
                 editor.update(cx, |view, cx| view.show_completions(items, cx));
             }
             return;
-        };
-        if trigger.is_some_and(|trigger| !is_trigger(&server, trigger)) {
-            return;
         }
-        let encoding = server.position_encoding();
-        let resolvable = server.supports_completion_resolve();
-        let request = server.completion(&path, &rope, point, trigger);
+        let from_server = server.map(|(path, server)| {
+            let encoding = server.position_encoding();
+            let resolvable = server.supports_completion_resolve();
+            (
+                server.completion(&path, &rope, point, trigger),
+                encoding,
+                resolvable,
+            )
+        });
+        let grace = from_server.is_some().then_some(GRACE);
         let editor = editor.clone();
+        let id = editor.entity_id();
         cx.spawn_in(window, async move |this, cx| {
-            // A server that fails still leaves the snippets.
-            let answered = request.await;
-            let failed = answered.is_err();
-            let result = answered.unwrap_or_default();
+            // A server that fails still leaves the snippets and the providers' items.
+            let (answered, encoding, resolvable) = match from_server {
+                Some((request, encoding, resolvable)) => {
+                    (Some(request.await), encoding, resolvable)
+                }
+                None => (None, PositionEncoding::Utf16, false),
+            };
+            let failed = answered.as_ref().is_some_and(Result::is_err);
+            let result = answered.and_then(Result::ok).unwrap_or_default();
+            let collected = Round::gather(round, grace, cx.background_executor()).await;
             // A new list ends the questions about the last one.
             let kept = if resolvable {
                 result.items.clone()
             } else {
                 Vec::new()
             };
-            let clipboard = mentions_clipboard(&result.items);
             let started = this.update(cx, |this, cx| {
+                let (provided, incomplete) = provided_lists(collected.into_answers(cx));
+                let clipboard = mentions_clipboard(&result.items)
+                    || provided.iter().any(|item| {
+                        item.snippet
+                            && item
+                                .insert
+                                .as_deref()
+                                .is_some_and(|text| text.contains("CLIPBOARD"))
+                    });
                 this.lsp.completion.debounce = None;
                 this.lsp.completion.request = None;
+                this.ext_language.set_incomplete(id, incomplete);
                 let first = this.lsp.completion.resolver.start(
                     editor.entity_id(),
                     rope.clone(),
                     encoding,
                     kept,
                 );
-                (first, this.snippet_variables(&editor, clipboard, cx))
+                (
+                    first,
+                    this.snippet_variables(&editor, clipboard, cx),
+                    provided,
+                )
             });
-            let Ok((first, variables)) = started else {
+            let Ok((first, variables, provided)) = started else {
                 return;
             };
             // Reading a few thousand items, snippets and all, takes several milliseconds, which
             // a frame has not got to spare when the menu is on its way to the screen.
+            let listing = Listing {
+                rope,
+                encoding,
+                offset,
+                variables,
+                server: result.items,
+                first,
+                resolvable,
+                provided,
+                snippets,
+                order,
+            };
             let items = cx
                 .background_executor()
-                .spawn(async move {
-                    let request = Request {
-                        rope: &rope,
-                        encoding,
-                        offset,
-                        word_start: word_start(&rope, offset),
-                        variables: &variables,
-                    };
-                    let items: Vec<(String, Completion)> = result
-                        .items
-                        .into_iter()
-                        .zip(first..)
-                        .map(|(item, key)| request.completion(item, resolvable.then_some(key)))
-                        .collect();
-                    arrange(items, snippets, order)
-                })
+                .spawn(async move { listing.items() })
                 .await;
             if !(failed && items.is_empty()) {
                 editor.update(cx, |view, cx| view.show_completions(items, cx));
             }
         })
         .detach();
+    }
+
+    /// Who is asked for the completions at `offset` of `rope`: the snippets, which are at hand
+    /// and only for words, the providers of extensions that take the `trigger` and the language
+    /// server when it does.
+    fn completion_sources(
+        &self,
+        editor: &Entity<EditorView>,
+        (rope, offset): (&Rope, usize),
+        trigger: Option<char>,
+        cx: &mut Context<Self>,
+    ) -> Sources {
+        let snippets = if trigger.is_none() {
+            let replace = word_start(rope, offset)..offset;
+            let mut snippets = self.snippet_completions(editor, &replace, cx);
+            snippets.extend(self.extension_snippet_completions(editor, &replace, cx));
+            snippets
+        } else {
+            Vec::new()
+        };
+        let providers: Vec<ProviderInfo> = providers_for(ProviderKind::Completion, editor, cx)
+            .into_iter()
+            .filter(|provider| provider_wants(provider, trigger))
+            .collect();
+        let query = Query::Completion {
+            position: position_at(rope, offset),
+            trigger,
+        };
+        let round = Round::ask_providers(providers, editor, (query, None), cx);
+        let server = self
+            .document_server(editor)
+            .filter(|(_, server)| trigger.is_none_or(|trigger| is_trigger(server, trigger)));
+        (snippets, round, server)
     }
 
     /// The selected item of `editor`'s completion list is wanted resolved:
@@ -383,6 +552,86 @@ mod tests {
         };
         let item = complete(snippet("// $TM_FILENAME: $TM_SELECTED_TEXT$0"), &variables);
         assert_eq!(item.insert_text, "// lib.rs: picked");
+    }
+
+    fn offered(label: &str) -> vireo_extensions::CompletionItem {
+        vireo_extensions::CompletionItem {
+            label: label.to_owned(),
+            kind: ItemKind::Keyword,
+            detail: None,
+            docs: None,
+            insert: None,
+            snippet: false,
+            replace: None,
+            edits: Vec::new(),
+            sort: None,
+            filter: None,
+            preselect: false,
+        }
+    }
+
+    fn provide(item: vireo_extensions::CompletionItem) -> (String, Completion) {
+        let rope = Rope::from_str("let x = sn\n");
+        let variables = Variables::default();
+        Request {
+            rope: &rope,
+            encoding: PositionEncoding::Utf16,
+            offset: 10,
+            word_start: 8,
+            variables: &variables,
+        }
+        .provided(item)
+    }
+
+    #[test]
+    fn an_item_of_a_provider_replaces_the_word_and_sorts_by_its_label() {
+        let (sort, item) = provide(offered("snake"));
+        assert_eq!(sort, "snake");
+        assert_eq!(item.insert_text, "snake");
+        assert_eq!(item.filter_text, "snake");
+        assert_eq!(item.replace, 8..10);
+        assert_eq!(item.kind, CompletionKind::Keyword);
+        assert_eq!(item.resolve, None);
+    }
+
+    #[test]
+    fn a_provider_may_name_the_range_the_snippet_and_the_edits() {
+        let mut item = offered("fn");
+        item.insert = Some("fn ${1:name}() {}".to_owned());
+        item.snippet = true;
+        item.sort = Some("0".to_owned());
+        item.replace = Some(vireo_extensions::Span {
+            from: vireo_extensions::Position::new(0, 4),
+            to: vireo_extensions::Position::new(0, 5),
+        });
+        item.edits = vec![vireo_extensions::TextEdit {
+            start: vireo_extensions::Position::new(0, 0),
+            end: vireo_extensions::Position::new(0, 0),
+            text: "use x;\n".to_owned(),
+        }];
+        let (sort, item) = provide(item);
+        assert_eq!(sort, "0");
+        assert_eq!(item.insert_text, "fn name() {}");
+        assert_eq!(item.stops.len(), 2);
+        assert_eq!(item.replace, 4..5);
+        assert_eq!(item.additional_edits[0].range, 0..0);
+        assert_eq!(item.additional_edits[0].text, "use x;\n");
+    }
+
+    #[test]
+    fn a_provider_is_asked_for_the_triggers_it_named_and_for_typing() {
+        let provider = ProviderInfo {
+            extension: "a.b".to_owned(),
+            id: 1,
+            kind: ProviderKind::Completion,
+            triggers: vec!['@'],
+            deadline: Duration::from_millis(150),
+            typing: false,
+            delay: Duration::ZERO,
+        };
+        assert!(provider_wants(&provider, None));
+        assert!(provider_wants(&provider, Some('@')));
+        assert!(!provider_wants(&provider, Some('.')));
     }
 
     #[test]

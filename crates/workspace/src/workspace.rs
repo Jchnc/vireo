@@ -23,6 +23,9 @@ mod empty_space;
 mod env_values;
 mod exchange;
 mod explain;
+mod ext_diagnostics;
+mod ext_format;
+mod ext_language;
 mod extension_develop;
 mod extension_manager;
 mod extension_requests;
@@ -249,6 +252,10 @@ pub struct Workspace {
     visited: Option<vireo_ui::gpui::WeakEntity<EditorView>>,
     /// What the window keeps for extensions: status items, marks, event timers.
     extensions: extension_sync::ExtensionState,
+    /// What the window keeps of the questions it asked language providers of extensions.
+    ext_language: ext_language::ExtLanguage,
+    /// What extensions reported with `vireo.diagnostics`.
+    extension_diagnostics: ext_diagnostics::ExtensionDiagnostics,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
     /// Which view the bottom panel shows, when it is open.
     bottom: Option<crate::bottom_tabs::Tab>,
@@ -393,6 +400,8 @@ impl Workspace {
             remembered: Remembered::default(),
             visited: None,
             extensions: extension_sync::ExtensionState::default(),
+            ext_language: ext_language::ExtLanguage::default(),
+            extension_diagnostics: ext_diagnostics::ExtensionDiagnostics::default(),
             terminal: None,
             bottom: None,
             problems,
@@ -671,6 +680,7 @@ impl Workspace {
         self.schedule_diff(editor, cx);
         self.follow_marked_lines(editor, cx);
         self.extension_text_changed(editor, cx);
+        self.ext_text_changed(editor, window, cx);
         self.sync_window_title(window, cx);
         cx.notify();
     }
@@ -693,6 +703,7 @@ impl Workspace {
         self.docs.open(view.entity_id());
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
+        self.refresh_ext_features_of(&view, window, cx);
         self.load_git_base(&view, cx);
         self.apply_editor_settings(&view, window, cx);
         self.setup_note_editor(&view, cx);
@@ -706,6 +717,7 @@ impl Workspace {
         self.apply_breakpoint_marks(&view, cx);
         self.apply_bookmark_marks(&view, cx);
         self.draw_extension_marks(&view, None, cx);
+        self.draw_extension_diagnostics(&view, cx);
         let opened = view.clone();
         let key = TabKey::Editor(view.entity_id());
         let item = Item {
