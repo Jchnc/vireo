@@ -77,6 +77,19 @@ vireo ext new acme.tasks --template view
 
 It declares a `[[views]]` entry in the manifest and registers a render function in `init.luau`; pressing a row checks it, and the number left is the count on the rail button. Save, and the view redraws. The elements, the events, lazy rows for big trees, rows that can be selected several at a time and dragged, buttons in the header of the view, `vireo.storage` for what the extension remembers between runs and `vireo.views.set_badge` for the count are in [Views](../../crates/extensions/README.md#views) and [Storage](../../crates/extensions/README.md#storage). A key binding may name one of Vireo's own commands, see [Commands of Vireo](../../crates/extensions/README.md#commands-of-vireo). `examples/extensions/session-files` is a larger one. The extension's page lists its views.
 
+## Language features
+
+An extension can add what a language server adds, for the languages and files it names: completion, hover, go to definition, references, symbols, quick fixes, formatting, inlay hints, code lenses, signature help, ghost-text suggestions and folding, written as `vireo.languages.register_*` providers; and problems, with `vireo.diagnostics`. What they answer is merged with the language server's, in the same popup, list and panel. Providers run on the extension's own thread with a deadline for every question, so they cannot slow typing down. [Language features](../../crates/extensions/README.md#language-features) has an example for each, the performance contract and the `[[snippets]]` contribution.
+
+```lua
+vireo.languages.register_hover("markdown", function(ctx)
+	local line = ctx.doc.line(ctx.position.line)
+	if line:find("TODO", 1, true) then
+		return "**TODO** marks work that is not done."
+	end
+end)
+```
+
 ## The development loop
 
 1. **Extensions: Develop Extension from Folder…** loads a folder in place. It appears under *In development* in the Extensions view and is remembered until you choose *Stop Developing* on it.
@@ -123,6 +136,20 @@ Each extension in the Extensions view has buttons to disable, reload and open it
 - Prefer `onCommand:` and `onLanguage:` activation to `onStartup`.
 - The page of your extension shows what it costs; look at it after using the extension for a while.
 
+## Cookbook
+
+### A language tool for a file type
+
+`examples/extensions/env-guard` is a complete tool for `.env` files in about 700 lines of Luau: diagnostics with quick fixes, a formatter, completion, hover, go to definition and references, outline and folding, inlay hints that show what `${VARIABLES}` resolve to, code lenses that count their uses, ghost-text defaults and snippets. Read it in this order:
+
+1. `extension.toml`: `activation = ["onLanguage:Dotenv"]` starts it only when a `.env` file is opened, and `[[snippets]]` ships the snippets.
+2. `init.luau`: one `register_*` call per feature. Each provider is a function that gets `ctx` and returns what Vireo asked for, or nothing.
+3. `parse.luau`: read the document once per question into plain tables; every provider is then a few lines. Columns are bytes inside the file and characters in the API, so the file converts at the edges (`col` and `byte`).
+4. `lint.luau`: a diagnostic is a range, a message and, when the fix is mechanical, the edits that make it. They appear in the lightbulb with no provider of their own.
+5. The lint is the one thing that runs on its own: `vireo.on("change", check)`. Vireo reports a change 300 ms after typing pauses, with at most one waiting.
+
+To make your own, create an extension, list the language in `activation`, and register one provider at a time; the page of the extension in the Extensions view lists the features it provides and what it costs.
+
 ## Examples
 
-[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
+[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), a language tool for `.env` files with a dozen providers (`env-guard`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
