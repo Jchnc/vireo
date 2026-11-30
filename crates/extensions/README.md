@@ -1,6 +1,6 @@
 # vireo-extensions
 
-Extension manifests and the Luau host. An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. This crate is headless: it parses manifests, runs scripts and hands the interface a stream of `Request`s. Nothing here depends on the UI.
+Extension manifests and the Luau host. An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. This crate is headless: it parses manifests, runs scripts, checks, packs and installs extension folders, and hands the interface a stream of `Request`s. Nothing here depends on the UI. For a walk through writing one, see [Writing an extension](../../docs/extensions/writing-an-extension.md); this page is the reference.
 
 ## Manifest
 
@@ -12,6 +12,7 @@ description = "..."            # optional
 authors = ["..."]              # optional
 main = "init.luau"             # optional entry script, inside the extension folder
 activation = ["onStartup", "onCommand:acme.word-count.count", "onLanguage:Rust", "onSave"]
+permissions = ["network"]      # optional; what the extension asks to be allowed, shown before it is installed
 
 [[themes]]                     # path to a Vireo theme, relative, must exist, .toml
 path = "themes/dusk.toml"
@@ -36,6 +37,8 @@ id = "acme.word-count.count"   # must start with the extension id and a dot
 title = "Count Words"          # palette label: "<extension name>: <title>"
 ```
 
+`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders) and `process` (run programs). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
+
 Unknown keys are errors. Errors name the file and, when it can be found, the line. Paths use `/`, are relative and may not leave the extension folder (symlinks included).
 
 `activation` lists the events that start the script. When it is missing or empty, every declared command is an `onCommand` event. An extension starts at most once and stays running until `deactivate_all`.
@@ -46,6 +49,18 @@ Unknown keys are errors. Errors name the file and, when it can be found, the lin
 | `onCommand:<id>` | the command runs |
 | `onLanguage:<name>` | a file in that language (case-insensitive) is opened or saved |
 | `onSave` | any file is saved |
+
+## Command line
+
+```sh
+vireo ext new <name> [--template command|theme] [--dir <folder>]
+vireo ext check [<folder>]
+vireo ext pack [<folder>] [--out <file>]
+```
+
+`new` writes an extension: its manifest, a script or theme, a README and `vireo.d.luau`, the Luau types of the API below. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
+
+`types/vireo.d.luau` follows the API below one member per line; a unit test fails when the two list different functions.
 
 ## Host
 
@@ -58,7 +73,7 @@ host.run_command("acme.word-count.count", context)?;
 host.emit(Event::Saved { file, language });
 ```
 
-Every activated extension owns a Luau VM on a thread named `ext-<id>`, fed by a queue of jobs, so a slow script never blocks the caller or another extension. Methods return quickly; script failures arrive as `Request::ScriptError` and leave the extension usable. `Host` stops and joins all threads on drop.
+Every activated extension owns a Luau VM on a thread named `ext-<id>`, fed by a queue of jobs, so a slow script never blocks the caller or another extension. Methods return quickly; script failures arrive as `Request::ScriptError` and leave the extension usable. `Host::deactivate` stops one extension; `Host` stops and joins all threads on drop. `Host::profile` tells what a running extension has cost: how long its main script took, how many entries into the script there were since and how long they took, and the memory it holds.
 
 ## Luau API
 
