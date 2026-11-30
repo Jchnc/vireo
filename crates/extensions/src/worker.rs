@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use mlua::{Error, Function, Lua, LuaOptions, Result, StdLib, Table, VmState};
 use serde_json::Value;
 
-use crate::api::{self, ApiContext, Registry};
+use crate::api::{self, ApiContext, ProvideJob, Registry};
 use crate::extension::Extension;
 use crate::host::{CommandContext, Event, EventKind, Interest, Limits, Request, RequestSink};
 use crate::profile::Profiler;
@@ -28,6 +28,8 @@ pub(crate) enum Job {
         event: ViewEvent,
         seq: u64,
     },
+    /// A question for a language provider.
+    Provide(Box<ProvideJob>),
     /// A setting changed to this value.
     Setting {
         key: String,
@@ -85,6 +87,7 @@ pub(crate) fn run(
             Job::Command { id, context } => vm.run_command(&id, &context),
             Job::Event(event) => vm.dispatch_event(&event),
             Job::View { view, event, seq } => vm.run_view_event(&view, event, seq),
+            Job::Provide(job) => vm.run_provider(*job),
             Job::Setting { key, value } => vm.dispatch_setting(&key, &value),
             Job::Answer { id, answer } => vm.deliver(id, answer),
             Job::Stop => break,
@@ -163,6 +166,26 @@ impl Vm {
         });
     }
 
+    /// Runs a provider for a question that is still wanted, with what is left of its deadline
+    /// as the time budget. A question that waited too long in the queue is dropped unasked,
+    /// which ends the wait of whoever holds its answer.
+    fn run_provider(&self, job: ProvideJob) {
+        if job.request.cancel.is_cancelled() {
+            return;
+        }
+        let Some(left) = job
+            .deadline_at
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+        else {
+            return;
+        };
+        let what = format!("`{}` provider", job.kind.name());
+        self.call_within(left.min(self.time_limit), &what, || {
+            api::provide(&self.lua, &self.registry, job)
+        });
+    }
+
     fn dispatch_event(&self, event: &Event) {
         let kind = event.kind();
         // Cleared first: an event that arrives while the handlers run is
@@ -236,20 +259,32 @@ impl Vm {
         table.set("language", context.language.as_deref())?;
         table.set("selection", context.selection.as_str())?;
         table.set("text", context.text.as_deref())?;
+        if let Some(args) = &context.args {
+            table.set("args", api::json_to_lua(&self.lua, args)?)?;
+        }
         Ok(table)
     }
 
     /// [`Self::guarded`] for entries that count in the profile.
     fn call(&self, what: &str, run: impl FnOnce() -> Result<()>) {
+        self.call_within(self.time_limit, what, run);
+    }
+
+    /// [`Self::call`] with a time budget other than the extension's.
+    fn call_within(&self, limit: Duration, what: &str, run: impl FnOnce() -> Result<()>) {
         let started = Instant::now();
-        self.guarded(what, run);
+        self.guarded_within(limit, what, run);
         self.profiler
             .call(started.elapsed(), self.lua.used_memory());
     }
 
     /// Runs one entry into Lua under the time budget and reports failures.
     fn guarded(&self, what: &str, run: impl FnOnce() -> Result<()>) {
-        self.budget.arm(self.time_limit);
+        self.guarded_within(self.time_limit, what, run);
+    }
+
+    fn guarded_within(&self, limit: Duration, what: &str, run: impl FnOnce() -> Result<()>) {
+        self.budget.arm(limit);
         let result = run();
         self.budget.disarm();
         let Err(error) = result else {

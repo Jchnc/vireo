@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::ExtensionError;
+use crate::languages::{SnippetSet, parse_snippets};
 use crate::manifest::{MANIFEST_FILE, Manifest, line_of};
 
 /// A validated extension folder.
@@ -13,6 +14,8 @@ pub struct Extension {
     pub manifest: Manifest,
     /// Folder that holds `extension.toml`.
     pub dir: PathBuf,
+    /// The snippets the manifest lists, read from their files.
+    pub snippets: Vec<SnippetSet>,
 }
 
 impl Extension {
@@ -25,12 +28,39 @@ impl Extension {
             source,
         })?;
         let manifest = Manifest::parse(&source, &path)?;
-        let extension = Self {
+        let mut extension = Self {
             manifest,
             dir: dir.to_owned(),
+            snippets: Vec::new(),
         };
         extension.check_files(&source, &path)?;
+        extension.snippets = extension.read_snippets(&source, &path)?;
         Ok(extension)
+    }
+
+    /// The snippet files of the manifest, read and checked.
+    fn read_snippets(
+        &self,
+        source: &str,
+        manifest_path: &Path,
+    ) -> Result<Vec<SnippetSet>, ExtensionError> {
+        self.manifest
+            .snippets
+            .iter()
+            .map(|contribution| {
+                let file = self.dir.join(&contribution.path);
+                let fail = |message: String| ExtensionError::Manifest {
+                    path: manifest_path.to_owned(),
+                    line: line_of(source, &contribution.path),
+                    message: format!("snippets `{}`: {message}", contribution.path),
+                };
+                let text = fs::read_to_string(&file).map_err(|error| fail(error.to_string()))?;
+                Ok(SnippetSet {
+                    language: contribution.language.trim().to_owned(),
+                    snippets: parse_snippets(&text).map_err(fail)?,
+                })
+            })
+            .collect()
     }
 
     /// Absolute-or-relative paths of the contributed theme files, in manifest order.
@@ -73,7 +103,12 @@ impl Extension {
                     .map(|theme| ("icon theme", &theme.path)),
             );
         let main = self.manifest.main.iter().map(|main| ("main script", main));
-        for (what, relative) in main.chain(themes) {
+        let snippets = self
+            .manifest
+            .snippets
+            .iter()
+            .map(|snippets| ("snippets file", &snippets.path));
+        for (what, relative) in main.chain(themes).chain(snippets) {
             let fail = |message: String| ExtensionError::Manifest {
                 path: manifest_path.to_owned(),
                 line: line_of(source, relative),

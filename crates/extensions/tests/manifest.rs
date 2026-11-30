@@ -490,3 +490,53 @@ fn load_dir_tolerates_a_missing_directory() {
     let (extensions, errors) = load_dir(&root.path().join("nope"));
     assert!(extensions.is_empty() && errors.is_empty());
 }
+
+#[test]
+fn rejects_snippets_that_are_not_toml_or_have_no_language() {
+    let text = error_text(&format!(
+        "{MINIMAL}[[snippets]]\nlanguage = \"Markdown\"\npath = \"snippets.json\"\n"
+    ));
+    assert!(text.contains("must be a `.toml` file"), "{text}");
+    let text = error_text(&format!(
+        "{MINIMAL}[[snippets]]\nlanguage = \" \"\npath = \"snippets.toml\"\n"
+    ));
+    assert!(text.contains("need a `language`"), "{text}");
+}
+
+#[test]
+fn snippets_are_read_with_the_extension_and_a_bad_file_names_its_line() {
+    let root = TempDir::new().unwrap();
+    let manifest = format!(
+        "{}[[snippets]]\nlanguage = \"Markdown\"\npath = \"snippets/markdown.toml\"\n",
+        manifest_with("s", "")
+    );
+    write_extension(root.path(), "s", &manifest);
+    let dir = root.path().join("s");
+    let error = Extension::load(&dir).unwrap_err().to_string();
+    assert!(
+        error.contains("snippets file `snippets/markdown.toml` does not exist"),
+        "{error}"
+    );
+
+    fs::create_dir_all(dir.join("snippets")).unwrap();
+    fs::write(
+        dir.join("snippets/markdown.toml"),
+        "[[snippet]]\nname = \"Rule\"\nprefix = \"hr\"\nbody = 1\n",
+    )
+    .unwrap();
+    let error = Extension::load(&dir).unwrap_err().to_string();
+    assert!(
+        error.contains("snippets `snippets/markdown.toml`: line 4"),
+        "{error}"
+    );
+
+    fs::write(
+        dir.join("snippets/markdown.toml"),
+        "[[snippet]]\nname = \"Rule\"\nprefix = \"hr\"\nbody = \"---\"\n",
+    )
+    .unwrap();
+    let extension = Extension::load(&dir).unwrap();
+    assert_eq!(extension.snippets.len(), 1);
+    assert_eq!(extension.snippets[0].language, "Markdown");
+    assert_eq!(extension.snippets[0].snippets[0].body, "---");
+}

@@ -15,6 +15,7 @@ mod decoration;
 mod error;
 mod extension;
 mod host;
+mod languages;
 mod manifest;
 mod package;
 mod preferences;
@@ -40,9 +41,16 @@ pub use extension::{Extension, load_dir};
 pub use host::{
     CommandContext, Event, Host, Level, Limits, MAX_TEXT_BYTES, PickItem, Request, TextEdit, Token,
 };
+pub use languages::{
+    Cancel, CancelOnDrop, CodeAction, CompletionItem, CompletionList, DiagnosticFix,
+    DiagnosticSeverity, Document, DocumentSymbol, ExtensionDiagnostic, Fold, Hint, HintKind,
+    ItemKind, Lens, Location, Provided, ProviderInfo, ProviderKind, ProviderRequest, Provision,
+    Query, Selector, Signature, Snippet, SnippetSet, Span, SymbolKind, parse_snippets,
+};
 pub use manifest::{
     Activation, CommandContribution, LanguageContribution, MANIFEST_FILE, Manifest,
-    ServerContribution, ThemeContribution, ToolContribution, ViewContribution, ViewLocation,
+    ServerContribution, SnippetContribution, ThemeContribution, ToolContribution, ViewContribution,
+    ViewLocation,
 };
 pub use package::{
     PACKAGE_EXTENSION, PackageError, Prepared, is_package, pack, package_name, prepare,

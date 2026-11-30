@@ -8,6 +8,7 @@
 mod callbacks;
 mod convert;
 mod editor;
+mod languages;
 mod net;
 mod storage;
 mod window;
@@ -25,6 +26,7 @@ use serde_json::Value as Json;
 
 pub(crate) use self::callbacks::{Env, take_callback};
 pub(crate) use self::convert::json_to_lua;
+pub(crate) use self::languages::{ProvideJob, provide};
 use crate::contributions::Permission;
 use crate::host::{EventKind, Interest, Request, RequestSink, Token};
 use crate::manifest::Manifest;
@@ -63,7 +65,24 @@ local function await(start, ...)
 	return coroutine.yield()
 end
 
-return async, await
+-- Runs a provider so that it may wait with `await`: what it returns, or the error it raises,
+-- is its answer. Not part of the API scripts see.
+local function provide(fn, ctx, reply, finish, fail)
+	local thread = coroutine.create(function()
+		local ok, value = pcall(fn, ctx, reply)
+		if ok then
+			finish(value)
+		else
+			fail(tostring(value))
+		end
+	end)
+	local ok, err = coroutine.resume(thread)
+	if not ok then
+		fail(tostring(err))
+	end
+end
+
+return async, await, provide
 "##;
 
 /// Everything the Lua-facing functions need to know about their extension.
@@ -114,6 +133,12 @@ impl ApiContext {
             id: self.next_question.fetch_add(1, Ordering::Relaxed),
         }
     }
+
+    /// How many questions the script has asked so far; a call that raised it may be answered
+    /// later.
+    pub(crate) fn questions(&self) -> u64 {
+        self.next_question.load(Ordering::Relaxed)
+    }
 }
 
 /// Script-side state the worker reads when it dispatches jobs.
@@ -126,6 +151,12 @@ pub(crate) struct Registry {
     pub views: ViewRuntime,
     /// Question id → callback waiting for its answer.
     pub pending: Table,
+    /// Provider id → the function registered with `vireo.languages`.
+    pub providers: Table,
+    /// Runs a provider; see [`PRELUDE`].
+    pub provide: Function,
+    /// What the script's functions know about their extension.
+    pub context: Arc<ApiContext>,
 }
 
 /// The value of a setting: what people set when it is valid, else the default
@@ -175,6 +206,8 @@ pub(crate) fn install(
     };
     globals.set("print", log.clone())?;
 
+    let (run_async, run_await, run_provider): (Function, Function, Function) =
+        lua.load(PRELUDE).eval()?;
     let registry = Registry {
         commands: lua.create_table()?,
         handlers: lua.create_table()?,
@@ -184,6 +217,9 @@ pub(crate) fn install(
             Arc::clone(&context.sink),
         ),
         pending: lua.create_table()?,
+        providers: lua.create_table()?,
+        provide: run_provider,
+        context: Arc::clone(context),
     };
     for kind in EventKind::ALL {
         registry.handlers.set(kind.name(), lua.create_table()?)?;
@@ -191,7 +227,6 @@ pub(crate) fn install(
     registry.handlers.set("setting", lua.create_table()?)?;
     let env = Env::new(context, &registry.pending);
 
-    let (run_async, run_await): (Function, Function) = lua.load(PRELUDE).eval()?;
     let vireo = lua.create_table()?;
     vireo.set("log", log)?;
     vireo.set("async", run_async)?;
@@ -205,6 +240,11 @@ pub(crate) fn install(
     vireo.set("clipboard", window::clipboard_table(lua, &env)?)?;
     vireo.set("editor", editor::editor_table(lua, &env)?)?;
     vireo.set("decorations", editor::decorations_table(lua, &env)?)?;
+    vireo.set(
+        "languages",
+        languages::languages_table(lua, &env, &registry.providers)?,
+    )?;
+    vireo.set("diagnostics", languages::diagnostics_table(lua, &env)?)?;
     vireo.set("workspace", workspace::workspace_table(lua, &env)?)?;
     vireo.set("settings", settings_table(lua, context)?)?;
     vireo.set("storage", storage::storage_table(lua, &env)?)?;

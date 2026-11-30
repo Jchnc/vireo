@@ -84,7 +84,11 @@ impl Workspace {
                 self.open_path(path, window, cx);
             }
             // Updates of views reach every window, through `apply_view_update`.
-            Request::ViewUpdate(_) | Request::ViewBadge { .. } | Request::ViewTools { .. } => {}
+            Request::ViewUpdate(_)
+            | Request::ViewBadge { .. }
+            | Request::ViewTools { .. }
+            | Request::Diagnostics { .. }
+            | Request::ClearDiagnostics { .. } => {}
             Request::Decorate {
                 extension,
                 file,
@@ -459,5 +463,6 @@ fn command_context(editor: &Entity<EditorView>, cx: &Context<Workspace>) -> Comm
         language: view.language().map(|language| language.name().to_owned()),
         selection: buffer.slice(selection).to_string(),
         text: (buffer.len() <= MAX_TEXT_BYTES).then(|| buffer.rope().to_string()),
+        args: None,
     }
 }

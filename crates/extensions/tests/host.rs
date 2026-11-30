@@ -178,6 +178,7 @@ fn commands_receive_context_and_issue_requests() {
             language: Some("Rust".into()),
             selection: "sel".into(),
             text: Some("one two  three".into()),
+            ..CommandContext::default()
         },
     )
     .unwrap();
