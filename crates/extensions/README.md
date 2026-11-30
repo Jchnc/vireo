@@ -1,6 +1,6 @@
 # vireo-extensions
 
-Extension manifests and the Luau host. An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. This crate is headless: it parses manifests, runs scripts and hands the interface a stream of `Request`s. Nothing here depends on the UI.
+Extension manifests and the Luau host. An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. This crate is headless: it parses manifests, runs scripts, checks, packs and installs extension folders, and hands the interface a stream of `Request`s. Nothing here depends on the UI. For a walk through writing one, see [Writing an extension](../../docs/extensions/writing-an-extension.md); this page is the reference.
 
 This file is the reference for **extension API version 1**. Start from `examples/extensions/margin-notes`: it uses key bindings, a menu item, a status bar item, settings and decorations in about 120 lines. For a view of your own, start from `examples/extensions/session-files`: a sidebar view with a tree, a search field, a switch, a context menu, a count on its icon and pins that survive a restart.
 
@@ -44,6 +44,8 @@ id = "acme.word-count.stats"   # must start with the extension id and a dot
 title = "Statistics"           # the title of the view, and the tip of its icon on the view rail
 icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when missing
 ```
+
+`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders) and `process` (run programs). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
 
 Unknown keys are errors. Errors name the file and, when it can be found, the line. Paths use `/`, are relative and may not leave the extension folder (symlinks included).
 
@@ -138,6 +140,18 @@ A view is drawn in the sidebar, with a button on the view rail that people can m
 
 `Manifest::permissions` and `Permission::describe` give the list and a sentence for each, for the screen that asks before an extension is installed.
 
+## Command line
+
+```sh
+vireo ext new <name> [--template command|theme] [--dir <folder>]
+vireo ext check [<folder>]
+vireo ext pack [<folder>] [--out <file>]
+```
+
+`new` writes an extension: its manifest, a script or theme, a README and `vireo.d.luau`, the Luau types of the API below. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
+
+`types/vireo.d.luau` follows the API below one member per line; a unit test fails when the two list different functions.
+
 ## Host
 
 ```rust
@@ -149,7 +163,7 @@ host.run_command("acme.word-count.count", context)?;
 host.emit(Event::Saved { file, language });
 ```
 
-Every activated extension owns a Luau VM on a thread named `ext-<id>`, fed by a queue of jobs, so a slow script never blocks the caller or another extension. Methods return quickly; script failures arrive as `Request::ScriptError` and leave the extension usable. `Host` stops and joins all threads on drop.
+Every activated extension owns a Luau VM on a thread named `ext-<id>`, fed by a queue of jobs, so a slow script never blocks the caller or another extension. Methods return quickly; script failures arrive as `Request::ScriptError` and leave the extension usable. `Host::deactivate(id)` stops one extension, interrupting a script that is running, and `deactivate_all` stops them all; `Host` stops and joins all threads on drop.
 
 The interface tells the host what scripts may read, and answers their questions:
 
@@ -502,6 +516,13 @@ Every element is made by a helper of `vireo.ui`, which takes one table and retur
 | `ui.progress` | a bar that fills |
 | `ui.empty` | what to say when there is nothing to show |
 | `ui.divider` | a thin line between two groups |
+
+```lua
+vireo.ui.section(props)   vireo.ui.list(props)     vireo.ui.row(props)
+vireo.ui.text(props)      vireo.ui.button(props)   vireo.ui.input(props)
+vireo.ui.toggle(props)    vireo.ui.select(props)   vireo.ui.progress(props)
+vireo.ui.empty(props)     vireo.ui.divider()
+```
 
 A view returns one element or a table of them, top to bottom. Icons are Lucide names such as `"file"` or `"folder-open"`, any icon of [lucide.dev](https://lucide.dev/icons); a name that is not one draws nothing.
 

@@ -27,8 +27,10 @@ mod diff_view;
 mod drag;
 mod explain_panel;
 mod extension_keys;
+mod extension_page;
 mod extension_views;
 mod extensions;
+mod extensions_panel;
 mod file_icons;
 mod ghost;
 mod go_to;
@@ -96,6 +98,17 @@ pub fn run_jvm_program(args: &[std::ffi::OsString]) -> Option<i32> {
     vireo_jvm::launcher::run(args, &jvm_cache_dir())
 }
 
+/// Runs `vireo ext ...`, the commands that create, check and package extensions, when `args`
+/// ask for it; the code it exits with, or `None` for any other start.
+pub fn run_extensions_cli(args: &[std::ffi::OsString]) -> Option<i32> {
+    let (first, rest) = args.split_first()?;
+    if first != "ext" {
+        return None;
+    }
+    vireo_platform::console::attach_parent();
+    Some(vireo_extensions::cli::run(rest))
+}
+
 /// Where what is learned of a Java or Kotlin project and what is built without a build tool are
 /// kept.
 pub(crate) fn jvm_cache_dir() -> std::path::PathBuf {
@@ -141,6 +154,7 @@ pub fn init(cx: &mut App) {
     explain_panel::init(cx);
     scratchpad::init(cx);
     remote_panel::init(cx);
+    extensions_panel::init(cx);
     quick_input::init(cx);
     connection_import::init(cx);
     connections::watch(cx);

@@ -691,6 +691,13 @@ impl Host {
         all
     }
 
+    /// Stops one extension: its running script is interrupted, queued work is
+    /// dropped and its thread is joined. Does nothing when it is not running.
+    pub fn deactivate(&self, extension_id: &str) {
+        let worker = self.lock().workers.remove(extension_id);
+        self.stop(worker);
+    }
+
     /// Stops every extension: running scripts are interrupted, queued work is
     /// dropped and the threads are joined.
     pub fn deactivate_all(&self) {
@@ -700,12 +707,19 @@ impl Host {
             .drain()
             .map(|(_, worker)| worker)
             .collect();
+        // All are told before any is waited for, so they stop side by side.
         for worker in &workers {
+            worker.cancel.store(true, Ordering::Relaxed);
+        }
+        self.stop(workers);
+    }
+
+    /// Interrupts the workers and waits for their threads to end.
+    fn stop(&self, workers: impl IntoIterator<Item = Worker>) {
+        for worker in workers {
             worker.cancel.store(true, Ordering::Relaxed);
             // The thread's own handle keeps the queue open, so say stop.
             let _ = worker.jobs.send(Job::Stop);
-        }
-        for worker in workers {
             if worker.thread.join().is_err() {
                 tracing::warn!("an extension thread panicked");
             }

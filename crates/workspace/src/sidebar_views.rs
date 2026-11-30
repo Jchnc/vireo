@@ -11,7 +11,7 @@ use crate::extension_views::ViewId;
 use crate::view_state::SidebarPane;
 
 /// Every view, in the order the rail offers them until the user arranges them.
-pub(crate) const DEFAULT_ORDER: [SidebarPane; 9] = [
+pub(crate) const DEFAULT_ORDER: [SidebarPane; 10] = [
     SidebarPane::Explorer,
     SidebarPane::Search,
     SidebarPane::SourceControl,
@@ -21,6 +21,7 @@ pub(crate) const DEFAULT_ORDER: [SidebarPane; 9] = [
     SidebarPane::Bookmarks,
     SidebarPane::Scratchpad,
     SidebarPane::Remote,
+    SidebarPane::Extensions,
 ];
 
 /// What the user chose to show on the rail and in which order.
@@ -47,13 +48,13 @@ impl ViewPrefs {
     /// Sets the views extensions contribute. One an extension no longer contributes drops out
     /// of the rail, and comes back in the place the user gave it if the extension does.
     pub(crate) fn set_extension_views(&mut self, views: impl IntoIterator<Item = ViewId>) {
-        self.extensions = views.into_iter().map(SidebarPane::Extension).collect();
+        self.extensions = views.into_iter().map(SidebarPane::ExtensionView).collect();
     }
 
     /// Whether `view` is one the rail can offer: every built-in one, and the extensions'
     /// that are there.
     fn is_offered(&self, view: SidebarPane) -> bool {
-        !matches!(view, SidebarPane::Extension(_)) || self.extensions.contains(&view)
+        !matches!(view, SidebarPane::ExtensionView(_)) || self.extensions.contains(&view)
     }
 
     /// Every view in the order shown, the hidden ones among them.
@@ -215,7 +216,14 @@ mod tests {
         let mut prefs = ViewPrefs::default();
         assert_eq!(prefs.neighbour(Search), Some(SourceControl));
         assert_eq!(prefs.neighbour(Scratchpad), Some(SidebarPane::Remote));
-        assert_eq!(prefs.neighbour(SidebarPane::Remote), Some(Scratchpad));
+        assert_eq!(
+            prefs.neighbour(SidebarPane::Remote),
+            Some(SidebarPane::Extensions)
+        );
+        assert_eq!(
+            prefs.neighbour(SidebarPane::Extensions),
+            Some(SidebarPane::Remote)
+        );
         prefs.toggle(SourceControl);
         assert_eq!(prefs.neighbour(Search), Some(SidebarPane::Testing));
         // A view that is not on the rail has none.
@@ -260,7 +268,8 @@ mod tests {
                 Debug,
                 Requests,
                 Bookmarks,
-                SidebarPane::Remote
+                SidebarPane::Remote,
+                SidebarPane::Extensions
             ]
         );
     }
@@ -268,7 +277,7 @@ mod tests {
     #[test]
     fn views_of_extensions_follow_the_built_in_ones_while_they_are_there() {
         let id = ViewId::new("acme.notes.main");
-        let view = SidebarPane::Extension(id);
+        let view = SidebarPane::ExtensionView(id);
         let mut prefs = ViewPrefs::default();
         prefs.set_extension_views([id]);
         assert!(prefs.is_default());

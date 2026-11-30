@@ -17,13 +17,14 @@ use crate::actions::{
     CancelClone, CaptureIdea, CheckForUpdates, CheckoutBranch, ChooseAccent, CloneRepository,
     CloseAllTabs, CloseBottomPanel, CloseFolder, CloseOtherTabs, CloseTab, CloseTabsToRight,
     CloseWindow, CollapseAllFolders, CommandPalette, CompareActiveFileWith, ConfigureLaunch,
-    ConfigureSnippets, ConfigureTasks, ConnectToHost, CopyRequestAsCurl, Exit, ExplainError,
-    ExportRemoteConnections, FocusActiveEditor, FocusBreadcrumbs, FocusNextPart, FocusPreviousPart,
-    FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush, GitStash, GitStashApply,
-    GitStashBranch, GitStashDrop, GitStashIncludeUntracked, GitStashKeepIndex, GitStashPop,
-    GitStashShowChanges, GitStashStaged, GitSync, GoToFile, GoToLine, GoToSymbolInFile,
-    GoToSymbolInWorkspace, ImportRemoteConnections, ImportRequestFromCurl, InsertSnippet,
-    KeepSelectionInKeychain, NavigateBack, NavigateForward, NewBrowserTab, NewFile,
+    ConfigureSnippets, ConfigureTasks, ConnectToHost, CopyRequestAsCurl, DevelopExtension, Exit,
+    ExplainError, ExportRemoteConnections, FocusActiveEditor, FocusBreadcrumbs, FocusNextPart,
+    FocusPreviousPart, FocusProblems, FocusTerminal, GitFetch, GitPublish, GitPull, GitPush,
+    GitStash, GitStashApply, GitStashBranch, GitStashDrop, GitStashIncludeUntracked,
+    GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged, GitSync, GoToFile,
+    GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, ImportRemoteConnections,
+    ImportRequestFromCurl, InsertSnippet, InstallExtensionFromFile, InstallExtensionFromFolder,
+    KeepSelectionInKeychain, NavigateBack, NavigateForward, NewBrowserTab, NewExtension, NewFile,
     NewRemoteConnection, NewRequestTab, NewScratchDrawing, NewScratchNote, NewScratchTodoList,
     NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges, OpenExtensionsFolder,
     OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser, OpenKeybindingsFile,
@@ -34,13 +35,14 @@ use crate::actions::{
     RevealActiveFile, RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save,
     SaveAll, SaveAs, SaveWorkspaceAs, SelectIconTheme, SelectIndentation, SelectLanguage,
     SelectLaunchConfiguration, SelectLineEnding, SelectTheme, SendRequest, ShowAbout,
-    ShowCommitGraph, ShowDebug, ShowExplorer, ShowKeybindings, ShowLocalHistory, ShowOnboarding,
-    ShowRemote, ShowReplace, ShowRequests, ShowScratchpad, ShowSearch, ShowSourceControl,
-    ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging,
-    StopTests, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
-    ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
-    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
-    ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
+    ShowCommitGraph, ShowDebug, ShowExplorer, ShowExtensions, ShowKeybindings, ShowLocalHistory,
+    ShowOnboarding, ShowRemote, ShowReplace, ShowRequests, ShowScratchpad, ShowSearch,
+    ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging, StepInto, StepOut, StepOver,
+    StopDebugging, StopTests, SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs,
+    ToggleBreakpoint, ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel,
+    ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
+    ToggleStickyScroll, ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn,
+    ZoomOut,
 };
 use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
@@ -95,6 +97,7 @@ fn commands() -> Vec<Command> {
     [
         code_commands(),
         workbench_commands(),
+        extension_commands(),
         remote_commands(),
         merge_commands(),
         task_commands(),
@@ -212,7 +215,26 @@ fn remote_commands() -> Vec<Command> {
     ]
 }
 
-/// Views, panels, git, preferences, extensions and tabs.
+/// Installing, writing and managing extensions.
+fn extension_commands() -> Vec<Command> {
+    vec![
+        command!("Extensions: Show Extensions", ShowExtensions),
+        command!("Extensions: Install from File…", InstallExtensionFromFile),
+        command!(
+            "Extensions: Install from Folder…",
+            InstallExtensionFromFolder
+        ),
+        command!("Extensions: New Extension…", NewExtension),
+        command!(
+            "Extensions: Develop Extension from Folder…",
+            DevelopExtension
+        ),
+        command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),
+        command!("Extensions: Reload Extensions", ReloadExtensions),
+    ]
+}
+
+/// Views, panels, git, preferences and tabs.
 fn workbench_commands() -> Vec<Command> {
     vec![
         command!("Git: Clone Repository…", CloneRepository),
@@ -297,8 +319,6 @@ fn workbench_commands() -> Vec<Command> {
             "Preferences: Open Keyboard Shortcuts File",
             OpenKeybindingsFile
         ),
-        command!("Extensions: Open Extensions Folder", OpenExtensionsFolder),
-        command!("Extensions: Reload Extensions", ReloadExtensions),
         command!("Browser: New Tab", NewBrowserTab),
         command!("Browser: Open Active File in Browser", OpenInBrowser),
         command!("Tabs: Close Tab", CloseTab),
@@ -928,6 +948,12 @@ impl Workspace {
                     .collect();
                 this.close_scratch_tabs(batch, &scratch, window, cx);
                 this.close_request_tabs(batch, &requests, window, cx);
+                let pages: Vec<TabKey> = this
+                    .extension_page_keys()
+                    .into_iter()
+                    .filter(|key| !this.area.groups.is_locked(key))
+                    .collect();
+                this.close_extension_pages(batch, &pages, window, cx);
                 let browsers: Vec<_> = this
                     .browsers
                     .iter()

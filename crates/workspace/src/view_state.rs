@@ -374,8 +374,9 @@ pub(crate) enum SidebarPane {
     Scratchpad,
     Requests,
     Remote,
+    Extensions,
     /// A view an extension contributes.
-    Extension(ViewId),
+    ExtensionView(ViewId),
 }
 
 /// The view the bottom panel shows.
@@ -1060,7 +1061,7 @@ mod tests {
         assert_eq!(older.views.shown(), DEFAULT_ORDER);
         // A file that put every view away still has a rail.
         let emptied = State::parse(
-            r#"{"version":1,"views":{"hidden":["explorer","search","source_control","testing","debug","bookmarks","scratchpad","requests","remote"]}}"#,
+            r#"{"version":1,"views":{"hidden":["explorer","search","source_control","testing","debug","bookmarks","scratchpad","requests","remote","extensions"]}}"#,
         )
         .expect("loads");
         assert_eq!(emptied.views.shown(), DEFAULT_ORDER);
@@ -1068,7 +1069,7 @@ mod tests {
 
     #[test]
     fn a_view_of_an_extension_is_saved_by_its_id() {
-        let view = SidebarPane::Extension(ViewId::new("acme.notes.main"));
+        let view = SidebarPane::ExtensionView(ViewId::new("acme.notes.main"));
         let mut remembered = State::default();
         remembered
             .views
@@ -1076,12 +1077,15 @@ mod tests {
         remembered.views.toggle(view);
         let json = remembered.to_json().expect("serializes");
         assert!(
-            json.contains(r#""hidden":[{"extension":"acme.notes.main"}]"#),
+            json.contains(r#""hidden":[{"extension_view":"acme.notes.main"}]"#),
             "{json}"
         );
         // The views the extensions offer are not remembered, only what was done with them.
         let loaded = State::parse(&json).expect("loads");
-        assert_eq!(loaded.views.arranged().len(), 9);
+        assert_eq!(
+            loaded.views.arranged().len(),
+            crate::sidebar_views::DEFAULT_ORDER.len()
+        );
     }
 
     #[test]

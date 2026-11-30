@@ -458,6 +458,23 @@ fn finds_theme_by_source_file() {
 }
 
 #[test]
+fn themes_of_a_folder_are_forgotten_with_it() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "mine.toml",
+        "name = \"Mine\"
+extends = \"Vireo Light\"
+",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+    registry.remove_dir(dir.path());
+    assert!(registry.get("Mine").is_none());
+    assert!(registry.get("Vireo Dark").is_some());
+}
+
+#[test]
 fn example_extension_theme_loads() {
     let dir = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
@@ -468,4 +485,17 @@ fn example_extension_theme_loads() {
     assert!(errors.is_empty(), "{errors:?}");
     let dusk = registry.get("Dusk").expect("loaded");
     assert_eq!(dusk.appearance, Appearance::Dark);
+}
+
+#[test]
+fn example_light_theme_loads() {
+    let dir = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    )
+    .join("../../examples/extensions/harbor-light/themes");
+    let mut registry = ThemeRegistry::with_builtins();
+    let errors = registry.load_dir(&dir);
+    assert!(errors.is_empty(), "{errors:?}");
+    let harbor = registry.get("Harbor").expect("loaded");
+    assert_eq!(harbor.appearance, Appearance::Light);
 }

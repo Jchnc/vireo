@@ -37,6 +37,10 @@ fn main() -> Result<()> {
     if let Some(code) = vireo_workspace::run_jvm_program(&args) {
         std::process::exit(code);
     }
+    // `vireo ext` creates, checks and packages extensions and prints its answer; it has no window.
+    if let Some(code) = vireo_workspace::run_extensions_cli(&args) {
+        std::process::exit(code);
+    }
     // An update that swaps the files of a portable copy runs this program
     // once more, from another place, once the copy has quit; it has no window.
     if let Some(code) = vireo_update::run_helper(&args) {

@@ -48,7 +48,8 @@ pub(super) enum SidebarView {
     Requests,
     Remote,
     /// A view an extension contributes.
-    Extension(ViewId),
+    ExtensionView(ViewId),
+    Extensions,
 }
 
 impl From<SidebarView> for SidebarPane {
@@ -63,7 +64,8 @@ impl From<SidebarView> for SidebarPane {
             SidebarView::Scratchpad => Self::Scratchpad,
             SidebarView::Requests => Self::Requests,
             SidebarView::Remote => Self::Remote,
-            SidebarView::Extension(id) => Self::Extension(id),
+            SidebarView::ExtensionView(id) => Self::ExtensionView(id),
+            SidebarView::Extensions => Self::Extensions,
         }
     }
 }
@@ -80,7 +82,8 @@ impl From<SidebarPane> for SidebarView {
             SidebarPane::Scratchpad => Self::Scratchpad,
             SidebarPane::Requests => Self::Requests,
             SidebarPane::Remote => Self::Remote,
-            SidebarPane::Extension(id) => Self::Extension(id),
+            SidebarPane::ExtensionView(id) => Self::ExtensionView(id),
+            SidebarPane::Extensions => Self::Extensions,
         }
     }
 }
@@ -271,7 +274,7 @@ impl Workspace {
     fn show_view(&mut self, view: SidebarView, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.visible = true;
         self.sidebar.view = view;
-        if let SidebarView::Extension(id) = view {
+        if let SidebarView::ExtensionView(id) = view {
             self.ensure_extension_view(id, cx);
         }
         self.focus_sidebar(window, cx);
@@ -317,11 +320,12 @@ impl Workspace {
                     .update(cx, |panel, cx| panel.focus_search(window, cx));
             }
             SidebarView::Remote => self.focus_remote(window, cx),
-            SidebarView::Extension(id) => {
+            SidebarView::ExtensionView(id) => {
                 if let Some(view) = self.sidebar.extension_views.get(&id) {
                     window.focus(&view.focus_handle(cx), cx);
                 }
             }
+            SidebarView::Extensions => self.focus_extensions(window, cx),
             SidebarView::Scratchpad => {
                 // Showing it reads the files again, for another window may have changed them.
                 self.sync_scratch_project(cx);
@@ -426,7 +430,8 @@ impl Workspace {
             (SidebarView::Scratchpad, _) => "Scratchpad".into(),
             (SidebarView::Requests, _) => "Requests".into(),
             (SidebarView::Remote, _) => "Remote".into(),
-            (SidebarView::Extension(id), _) => extensions::view_title(id, cx),
+            (SidebarView::ExtensionView(id), _) => extensions::view_title(id, cx),
+            (SidebarView::Extensions, _) => "Extensions".into(),
         }
     }
 
@@ -452,6 +457,9 @@ impl Workspace {
             (SidebarView::Scratchpad, _) => scratchpad::tools(&self.scratch.panel),
             (SidebarView::Requests, _) => chirp::tools(&self.requests.panel, cx),
             (SidebarView::Remote, _) => crate::remote_panel::tools(&self.remote.panel),
+            (SidebarView::Extensions, _) => {
+                crate::extensions_panel::tools(&self.extensions_ui.panel)
+            }
             _ => Vec::new(),
         };
         let header = self.render_sidebar_header(title, tools, width, cx);
@@ -468,7 +476,8 @@ impl Workspace {
             SidebarView::Scratchpad => self.scratch.panel.clone().into_any_element(),
             SidebarView::Requests => self.requests.panel.clone().into_any_element(),
             SidebarView::Remote => self.remote.panel.clone().into_any_element(),
-            SidebarView::Extension(id) => self.extension_view(id, cx).into_any_element(),
+            SidebarView::ExtensionView(id) => self.extension_view(id, cx).into_any_element(),
+            SidebarView::Extensions => self.extensions_ui.panel.clone().into_any_element(),
             // Source Control reads "no repository" for itself without a folder.
             SidebarView::SourceControl if self.projects.is_empty() => div().into_any_element(),
             view => self.render_sections(view, cx),

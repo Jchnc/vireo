@@ -45,8 +45,7 @@ impl ThemeRegistry {
     ///
     /// A broken file is reported and skipped; the others still load.
     pub fn load_dir(&mut self, dir: &Path) -> Vec<LoadError> {
-        self.entries
-            .retain(|_, entry| entry.origin.as_deref().and_then(Path::parent) != Some(dir));
+        self.remove_dir(dir);
 
         let mut errors = Vec::new();
         let paths = match toml_files(dir) {
@@ -96,6 +95,12 @@ impl ThemeRegistry {
             }
         }
         errors
+    }
+
+    /// Forgets the themes loaded from `dir`, such as those of an extension that was switched off.
+    pub fn remove_dir(&mut self, dir: &Path) {
+        self.entries
+            .retain(|_, entry| entry.origin.as_deref().and_then(Path::parent) != Some(dir));
     }
 
     /// Theme with the given name.

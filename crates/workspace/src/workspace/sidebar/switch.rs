@@ -17,8 +17,8 @@ use vireo_ui::zoom::zoomed;
 
 use super::{SidebarView, Workspace};
 use crate::actions::{
-    ShowBookmarks, ShowDebug, ShowExplorer, ShowRemote, ShowRequests, ShowScratchpad, ShowSearch,
-    ShowSourceControl, ShowTesting,
+    ShowBookmarks, ShowDebug, ShowExplorer, ShowExtensions, ShowRemote, ShowRequests,
+    ShowScratchpad, ShowSearch, ShowSourceControl, ShowTesting,
 };
 use crate::drag::DragChip;
 use crate::extension_views::ViewId;
@@ -64,7 +64,7 @@ impl Switch {
         Self {
             id: format!("view-{id:?}").into(),
             icon,
-            target: SidebarView::Extension(id),
+            target: SidebarView::ExtensionView(id),
             tip: title,
             action: None,
             badge,
@@ -73,7 +73,7 @@ impl Switch {
 }
 
 /// The views, in the order they are offered until the user arranges them.
-static SWITCHES: [Switch; 9] = [
+static SWITCHES: [Switch; 10] = [
     Switch::built_in(
         "view-explorer",
         Lucide::FolderClosed,
@@ -137,12 +137,19 @@ static SWITCHES: [Switch; 9] = [
         "Remote",
         || Box::new(ShowRemote),
     ),
+    Switch::built_in(
+        "view-extensions",
+        Lucide::Blocks,
+        SidebarView::Extensions,
+        "Extensions",
+        || Box::new(ShowExtensions),
+    ),
 ];
 
 /// The switch of `pane`.
 fn switch_of(pane: SidebarPane, cx: &App) -> Switch {
     let view = SidebarView::from(pane);
-    if let SidebarView::Extension(id) = view
+    if let SidebarView::ExtensionView(id) = view
         && let Some(contributed) = extensions::view_decl(id, cx)
     {
         let icon = contributed

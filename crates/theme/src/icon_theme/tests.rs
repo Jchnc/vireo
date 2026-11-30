@@ -331,6 +331,18 @@ fn a_single_file_is_loaded_and_reloaded_by_path() {
 }
 
 #[test]
+fn a_loaded_file_is_forgotten_by_path() {
+    let dir = tempfile::tempdir().expect("a directory");
+    write(&dir, "a.json", r#"{ "name": "A" }"#);
+    let path = dir.path().join("a.json");
+    let mut registry = registry();
+    assert!(registry.load_file(&path).is_empty());
+    registry.remove_file(&path);
+    assert!(registry.get("A").is_none());
+    assert!(registry.get(IconThemeRegistry::DEFAULT).is_some());
+}
+
+#[test]
 fn the_bundled_themes_are_listed_and_the_default_exists() {
     let registry = registry();
     let names: Vec<_> = registry.names().collect();

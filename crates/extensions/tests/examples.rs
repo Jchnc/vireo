@@ -24,6 +24,7 @@ fn examples_load_without_errors() {
         ids,
         [
             "vireo.dusk-theme",
+            "vireo.harbor-light",
             "vireo.margin-notes",
             "vireo.session-files",
             "vireo.word-count"
@@ -177,4 +178,18 @@ fn session_files_groups_what_was_opened_by_language() {
     let mut found = Vec::new();
     labels(&tree.nodes, &mut found);
     assert_eq!(found, ["Plain text", "notes.txt", "Rust", "main.rs"]);
+}
+
+#[test]
+fn examples_pass_the_checks() {
+    for example in [
+        "dusk-theme",
+        "harbor-light",
+        "margin-notes",
+        "session-files",
+        "word-count",
+    ] {
+        let report = vireo_extensions::check(&examples().join(example));
+        assert_eq!(report.findings, [], "{example}");
+    }
 }

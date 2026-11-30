@@ -49,6 +49,13 @@ pub(super) struct ExtensionState {
     active: Option<vireo_ui::gpui::EntityId>,
 }
 
+impl ExtensionState {
+    /// Forgets the status items the script of `extension` had set.
+    pub(super) fn drop_status_of(&mut self, extension: &str) {
+        self.status.retain(|(owner, _), _| owner != extension);
+    }
+}
+
 impl Workspace {
     /// The status items to draw: the declared ones, with what scripts set
     /// over them, then the scripts' own.
@@ -161,6 +168,36 @@ impl Workspace {
             .filter(|_| !self.is_visiting_welcome())
             .map(|editor| Self::snapshot_of(editor.read(cx)));
         extensions::publish(editor, self.local_folders(), cx);
+    }
+
+    /// Forgets what extensions that no longer run had put on screen: the status items their
+    /// scripts set and the marks they drew.
+    pub(crate) fn drop_stale_extension_state(&mut self, cx: &mut Context<Self>) {
+        let alive: Vec<String> = cx
+            .try_global::<extensions::Extensions>()
+            .map(|registry| {
+                registry
+                    .list
+                    .iter()
+                    .map(|extension| extension.manifest.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.extensions
+            .status
+            .retain(|(owner, _), _| alive.contains(owner));
+        let mut gone: Vec<String> = self
+            .extensions
+            .marks
+            .keys()
+            .map(|(owner, _)| owner.clone())
+            .filter(|owner| !alive.contains(owner))
+            .collect();
+        gone.dedup();
+        for owner in gone {
+            self.clear_extension_marks(&owner, cx);
+        }
+        cx.notify();
     }
 
     /// Gives each extension the values the settings hold for it.

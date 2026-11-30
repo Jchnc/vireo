@@ -7,18 +7,26 @@
 #![warn(missing_docs)]
 
 mod api;
+mod check;
+pub mod cli;
 mod contributions;
 mod decoration;
 mod error;
 mod extension;
 mod host;
 mod manifest;
+mod package;
+mod preferences;
 mod profile;
+mod scaffold;
+mod site;
 mod snapshot;
 mod storage;
+mod types;
 mod ui;
 mod worker;
 
+pub use check::{Finding, README_FILE, Report, Severity, check};
 pub use contributions::{
     API_VERSION, Condition, KeybindingContribution, MenuContribution, MenuPlace, Permission,
     SettingContribution, SettingKind, StatusItemContribution, When,
@@ -33,8 +41,16 @@ pub use manifest::{
     Activation, CommandContribution, LanguageContribution, MANIFEST_FILE, Manifest,
     ServerContribution, ThemeContribution, ViewContribution,
 };
+pub use package::{
+    PACKAGE_EXTENSION, PackageError, Prepared, is_package, pack, package_name, prepare,
+    shipped_files, uninstall,
+};
+pub use preferences::{PREFERENCES_FILE, Preferences};
 pub use profile::Profile;
+pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
+pub use site::{ScriptSite, script_site};
 pub use snapshot::{EditorSnapshot, Position, Selection};
+pub use types::{API_TYPES, TYPES_FILE};
 pub use ui::{
     Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,
     MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,

@@ -86,7 +86,8 @@ impl Workspace {
                 SidebarView::Scratchpad => Some(Mark::Scratchpad),
                 SidebarView::Requests => Some(Mark::Requests),
                 SidebarView::Remote => Some(Mark::Remote),
-                SidebarView::Extension(_) => None,
+                SidebarView::Extensions => Some(Mark::Extensions),
+                SidebarView::ExtensionView(_) => None,
             })
             .flatten();
         let panel = self.bottom.map(|tab| match tab {

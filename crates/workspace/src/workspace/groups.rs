@@ -63,6 +63,8 @@ pub(crate) enum TabKey {
     Browser(EntityId),
     /// A request being composed, with its answer; there may be any number of them.
     Request(EntityId),
+    /// The page of an extension; there may be any number of them.
+    Extension(EntityId),
 }
 
 /// A place in the editor area whose size is measured as it is drawn.
@@ -251,6 +253,7 @@ impl Workspace {
             TabKey::Scratch(id) => self.show_scratch_tab(id, window, cx),
             TabKey::Browser(_) => self.show_browser(group, window, cx),
             TabKey::Request(id) => self.show_request_tab(id, window, cx),
+            TabKey::Extension(id) => self.show_extension_tab(id, window, cx),
             TabKey::Editor(_) => self.focus_group(group, window, cx),
         }
     }
@@ -625,6 +628,7 @@ impl Workspace {
                 }
                 this.close_scratch_tabs(batch, &scratch, window, cx);
                 this.close_request_tabs(batch, &tabs, window, cx);
+                this.close_extension_pages(batch, &tabs, window, cx);
                 this.close_browsers_in(batch, &tabs, window, cx);
                 this.close_group_if_empty(id);
                 if editors.is_empty() {

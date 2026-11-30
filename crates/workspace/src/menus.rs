@@ -36,8 +36,9 @@ use crate::actions::{
 };
 use crate::actions::{ClearCommandHistory, ExportSettings, ImportSettings, ResetSettings};
 use crate::actions::{
-    ExportRemoteConnections, ImportRemoteConnections, NewRemoteConnection, RemoteDisconnect,
-    RemoteOpenFolder, RemoteReconnect, ShowRemote,
+    DevelopExtension, ExportRemoteConnections, ImportRemoteConnections, InstallExtensionFromFile,
+    InstallExtensionFromFolder, NewExtension, NewRemoteConnection, RemoteDisconnect,
+    RemoteOpenFolder, RemoteReconnect, ShowExtensions, ShowRemote,
 };
 use crate::group_actions::{CloseGroup, JoinAllGroups, SplitDown, SplitRight};
 use crate::settings::{AutoSave, Settings};
@@ -84,6 +85,7 @@ pub(crate) enum Mark {
     Scratchpad,
     Requests,
     Remote,
+    Extensions,
     Terminal,
     Problems,
     DebugConsole,
@@ -365,6 +367,7 @@ const VIEW: &[Node] = &[
     Node::Item(command!("Bookmarks", ShowBookmarks).marked(Mark::Bookmarks)),
     Node::Item(command!("Scratchpad", ShowScratchpad).marked(Mark::Scratchpad)),
     Node::Item(command!("Remote", ShowRemote).marked(Mark::Remote)),
+    Node::Item(command!("Extensions", ShowExtensions).marked(Mark::Extensions)),
     Node::Item(command!("Problems", ToggleProblems).marked(Mark::Problems)),
     Node::Item(command!("Debug Console", ToggleDebugConsole).marked(Mark::DebugConsole)),
     Node::Item(command!("Terminal", ToggleTerminal).marked(Mark::Terminal)),
@@ -496,6 +499,13 @@ const HELP: &[Node] = &[
 ];
 
 const EXTENSIONS: &[Node] = &[
+    Node::Item(command!("Show Extensions", ShowExtensions).marked(Mark::Extensions)),
+    Node::Item(command!("Install from File…", InstallExtensionFromFile)),
+    Node::Item(command!("Install from Folder…", InstallExtensionFromFolder)),
+    Node::Separator,
+    Node::Item(command!("New Extension…", NewExtension)),
+    Node::Item(command!("Develop Extension from Folder…", DevelopExtension)),
+    Node::Separator,
     Node::Item(command!("Open Extensions Folder", OpenExtensionsFolder)),
     Node::Item(command!("Reload Extensions", ReloadExtensions)),
 ];
@@ -549,7 +559,8 @@ impl Facts {
             | Mark::Bookmarks
             | Mark::Scratchpad
             | Mark::Requests
-            | Mark::Remote => self.sidebar == Some(mark),
+            | Mark::Remote
+            | Mark::Extensions => self.sidebar == Some(mark),
             Mark::Terminal | Mark::Problems | Mark::DebugConsole => self.panel == Some(mark),
         }
     }

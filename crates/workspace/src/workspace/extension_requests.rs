@@ -119,7 +119,8 @@ impl Workspace {
             Request::ScriptError { extension, message } => {
                 tracing::warn!(extension, "{message}");
                 let name = extension_name(&extension, cx);
-                window.push_notification(Toast::error(message).title(format!("{name} failed")), cx);
+                extensions::record_failure(&extension, &message, cx);
+                Self::script_failed(&extension, &name, &message, window, cx);
             }
         }
     }
@@ -151,10 +152,14 @@ impl Workspace {
         }
     }
 
-    /// The extensions were loaded again: the rail offers the views they contribute now, and what
-    /// the old ones drew is forgotten. A view of the sidebar that is no longer there gives way
-    /// to the explorer.
-    pub(crate) fn extension_views_loaded(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    /// The extensions changed: the rail offers the views they contribute now. What a view drew
+    /// is forgotten when its script started over, and a view that is no longer there is
+    /// dropped; one of the sidebar that is gone gives way to the explorer.
+    pub(crate) fn extension_views_changed(
+        &mut self,
+        changes: &extensions::Changes,
+        cx: &mut Context<Self>,
+    ) {
         let offered = extensions::sidebar_views(cx);
         self.change_views(
             |prefs| {
@@ -163,9 +168,23 @@ impl Workspace {
             },
             cx,
         );
-        self.sidebar.extension_views.clear();
-        if let SidebarView::Extension(id) = self.sidebar.view
+        let stale: Vec<ViewId> = self
+            .sidebar
+            .extension_views
+            .keys()
+            .copied()
+            .filter(|id| {
+                changes.fresh
+                    || extensions::view_decl(*id, cx)
+                        .is_none_or(|view| changes.restarted.contains(&view.extension))
+            })
+            .collect();
+        for id in stale {
+            self.sidebar.extension_views.remove(&id);
+        }
+        if let SidebarView::ExtensionView(id) = self.sidebar.view
             && extensions::view_decl(id, cx).is_none()
+            && !changes.fresh
         {
             self.sidebar.view = SidebarView::Explorer;
         }
@@ -305,7 +324,7 @@ impl Workspace {
     ) {
         // A view is listed with the commands, and is shown instead of run.
         if let Some(view) = extensions::sidebar_view_named(id, cx) {
-            self.show_sidebar_view(SidebarView::Extension(view), window, cx);
+            self.show_sidebar_view(SidebarView::ExtensionView(view), window, cx);
             return;
         }
         let context = self
@@ -313,8 +332,9 @@ impl Workspace {
             .map_or_else(CommandContext::default, |editor| {
                 command_context(editor, cx)
             });
-        if let Err(message) = extensions::run_command(id, context, cx) {
-            window.push_notification(Toast::error(message), cx);
+        match extensions::run_command(id, context, cx) {
+            Ok(()) => self.extensions_changed(&extensions::Changes::default(), window, cx),
+            Err(message) => window.push_notification(Toast::error(message), cx),
         }
     }
 
