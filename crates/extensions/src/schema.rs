@@ -21,7 +21,34 @@ pub const SCHEMA_FILE: &str = "extension.schema.json";
 pub fn json_schema() -> String {
     let mut schema = serde_json::to_value(schema_for!(Manifest)).expect("a schema serializes");
     drop_null(&mut schema);
+    name_values(&mut schema);
     format!("{schema:#}")
+}
+
+/// Starts the description of each value of a closed set with the value: an editor lists the
+/// descriptions of all of them in one popup, which says nothing when it does not tell which is which.
+fn name_values(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for key in ["oneOf", "anyOf"] {
+                let Some(Value::Array(options)) = map.get_mut(key) else {
+                    continue;
+                };
+                for option in options {
+                    let named = option["const"]
+                        .as_str()
+                        .zip(option["description"].as_str())
+                        .map(|(name, text)| format!("`{name}`: {text}"));
+                    if let Some(text) = named {
+                        option["description"] = text.into();
+                    }
+                }
+            }
+            map.values_mut().for_each(name_values);
+        }
+        Value::Array(items) => items.iter_mut().for_each(name_values),
+        _ => {}
+    }
 }
 
 /// Removes what only a JSON document could use: TOML has no null, so an

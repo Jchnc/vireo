@@ -4,24 +4,24 @@
       "anyOf": [
         {
           "const": "onStartup",
-          "description": "When Vireo starts."
+          "description": "`onStartup`: When Vireo starts."
         },
         {
           "const": "onSave",
-          "description": "When any file is saved."
+          "description": "`onSave`: When any file is saved."
         },
         {
-          "description": "When the command with this id runs: `onCommand:<id>`.",
+          "description": "`onCommand:<id>`: When the command with this id runs.",
           "pattern": "^onCommand:.+$",
           "type": "string"
         },
         {
-          "description": "When a file in this language is opened or saved: `onLanguage:<name>`.",
+          "description": "`onLanguage:<name>`: When a file in this language is opened or saved.",
           "pattern": "^onLanguage:.+$",
           "type": "string"
         },
         {
-          "description": "When the view with this id is shown for the first time: `onView:<id>`.",
+          "description": "`onView:<id>`: When the view with this id is shown for the first time.",
           "pattern": "^onView:.+$",
           "type": "string"
         }
@@ -146,22 +146,22 @@
       "oneOf": [
         {
           "const": "editor",
-          "description": "The menu of the right mouse button in an editor.",
+          "description": "`editor`: The menu of the right mouse button in an editor.",
           "type": "string"
         },
         {
           "const": "explorer-file",
-          "description": "The menu of a file in the explorer.",
+          "description": "`explorer-file`: The menu of a file in the explorer.",
           "type": "string"
         },
         {
           "const": "explorer-folder",
-          "description": "The menu of a folder in the explorer.",
+          "description": "`explorer-folder`: The menu of a folder in the explorer.",
           "type": "string"
         },
         {
           "const": "tab",
-          "description": "The menu of a tab.",
+          "description": "`tab`: The menu of a tab.",
           "type": "string"
         }
       ]
@@ -171,15 +171,15 @@
       "oneOf": [
         {
           "const": "network",
-          "description": "Send and receive data over the network."
+          "description": "`network`: Send and receive data over the network."
         },
         {
           "const": "files:outside-project",
-          "description": "Read files outside the folders you have open."
+          "description": "`files:outside-project`: Read files outside the folders you have open."
         },
         {
           "const": "process",
-          "description": "Run programs on this computer."
+          "description": "`process`: Run programs on this computer."
         }
       ]
     },
@@ -261,19 +261,19 @@
           "oneOf": [
             {
               "const": "bool",
-              "description": "On or off."
+              "description": "`bool`: On or off."
             },
             {
               "const": "number",
-              "description": "A number; whole when its default and limits are written without a fraction."
+              "description": "`number`: A number; whole when its default and limits are written without a fraction."
             },
             {
               "const": "string",
-              "description": "Free text."
+              "description": "`string`: Free text."
             },
             {
               "const": "enum",
-              "description": "One of the names in `options`."
+              "description": "`enum`: One of the names in `options`."
             }
           ]
         }

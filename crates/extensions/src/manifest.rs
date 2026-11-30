@@ -214,17 +214,17 @@ impl JsonSchema for Activation {
                 {
                     "type": "string",
                     "pattern": "^onCommand:.+$",
-                    "description": "When the command with this id runs: `onCommand:<id>`."
+                    "description": "`onCommand:<id>`: When the command with this id runs."
                 },
                 {
                     "type": "string",
                     "pattern": "^onLanguage:.+$",
-                    "description": "When a file in this language is opened or saved: `onLanguage:<name>`."
+                    "description": "`onLanguage:<name>`: When a file in this language is opened or saved."
                 },
                 {
                     "type": "string",
                     "pattern": "^onView:.+$",
-                    "description": "When the view with this id is shown for the first time: `onView:<id>`."
+                    "description": "`onView:<id>`: When the view with this id is shown for the first time."
                 }
             ]
         })
