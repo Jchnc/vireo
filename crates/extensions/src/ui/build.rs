@@ -184,7 +184,7 @@ impl Builder<'_> {
     fn section(&mut self, table: &Table, id: String, depth: usize) -> Result<Section> {
         let title = required(table, "title", "section")?;
         let actions = self.actions(table, &id)?;
-        let children = self.elements(table, &id, depth + 1)?;
+        let children = self.elements(&items(table, "children")?, &id, depth + 1)?;
         Ok(Section {
             icon: opt_text(table, "icon")?,
             count: opt_count(table, "count")?,
@@ -218,7 +218,7 @@ impl Builder<'_> {
         self.keys.clear();
         let on_select = self.handler(table, "on_select", &id)?;
         let selected = opt_text(table, "selected")?.map(|key| join(&id, &key));
-        let rows = self.rows(table, &id, depth + 1)?;
+        let rows = self.rows(&items(table, "rows")?, &id, depth + 1)?;
         self.keys.clear();
         Ok(List {
             id,
@@ -229,14 +229,14 @@ impl Builder<'_> {
     }
 
     /// The rows in the array part of `table`, in the list `list`.
-    fn rows(&mut self, table: &Table, list: &str, depth: usize) -> Result<Vec<Row>> {
+    fn rows(&mut self, table: &Table, list: &str, depth: usize) -> Result<Vec<Arc<Row>>> {
         Self::check_depth(depth)?;
         let mut rows = Vec::new();
         for (index, value) in table.sequence_values::<Value>().enumerate() {
             let value = value?;
             match value {
                 Value::Boolean(false) => {}
-                Value::Table(row) => rows.push(self.row(&row, list, index + 1, depth)?),
+                Value::Table(row) => rows.push(Arc::new(self.row(&row, list, index + 1, depth)?)),
                 other => {
                     return Err(Error::runtime(format!(
                         "a list holds rows made by `vireo.ui.row`, found a {}",
@@ -500,6 +500,12 @@ fn tone(table: &Table) -> Result<Tone> {
     })
 }
 
+/// What an element holds: the table in `field` when it has one, otherwise the element's own
+/// array part, so that `ui.list{ rows = rows }` and `ui.list{ row_a, row_b }` both read.
+fn items(table: &Table, field: &str) -> Result<Table> {
+    Ok(opt_table(table, field)?.unwrap_or_else(|| table.clone()))
+}
+
 /// The key of an element: its `key`, or its place among its siblings.
 fn key_for(table: &Table, kind: &str, index: usize) -> Result<String> {
     Ok(match table.get::<Value>("key")? {
@@ -601,5 +607,181 @@ fn opt_count(table: &Table, field: &str) -> Result<Option<usize>> {
             "`{field}` must be a number, not a {}",
             describe(&other)
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use mlua::Lua;
+
+    use super::super::ui_table;
+    use super::*;
+
+    fn lua() -> Lua {
+        let lua = Lua::new();
+        lua.globals()
+            .set("ui", ui_table(&lua).expect("helpers"))
+            .expect("global");
+        lua
+    }
+
+    fn built(lua: &Lua, source: &str) -> Result<Built> {
+        let root: Value = lua.load(source).eval()?;
+        build(&root, &HashSet::new())
+    }
+
+    fn failure(source: &str) -> String {
+        match built(&lua(), source) {
+            Ok(_) => panic!("{source} should not build"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_handler_is_named_by_the_element_and_the_event() {
+        let lua = lua();
+        let built = built(
+            &lua,
+            r#"return ui.section{ key = "s", title = "T",
+                ui.button{ key = "go", label = "Go", on_click = function() end },
+                ui.list{ key = "l", on_select = function() end,
+                    ui.row{ key = "a", label = "A", on_click = function() end,
+                        actions = { { icon = "x", tooltip = "X", on_click = function() end } } } } }"#,
+        )
+        .expect("builds");
+        let mut ids: Vec<_> = built
+            .handlers
+            .keys()
+            .map(|id| id.replace('\u{1f}', "/"))
+            .collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            [
+                "s/go#on_click",
+                "s/l#on_select",
+                "s/l/a#on_click",
+                "s/l/a/action-0#on_click"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mistake_names_the_field_and_what_was_found() {
+        assert!(failure(r"return ui.button{ label = 3 > 2 }").contains("`label` must be a string"));
+        assert!(
+            failure(r#"return ui.button{ label = "x", on_click = "no" }"#)
+                .contains("`on_click` must be a function, not a string")
+        );
+        assert!(
+            failure(r#"return ui.button{ label = "x", style = "huge" }"#)
+                .contains("button style `huge`")
+        );
+        assert!(
+            failure(r#"return ui.text{ content = "x", tone = "loud" }"#).contains("tone `loud`")
+        );
+        assert!(failure(r#"return ui.list{ ui.text("a") }"#).contains("not other elements"));
+        assert!(failure(r#"return ui.row{ label = "a" }"#).contains("belongs in a list"));
+        assert!(failure(r"return 5").contains("a view renders a table of elements"));
+        assert!(failure(r"return { 5 }").contains("expected an element"));
+    }
+
+    #[test]
+    fn keys_are_unique_among_siblings_and_among_the_rows_of_a_list() {
+        assert!(
+            failure(r#"return { ui.divider{ key = "a" }, ui.divider{ key = "a" } }"#)
+                .contains("two elements have the key `a`")
+        );
+        assert!(failure(
+            r#"return ui.list{ ui.row{ key = "a", label = "A", children = { ui.row{ key = "a", label = "B" } } } }"#
+        )
+        .contains("two rows of a list have the key `a`"));
+        // The same key in two lists is fine.
+        built(
+            &lua(),
+            r#"return { ui.list{ ui.row{ key = "a", label = "A" } }, ui.list{ ui.row{ key = "a", label = "A" } } }"#,
+        )
+        .expect("builds");
+    }
+
+    #[test]
+    fn a_tree_that_nests_too_deep_or_holds_too_much_is_refused() {
+        let nested = "local node = ui.divider{}\nfor i = 1, 40 do node = ui.section{ title = 'x', node } end\nreturn node";
+        assert!(failure(nested).contains("nested more than"));
+        let wide = format!(
+            "local rows = {{}}\nfor i = 1, {} do rows[i] = ui.row{{ key = i, label = 'x' }} end\nreturn ui.list{{ rows = rows }}",
+            MAX_NODES + 1
+        );
+        assert!(failure(&wide).contains("at most"));
+    }
+
+    #[test]
+    fn a_progress_is_a_whole_number_of_thousandths_within_the_bar() {
+        let lua = lua();
+        let permille = |value: &str| {
+            let built =
+                built(&lua, &format!("return ui.progress{{ value = {value} }}")).expect("builds");
+            match &built.tree.nodes[0] {
+                Node::Progress(progress) => progress.permille,
+                _ => panic!("a progress"),
+            }
+        };
+        assert_eq!(permille("0.4"), Some(400));
+        assert_eq!(permille("2"), Some(1000));
+        assert_eq!(permille("-1"), Some(0));
+        let unknown = built(&lua, "return ui.progress{}").expect("builds");
+        assert!(matches!(&unknown.tree.nodes[0], Node::Progress(p) if p.permille.is_none()));
+    }
+
+    #[test]
+    fn select_options_may_be_words_or_tables() {
+        let built = built(
+            &lua(),
+            r#"return ui.select{ options = { "a", { value = "b", label = "Bee" }, { value = "c" } } }"#,
+        )
+        .expect("builds");
+        let Node::Select(select) = &built.tree.nodes[0] else {
+            panic!("a select");
+        };
+        let options: Vec<_> = select
+            .options
+            .iter()
+            .map(|option| (option.value.as_str(), option.label.as_str()))
+            .collect();
+        assert_eq!(options, [("a", "a"), ("b", "Bee"), ("c", "c")]);
+    }
+
+    /// `cargo xtask bench extensions`: what a render of ten thousand rows costs the thread of
+    /// the extension, which is all it costs: the window only ever sees the finished tree.
+    #[test]
+    #[ignore = "timing"]
+    fn timing_ten_thousand_rows() {
+        let lua = lua();
+        let source = r#"
+            local rows = {}
+            for i = 1, 10000 do
+                rows[i] = ui.row{ key = "r" .. i, label = "Item " .. i, description = "row number " .. i,
+                    icon = "file", badge = if i % 100 == 0 then "x" else nil, on_click = function() end }
+            end
+            return { ui.input{ key = "f", search = true }, ui.section{ title = "Items", count = #rows,
+                children = { ui.list{ key = "items", rows = rows } } } }
+        "#;
+        let render = lua.load(source).into_function().expect("compiles");
+        let started = Instant::now();
+        let root: Value = render.call(()).expect("renders");
+        let described = started.elapsed();
+        let started = Instant::now();
+        let built = build(&root, &HashSet::new()).expect("builds");
+        let converted = started.elapsed();
+        // The next render builds every row anew, so none of them is the same allocation.
+        let again = build(&root, &HashSet::new()).expect("builds");
+        let started = Instant::now();
+        let same = built.tree == again.tree;
+        let compared = started.elapsed();
+        println!(
+            "10,000 rows: describe in Luau {described:?}, convert {converted:?}, compare with the last tree {compared:?} ({same})"
+        );
     }
 }

@@ -110,7 +110,7 @@ pub struct List {
     /// Unique id.
     pub id: String,
     /// The rows, top to bottom.
-    pub rows: Vec<Row>,
+    pub rows: Vec<Arc<Row>>,
     /// The id of the row that starts selected.
     pub selected: Option<String>,
     /// Runs with the id of the row when the selection moves.
@@ -146,14 +146,15 @@ pub struct Row {
     pub open: bool,
 }
 
-/// The rows below a row.
+/// The rows below a row. A row is shared, so a view that is drawn again keeps the rows
+/// that did not change without copying them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Children {
     /// A leaf.
     #[default]
     None,
     /// Children given with the row. May be empty.
-    Loaded(Vec<Row>),
+    Loaded(Vec<Arc<Row>>),
     /// Children read when the row is first opened.
     Lazy,
 }
@@ -337,14 +338,14 @@ pub fn count_nodes(tree: &ViewTree) -> usize {
 fn node_count(node: &Node) -> usize {
     1 + match node {
         Node::Section(section) => section.children.iter().map(node_count).sum(),
-        Node::List(list) => list.rows.iter().map(row_count).sum(),
+        Node::List(list) => list.rows.iter().map(|row| row_count(row)).sum(),
         _ => 0,
     }
 }
 
 fn row_count(row: &Row) -> usize {
     1 + match &row.children {
-        Children::Loaded(rows) => rows.iter().map(row_count).sum(),
+        Children::Loaded(rows) => rows.iter().map(|row| row_count(row)).sum(),
         Children::None | Children::Lazy => 0,
     }
 }
@@ -373,11 +374,11 @@ mod tests {
     #[test]
     fn nodes_count_rows_at_every_depth() {
         let mut parent = leaf("a");
-        parent.children = Children::Loaded(vec![leaf("a/b"), leaf("a/c")]);
+        parent.children = Children::Loaded(vec![Arc::new(leaf("a/b")), Arc::new(leaf("a/c"))]);
         let tree = ViewTree {
             nodes: vec![Node::List(List {
                 id: "list".to_owned(),
-                rows: vec![parent, leaf("d")],
+                rows: vec![Arc::new(parent), Arc::new(leaf("d"))],
                 selected: None,
                 on_select: None,
             })],
