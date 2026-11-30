@@ -8,7 +8,7 @@ use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
-    Action, AppContext as _, Context, Div, ElementId, InteractiveElement, IntoElement,
+    Action, App, AppContext as _, Context, Div, ElementId, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window,
 };
@@ -21,93 +21,138 @@ use crate::actions::{
     ShowSourceControl, ShowTesting,
 };
 use crate::drag::DragChip;
+use crate::extension_views::ViewId;
+use crate::extensions;
 use crate::keybindings::with_shortcut;
 use crate::sidebar_views::ViewPrefs;
 use crate::view_state::SidebarPane;
 
 /// A view the sidebar switches to.
+#[derive(Clone)]
 pub(super) struct Switch {
-    id: &'static str,
+    id: SharedString,
     icon: Lucide,
     pub(super) target: SidebarView,
-    tip: &'static str,
-    action: fn() -> Box<dyn Action>,
+    tip: SharedString,
+    /// The action that shows the view, which has the shortcut the tip names. An extension's
+    /// view has none.
+    action: Option<fn() -> Box<dyn Action>>,
+}
+
+impl Switch {
+    const fn built_in(
+        id: &'static str,
+        icon: Lucide,
+        target: SidebarView,
+        tip: &'static str,
+        action: fn() -> Box<dyn Action>,
+    ) -> Self {
+        Self {
+            id: SharedString::new_static(id),
+            icon,
+            target,
+            tip: SharedString::new_static(tip),
+            action: Some(action),
+        }
+    }
+
+    /// The switch of a view an extension contributes.
+    fn contributed(id: ViewId, icon: Lucide, title: SharedString) -> Self {
+        Self {
+            id: format!("view-{id:?}").into(),
+            icon,
+            target: SidebarView::Extension(id),
+            tip: title,
+            action: None,
+        }
+    }
 }
 
 /// The views, in the order they are offered until the user arranges them.
-pub(super) const SWITCHES: [Switch; 9] = [
-    Switch {
-        id: "view-explorer",
-        icon: Lucide::FolderClosed,
-        target: SidebarView::Explorer,
-        tip: "Explorer",
-        action: || Box::new(ShowExplorer),
-    },
-    Switch {
-        id: "view-search",
-        icon: Lucide::Search,
-        target: SidebarView::Search,
-        tip: "Search",
-        action: || Box::new(ShowSearch),
-    },
-    Switch {
-        id: "view-source-control",
-        icon: Lucide::GitBranch,
-        target: SidebarView::SourceControl,
-        tip: "Source Control",
-        action: || Box::new(ShowSourceControl),
-    },
-    Switch {
-        id: "view-testing",
-        icon: Lucide::FlaskConical,
-        target: SidebarView::Testing,
-        tip: "Testing",
-        action: || Box::new(ShowTesting),
-    },
-    Switch {
-        id: "view-debug",
-        icon: Lucide::Bug,
-        target: SidebarView::Debug,
-        tip: "Run and Debug",
-        action: || Box::new(ShowDebug),
-    },
-    Switch {
-        id: "view-requests",
-        icon: Lucide::SendHorizontal,
-        target: SidebarView::Requests,
-        tip: "Requests",
-        action: || Box::new(ShowRequests),
-    },
-    Switch {
-        id: "view-bookmarks",
-        icon: Lucide::Bookmark,
-        target: SidebarView::Bookmarks,
-        tip: "Bookmarks",
-        action: || Box::new(ShowBookmarks),
-    },
-    Switch {
-        id: "view-scratchpad",
-        icon: Lucide::NotebookPen,
-        target: SidebarView::Scratchpad,
-        tip: "Scratchpad",
-        action: || Box::new(ShowScratchpad),
-    },
-    Switch {
-        id: "view-remote",
-        icon: Lucide::Server,
-        target: SidebarView::Remote,
-        tip: "Remote",
-        action: || Box::new(ShowRemote),
-    },
+static SWITCHES: [Switch; 9] = [
+    Switch::built_in(
+        "view-explorer",
+        Lucide::FolderClosed,
+        SidebarView::Explorer,
+        "Explorer",
+        || Box::new(ShowExplorer),
+    ),
+    Switch::built_in(
+        "view-search",
+        Lucide::Search,
+        SidebarView::Search,
+        "Search",
+        || Box::new(ShowSearch),
+    ),
+    Switch::built_in(
+        "view-source-control",
+        Lucide::GitBranch,
+        SidebarView::SourceControl,
+        "Source Control",
+        || Box::new(ShowSourceControl),
+    ),
+    Switch::built_in(
+        "view-testing",
+        Lucide::FlaskConical,
+        SidebarView::Testing,
+        "Testing",
+        || Box::new(ShowTesting),
+    ),
+    Switch::built_in(
+        "view-debug",
+        Lucide::Bug,
+        SidebarView::Debug,
+        "Run and Debug",
+        || Box::new(ShowDebug),
+    ),
+    Switch::built_in(
+        "view-requests",
+        Lucide::SendHorizontal,
+        SidebarView::Requests,
+        "Requests",
+        || Box::new(ShowRequests),
+    ),
+    Switch::built_in(
+        "view-bookmarks",
+        Lucide::Bookmark,
+        SidebarView::Bookmarks,
+        "Bookmarks",
+        || Box::new(ShowBookmarks),
+    ),
+    Switch::built_in(
+        "view-scratchpad",
+        Lucide::NotebookPen,
+        SidebarView::Scratchpad,
+        "Scratchpad",
+        || Box::new(ShowScratchpad),
+    ),
+    Switch::built_in(
+        "view-remote",
+        Lucide::Server,
+        SidebarView::Remote,
+        "Remote",
+        || Box::new(ShowRemote),
+    ),
 ];
 
 /// The switch of `pane`.
-fn switch_of(pane: SidebarPane) -> &'static Switch {
+fn switch_of(pane: SidebarPane, cx: &App) -> Switch {
     let view = SidebarView::from(pane);
+    if let SidebarView::Extension(id) = view
+        && let Some(contributed) = extensions::view_decl(id, cx)
+    {
+        let icon = contributed
+            .icon
+            .as_deref()
+            .and_then(vireo_ui::lucide)
+            .unwrap_or(Lucide::Puzzle);
+        return Switch::contributed(id, icon, contributed.title.clone().into());
+    }
     SWITCHES
         .iter()
         .find(|switch| switch.target == view)
         .unwrap_or(&SWITCHES[0])
+        .clone()
 }
 
 /// A view being dragged by its icon, to take the place of another.
@@ -128,9 +173,13 @@ impl Switch {
         cx: &mut Context<Workspace>,
     ) -> IconButton {
         let target = self.target;
-        let button = IconButton::new(self.id, self.icon)
+        let tip = match self.action {
+            Some(action) => with_shortcut(&self.tip, &*action(), cx),
+            None => self.tip.to_string(),
+        };
+        let button = IconButton::new(self.id.clone(), self.icon)
             .size(size)
-            .tooltip(with_shortcut(self.tip, &*(self.action)(), cx))
+            .tooltip(tip)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.press_view(target, window, cx);
             }));
@@ -146,7 +195,7 @@ impl Switch {
     pub(super) fn arrangeable(&self, slot: Div, cx: &mut Context<Workspace>) -> Stateful<Div> {
         let dragged = DraggedView {
             pane: self.target.into(),
-            name: self.tip.into(),
+            name: self.tip.clone(),
         };
         let onto = dragged.pane;
         let highlight = cx.theme().list_active;
@@ -166,11 +215,11 @@ impl Switch {
 
 impl Workspace {
     /// The switches of the views the rail shows, in the order the user gave.
-    pub(super) fn shown_switches(&self) -> Vec<&'static Switch> {
+    pub(super) fn shown_switches(&self, cx: &App) -> Vec<Switch> {
         self.remembered_views()
             .shown()
             .into_iter()
-            .map(switch_of)
+            .map(|pane| switch_of(pane, cx))
             .collect()
     }
 
@@ -232,20 +281,20 @@ impl Workspace {
             let prefs = workspace
                 .read_with(cx, |this, _| this.remembered_views())
                 .unwrap_or_default();
-            views_menu(&workspace, &prefs)
+            views_menu(&workspace, &prefs, cx)
         })
     }
 }
 
 /// The menu of the row of views: each view with a tick while it is on the rail, and a way back
 /// to how it was.
-fn views_menu(workspace: &WeakEntity<Workspace>, prefs: &ViewPrefs) -> Menu {
+fn views_menu(workspace: &WeakEntity<Workspace>, prefs: &ViewPrefs, cx: &App) -> Menu {
     let shown = prefs.shown();
     let menu = prefs
         .arranged()
         .into_iter()
         .fold(Menu::new(), |menu, pane| {
-            let switch = switch_of(pane);
+            let switch = switch_of(pane, cx);
             let on = !prefs.is_hidden(pane);
             let target = switch.target;
             menu.item(

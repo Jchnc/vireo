@@ -6,17 +6,33 @@
 //! back here as [`Request`]s and is carried out in the most recently used
 //! window.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use vireo_extensions::{
-    CommandContext, Event, Extension, Host, Request, ServerContribution, load_dir,
+    CommandContext, Event, Extension, Host, Request, ServerContribution, ViewEvent, ViewState,
+    ViewUpdate, load_dir,
 };
-use vireo_ui::gpui::{App, Global};
+use vireo_ui::gpui::{App, Global, SharedString};
 
 use crate::Workspace;
+use crate::extension_views::ViewId;
+
+/// The number of the latest event sent to a view, which the extension's updates echo back.
+static VIEW_EVENTS: AtomicU64 = AtomicU64::new(0);
+
+/// A view an extension contributes.
+pub(crate) struct ViewDecl {
+    pub extension: String,
+    pub id: ViewId,
+    pub title: String,
+    /// The Lucide name of its icon.
+    pub icon: Option<String>,
+}
 
 /// Everything loaded from the extension folder.
 pub(crate) struct Extensions {
@@ -25,6 +41,7 @@ pub(crate) struct Extensions {
     /// Command palette entries as title and command id.
     pub(crate) commands: Vec<(String, String)>,
     pub(crate) servers: Vec<ServerContribution>,
+    pub(crate) views: Vec<ViewDecl>,
 }
 
 impl Global for Extensions {}
@@ -115,16 +132,29 @@ pub fn load_extensions(cx: &mut App) {
         .iter()
         .flat_map(|extension| extension.manifest.language_servers.clone())
         .collect();
+    let views = view_decls(&list);
     cx.set_global(Extensions {
         host,
         list,
         commands,
         servers,
+        views,
     });
 
+    // Whatever arrived together is dealt with together: a script that draws a view again
+    // while the window is busy costs it one update of that view, the latest.
     cx.spawn(async move |cx| {
-        while let Some(request) = requests.next().await {
-            cx.update(|cx| carry_out(request, cx));
+        while let Some(first) = requests.next().await {
+            let mut batch = vec![first];
+            while let Ok(next) = requests.try_recv() {
+                batch.push(next);
+            }
+            let batch = coalesce(batch);
+            cx.update(|cx| {
+                for request in batch {
+                    carry_out(request, cx);
+                }
+            });
         }
     })
     .detach();
@@ -135,6 +165,7 @@ pub fn load_extensions(cx: &mut App) {
     cx.defer(|cx| {
         for target in crate::windows::all(cx) {
             target.update(cx, Workspace::extension_servers_loaded);
+            target.update(cx, Workspace::extension_views_loaded);
         }
     });
 }
@@ -155,8 +186,107 @@ pub(crate) fn emit(event: Event, cx: &App) {
     }
 }
 
-/// Does what a script asked, in the window used last.
+/// The views the extensions declare, in the order of their manifests.
+fn view_decls(list: &[Extension]) -> Vec<ViewDecl> {
+    list.iter()
+        .flat_map(|extension| {
+            extension.manifest.views.iter().map(|view| ViewDecl {
+                extension: extension.manifest.id.clone(),
+                id: ViewId::new(&view.id),
+                title: view.title.clone(),
+                icon: view.icon.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The views the extensions contribute to the sidebar, in the order of their manifests.
+pub(crate) fn sidebar_views(cx: &App) -> Vec<ViewId> {
+    cx.try_global::<Extensions>()
+        .into_iter()
+        .flat_map(|extensions| &extensions.views)
+        .map(|view| view.id)
+        .collect()
+}
+
+/// The view `id`, if an extension contributes it.
+pub(crate) fn view_decl(id: ViewId, cx: &App) -> Option<&ViewDecl> {
+    cx.try_global::<Extensions>()?
+        .views
+        .iter()
+        .find(|view| view.id == id)
+}
+
+/// The sidebar view that has the id `id`, spelled as in a manifest.
+pub(crate) fn sidebar_view_named(id: &str, cx: &App) -> Option<ViewId> {
+    sidebar_views(cx)
+        .into_iter()
+        .find(|view| view.as_str() == id)
+}
+
+/// The title of the view `id`.
+pub(crate) fn view_title(id: ViewId, cx: &App) -> SharedString {
+    view_decl(id, cx).map_or_else(SharedString::default, |view| view.title.clone().into())
+}
+
+/// Sends an event to a view's extension, starting the extension if the event is the first
+/// time the view is shown. The extension's thread does the work, and so does a thread of the
+/// window for the little that is left to the host, so that starting an extension never holds
+/// the window up. Returns the number the extension's answer to it will carry.
+pub(crate) fn send_view_event(id: ViewId, event: ViewEvent, cx: &mut App) -> u64 {
+    let seq = VIEW_EVENTS.fetch_add(1, Ordering::Relaxed) + 1;
+    let Some(extensions) = cx.try_global::<Extensions>() else {
+        return seq;
+    };
+    let host = Arc::clone(&extensions.host);
+    let extension = view_decl(id, cx).map(|view| view.extension.clone());
+    cx.spawn(async move |cx| {
+        let sent = cx
+            .background_executor()
+            .spawn(async move { host.view_event(id.as_str(), event, seq) })
+            .await;
+        if let (Err(error), Some(extension)) = (sent, extension) {
+            let failed = Request::ViewUpdate(ViewUpdate {
+                extension,
+                view: id.as_str().to_owned(),
+                handled: seq,
+                state: ViewState::Failed(error.to_string()),
+            });
+            cx.update(|cx| carry_out(failed, cx));
+        }
+    })
+    .detach();
+    seq
+}
+
+/// The requests of `batch` without the updates of a view that a later update of it replaces.
+fn coalesce(batch: Vec<Request>) -> Vec<Request> {
+    let mut seen = HashSet::new();
+    let mut kept: Vec<Request> = batch
+        .into_iter()
+        .rev()
+        .filter(|request| match request {
+            Request::ViewUpdate(update) => {
+                seen.insert((update.extension.clone(), update.view.clone()))
+            }
+            _ => true,
+        })
+        .collect();
+    kept.reverse();
+    kept
+}
+
+/// Does what a script asked, in the window used last. What a view draws goes to every window,
+/// which each show it.
 fn carry_out(request: Request, cx: &mut App) {
+    if let Request::ViewUpdate(update) = &request {
+        for target in crate::windows::all(cx) {
+            target.update(cx, |workspace, _, cx| {
+                workspace.apply_view_update(update, cx);
+            });
+        }
+        return;
+    }
     let Some(target) = crate::windows::last_used(cx) else {
         return;
     };

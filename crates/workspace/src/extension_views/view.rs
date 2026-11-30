@@ -1,0 +1,588 @@
+//! The state of one extension's view in a window, and what the person does with it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use vireo_extensions::{
+    Children, HandlerId, Input, Node, SelectOption, ViewEvent, ViewState, ViewTree, ViewUpdate,
+    ViewValue,
+};
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::input::{InputEvent, InputState};
+use vireo_ui::gpui::component::select::{SelectEvent, SelectState};
+use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
+use vireo_ui::gpui::{
+    AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ListAlignment, ListState, ParentElement as _, Render, SharedString, Styled as _, Subscription,
+    Window, div, list, px,
+};
+use vireo_ui::list::Scope;
+use vireo_ui::loading::SkeletonRows;
+use vireo_ui::scrolled;
+use vireo_ui::sidebar::{EmptyState, LinkButton};
+use vireo_ui::zoom::{crisp, zoomed};
+
+use super::id::ViewId;
+use super::lines::{self, Line, Memory, RowLine};
+use super::{
+    Activate, Collapse, Expand, KEY_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+};
+use crate::extensions;
+use crate::tree_guides;
+
+/// How tall a row is, at a zoom of one.
+const ROW_HEIGHT: f32 = 24.0;
+
+/// How far past the visible lines the list measures, so that scrolling does not pop.
+const OVERDRAW: f32 = 240.0;
+
+/// How many rows of skeleton stand where a view will be until it is first drawn.
+const WAITING_ROWS: usize = 8;
+
+/// Where the view stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Status {
+    /// The extension has not drawn it yet.
+    Waiting,
+    Ready,
+    Failed(SharedString),
+}
+
+/// A text field of the view and what is known of its text.
+pub(super) struct Field {
+    pub input: Entity<InputState>,
+    pub placeholder: String,
+    /// The text the script last set, which is not its news when it comes back as a change.
+    pub applied: Option<String>,
+    /// The number of the latest event this field sent.
+    pub sent: u64,
+    pub on_change: Option<HandlerId>,
+    pub on_submit: Option<HandlerId>,
+    _events: Subscription,
+}
+
+/// A dropdown of the view.
+pub(super) struct Choice {
+    pub state: Entity<SelectState<Vec<Pick>>>,
+    pub options: Vec<SelectOption>,
+    pub applied: Option<String>,
+    pub on_change: Option<HandlerId>,
+    _events: Subscription,
+}
+
+/// One entry of a dropdown.
+#[derive(Clone)]
+pub(super) struct Pick {
+    pub value: String,
+    pub label: SharedString,
+}
+
+impl vireo_ui::gpui::component::searchable_list::SearchableListItem for Pick {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+/// A view an extension contributes, in one window.
+pub(crate) struct ExtensionView {
+    pub(super) id: ViewId,
+    status: Status,
+    tree: Option<Arc<ViewTree>>,
+    pub(super) lines: Vec<Line>,
+    pub(super) memory: Memory,
+    pub(super) list: ListState,
+    focus: FocusHandle,
+    /// The row that is selected, by id.
+    pub(super) selected: Option<String>,
+    /// The guide that stands out around the selected row.
+    pub(super) scope: Option<Scope>,
+    pub(super) fields: HashMap<String, Field>,
+    pub(super) choices: HashMap<String, Choice>,
+    /// The number of the latest event sent, and of the latest the extension has dealt with.
+    sent: u64,
+    pub(super) handled: u64,
+}
+
+impl Focusable for ExtensionView {
+    fn focus_handle(&self, _: &vireo_ui::gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ExtensionView {
+    pub(crate) fn new(id: ViewId, cx: &mut Context<Self>) -> Self {
+        Self {
+            id,
+            status: Status::Waiting,
+            tree: None,
+            lines: Vec::new(),
+            memory: Memory::default(),
+            list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
+            focus: cx.focus_handle(),
+            selected: None,
+            scope: None,
+            fields: HashMap::new(),
+            choices: HashMap::new(),
+            sent: 0,
+            handled: 0,
+        }
+    }
+
+    /// Tells the extension the view is on screen, which draws it and, the first time, starts
+    /// the extension.
+    pub(crate) fn show(&mut self, cx: &mut Context<Self>) {
+        self.emit(ViewEvent::Show, cx);
+    }
+
+    /// Takes what the extension drew. Nothing is measured again for what did not change.
+    pub(crate) fn apply(&mut self, update: &ViewUpdate, cx: &mut Context<Self>) {
+        self.handled = self.handled.max(update.handled);
+        match &update.state {
+            ViewState::Ready(tree) => {
+                self.status = Status::Ready;
+                if !self
+                    .tree
+                    .as_ref()
+                    .is_some_and(|known| Arc::ptr_eq(known, tree))
+                {
+                    self.tree = Some(Arc::clone(tree));
+                    self.relayout(cx);
+                }
+            }
+            ViewState::Failed(message) => {
+                self.status = Status::Failed(message.clone().into());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sends an event to the extension and notes its number.
+    pub(super) fn emit(&mut self, event: ViewEvent, cx: &mut Context<Self>) -> u64 {
+        let seq = extensions::send_view_event(self.id, event, cx);
+        self.sent = seq;
+        seq
+    }
+
+    /// Runs the function `handler` names, with `value`.
+    pub(super) fn run(&mut self, handler: &HandlerId, value: ViewValue, cx: &mut Context<Self>) {
+        self.emit(
+            ViewEvent::Run {
+                handler: handler.to_string(),
+                value,
+            },
+            cx,
+        );
+    }
+
+    /// Lays the tree out again after it or what the person did changed, and has the list
+    /// measure only the lines that are not what they were.
+    pub(super) fn relayout(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let next = lines::flatten(&tree.nodes, &self.memory);
+        if let Some((replaced, count)) = lines::changed(&self.lines, &next) {
+            if replaced.len().max(count) * 2 > next.len().max(self.lines.len()) {
+                // Most of it is new, so it starts afresh with the height of a row for every line:
+                // the scrollbar is sized by what is measured, and a long list would otherwise
+                // look short until it had been scrolled through.
+                self.list
+                    .reset_with_uniform_height(next.len(), crisp(ROW_HEIGHT));
+            } else {
+                self.list.splice(replaced, count);
+            }
+        }
+        self.lines = next;
+        if self.selected.is_none() {
+            self.selected = first_selected(&tree.nodes);
+        }
+        self.refresh_scope(cx);
+        cx.notify();
+    }
+
+    /// The guide that stands out around the selected row.
+    fn refresh_scope(&mut self, cx: &mut Context<Self>) {
+        let selected = self
+            .selected
+            .as_deref()
+            .and_then(|id| lines::find_row(&self.lines, id));
+        let lines = &self.lines;
+        self.scope = tree_guides::scope(
+            lines.len(),
+            selected,
+            lines.len(),
+            |ix| lines::row_at(lines, ix).map_or(0, |row| row.depth),
+            cx,
+        );
+    }
+
+    /// Selects the row `id` and tells the list's function.
+    pub(super) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(id) {
+            return;
+        }
+        self.selected = Some(id.to_owned());
+        self.refresh_scope(cx);
+        if let Some(at) = lines::find_row(&self.lines, id) {
+            self.list.scroll_to_reveal_item(at);
+            if let Some(RowLine {
+                row,
+                select: Some(handler),
+                ..
+            }) = lines::row_at(&self.lines, at).cloned()
+            {
+                self.run(&handler, ViewValue::Text(row.key.clone()), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens or closes the row `id`; a row whose children are read when needed asks for them.
+    pub(super) fn toggle_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(at) = lines::find_row(&self.lines, id) else {
+            return;
+        };
+        let Some(line) = lines::row_at(&self.lines, at) else {
+            return;
+        };
+        let open = !self.memory.is_open(id, line.row.open);
+        let lazy = matches!(line.row.children, Children::Lazy);
+        self.memory.opened.insert(id.to_owned(), open);
+        if lazy {
+            self.emit(
+                ViewEvent::Expand {
+                    row: id.to_owned(),
+                    open,
+                },
+                cx,
+            );
+        }
+        self.relayout(cx);
+    }
+
+    /// Folds the section `id` away, or opens it.
+    pub(super) fn toggle_section(&mut self, id: &str, cx: &mut Context<Self>) {
+        let folded = self
+            .lines
+            .iter()
+            .any(|line| matches!(line, Line::Header(header) if header.id == id && !header.open));
+        self.memory.folded.insert(id.to_owned(), !folded);
+        self.relayout(cx);
+    }
+
+    /// What a click on the row `id` does: it is selected, a branch opens or closes, and the
+    /// row's own function runs.
+    pub(super) fn click_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(line) = lines::find_row(&self.lines, id)
+            .and_then(|at| lines::row_at(&self.lines, at))
+            .cloned()
+        else {
+            return;
+        };
+        self.select(id, cx);
+        if line.branch != lines::Branch::Leaf {
+            self.toggle_row(id, cx);
+        }
+        if let Some(handler) = &line.row.on_click {
+            self.run(handler, ViewValue::Text(line.row.key.clone()), cx);
+        }
+    }
+
+    fn select_at(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(row) = at.and_then(|at| lines::row_at(&self.lines, at)) {
+            let id = row.row.id.clone();
+            self.select(&id, cx);
+        }
+    }
+
+    fn selected_line(&self) -> Option<usize> {
+        self.selected
+            .as_deref()
+            .and_then(|id| lines::find_row(&self.lines, id))
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let at = lines::step_row(&self.lines, self.selected_line(), by);
+        self.select_at(at, cx);
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, cx);
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, cx);
+    }
+
+    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        let at = lines::step_row(&self.lines, None, 1);
+        self.select_at(at, cx);
+    }
+
+    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        let at = lines::step_row(&self.lines, None, -1);
+        self.select_at(at, cx);
+    }
+
+    /// Opens the selected branch; an open one steps into its first child.
+    fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.selected_line() else {
+            return;
+        };
+        let Some(line) = lines::row_at(&self.lines, at).cloned() else {
+            return;
+        };
+        match line.branch {
+            lines::Branch::Closed => self.toggle_row(&line.row.id, cx),
+            lines::Branch::Open => {
+                let child =
+                    lines::row_at(&self.lines, at + 1).filter(|next| next.depth > line.depth);
+                if let Some(child) = child.map(|child| child.row.id.clone()) {
+                    self.select(&child, cx);
+                }
+            }
+            lines::Branch::Loading | lines::Branch::Leaf => {}
+        }
+    }
+
+    /// Closes the selected branch; anything else selects the row it is in.
+    fn collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.selected_line() else {
+            return;
+        };
+        let Some(line) = lines::row_at(&self.lines, at).cloned() else {
+            return;
+        };
+        if matches!(line.branch, lines::Branch::Open | lines::Branch::Loading) {
+            self.toggle_row(&line.row.id, cx);
+        } else {
+            let parent = lines::parent_row(&self.lines, at);
+            self.select_at(parent, cx);
+        }
+    }
+
+    /// Does what clicking the selected row does.
+    fn activate(&mut self, _: &Activate, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        self.click_row(&id, window, cx);
+    }
+
+    /// The text field of `input`, made when the view first draws it. The script's text is set
+    /// only while no typing of the person is on its way to the extension, so a field never
+    /// jumps back while it is typed in.
+    pub(super) fn field(
+        &mut self,
+        input: &Input,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if !self.fields.contains_key(&input.id) {
+            let state =
+                cx.new(|cx| InputState::new(window, cx).placeholder(input.placeholder.clone()));
+            let id = input.id.clone();
+            let events = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
+                this.field_event(&id, state, event, cx);
+            });
+            self.fields.insert(
+                input.id.clone(),
+                Field {
+                    input: state,
+                    placeholder: input.placeholder.clone(),
+                    applied: None,
+                    sent: 0,
+                    on_change: None,
+                    on_submit: None,
+                    _events: events,
+                },
+            );
+        }
+        let handled = self.handled;
+        let field = self
+            .fields
+            .get_mut(&input.id)
+            .expect("the field was just made");
+        field.on_change.clone_from(&input.on_change);
+        field.on_submit.clone_from(&input.on_submit);
+        let state = field.input.clone();
+        if field.placeholder != input.placeholder {
+            field.placeholder.clone_from(&input.placeholder);
+            let placeholder = input.placeholder.clone();
+            state.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+            });
+        }
+        if let Some(value) = &input.value
+            && field.applied.as_ref() != Some(value)
+            && field.sent <= handled
+        {
+            field.applied = Some(value.clone());
+            if state.read(cx).value().as_ref() != value.as_str() {
+                let value = value.clone();
+                state.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
+        }
+        state
+    }
+
+    fn field_event(
+        &mut self,
+        id: &str,
+        state: &Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let text = state.read(cx).value().to_string();
+        let Some(field) = self.fields.get(id) else {
+            return;
+        };
+        let handler = match event {
+            InputEvent::Change if field.applied.as_deref() != Some(text.as_str()) => {
+                field.on_change.clone()
+            }
+            InputEvent::PressEnter { .. } => field.on_submit.clone(),
+            _ => None,
+        };
+        let Some(handler) = handler else {
+            return;
+        };
+        let seq = self.emit(
+            ViewEvent::Run {
+                handler: handler.to_string(),
+                value: ViewValue::Text(text),
+            },
+            cx,
+        );
+        if let Some(field) = self.fields.get_mut(id) {
+            field.sent = seq;
+        }
+    }
+
+    /// The dropdown of `select`, made when the view first draws it and made again when its
+    /// choices change.
+    pub(super) fn choice(
+        &mut self,
+        select: &vireo_extensions::Select,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Vec<Pick>>> {
+        let changed = self
+            .choices
+            .get(&select.id)
+            .is_none_or(|choice| choice.options != select.options);
+        if changed {
+            let items: Vec<Pick> = select
+                .options
+                .iter()
+                .map(|option| Pick {
+                    value: option.value.clone(),
+                    label: option.label.clone().into(),
+                })
+                .collect();
+            let state = cx.new(|cx| SelectState::new(items, None, window, cx));
+            let id = select.id.clone();
+            let events = cx.subscribe_in(
+                &state,
+                window,
+                move |this, _, event: &SelectEvent<Vec<Pick>>, _, cx| {
+                    let SelectEvent::Confirm(Some(value)) = event else {
+                        return;
+                    };
+                    let handler = this.choices.get_mut(&id).and_then(|choice| {
+                        choice.applied = Some(value.clone());
+                        choice.on_change.clone()
+                    });
+                    if let Some(handler) = handler {
+                        this.run(&handler, ViewValue::Text(value.clone()), cx);
+                    }
+                },
+            );
+            self.choices.insert(
+                select.id.clone(),
+                Choice {
+                    state,
+                    options: select.options.clone(),
+                    applied: None,
+                    on_change: None,
+                    _events: events,
+                },
+            );
+        }
+        let choice = self
+            .choices
+            .get_mut(&select.id)
+            .expect("the choice was just made");
+        choice.on_change.clone_from(&select.on_change);
+        let state = choice.state.clone();
+        if let Some(value) = &select.value
+            && choice.applied.as_ref() != Some(value)
+        {
+            choice.applied = Some(value.clone());
+            let value = value.clone();
+            state.update(cx, |state, cx| state.set_selected_value(&value, window, cx));
+        }
+        state
+    }
+}
+
+/// The row a list says starts selected, if any.
+fn first_selected(nodes: &[Node]) -> Option<String> {
+    nodes.iter().find_map(|node| match node {
+        Node::List(list) => list.selected.clone(),
+        Node::Section(section) => first_selected(&section.children),
+        _ => None,
+    })
+}
+
+impl Render for ExtensionView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.status.clone() {
+            Status::Waiting => SkeletonRows::new(WAITING_ROWS)
+                .row_height(ROW_HEIGHT)
+                .px_1()
+                .py_1()
+                .into_any_element(),
+            Status::Failed(message) => {
+                let retry = LinkButton::new("extension-view-retry", "Try again")
+                    .icon(IconName::RotateCcw)
+                    .on_click(cx.listener(|this, _, _, cx| this.show(cx)));
+                EmptyState::new(IconName::TriangleAlert, "This view could not be drawn")
+                    .hint(message)
+                    .action(retry)
+                    .into_any_element()
+            }
+            Status::Ready => {
+                let this = cx.entity();
+                let rows = list(self.list.clone(), move |ix, window, cx| {
+                    this.update(cx, |view, cx| view.line(ix, window, cx))
+                })
+                .size_full()
+                .py_1();
+                scrolled(rows, &self.list).into_any_element()
+            }
+        };
+        v_flex()
+            .id(self.id.as_str())
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::expand))
+            .on_action(cx.listener(Self::collapse))
+            .on_action(cx.listener(Self::activate))
+            .size_full()
+            .text_size(zoomed(12.5))
+            .text_color(cx.theme().sidebar_foreground)
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}

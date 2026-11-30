@@ -19,7 +19,7 @@ pub use extension::{Extension, load_dir};
 pub use host::{CommandContext, Event, Host, Level, Limits, MAX_TEXT_BYTES, Request};
 pub use manifest::{
     Activation, CommandContribution, LanguageContribution, MANIFEST_FILE, Manifest,
-    ServerContribution, ThemeContribution, ViewContribution, ViewLocation,
+    ServerContribution, ThemeContribution, ViewContribution,
 };
 pub use ui::{
     Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, List, MAX_DEPTH,

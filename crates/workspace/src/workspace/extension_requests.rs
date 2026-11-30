@@ -4,13 +4,15 @@
 use std::path::{Path, PathBuf};
 
 use vireo_editor_view::EditorView;
-use vireo_extensions::{CommandContext, Event, Level, MAX_TEXT_BYTES, Request};
+use vireo_extensions::{CommandContext, Event, Level, MAX_TEXT_BYTES, Request, ViewUpdate};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{Context, Entity, Window};
+use vireo_ui::gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement as _, Window, div};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::sidebar::SidebarView;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
+use crate::extension_views::{ExtensionView, ViewId};
 use crate::extensions;
 
 impl Workspace {
@@ -61,7 +63,7 @@ impl Workspace {
                 };
                 self.open_path(path, window, cx);
             }
-            // Views take their updates once they can be shown.
+            // Updates of views reach every window, through `apply_view_update`.
             Request::ViewUpdate(_) => {}
             Request::ScriptError { extension, message } => {
                 tracing::warn!(extension, "{message}");
@@ -71,6 +73,54 @@ impl Workspace {
         }
     }
 
+    /// Makes the window's copy of the view `id`, which is drawn once the extension has drawn it.
+    pub(super) fn ensure_extension_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        if self.sidebar.extension_views.contains_key(&id) || extensions::view_decl(id, cx).is_none()
+        {
+            return;
+        }
+        let view = cx.new(|cx| ExtensionView::new(id, cx));
+        view.update(cx, ExtensionView::show);
+        self.sidebar.extension_views.insert(id, view);
+    }
+
+    /// The view `id` as the sidebar shows it: nothing while no extension contributes it.
+    pub(super) fn extension_view(&mut self, id: ViewId, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_extension_view(id, cx);
+        match self.sidebar.extension_views.get(&id) {
+            Some(view) => view.clone().into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// Takes in what an extension drew of a view.
+    pub(crate) fn apply_view_update(&mut self, update: &ViewUpdate, cx: &mut Context<Self>) {
+        if let Some(view) = self.sidebar.extension_views.get(&ViewId::new(&update.view)) {
+            view.update(cx, |view, cx| view.apply(update, cx));
+        }
+    }
+
+    /// The extensions were loaded again: the rail offers the views they contribute now, and what
+    /// the old ones drew is forgotten. A view of the sidebar that is no longer there gives way
+    /// to the explorer.
+    pub(crate) fn extension_views_loaded(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let offered = extensions::sidebar_views(cx);
+        self.change_views(
+            |prefs| {
+                prefs.set_extension_views(offered);
+                false
+            },
+            cx,
+        );
+        self.sidebar.extension_views.clear();
+        if let SidebarView::Extension(id) = self.sidebar.view
+            && extensions::view_decl(id, cx).is_none()
+        {
+            self.sidebar.view = SidebarView::Explorer;
+        }
+        cx.notify();
+    }
+
     /// Runs an extension's command with the active file as its context.
     pub(super) fn run_extension_command(
         &mut self,
@@ -78,6 +128,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A view is listed with the commands, and is shown instead of run.
+        if let Some(view) = extensions::sidebar_view_named(id, cx) {
+            self.show_sidebar_view(SidebarView::Extension(view), window, cx);
+            return;
+        }
         let context = self
             .active_editor()
             .map_or_else(CommandContext::default, |editor| {

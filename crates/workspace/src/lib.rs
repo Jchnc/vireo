@@ -26,6 +26,7 @@ mod debug_toolbar;
 mod diff_view;
 mod drag;
 mod explain_panel;
+mod extension_views;
 mod extensions;
 mod file_icons;
 mod ghost;
@@ -127,6 +128,7 @@ pub fn init(cx: &mut App) {
     group_actions::init(cx);
     tab_bar::init(cx);
     project_panel::init(cx);
+    extension_views::init(cx);
     debug_panel::init(cx);
     go_to::init(cx);
     search_panel::init(cx);

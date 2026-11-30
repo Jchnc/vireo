@@ -72,17 +72,23 @@ impl Workspace {
 
     /// What the menus need to know of the window to show their commands.
     fn menu_facts(&self, workspace: &WeakEntity<Self>, cx: &App) -> Facts {
-        let sidebar = self.sidebar.visible.then_some(match self.sidebar.view {
-            SidebarView::Explorer => Mark::Explorer,
-            SidebarView::Search => Mark::Search,
-            SidebarView::SourceControl => Mark::SourceControl,
-            SidebarView::Testing => Mark::Testing,
-            SidebarView::Debug => Mark::Debug,
-            SidebarView::Bookmarks => Mark::Bookmarks,
-            SidebarView::Scratchpad => Mark::Scratchpad,
-            SidebarView::Requests => Mark::Requests,
-            SidebarView::Remote => Mark::Remote,
-        });
+        // An extension's view has no entry in the View menu to mark.
+        let sidebar = self
+            .sidebar
+            .visible
+            .then_some(match self.sidebar.view {
+                SidebarView::Explorer => Some(Mark::Explorer),
+                SidebarView::Search => Some(Mark::Search),
+                SidebarView::SourceControl => Some(Mark::SourceControl),
+                SidebarView::Testing => Some(Mark::Testing),
+                SidebarView::Debug => Some(Mark::Debug),
+                SidebarView::Bookmarks => Some(Mark::Bookmarks),
+                SidebarView::Scratchpad => Some(Mark::Scratchpad),
+                SidebarView::Requests => Some(Mark::Requests),
+                SidebarView::Remote => Some(Mark::Remote),
+                SidebarView::Extension(_) => None,
+            })
+            .flatten();
         let panel = self.bottom.map(|tab| match tab {
             Tab::Terminal => Mark::Terminal,
             Tab::Problems => Mark::Problems,

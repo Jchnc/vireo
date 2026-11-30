@@ -115,7 +115,7 @@ pub struct CommandContribution {
     pub title: String,
 }
 
-/// A view the extension draws, shown in the sidebar or the bottom panel.
+/// A view the extension draws, shown in the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewContribution {
@@ -126,20 +126,6 @@ pub struct ViewContribution {
     /// Lucide icon name of the view's button, such as `notebook-pen`.
     #[serde(default)]
     pub icon: Option<String>,
-    /// Where the view is shown.
-    #[serde(default)]
-    pub location: ViewLocation,
-}
-
-/// Where a contributed view is shown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ViewLocation {
-    /// A view of the sidebar, with a button on the view rail.
-    #[default]
-    Sidebar,
-    /// A tab of the bottom panel.
-    Panel,
 }
 
 /// An event that starts an extension's script.

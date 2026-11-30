@@ -521,6 +521,14 @@ impl Workspace {
                 suggested: false,
                 aliases: &[],
             }));
+            entries.extend(extensions.views.iter().map(|view| CommandEntry {
+                id: CommandId::Extension(view.id.as_str().to_owned()),
+                label: format!("View: Show {}", view.title).into(),
+                keys: None,
+                frecency: habits.score(Kind::Extension, view.id.as_str(), now),
+                suggested: false,
+                aliases: &[],
+            }));
         }
         entries
     }
