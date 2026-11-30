@@ -10350,8 +10350,6 @@ dependencies = [
 [[package]]
 name = "tree-sitter-luau"
 version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "871abeb427d719788bb38094facd7ff082908ef2b93c1d3d6a5f6025330120f4"
 dependencies = [
  "cc",
  "tree-sitter-language",
