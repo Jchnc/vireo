@@ -209,6 +209,11 @@ impl Workspace {
         .title(extension_name(extension, cx));
         // Without a callback to hear the choice a button would do nothing.
         if let Some(token) = token {
+            // A notification that goes without a button pressed answers with nothing. The
+            // script has heard a button already when this is a late second answer, and the
+            // host drops it.
+            let dismissed = token.clone();
+            note = note.on_close(move |_, cx| extensions::answer(&dismissed, Ok(Value::Null), cx));
             for (index, label) in actions.iter().enumerate() {
                 let token = token.clone();
                 let kind = if index == 0 {

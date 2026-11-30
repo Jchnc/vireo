@@ -106,6 +106,8 @@ pub struct Toast {
     /// Gives the notification the identity its pusher chose, so that a toast
     /// pushed again replaces the earlier one.
     name: Option<fn(Notification) -> Notification>,
+    /// What runs once the toast is gone, however it went.
+    closed: Option<Run>,
 }
 
 impl fmt::Debug for Toast {
@@ -133,6 +135,7 @@ impl Toast {
             actions: Vec::new(),
             fading: false,
             name: None,
+            closed: None,
         }
     }
 
@@ -217,6 +220,14 @@ impl Toast {
     #[must_use]
     pub fn replacing<T: 'static>(mut self) -> Self {
         self.name = Some(Notification::id::<T>);
+        self
+    }
+
+    /// Runs `run` when the toast is gone: after a button ran, and also when it was closed, faded
+    /// or replaced without one being pressed.
+    #[must_use]
+    pub fn on_close(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.closed = Some(Rc::new(run));
         self
     }
 
@@ -395,13 +406,16 @@ impl From<Toast> for Notification {
         // The library's own icon and text columns stay empty, so the card is
         // all content; its surface, border and corners follow the theme.
         let sticky = !toast.actions.is_empty() && !toast.fading;
-        let name = toast.name;
+        let (name, closed) = (toast.name, toast.closed.clone());
         let notification = Notification::new()
             .content(move |_, _, cx| toast.content(cx))
             .autohide(!sticky)
             .py(zoomed(vertical))
             .px(zoomed(horizontal))
-            .gap_0();
+            .gap_0()
+            .when_some(closed, |notification, closed| {
+                notification.on_close(move |window, cx| closed(window, cx))
+            });
         match name {
             Some(named) => named(notification),
             None => notification,
@@ -430,6 +444,12 @@ mod tests {
         assert_eq!(labels, ["Restart", "Later"]);
         assert_eq!(toast.actions[0].kind, ButtonKind::Primary);
         assert!(Toast::info("Plain.").actions.is_empty());
+    }
+
+    #[test]
+    fn a_toast_remembers_what_to_run_when_it_is_gone() {
+        assert!(Toast::info("a").closed.is_none());
+        assert!(Toast::info("a").on_close(|_, _| {}).closed.is_some());
     }
 
     #[test]

@@ -39,7 +39,7 @@ type MessageLevel = "info" | "warning" | "error"
 
 type MessageOptions = {
 	level: MessageLevel?,
-	--- Up to four buttons; the callback gets the number of the one pressed.
+	--- Up to four buttons; the callback gets the number of the one pressed, or nil when none was.
 	actions: { string }?,
 }
 
@@ -286,8 +286,9 @@ declare vireo: {
 		clear: (path: string?) -> (),
 	},
 	window: {
-		--- Shows a notification. With a callback it gets the number of the button pressed.
-		show_message: (text: string, options: (MessageLevel | MessageOptions)?, callback: ((choice: number) -> ())?) -> (),
+		--- Shows a notification. With a callback it gets the number of the button pressed, or nil when
+		--- the notification was dismissed without one.
+		show_message: (text: string, options: (MessageLevel | MessageOptions)?, callback: ((choice: number?) -> ())?) -> (),
 		--- Sets a status bar item: the `id` of one the manifest declares, or a name of your own.
 		--- Text, a table, or nil to hide it.
 		set_status: (key: string, status: (string | StatusTable)?) -> (),

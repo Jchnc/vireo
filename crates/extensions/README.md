@@ -315,11 +315,11 @@ vireo.decorations.set(nil, {
 ```lua
 vireo.window.show_message(text, options?, callback?)
 ```
-Shows a notification. `options` is a level (`"info"`, the default, `"warning"` or `"error"`) or `{ level = "warning", actions = { "Open", "Later" } }`; up to four actions become buttons. With a callback, it is called with the number of the button pressed. A message dismissed without a choice never calls it.
+Shows a notification. `options` is a level (`"info"`, the default, `"warning"` or `"error"`) or `{ level = "warning", actions = { "Open", "Later" } }`; up to four actions become buttons. With a callback, it is called with the number of the button pressed, or with `nil` when the notification went without one: closed, or faded after a few seconds when it has no buttons.
 
 ```lua
 vireo.window.show_message("Build finished.", { actions = { "Open log" } }, function(choice)
-	if choice == 1 then vireo.workspace.open("build.log") end
+	if choice == 1 then vireo.workspace.open("build.log") end -- nil: it was dismissed
 end)
 ```
 

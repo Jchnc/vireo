@@ -74,7 +74,7 @@ pub struct PickItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// Show a notification. Answer with the number of the action chosen, from
-    /// 0; a notification dismissed without a choice is not answered.
+    /// 0, or with `null` when it went without one: closed, or faded.
     ShowMessage {
         /// Extension id.
         extension: String,
