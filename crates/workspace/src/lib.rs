@@ -26,7 +26,9 @@ mod debug_toolbar;
 mod diff_view;
 mod drag;
 mod explain_panel;
+mod extension_page;
 mod extensions;
+mod extensions_panel;
 mod file_icons;
 mod ghost;
 mod go_to;
@@ -149,6 +151,7 @@ pub fn init(cx: &mut App) {
     explain_panel::init(cx);
     scratchpad::init(cx);
     remote_panel::init(cx);
+    extensions_panel::init(cx);
     quick_input::init(cx);
     connection_import::init(cx);
     connections::watch(cx);

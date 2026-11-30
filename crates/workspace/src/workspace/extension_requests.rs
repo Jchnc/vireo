@@ -64,7 +64,8 @@ impl Workspace {
             Request::ScriptError { extension, message } => {
                 tracing::warn!(extension, "{message}");
                 let name = extension_name(&extension, cx);
-                window.push_notification(Toast::error(message).title(format!("{name} failed")), cx);
+                extensions::record_failure(&extension, &message, cx);
+                Self::script_failed(&extension, &name, &message, window, cx);
             }
         }
     }
@@ -81,8 +82,9 @@ impl Workspace {
             .map_or_else(CommandContext::default, |editor| {
                 command_context(editor, cx)
             });
-        if let Err(message) = extensions::run_command(id, context, cx) {
-            window.push_notification(Toast::error(message), cx);
+        match extensions::run_command(id, context, cx) {
+            Ok(()) => self.extensions_changed(false, window, cx),
+            Err(message) => window.push_notification(Toast::error(message), cx),
         }
     }
 

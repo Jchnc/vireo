@@ -82,6 +82,7 @@ impl Workspace {
             SidebarView::Scratchpad => Mark::Scratchpad,
             SidebarView::Requests => Mark::Requests,
             SidebarView::Remote => Mark::Remote,
+            SidebarView::Extensions => Mark::Extensions,
         });
         let panel = self.bottom.map(|tab| match tab {
             Tab::Terminal => Mark::Terminal,

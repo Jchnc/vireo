@@ -1374,6 +1374,12 @@ impl Workspace {
         for (path, problems) in self.reported_problems() {
             merge::absorb(files.entry(path).or_default(), problems);
         }
+        for (path, problems) in &self.extensions_ui.problems {
+            files
+                .entry(path.clone())
+                .or_default()
+                .extend(problems.iter().cloned());
+        }
         files.into_iter().collect()
     }
 

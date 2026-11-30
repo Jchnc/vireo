@@ -257,6 +257,9 @@ fn render_body(
             .map(|view| view.clone().into_any_element()),
         Some(key @ TabKey::Scratch(_)) => workspace.scratch_body(*key),
         Some(key @ TabKey::Request(_)) => workspace.request_body(*key),
+        Some(key @ TabKey::Extension(_)) => workspace
+            .extension_page_for(*key)
+            .map(|view| view.clone().into_any_element()),
         Some(key @ TabKey::Browser(_)) => workspace
             .browser_for(*key)
             .map(|view| view.clone().into_any_element()),
