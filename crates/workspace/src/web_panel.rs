@@ -67,6 +67,8 @@ pub(crate) struct WebPanel {
     /// What was posted before that, in order.
     waiting: Vec<String>,
     _events: Task<()>,
+    /// Lets what the interface draws over the page cut it away: a menu, the palette, a toast.
+    _watch: occlusion::Watch,
 }
 
 impl Focusable for WebPanel {
@@ -179,6 +181,7 @@ impl WebPanel {
             loaded: false,
             waiting: Vec::new(),
             _events: events,
+            _watch: occlusion::watch(cx),
         }
     }
 

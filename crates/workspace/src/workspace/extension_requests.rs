@@ -209,10 +209,21 @@ impl Workspace {
         }
         // The pages of extensions that started over are drawn by their new scripts.
         for tab in &self.extensions_ui.surfaces {
-            if (changes.fresh || changes.restarted.contains(&tab.extension))
-                && let super::pages::Body::Tree(view) = &tab.body
-            {
-                view.update(cx, ExtensionView::show);
+            if !(changes.fresh || changes.restarted.contains(&tab.extension)) {
+                continue;
+            }
+            match &tab.body {
+                super::pages::Body::Tree(view) => view.update(cx, ExtensionView::show),
+                // The new script hears that its web page is there, to answer it.
+                super::pages::Body::Web(_) => {
+                    let key = ViewId::new(&tab.key);
+                    extensions::send_view_event(
+                        key,
+                        Some(tab.extension.clone()),
+                        vireo_extensions::ViewEvent::Show,
+                        cx,
+                    );
+                }
             }
         }
         // A tab of the panel that is gone gives way too; the panel closes.

@@ -86,6 +86,18 @@ impl ExtensionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.pane_spaced(id, part, 0.0, window, cx)
+    }
+
+    /// [`Self::pane`] with `gap` pixels, at a zoom of one, between its lines.
+    fn pane_spaced(
+        &mut self,
+        id: &str,
+        part: &str,
+        gap: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(lines) = self.panes.get(&pane_key(id, part)).cloned() else {
             return div().into_any_element();
         };
@@ -93,6 +105,10 @@ impl ExtensionView {
         v_flex()
             .w_full()
             .min_w_0()
+            // On a page that fills its tab the pane is as tall as its tab, so that a split or a
+            // table in it can fill the room.
+            .when(self.fills, Styled::h_full)
+            .gap(zoomed(gap))
             .children(
                 lines.iter().enumerate().map(|(at, line)| {
                     self.draw_line(base + at.min(PANE_LINES - 1), line, window, cx)
@@ -151,7 +167,15 @@ impl ExtensionView {
             let children: Vec<AnyElement> = lines
                 .iter()
                 .enumerate()
-                .map(|(at, line)| self.draw_line(base + at.min(PANE_LINES - 1), line, window, cx))
+                .map(|(at, line)| {
+                    // Each takes the room it needs, which a paragraph made for a column would
+                    // otherwise stretch to all of the line.
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .child(self.draw_line(base + at.min(PANE_LINES - 1), line, window, cx))
+                        .into_any_element()
+                })
                 .collect();
             h_flex()
                 .min_w_0()
@@ -449,7 +473,7 @@ impl ExtensionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content = self.pane(&form.id, "", window, cx);
+        let content = self.pane_spaced(&form.id, "", 10.0, window, cx);
         let actions: Vec<AnyElement> = form
             .actions
             .iter()
@@ -821,5 +845,29 @@ trait Fills {
 impl Fills for vireo_ui::gpui::Div {
     fn h_full_if(self, fills: bool) -> Self {
         if fills { self.h_full() } else { self }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_file_inside_its_folder_is_found() {
+        let outer = tempfile::tempdir().expect("folder");
+        let dir = outer.path().join("ext");
+        std::fs::create_dir_all(dir.join("assets")).expect("assets");
+        std::fs::write(dir.join("assets/logo.png"), b"x").expect("file");
+        std::fs::write(outer.path().join("secret.txt"), b"x").expect("file");
+        assert!(inside(&dir, "assets/logo.png").is_some());
+        assert!(inside(&dir, "assets").is_none(), "a folder is no image");
+        assert!(inside(&dir, "missing.png").is_none());
+        assert!(inside(&dir, "../secret.txt").is_none());
+    }
+
+    #[test]
+    fn the_lines_of_each_pane_are_numbered_apart() {
+        assert_ne!(salt("a"), salt("b"));
+        assert_eq!(salt("a") % PANE_LINES, 0);
     }
 }

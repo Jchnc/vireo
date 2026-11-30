@@ -13,7 +13,7 @@ use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, Modifiers, MouseButton, ParentElement, SharedString,
+    ListAlignment, ListState, Modifiers, MouseButton, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, list, px,
 };
 use vireo_ui::list::ListRow;
@@ -37,6 +37,10 @@ const FIT_ROWS: usize = 14;
 /// The narrowest a column without a width is.
 const MIN_COLUMN: f32 = 72.0;
 
+/// How much room at the end of a row the scrollbar has, which is over the list when it shows,
+/// at a zoom of one.
+const GUTTER: f32 = 16.0;
+
 /// How far past the visible rows the list measures.
 const OVERDRAW: f32 = 240.0;
 
@@ -54,6 +58,8 @@ pub(super) struct TableState {
     cursor: Option<String>,
     chosen: HashSet<String>,
     anchor: Option<String>,
+    /// The width of the list when every row was last given the height of a row.
+    hinted_width: Pixels,
 }
 
 impl TableState {
@@ -67,6 +73,7 @@ impl TableState {
             cursor: table.selected.clone(),
             chosen: table.selected.iter().cloned().collect(),
             anchor: None,
+            hinted_width: Pixels::ZERO,
         }
     }
 
@@ -152,6 +159,7 @@ impl ExtensionView {
             state.sort = sort;
             let count = state.order.len();
             state.list.reset(count);
+            state.hinted_width = Pixels::ZERO;
         }
         state
     }
@@ -160,12 +168,23 @@ impl ExtensionView {
     pub(super) fn table_block(&mut self, table: &Table, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let state = self.table_state(table);
+        // The scrollbar is sized by what the list knows of its rows, so until they are measured
+        // each is as tall as a row; the list forgets that when its width changes.
+        let width = state.list.viewport_bounds().size.width;
+        if width > Pixels::ZERO && width != state.hinted_width {
+            state
+                .list
+                .clone()
+                .with_uniform_item_height(crisp(ROW_HEIGHT));
+            state.hinted_width = width;
+        }
         let (list_state, count) = (state.list.clone(), state.order.len());
         let sort = state.sort.clone();
         let heading = h_flex()
             .h(crisp(HEADER_HEIGHT))
             .flex_none()
-            .px(zoomed(8.0))
+            .pl(zoomed(8.0))
+            .pr(zoomed(GUTTER))
             .gap(zoomed(8.0))
             .border_b_1()
             .border_color(theme.border)
@@ -310,6 +329,7 @@ impl ExtensionView {
         let cells = h_flex()
             .w_full()
             .min_w_0()
+            .pr(zoomed(GUTTER - 8.0))
             .gap(zoomed(8.0))
             .when_some(tone, Styled::text_color)
             .children(columns.iter().zip(&row.cells).map(|(column, cell)| {
@@ -507,4 +527,160 @@ fn cell_content(
         )
         .child(div().min_w_0().truncate().child(cell.text.clone()))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use vireo_extensions::Num;
+
+    use super::*;
+
+    fn cell(text: &str, number: Option<f64>) -> Cell {
+        Cell {
+            text: text.to_owned(),
+            number: number.and_then(Num::new),
+            ..Cell::default()
+        }
+    }
+
+    fn table(rows: &[(&str, Cell)]) -> Table {
+        Table {
+            id: "t".to_owned(),
+            columns: vec![Column {
+                key: "c".to_owned(),
+                title: "C".to_owned(),
+                width: None,
+                align: Align::Start,
+                sortable: true,
+            }],
+            rows: rows
+                .iter()
+                .map(|(key, cell)| {
+                    std::sync::Arc::new(TableRow {
+                        key: (*key).to_owned(),
+                        cells: vec![cell.clone()],
+                        tone: None,
+                    })
+                })
+                .collect(),
+            selected: None,
+            multiple: false,
+            sort: None,
+            height: Height::Fit,
+            empty: None,
+            on_select: None,
+            on_click: None,
+            on_sort: None,
+            menu: Vec::new(),
+        }
+    }
+
+    fn keys(state: &TableState) -> Vec<&str> {
+        state
+            .order
+            .iter()
+            .map(|&row| state.table.rows[row].key.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn numbers_sort_by_value_and_words_without_regard_to_case() {
+        let rows = [
+            ("nine", cell("9", Some(9.0))),
+            ("ten", cell("10", Some(10.0))),
+            ("two", cell("2", Some(2.0))),
+        ];
+        let mut state = TableState::new(&table(&rows), 1);
+        let sort = |descending| Sort {
+            column: "c".to_owned(),
+            descending,
+        };
+        state.arrange(Some(&sort(false)));
+        assert_eq!(keys(&state), ["two", "nine", "ten"]);
+        state.arrange(Some(&sort(true)));
+        assert_eq!(keys(&state), ["ten", "nine", "two"]);
+        state.arrange(None);
+        assert_eq!(keys(&state), ["nine", "ten", "two"]);
+
+        let words = [
+            ("b", cell("banana", None)),
+            ("a", cell("Apple", None)),
+            ("c", cell("cherry", None)),
+        ];
+        let mut state = TableState::new(&table(&words), 1);
+        state.arrange(Some(&sort(false)));
+        assert_eq!(keys(&state), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_range_between_two_rows_follows_the_order_they_are_shown_in() {
+        let rows = [
+            ("a", cell("3", Some(3.0))),
+            ("b", cell("1", Some(1.0))),
+            ("c", cell("2", Some(2.0))),
+        ];
+        let mut state = TableState::new(&table(&rows), 1);
+        state.arrange(Some(&Sort {
+            column: "c".to_owned(),
+            descending: false,
+        }));
+        // Shown as b, c, a.
+        assert_eq!(
+            state.between("b", "a"),
+            ["a", "b", "c"].map(str::to_owned).into_iter().collect()
+        );
+        assert_eq!(
+            state.between("c", "b"),
+            ["b", "c"].map(str::to_owned).into_iter().collect()
+        );
+        assert!(state.between("b", "missing").is_empty());
+    }
+
+    /// `cargo xtask bench vireo-workspace`: what the window does when the person sorts a table of
+    /// ten thousand rows, which is all it does: the rows in sight are drawn by the list.
+    #[test]
+    #[ignore = "timing"]
+    fn timing_sorting_ten_thousand_rows() {
+        use std::time::Instant;
+
+        let rows: Vec<(String, Cell)> = (0..10_000_u32)
+            .map(|at| {
+                (
+                    format!("r{at}"),
+                    cell(
+                        &format!("name-{}", at.wrapping_mul(7919) % 10_000),
+                        Some(f64::from(at.wrapping_mul(7919) % 1000)),
+                    ),
+                )
+            })
+            .collect();
+        let rows: Vec<(&str, Cell)> = rows
+            .iter()
+            .map(|(key, cell)| (key.as_str(), cell.clone()))
+            .collect();
+        let mut state = TableState::new(&table(&rows), 1);
+        let sort = Sort {
+            column: "c".to_owned(),
+            descending: false,
+        };
+        let started = Instant::now();
+        state.arrange(Some(&sort));
+        println!("10,000 rows: sort by a number {:?}", started.elapsed());
+        let words: Vec<(&str, Cell)> = rows
+            .iter()
+            .map(|(key, cell)| {
+                (
+                    *key,
+                    Cell {
+                        number: None,
+                        ..cell.clone()
+                    },
+                )
+            })
+            .collect();
+        let mut state = TableState::new(&table(&words), 1);
+        let started = Instant::now();
+        state.arrange(Some(&sort));
+        println!("10,000 rows: sort by words {:?}", started.elapsed());
+    }
 }

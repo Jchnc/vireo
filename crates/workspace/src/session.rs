@@ -33,8 +33,8 @@ pub(crate) enum Page {
 pub(crate) struct SurfaceSnapshot {
     /// The extension the page is of.
     pub extension: String,
-    /// The id of the page.
-    pub page: String,
+    /// The id of the page. Not named `page`, which the tag of [`Page`] is.
+    pub id: String,
     /// The instance, which is the path of the file for a page that edits one.
     pub instance: Option<String>,
     /// What the tab was called.
@@ -343,6 +343,21 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::group::{Axis, Branch, GroupIcon, TabGroupColor, TabGroupShape};
+
+    #[test]
+    fn the_page_of_an_extension_is_saved_and_read_back_whole() {
+        let page = Page::Surface(SurfaceSnapshot {
+            extension: "acme.board".to_owned(),
+            id: "acme.board.main".to_owned(),
+            instance: Some("C:/work/a.board.json".to_owned()),
+            title: "a".to_owned(),
+            document: true,
+        });
+        let text = serde_json::to_string(&page).expect("serializes");
+        // One `page` key: the tag. A field of the same name would be written twice.
+        assert_eq!(text.matches("\"page\"").count(), 1, "{text}");
+        assert_eq!(serde_json::from_str::<Page>(&text).expect("reads"), page);
+    }
 
     fn parse_one(text: &str) -> Option<Session> {
         serde_json::from_str(text).ok()

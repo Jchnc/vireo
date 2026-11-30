@@ -14,9 +14,9 @@ use vireo_ui::gpui::component::select::{SelectEvent, SelectState};
 use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString, Styled as _,
-    Subscription, Window, div, list, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Subscription, Window, div, list, px,
 };
 use vireo_ui::list::Scope;
 use vireo_ui::loading::{SkeletonRows, Spinner, after_delay};
@@ -35,6 +35,9 @@ use super::{
 use crate::bottom_tabs::{self, Tab};
 use crate::extensions::{self, RunExtensionCommand};
 use crate::tree_guides;
+
+/// How far in from the edges of its tab the content of a page is, at a zoom of one.
+const PAGE_INSET: f32 = 16.0;
 
 /// How tall a row is, at a zoom of one.
 const ROW_HEIGHT: f32 = 24.0;
@@ -671,8 +674,33 @@ fn first_selected(nodes: &[Node]) -> Option<String> {
     })
 }
 
+impl ExtensionView {
+    /// The body of a view that has been drawn: its lines in a list, or for a page that fills
+    /// its tab the one element that does.
+    fn ready_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.lines.first().cloned() {
+            // A page that is one split, columns or tabs element fills its tab, and its panes
+            // scroll by themselves.
+            Some(Line::Block(node)) if self.fills && self.lines.len() == 1 => div()
+                .size_full()
+                .child(self.rich_block(0, &node, window, cx))
+                .into_any_element(),
+            _ => {
+                self.hint_heights();
+                let this = cx.entity();
+                let rows = list(self.list.clone(), move |ix, window, cx| {
+                    this.update(cx, |view, cx| view.line(ix, window, cx))
+                })
+                .size_full()
+                .py_1();
+                scrolled(rows, &self.list).into_any_element()
+            }
+        }
+    }
+}
+
 impl Render for ExtensionView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.status.clone() {
             Status::Waiting => SkeletonRows::new(WAITING_ROWS)
                 .row_height(ROW_HEIGHT)
@@ -688,16 +716,7 @@ impl Render for ExtensionView {
                     .action(retry)
                     .into_any_element()
             }
-            Status::Ready => {
-                self.hint_heights();
-                let this = cx.entity();
-                let rows = list(self.list.clone(), move |ix, window, cx| {
-                    this.update(cx, |view, cx| view.line(ix, window, cx))
-                })
-                .size_full()
-                .py_1();
-                scrolled(rows, &self.list).into_any_element()
-            }
+            Status::Ready => self.ready_body(window, cx),
         };
         // An event is on its way to the extension, which has not dealt with it yet. A quick
         // answer shows nothing, and a slow one a quiet spinner in the corner: the view stays
@@ -737,7 +756,16 @@ impl Render for ExtensionView {
                         .maximized(self.maximized),
                 )
             })
-            .when(!panel, |el| el.text_color(theme.sidebar_foreground))
+            .when(!panel && self.surface == Surface::View, |el| {
+                el.text_color(theme.sidebar_foreground)
+            })
+            .when(self.surface == Surface::Page, |el| {
+                el.bg(crate::browser::background(cx))
+                    .text_color(theme.foreground)
+            })
+            .when(self.surface == Surface::Page && !self.fills, |el| {
+                el.px(zoomed(PAGE_INSET))
+            })
             .child(
                 div()
                     .relative()

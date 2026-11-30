@@ -274,7 +274,7 @@ A view with `location = "sidebar"` is drawn in the sidebar, with a button on the
 ## Command line
 
 ```sh
-vireo ext new <name> [--template command|theme] [--dir <folder>]
+vireo ext new <name> [--template command|theme|view|page] [--dir <folder>]
 vireo ext check [<folder>]
 vireo ext pack [<folder>] [--out <file>]
 ```
@@ -991,7 +991,7 @@ ui.stack{ horizontal = true, gap = 8, wrap = true, align = "center", padding = 1
 	ui.button{ label = "Run" }, ui.badge{ label = "3" }, ui.text("Ready") }
 ```
 
-A line of elements: one under the other, or with `horizontal = true` side by side. `gap` and `padding` are in pixels from 0 to 64 (a gap of 8 by default); `wrap` lets a horizontal stack continue below; `align` is `"start"`, `"center"` or `"end"` across the line.
+A line of elements: one under the other, or with `horizontal = true` side by side. `gap` and `padding` are in pixels from 0 to 64 (a gap of 8 by default); `wrap` lets a horizontal stack continue below; `align` is `"start"`, `"center"` or `"end"` across the line, `"center"` for a horizontal stack, as a toolbar is, and `"start"` for a column. Each element of a horizontal stack takes the room it needs.
 
 #### ui.columns
 

@@ -253,11 +253,20 @@ impl Builder<'_> {
     }
 
     pub(super) fn stack(&mut self, table: &Table, id: String, depth: usize) -> Result<Stack> {
+        let horizontal = flag(table, "horizontal")?.unwrap_or(false);
+        // A line of elements is centered across by default, as a toolbar is; a column starts.
+        let across = if table.contains_key("align")? {
+            align(table, "align")?
+        } else if horizontal {
+            Align::Center
+        } else {
+            Align::Start
+        };
         Ok(Stack {
-            horizontal: flag(table, "horizontal")?.unwrap_or(false),
+            horizontal,
             gap: space(table, "gap", 8)?,
             padding: space(table, "padding", 0)?,
-            align: align(table, "align")?,
+            align: across,
             wrap: flag(table, "wrap")?.unwrap_or(false),
             children: self.elements(&items(table, "children")?, &id, depth + 1)?,
             id,

@@ -198,7 +198,7 @@ impl Workspace {
         let tab = self.surface_for(key)?;
         Some(SurfaceSnapshot {
             extension: tab.extension.clone(),
-            page: tab.page.clone(),
+            id: tab.page.clone(),
             instance: tab.instance.clone(),
             title: tab.title.to_string(),
             document: tab.document.is_some(),
@@ -227,7 +227,7 @@ impl Workspace {
             });
         self.open_surface_unshown(
             &snapshot.extension,
-            &snapshot.page,
+            &snapshot.id,
             snapshot.instance.as_deref(),
             Some(snapshot.title.clone()),
             document,
@@ -869,4 +869,36 @@ fn read_document(path: &Path) -> Result<String, String> {
         ));
     }
     std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tab_is_named_by_its_page_and_its_instance() {
+        assert_eq!(surface_key("acme.board.main", None), "acme.board.main");
+        assert_eq!(
+            surface_key("acme.board.main", Some("C:/a.board.json")),
+            "acme.board.main#C:/a.board.json"
+        );
+    }
+
+    #[test]
+    fn a_tab_without_a_title_is_called_after_its_page() {
+        assert_eq!(plain_title("acme.pulse.release-notes"), "release notes");
+        assert_eq!(plain_title("dashboard"), "dashboard");
+    }
+
+    #[test]
+    fn a_document_is_dirty_when_its_text_is_not_what_was_saved() {
+        let document = |text: &str, saved: &str| SurfaceDocument {
+            path: PathBuf::from("a.json"),
+            text: text.into(),
+            saved: saved.into(),
+        };
+        assert!(!document("{}", "{}").is_dirty());
+        assert!(document("{ }", "{}").is_dirty());
+        assert_eq!(document("a", "b").snapshot().path, "a.json");
+    }
 }
