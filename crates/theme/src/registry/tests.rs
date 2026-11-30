@@ -469,3 +469,16 @@ fn example_extension_theme_loads() {
     let dusk = registry.get("Dusk").expect("loaded");
     assert_eq!(dusk.appearance, Appearance::Dark);
 }
+
+#[test]
+fn example_light_theme_loads() {
+    let dir = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    )
+    .join("../../examples/extensions/harbor-light/themes");
+    let mut registry = ThemeRegistry::with_builtins();
+    let errors = registry.load_dir(&dir);
+    assert!(errors.is_empty(), "{errors:?}");
+    let harbor = registry.get("Harbor").expect("loaded");
+    assert_eq!(harbor.appearance, Appearance::Light);
+}

@@ -10,9 +10,12 @@ publish.workspace = true
 [dependencies]
 mlua.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 tracing.workspace = true
+vireo-fs.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

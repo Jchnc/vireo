@@ -16,7 +16,10 @@ fn examples_load_without_errors() {
     assert!(errors.is_empty(), "{errors:?}");
     let mut ids: Vec<_> = extensions.iter().map(|e| e.manifest.id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["vireo.dusk-theme", "vireo.word-count"]);
+    assert_eq!(
+        ids,
+        ["vireo.dusk-theme", "vireo.harbor-light", "vireo.word-count"]
+    );
 }
 
 #[test]
@@ -39,5 +42,13 @@ fn word_count_counts_the_selection() {
     {
         Request::ShowMessage { text, .. } => assert_eq!(text, "4 words in the selection."),
         other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn examples_pass_the_checks() {
+    for example in ["dusk-theme", "harbor-light", "word-count"] {
+        let report = vireo_extensions::check(&examples().join(example));
+        assert_eq!(report.findings, [], "{example}");
     }
 }
