@@ -20,6 +20,7 @@ use super::sidebar::SidebarView;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
 use crate::extension_views::{ExtensionView, ViewId};
 use crate::extensions::{self, RunExtensionCommand};
+use crate::go_to::CommandId;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
 impl Workspace {
@@ -327,6 +328,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A command of Vireo's, which a status item or a view tool of an extension can name.
+        if let Some(builtin) = vireo_extensions::builtin_command(id) {
+            self.run_command(&CommandId::Builtin(builtin.title), window, cx);
+            return;
+        }
         // A view is listed with the commands, and is shown instead of run.
         if let Some(view) = extensions::sidebar_view_named(id, cx) {
             self.show_sidebar_view(SidebarView::ExtensionView(view), window, cx);

@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod api;
+mod builtin;
 mod check;
 pub mod cli;
 mod contributions;
@@ -26,6 +27,7 @@ mod types;
 mod ui;
 mod worker;
 
+pub use builtin::{BUILTIN_COMMANDS, BuiltinCommand, builtin_command};
 pub use check::{Finding, README_FILE, Report, Severity, check};
 pub use contributions::{
     API_VERSION, Condition, KeybindingContribution, MenuContribution, MenuPlace, Permission,

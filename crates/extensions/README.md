@@ -68,11 +68,119 @@ What the manifest declares below is known without running the script, so key bin
 ```toml
 [[keybindings]]
 key = "alt-n"                      # modifiers ctrl, alt, shift, cmd, win; "ctrl-k ctrl-w" is a chord
-command = "acme.word-count.count"  # a command the extension declares
+command = "acme.word-count.count"  # a command the extension declares, or one of Vireo's
 when = "editor && language:Rust"   # optional
 ```
 
 `when` joins terms with `&&`; API version 1 has two: `editor` (a text editor has the focus) and `language:<name>` (the file is in that language, ignoring case; it implies `editor`). People can rebind or remove these keys in their own `keybindings.json`.
+
+### Commands of Vireo
+
+A key binding, a status bar item and a view tool may name a command of Vireo itself where they name one of the extension's, and `vireo.commands.run` runs one. These ids do not change, whatever the command is called in the palette. A binding to one is that command's own binding, so people can remove or replace it in their `keybindings.json` like any other, and an extension cannot declare a command with one of these ids. Menu items take their title from a command the extension declares, so they do not take these.
+
+```toml
+[[keybindings]]
+key = "ctrl-alt-s"
+command = "vireo.file.save-all"
+when = "editor"
+```
+
+| Id | In the palette |
+| --- | --- |
+| `vireo.file.new` | File: New File |
+| `vireo.file.open` | File: Open File… |
+| `vireo.file.open-folder` | File: Open Folder… |
+| `vireo.file.save` | File: Save |
+| `vireo.file.save-as` | File: Save As… |
+| `vireo.file.save-all` | File: Save All |
+| `vireo.file.toggle-auto-save` | File: Toggle Auto Save |
+| `vireo.file.close-folder` | File: Close Folder |
+| `vireo.window.new` | Window: New Window |
+| `vireo.window.close` | Window: Close Window |
+| `vireo.go.back` | Go Back |
+| `vireo.go.forward` | Go Forward |
+| `vireo.go.to-file` | Go to File… |
+| `vireo.go.to-line` | Go to Line… |
+| `vireo.go.to-symbol` | Go to Symbol in Editor… |
+| `vireo.go.to-definition` | Go to Definition |
+| `vireo.go.next-problem` | Go to Next Problem |
+| `vireo.go.previous-problem` | Go to Previous Problem |
+| `vireo.go.next-change` | Go to Next Change |
+| `vireo.go.previous-change` | Go to Previous Change |
+| `vireo.editor.find` | Find… |
+| `vireo.editor.replace` | Replace… |
+| `vireo.editor.undo` | Editor: Undo |
+| `vireo.editor.redo` | Editor: Redo |
+| `vireo.editor.select-all` | Editor: Select All |
+| `vireo.editor.toggle-line-comment` | Editor: Toggle Line Comment |
+| `vireo.editor.toggle-block-comment` | Editor: Toggle Block Comment |
+| `vireo.editor.expand-selection` | Editor: Expand Selection |
+| `vireo.editor.shrink-selection` | Editor: Shrink Selection |
+| `vireo.editor.join-lines` | Editor: Join Lines |
+| `vireo.editor.sort-lines-ascending` | Editor: Sort Lines Ascending |
+| `vireo.editor.sort-lines-descending` | Editor: Sort Lines Descending |
+| `vireo.editor.duplicate-lines` | Editor: Duplicate Lines |
+| `vireo.editor.delete-lines` | Editor: Delete Lines |
+| `vireo.editor.move-lines-up` | Editor: Move Lines Up |
+| `vireo.editor.move-lines-down` | Editor: Move Lines Down |
+| `vireo.editor.add-cursor-above` | Editor: Add Cursor Above |
+| `vireo.editor.add-cursor-below` | Editor: Add Cursor Below |
+| `vireo.editor.format-document` | Format Document |
+| `vireo.editor.format-selection` | Format Selection |
+| `vireo.editor.rename-symbol` | Rename Symbol |
+| `vireo.editor.find-references` | Find All References |
+| `vireo.editor.quick-fix` | Quick Fix… |
+| `vireo.editor.show-hover` | Editor: Show Hover |
+| `vireo.editor.trigger-suggestions` | Editor: Trigger Suggestions |
+| `vireo.editor.fold` | Fold |
+| `vireo.editor.unfold` | Unfold |
+| `vireo.editor.toggle-fold` | Toggle Fold |
+| `vireo.editor.fold-all` | Fold All |
+| `vireo.editor.unfold-all` | Unfold All |
+| `vireo.tabs.close` | Tabs: Close Tab |
+| `vireo.tabs.close-others` | Tabs: Close Other Tabs |
+| `vireo.tabs.close-all` | Tabs: Close All Tabs |
+| `vireo.tabs.next` | Tabs: Next Tab |
+| `vireo.tabs.previous` | Tabs: Previous Tab |
+| `vireo.tabs.reopen-closed` | Tabs: Reopen Closed Tab |
+| `vireo.view.toggle-sidebar` | View: Toggle Sidebar |
+| `vireo.view.toggle-terminal` | View: Toggle Terminal |
+| `vireo.view.toggle-problems` | View: Toggle Problems |
+| `vireo.view.toggle-maximized-panel` | View: Toggle Maximized Panel |
+| `vireo.view.close-panel` | View: Close Panel |
+| `vireo.view.show-explorer` | View: Show Explorer |
+| `vireo.view.show-search` | View: Search in Folder |
+| `vireo.view.show-source-control` | View: Source Control |
+| `vireo.view.zoom-in` | View: Zoom In |
+| `vireo.view.zoom-out` | View: Zoom Out |
+| `vireo.view.reset-zoom` | View: Reset Zoom |
+| `vireo.view.toggle-word-wrap` | View: Toggle Word Wrap |
+| `vireo.view.toggle-minimap` | View: Toggle Minimap |
+| `vireo.view.split-right` | View: Split Editor Right |
+| `vireo.view.split-down` | View: Split Editor Down |
+| `vireo.view.focus-editor` | View: Focus Active Editor |
+| `vireo.view.focus-terminal` | View: Focus Terminal |
+| `vireo.terminal.new` | Terminal: New Terminal |
+| `vireo.git.fetch` | Git: Fetch |
+| `vireo.git.pull` | Git: Pull |
+| `vireo.git.push` | Git: Push |
+| `vireo.git.sync` | Git: Sync |
+| `vireo.git.checkout` | Git: Checkout to… |
+| `vireo.tasks.run` | Tasks: Run Task… |
+| `vireo.tasks.run-build` | Tasks: Run Build Task |
+| `vireo.tasks.run-test` | Tasks: Run Test Task |
+| `vireo.debug.start` | Debug: Start Debugging |
+| `vireo.debug.stop` | Debug: Stop Debugging |
+| `vireo.debug.step-over` | Debug: Step Over |
+| `vireo.debug.step-into` | Debug: Step Into |
+| `vireo.debug.step-out` | Debug: Step Out |
+| `vireo.debug.toggle-breakpoint` | Debug: Toggle Breakpoint |
+| `vireo.testing.run-all` | Testing: Run All Tests |
+| `vireo.bookmarks.toggle` | Bookmarks: Toggle Bookmark |
+| `vireo.bookmarks.next` | Bookmarks: Next Bookmark |
+| `vireo.bookmarks.previous` | Bookmarks: Previous Bookmark |
+| `vireo.preferences.settings` | Preferences: Settings |
+| `vireo.preferences.keyboard-shortcuts` | Preferences: Keyboard Shortcuts |
 
 ### Menu items
 
@@ -93,7 +201,7 @@ id = "count"                       # update it from the script with set_status("
 text = "Words"                     # shown until the script sets another
 icon = "type"                      # optional Lucide icon, see Icons
 tooltip = "Words in this file"     # optional
-command = "acme.word-count.count"  # optional; run when the item is clicked
+command = "acme.word-count.count"  # optional; run when the item is clicked; may be one of Vireo's
 when = "language:Markdown"         # optional
 ```
 
@@ -213,10 +321,10 @@ end)
 ```lua
 vireo.commands.run(id)
 ```
-Runs any command: the palette label of a built-in one, or the id of an extension's.
+Runs any command: the id of a command of Vireo ([Commands of Vireo](#commands-of-vireo)), its palette label, or the id of an extension's.
 
 ```lua
-vireo.commands.run("Go to Line")
+vireo.commands.run("vireo.go.to-line")
 ```
 
 ### Events

@@ -251,7 +251,8 @@ declare vireo: {
 		--- Implements a command declared in extension.toml. Registering an
 		--- undeclared id, or the same id twice, raises an error.
 		register: (id: string, handler: (ctx: CommandContext) -> ()) -> (),
-		--- Runs a command: the palette label of a built-in one, or the id of an extension's.
+		--- Runs a command: the id of one of Vireo's (`vireo.go.to-line`), its palette label, or the id
+		--- of an extension's.
 		run: (id: string) -> (),
 	},
 	--- Subscribes to an event. Handlers read the state with `vireo.editor`.

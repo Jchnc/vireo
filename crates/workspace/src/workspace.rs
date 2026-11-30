@@ -113,6 +113,7 @@ use vireo_ui::confirm::alert;
 use vireo_ui::{Press, ResizeHandle};
 
 use self::browser_tab::BrowserTab;
+pub(crate) use self::commands::builtin_action;
 pub(crate) use self::connections::RemoteBadge;
 use self::documents::{Closed, Documents};
 pub(crate) use self::empty_space::open_on_double_click;

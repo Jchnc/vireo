@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use vireo_extensions::{Manifest, MenuPlace, SettingKind};
+use vireo_extensions::{Manifest, MenuPlace, SettingKind, builtin_command};
 
 /// A kind of thing an extension adds, with one line for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,10 +26,9 @@ fn bound_groups(manifest: &Manifest) -> Vec<Group> {
             .commands
             .iter()
             .find(|declared| declared.id == command)
-            .map_or_else(
-                || command.to_owned(),
-                |declared| manifest.palette_title(declared),
-            )
+            .map(|declared| manifest.palette_title(declared))
+            .or_else(|| builtin_command(command).map(|builtin| builtin.title.to_owned()))
+            .unwrap_or_else(|| command.to_owned())
     };
     add(
         "Key bindings",
@@ -238,6 +237,10 @@ title = "Go"
 key = "alt-g"
 command = "acme.x.go"
 
+[[keybindings]]
+key = "alt-s"
+command = "vireo.file.save-all"
+
 [[menus]]
 place = "tab"
 command = "acme.x.go"
@@ -262,7 +265,10 @@ title = "Goal"
                 },
                 Group {
                     title: "Key bindings",
-                    lines: vec!["alt-g: X: Go".to_owned()]
+                    lines: vec![
+                        "alt-g: X: Go".to_owned(),
+                        "alt-s: File: Save All".to_owned()
+                    ]
                 },
                 Group {
                     title: "Menu items",

@@ -89,6 +89,30 @@ fn keybindings_name_a_declared_command_and_valid_keys() {
 }
 
 #[test]
+fn keys_and_status_items_may_name_a_command_of_vireo() {
+    let manifest = parse(
+        "[[keybindings]]\nkey = \"ctrl-alt-s\"\ncommand = \"vireo.file.save-all\"\n\n\
+         [[status_items]]\nid = \"go\"\ntext = \"Go\"\ncommand = \"vireo.go.to-line\"\n",
+    )
+    .unwrap();
+    assert_eq!(manifest.keybindings[0].command, "vireo.file.save-all");
+    let unknown =
+        error_text("[[keybindings]]\nkey = \"ctrl-w\"\ncommand = \"vireo.file.explode\"\n");
+    assert!(unknown.contains("not a declared command"), "{unknown}");
+    // A menu item takes its title from a command the extension declares.
+    assert!(
+        error_text("[[menus]]\nplace = \"tab\"\ncommand = \"vireo.file.save\"\n")
+            .contains("not a declared command")
+    );
+    let own = Manifest::parse(
+        &format!("{HEAD}\n[[commands]]\nid = \"vireo.file.save\"\ntitle = \"Save\"\n"),
+        Path::new("extension.toml"),
+    )
+    .expect_err("refused");
+    assert!(own.to_string().contains("command of Vireo's own"), "{own}");
+}
+
+#[test]
 fn when_conditions_are_minimal_and_checked() {
     let when = When::try_from("editor && language:rust".to_owned()).unwrap();
     assert!(when.holds(true, Some("Rust")));

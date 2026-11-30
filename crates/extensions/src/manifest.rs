@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::builtin::builtin_command;
 use crate::contributions::{
     API_VERSION, KeybindingContribution, MenuContribution, Permission, SettingContribution,
     StatusItemContribution, check_keystrokes,
@@ -311,9 +312,17 @@ impl Manifest {
                 ))
             }
         };
+        // Where a command of Vireo's own does as well as one the extension declares.
+        let runnable = |command: &str, what: &str| {
+            if builtin_command(command).is_some() {
+                Ok(())
+            } else {
+                declared(command, what)
+            }
+        };
         for binding in &self.keybindings {
             check_keystrokes(&binding.key).map_err(|message| fail(&binding.key, message))?;
-            declared(&binding.command, "a key binding")?;
+            runnable(&binding.command, "a key binding")?;
         }
         for menu in &self.menus {
             declared(&menu.command, "a menu item")?;
@@ -328,7 +337,7 @@ impl Manifest {
                 ));
             }
             if let Some(command) = &item.command {
-                declared(command, "a status item")?;
+                runnable(command, "a status item")?;
             }
         }
         let mut keys = HashSet::new();
@@ -360,6 +369,12 @@ impl Manifest {
         let mut seen = HashSet::new();
         for command in &self.commands {
             let id = command.id.as_str();
+            if builtin_command(id).is_some() {
+                return Err(fail(
+                    id,
+                    format!("`{id}` is the id of a command of Vireo's own; pick another"),
+                ));
+            }
             let suffix = id.strip_prefix(&prefix).unwrap_or_default();
             if suffix.is_empty() {
                 return Err(fail(

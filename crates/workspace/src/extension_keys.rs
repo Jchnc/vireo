@@ -7,6 +7,7 @@ use vireo_extensions::{Condition, Extension, When};
 use vireo_ui::gpui::{App, KeyBinding, KeyBindingContextPredicate};
 
 use crate::extensions::RunExtensionCommand;
+use crate::workspace::builtin_action;
 
 /// The key context a binding applies in: the editor's when the condition
 /// names it or a language, which only an editor has.
@@ -44,9 +45,13 @@ pub(crate) fn bindings(extension: &Extension, cx: &App) -> Vec<KeyBinding> {
                 },
                 None => None,
             };
-            let action = Box::new(RunExtensionCommand {
-                id: binding.command.clone(),
-                path: None,
+            // A key bound to a command of Vireo's is that command's own binding, so the user's
+            // key file treats it as it treats any other.
+            let action = builtin_action(&binding.command).unwrap_or_else(|| {
+                Box::new(RunExtensionCommand {
+                    id: binding.command.clone(),
+                    path: None,
+                })
             });
             KeyBinding::load(&binding.key, action, predicate, false, None, cx)
                 .map_err(|error| {

@@ -93,6 +93,16 @@ macro_rules! command {
     };
 }
 
+/// The action of a command of Vireo that extensions name by its stable id, which is not the
+/// label the palette shows it under: see [`vireo_extensions::BUILTIN_COMMANDS`].
+pub(crate) fn builtin_action(id: &str) -> Option<Box<dyn Action>> {
+    let title = vireo_extensions::builtin_command(id)?.title;
+    commands()
+        .into_iter()
+        .find(|command| command.label == title)
+        .map(|command| (command.action)())
+}
+
 fn commands() -> Vec<Command> {
     [
         code_commands(),
@@ -588,8 +598,8 @@ impl Workspace {
         }
     }
 
-    /// Runs the command a script names: the palette label of a built-in
-    /// command, or the id of an extension's. False when there is none.
+    /// Runs the command a script names: the id of one of an extension's, the id of one of
+    /// Vireo's, or the palette label of one of Vireo's. False when there is none.
     pub(super) fn run_command_named(
         &mut self,
         name: &str,
@@ -601,6 +611,8 @@ impl Workspace {
             .is_some_and(|extensions| extensions.commands.iter().any(|(_, id)| id == name));
         let id = if extension {
             CommandId::Extension(name.to_owned())
+        } else if let Some(builtin) = vireo_extensions::builtin_command(name) {
+            CommandId::Builtin(builtin.title)
         } else {
             match commands().into_iter().find(|command| command.label == name) {
                 Some(command) => CommandId::Builtin(command.label),
@@ -1122,6 +1134,14 @@ mod tests {
         for suggested in SUGGESTED_COMMANDS {
             assert!(labels.contains(&suggested), "{suggested}");
         }
+    }
+
+    #[test]
+    fn every_command_extensions_may_use_is_one_of_the_palette() {
+        for builtin in vireo_extensions::BUILTIN_COMMANDS {
+            assert!(builtin_action(builtin.id).is_some(), "{}", builtin.id);
+        }
+        assert!(builtin_action("vireo.file.explode").is_none());
     }
 
     #[test]
