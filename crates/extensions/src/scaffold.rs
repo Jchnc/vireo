@@ -196,6 +196,7 @@ pub fn scaffold(
 const COMMAND_MANIFEST: &str = r#"id = "{id}"
 name = "{title}"
 version = "0.1.0"
+api = "1"
 description = "Describe what {title} does."
 main = "init.luau"
 
@@ -243,6 +244,7 @@ vireo ext pack     # builds {id}-0.1.0.vireoext
 const THEME_MANIFEST: &str = r#"id = "{id}"
 name = "{title}"
 version = "0.1.0"
+api = "1"
 description = "A color theme."
 
 [[themes]]
@@ -309,6 +311,7 @@ mod tests {
             assert_eq!(report.findings, [], "{template}");
             let manifest = report.extension.expect("valid").manifest;
             assert_eq!(manifest.name, "Sample Ext");
+            assert_eq!(manifest.api.as_deref(), Some("1"), "{template}");
         }
     }
 

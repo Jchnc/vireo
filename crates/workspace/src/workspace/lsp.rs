@@ -166,7 +166,7 @@ pub(crate) struct LspSummary {
     /// A server that stopped, by name, with why.
     pub stopped: Option<(String, String)>,
     /// Short texts extensions put in the status bar.
-    pub extra: Vec<String>,
+    pub extra: Vec<crate::status_bar::ExtraStatus>,
     /// The checked out branch of the open folder.
     pub branch: Option<crate::branch_summary::BranchSummary>,
     /// The task that ran last.

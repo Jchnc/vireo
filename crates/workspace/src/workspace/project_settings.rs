@@ -181,7 +181,7 @@ impl Workspace {
     }
 
     /// The folders on this machine, each of which may have settings files.
-    fn local_folders(&self) -> Vec<PathBuf> {
+    pub(super) fn local_folders(&self) -> Vec<PathBuf> {
         self.projects
             .iter()
             .filter(|project| matches!(project.source, ProjectSource::Local))
@@ -222,6 +222,7 @@ impl Workspace {
         if changed || reset {
             self.window_settings = files.clone();
             self.files_settings = files;
+            self.push_extension_settings(cx);
         }
         changed
     }

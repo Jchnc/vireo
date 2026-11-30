@@ -1,6 +1,6 @@
 # Writing an extension
 
-An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. It can add commands to the command palette, themes, icon themes, file associations and language servers. This guide takes you from nothing to a packaged extension. The reference for the manifest and the `vireo` API is [crates/extensions/README.md](../../crates/extensions/README.md); this page links to it instead of repeating it.
+An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. It can add commands to the command palette, key bindings, menu items, status bar items, settings, themes, icon themes, file associations and language servers, and its scripts can read and change the editor and draw marks in it. This guide takes you from nothing to a packaged extension. The reference for the manifest and the `vireo` API is [crates/extensions/README.md](../../crates/extensions/README.md); this page links to it instead of repeating it.
 
 ## Quick start
 
@@ -46,6 +46,7 @@ A minimal manifest:
 id = "acme.hello"
 name = "Hello"
 version = "0.1.0"
+api = "1"
 main = "init.luau"
 
 [[commands]]
@@ -53,7 +54,7 @@ id = "acme.hello.hello"
 title = "Say Hello"
 ```
 
-Every key, and the activation events that decide when the script starts, are in [Manifest](../../crates/extensions/README.md#manifest). The script stays idle until one of its events happens, so an extension costs nothing before it is used. Errors in the manifest name the line.
+`api` is the extension API the extension is written for. Every key, the contributions that exist before the script starts (key bindings, menus, status bar items, settings) and the activation events that decide when the script starts are in [Manifest](../../crates/extensions/README.md#manifest). The script stays idle until one of its events happens, so an extension costs nothing before it is used. Errors in the manifest name the line.
 
 ## The API
 
@@ -97,11 +98,11 @@ An extension names what it needs in `permissions` in its manifest:
 permissions = ["network"]
 ```
 
-Without a permission the API behind it does not exist, so a script cannot reach for more than it declared. Installing an extension that asks for permissions shows them in plain words and waits for your answer; the extension's page lists them afterwards. The permissions and what each allows are in [Manifest](../../crates/extensions/README.md#manifest).
+Without a permission the API behind it does not exist, so a script cannot reach for more than it declared. Installing an extension that asks for permissions shows them in plain words and waits for your answer; the extension's page lists them afterwards. The permissions and what each allows are in [Permissions](../../crates/extensions/README.md#permissions).
 
 ## Switching and removing
 
-Each extension in the Extensions view has buttons to disable, reload and open its folder, and a menu with *Uninstall…*. Disabling is remembered between runs and applies at once, as do reloading and uninstalling: Vireo does not need a restart. An extension's page, which opens when you click its row, shows its README, what it contributes, its permissions and what it has cost so far: how long its script took to start, how many times it was called and how long that took, and the memory it holds.
+Each extension in the Extensions view has buttons to disable, reload and open its folder, and a menu with *Uninstall…*. Disabling is remembered between runs and applies at once, as do reloading and uninstalling: Vireo does not need a restart, and the key bindings, menu items, status bar items, settings and marks of an extension that is switched off go with it. An extension's page, which opens when you click its row, shows its README, what it contributes, its permissions and what it has cost so far: how long its script took to start, how many times it was called and how long that took, and the memory it holds.
 
 ## Performance
 
@@ -111,4 +112,4 @@ Each extension in the Extensions view has buttons to disable, reload and open it
 
 ## Examples
 
-[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
+[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.

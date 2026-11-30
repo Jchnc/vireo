@@ -57,6 +57,15 @@ impl Workspace {
         if self.settings.is_some() {
             return;
         }
+        self.settings = Some(self.new_settings_tab(window, cx));
+        self.area
+            .groups
+            .append(self.area.groups.focused(), TabKey::Settings);
+        self.sync_settings_guard(cx);
+        cx.notify();
+    }
+
+    fn new_settings_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> SettingsTab {
         let folder = self.local_folder().map(std::path::Path::to_path_buf);
         let view = cx.new(|cx| SettingsView::new(folder, window, cx));
         let events = cx.subscribe_in(
@@ -69,13 +78,20 @@ impl Workspace {
                 SettingsEvent::Moved => this.request_nav_sync(cx),
             },
         );
-        self.settings = Some(SettingsTab {
+        SettingsTab {
             view,
             _events: events,
-        });
-        self.area
-            .groups
-            .append(self.area.groups.focused(), TabKey::Settings);
+        }
+    }
+
+    /// Builds the open settings tab again, for the settings that extensions declare changed: its
+    /// rows are made when it opens.
+    pub(super) fn rebuild_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            return;
+        }
+        self.flush_settings(cx);
+        self.settings = Some(self.new_settings_tab(window, cx));
         self.sync_settings_guard(cx);
         cx.notify();
     }

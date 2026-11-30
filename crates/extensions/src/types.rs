@@ -31,7 +31,7 @@ mod tests {
             if text.is_empty() || text.starts_with("--") || text == "}" {
                 continue;
             }
-            if text == "}," {
+            if text.starts_with('}') && text.ends_with(',') {
                 path.pop();
                 continue;
             }

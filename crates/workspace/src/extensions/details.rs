@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use vireo_extensions::Manifest;
+use vireo_extensions::{Manifest, MenuPlace, SettingKind};
 
 /// A kind of thing an extension adds, with one line for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,23 +12,85 @@ pub(crate) struct Group {
     pub lines: Vec<String>,
 }
 
-/// What an extension adds to Vireo, kind by kind, in the order the manifest lists them. Kinds it
-/// adds nothing of are left out.
-pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
+/// What the manifest binds to commands and puts in the interface: key bindings, menu items,
+/// status bar items and settings.
+fn bound_groups(manifest: &Manifest) -> Vec<Group> {
     let mut groups = Vec::new();
     let mut add = |title: &'static str, lines: Vec<String>| {
         if !lines.is_empty() {
             groups.push(Group { title, lines });
         }
     };
-    add(
-        "Commands",
+    let title_of = |command: &str| {
         manifest
             .commands
             .iter()
-            .map(|command| manifest.palette_title(command))
+            .find(|declared| declared.id == command)
+            .map_or_else(
+                || command.to_owned(),
+                |declared| manifest.palette_title(declared),
+            )
+    };
+    add(
+        "Key bindings",
+        manifest
+            .keybindings
+            .iter()
+            .map(|binding| format!("{}: {}", binding.key, title_of(&binding.command)))
             .collect(),
     );
+    add(
+        "Menu items",
+        manifest
+            .menus
+            .iter()
+            .map(|menu| format!("{}: {}", menu_name(menu.place), title_of(&menu.command)))
+            .collect(),
+    );
+    add(
+        "Status bar items",
+        manifest
+            .status_items
+            .iter()
+            .map(|item| {
+                if item.text.is_empty() {
+                    item.id.clone()
+                } else {
+                    item.text.clone()
+                }
+            })
+            .collect(),
+    );
+    add(
+        "Settings",
+        manifest
+            .settings
+            .iter()
+            .map(|setting| format!("{} ({})", setting.title, kind_name(&setting.kind)))
+            .collect(),
+    );
+    groups
+}
+
+/// What an extension adds to Vireo, kind by kind, in the order the manifest lists them. Kinds it
+/// adds nothing of are left out.
+pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
+    let commands = manifest
+        .commands
+        .iter()
+        .map(|command| manifest.palette_title(command))
+        .collect();
+    let mut groups = vec![Group {
+        title: "Commands",
+        lines: commands,
+    }];
+    groups.retain(|group| !group.lines.is_empty());
+    groups.extend(bound_groups(manifest));
+    let mut add = |title: &'static str, lines: Vec<String>| {
+        if !lines.is_empty() {
+            groups.push(Group { title, lines });
+        }
+    };
     add(
         "Color themes",
         manifest
@@ -71,6 +133,26 @@ pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
             .collect(),
     );
     groups
+}
+
+/// The menu a menu item joins, in words.
+fn menu_name(place: MenuPlace) -> &'static str {
+    match place {
+        MenuPlace::Editor => "Editor menu",
+        MenuPlace::ExplorerFile => "Explorer file menu",
+        MenuPlace::ExplorerFolder => "Explorer folder menu",
+        MenuPlace::Tab => "Tab menu",
+    }
+}
+
+/// The kind of value a setting holds, in a word.
+fn kind_name(kind: &SettingKind) -> &'static str {
+    match kind {
+        SettingKind::Bool { .. } => "on or off",
+        SettingKind::Number { .. } => "number",
+        SettingKind::Text { .. } => "text",
+        SettingKind::Choice { .. } => "choice",
+    }
 }
 
 /// What the extension asks to be allowed, each as its name and what it allows in a sentence.
@@ -141,6 +223,23 @@ file_names = ["Rustfile"]
 [[commands]]
 id = "acme.x.go"
 title = "Go"
+
+[[keybindings]]
+key = "alt-g"
+command = "acme.x.go"
+
+[[menus]]
+place = "tab"
+command = "acme.x.go"
+
+[[status_items]]
+id = "count"
+text = "Words"
+
+[[settings]]
+key = "goal"
+type = "number"
+title = "Goal"
 "#,
         );
         let groups = contributions(&manifest);
@@ -150,6 +249,22 @@ title = "Go"
                 Group {
                     title: "Commands",
                     lines: vec!["X: Go".to_owned()]
+                },
+                Group {
+                    title: "Key bindings",
+                    lines: vec!["alt-g: X: Go".to_owned()]
+                },
+                Group {
+                    title: "Menu items",
+                    lines: vec!["Tab menu: X: Go".to_owned()]
+                },
+                Group {
+                    title: "Status bar items",
+                    lines: vec!["Words".to_owned()]
+                },
+                Group {
+                    title: "Settings",
+                    lines: vec!["Goal (number)".to_owned()]
                 },
                 Group {
                     title: "File associations",

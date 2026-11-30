@@ -10850,13 +10850,17 @@ dependencies = [
 name = "vireo-extensions"
 version = "0.0.0"
 dependencies = [
+ "globset",
+ "ignore",
  "mlua",
+ "ropey 1.6.1",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
  "tracing",
+ "vireo-chirp",
  "vireo-fs",
  "zip",
 ]

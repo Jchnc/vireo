@@ -28,6 +28,7 @@ impl Workspace {
     /// and where the one before it was left.
     pub(super) fn track_visit(&mut self, cx: &mut Context<Self>) {
         self.request_nav_sync(cx);
+        self.extension_active_changed(cx);
         if self.restoring {
             return;
         }

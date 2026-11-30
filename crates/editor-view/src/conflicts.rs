@@ -113,7 +113,10 @@ impl EditorView {
     /// The key context of the view: the editor's, with the one that switches on the conflict keys
     /// while the text has conflicts.
     pub(crate) fn key_context(&mut self) -> KeyContext {
-        editor_context(self.conflict_count() > 0)
+        let language = self
+            .language()
+            .map(|language| language_key(language.name()));
+        editor_context(self.conflict_count() > 0, language)
     }
 
     /// Whether the cursor is on a line of a conflict, markers included.
@@ -254,10 +257,27 @@ impl EditorView {
     }
 }
 
+/// How the language `name` is written in a key context: `language == rust`. Lowercase, with
+/// every run of other characters as one `-`.
+pub fn language_key(name: &str) -> String {
+    let mut key = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            key.push(ch.to_ascii_lowercase());
+        } else if !key.ends_with('-') {
+            key.push('-');
+        }
+    }
+    key.trim_matches('-').to_owned()
+}
+
 /// The key context of an editor, which the keys of merge conflicts join when `conflicts`.
-fn editor_context(conflicts: bool) -> KeyContext {
+fn editor_context(conflicts: bool, language: Option<String>) -> KeyContext {
     let mut context = KeyContext::default();
     context.add(KEY_CONTEXT);
+    if let Some(language) = language {
+        context.set("language", language);
+    }
     if conflicts {
         context.add(CONFLICTS_CONTEXT);
     }

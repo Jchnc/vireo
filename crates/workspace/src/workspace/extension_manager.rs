@@ -89,10 +89,19 @@ impl Workspace {
     /// as they are, and servers they contribute are started.
     pub(crate) fn extensions_changed(
         &mut self,
-        servers_changed: bool,
+        changes: &extensions::Changes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        for id in &changes.restarted {
+            self.clear_extension_marks(id, cx);
+            self.extensions.drop_status_of(id);
+        }
+        self.drop_stale_extension_state(cx);
+        self.push_extension_settings(cx);
+        if changes.settings {
+            self.rebuild_settings(window, cx);
+        }
         self.extensions_ui
             .panel
             .update(cx, ExtensionsPanel::changed);
@@ -116,7 +125,7 @@ impl Workspace {
                 None => self.close_extension_page(view.entity_id(), window, cx),
             }
         }
-        if servers_changed {
+        if changes.servers {
             self.extension_servers_loaded(window, cx);
         }
     }
