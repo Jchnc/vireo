@@ -1,0 +1,36 @@
+{
+  "title": "Launch plan",
+  "columns": [
+    {
+      "id": "todo",
+      "title": "To do",
+      "cards": [
+        { "id": "c1", "title": "Write the announcement", "note": "Two paragraphs and a screenshot" },
+        { "id": "c2", "title": "Record a short demo", "tag": "video" },
+        { "id": "c3", "title": "Update the changelog" }
+      ]
+    },
+    {
+      "id": "doing",
+      "title": "In progress",
+      "cards": [
+        { "id": "c4", "title": "Fix the installer on Windows 10", "note": "Reproduced on a clean VM", "tag": "bug" }
+      ]
+    },
+    {
+      "id": "review",
+      "title": "Review",
+      "cards": [
+        { "id": "c5", "title": "Keyboard shortcut cheat sheet", "tag": "docs" }
+      ]
+    },
+    {
+      "id": "done",
+      "title": "Done",
+      "cards": [
+        { "id": "c6", "title": "Pick a release date" },
+        { "id": "c7", "title": "Tag the release candidate", "tag": "release" }
+      ]
+    }
+  ]
+}

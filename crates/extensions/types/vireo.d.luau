@@ -166,16 +166,21 @@ type ListProps = {
 	multiple: boolean?,
 	--- The selection changed: the key of the row the cursor is on, and the keys of all selected.
 	on_select: ((key: string, keys: { string }) -> ())?,
-	--- Rows were dragged onto another row: their keys, the key of that row and "before" or "after".
-	--- A list without it cannot be reordered.
-	on_move: ((keys: { string }, target: string, place: "before" | "after") -> ())?,
+	--- Rows were dragged to a place of the list: their keys, the key of the row they were dropped on
+	--- (nil when the list has none there), "before" or "after" it, and the key of the list they came
+	--- from. A list without it cannot be dropped on.
+	on_move: ((keys: { string }, target: string?, place: "before" | "after", from: string) -> ())?,
+	--- Lists with the same group take rows from one another.
+	group: string?,
 	--- The rows, when not given as the array part.
 	rows: { Element }?,
 }
 
 type TextProps = {
+	[number]: string | Element | boolean,
 	key: (string | number)?,
-	content: string,
+	--- The words of a plain paragraph; leave it out to give words and elements as the array part.
+	content: string?,
 	tone: ("plain" | Tone)?,
 	--- Reads `**bold**`, `_italic_` and `` `code` ``.
 	markdown: boolean?,
@@ -242,6 +247,250 @@ type EmptyProps = {
 	title: string,
 	hint: string?,
 	action: { label: string, icon: string?, on_click: (() -> ())? }?,
+}
+
+type TableColumn = string | {
+	--- The key the rows give their cells under.
+	key: string,
+	title: string?,
+	--- Pixels; the columns without one share the rest.
+	width: number?,
+	align: ("start" | "center" | "end")?,
+	--- The heading sorts the table.
+	sortable: boolean?,
+}
+
+--- A cell is text, a number, a switch, or a table.
+type TableCell = string | number | boolean | {
+	text: (string | number)?,
+	tone: ("plain" | Tone)?,
+	icon: string?,
+	--- Draws the text in a pill.
+	badge: boolean?,
+	--- What the cell sorts by when its text is not the number.
+	value: number?,
+}
+
+--- A row of a table: a `key` and a value for each column under the column's key.
+type TableRow = {
+	key: (string | number),
+	tone: ("plain" | Tone)?,
+	[string]: TableCell | (string | number),
+}
+
+type TableProps = {
+	key: (string | number)?,
+	columns: { TableColumn },
+	rows: { TableRow }?,
+	--- How it starts; what the person chooses wins afterwards.
+	sort: { column: string, descending: boolean? }?,
+	--- "fit" (the default), "fill" or pixels.
+	height: ("fit" | "fill" | number)?,
+	multiple: boolean?,
+	selected: string?,
+	--- What it says without rows.
+	empty: string?,
+	on_select: ((key: string, keys: { string }) -> ())?,
+	on_click: ((key: string, keys: { string }) -> ())?,
+	on_sort: ((column: string, descending: boolean) -> ())?,
+	menu: { RowMenuEntry }?,
+}
+
+type MarkdownProps = {
+	key: (string | number)?,
+	content: string,
+	--- Hears the links that Vireo does not follow itself.
+	on_link: ((url: string) -> ())?,
+}
+
+type CodeProps = {
+	key: (string | number)?,
+	content: string,
+	--- A language Vireo highlights, such as "Rust".
+	language: string?,
+}
+
+--- Give exactly one of `src`, `svg` and `data`.
+type ImageProps = {
+	key: (string | number)?,
+	--- A relative path in the extension folder, or `project:` and a relative path in the project.
+	src: string?,
+	svg: string?,
+	--- PNG or JPEG bytes as base64.
+	data: string?,
+	alt: string?,
+	width: number?,
+	height: number?,
+}
+
+type ChartSeries = {
+	name: string?,
+	values: { number },
+	tone: Tone?,
+}
+
+type ChartProps = {
+	key: (string | number)?,
+	type: ("line" | "area" | "bar" | "spark")?,
+	--- One series, when not given as `series`.
+	values: { number }?,
+	series: { ChartSeries }?,
+	labels: { string | number }?,
+	height: number?,
+	min: number?,
+	max: number?,
+	unit: string?,
+}
+
+type TabEntry = {
+	key: (string | number),
+	label: string,
+	icon: string?,
+	badge: (string | number)?,
+	content: (Child | { Child })?,
+}
+
+type TabsProps = {
+	key: (string | number)?,
+	tabs: { TabEntry },
+	--- Without it the person's last choice is kept.
+	selected: string?,
+	on_change: ((key: string) -> ())?,
+}
+
+type StackProps = {
+	[number]: Child,
+	key: (string | number)?,
+	horizontal: boolean?,
+	--- Pixels, 0 to 64; 8 by default.
+	gap: number?,
+	padding: number?,
+	align: ("start" | "center" | "end")?,
+	wrap: boolean?,
+	children: { Child }?,
+}
+
+type ColumnsProps = {
+	[number]: Child,
+	key: (string | number)?,
+	gap: number?,
+	--- How much of the width each column takes, compared with the others.
+	weights: { number }?,
+	children: { Child }?,
+}
+
+type SplitProps = {
+	[number]: Child | { Child },
+	key: (string | number)?,
+	direction: ("horizontal" | "vertical")?,
+	--- Pixels of the first pane.
+	size: number?,
+	--- Share of the whole, between 0 and 1, for the first pane.
+	share: number?,
+	--- The least either pane keeps, in pixels.
+	min: number?,
+	first: { Child }?,
+	second: { Child }?,
+}
+
+type FieldProps = {
+	[number]: Child,
+	key: (string | number)?,
+	label: string,
+	hint: string?,
+	--- Takes the hint's place, in the color of errors.
+	error: string?,
+	required: boolean?,
+	children: { Child }?,
+}
+
+type FormProps = {
+	[number]: Child,
+	key: (string | number)?,
+	--- Buttons at the end.
+	actions: { Element }?,
+	children: { Child }?,
+}
+
+type BadgeProps = {
+	key: (string | number)?,
+	label: string,
+	tone: ("plain" | Tone)?,
+	icon: string?,
+}
+
+type SpanProps = {
+	[number]: string,
+	text: string?,
+	bold: boolean?,
+	italic: boolean?,
+	code: boolean?,
+	tone: ("plain" | Tone)?,
+}
+
+type StatProps = {
+	key: (string | number)?,
+	label: string,
+	value: string,
+	delta: string?,
+	tone: ("plain" | Tone)?,
+	hint: string?,
+	--- Numbers drawn beside the value as a spark.
+	spark: { number }?,
+}
+
+--- A file a page edits, as the page last saw it.
+type Document = {
+	path: string,
+	--- What the document holds now, with what the page set and has not saved.
+	text: (self: Document) -> string,
+	--- Whether that differs from the file.
+	dirty: (self: Document) -> boolean,
+	--- Changes the document, which marks the tab as unsaved; up to 8 MiB.
+	set_text: (self: Document, text: string) -> (),
+	--- Writes the file.
+	save: (self: Document) -> (),
+	--- Throws the changes away and reads the file again.
+	revert: (self: Document) -> (),
+}
+
+--- The table a page's render function, and the functions of a web page, receive.
+type Page = View & {
+	--- Tells the tabs of one page apart, such as the path of a file; nil for a page of one tab.
+	instance: string?,
+	set_title: (self: Page, title: string) -> (),
+	set_icon: (self: Page, icon: string) -> (),
+	close: (self: Page) -> (),
+	--- Sends a message to the web page, which its `vireo.onmessage` hears.
+	post: (self: Page, message: any) -> (),
+	--- The file the page edits, for a page of an editor.
+	document: Document?,
+}
+
+type PageOptions = {
+	title: string?,
+	icon: string?,
+	--- Makes the tab one of several of the page.
+	instance: string?,
+	--- Makes a page the manifest does not declare.
+	render: ((page: Page) -> (Child | { Child } | nil))?,
+}
+
+type WebHandlers = {
+	on_message: ((message: any, panel: Page) -> ())?,
+	--- The document was changed by something other than the script: a revert.
+	on_document: ((panel: Page) -> ())?,
+}
+
+type WebOptions = WebHandlers & {
+	id: string,
+	title: string?,
+	icon: string?,
+	instance: string?,
+	--- A document as text, or ...
+	html: string?,
+	--- ... an HTML file of the extension folder.
+	file: string?,
 }
 
 --- A button in the header of a view: give `on_click` to run a function, or `command` to run
@@ -371,6 +620,42 @@ declare vireo: {
 		progress: (props: ProgressProps) -> Element,
 		empty: (props: EmptyProps) -> Element,
 		divider: (() -> Element) & ((props: { key: (string | number)? }) -> Element),
+		table: (props: TableProps) -> Element,
+		markdown: ((content: string) -> Element) & ((props: MarkdownProps) -> Element),
+		code: ((content: string) -> Element) & ((props: CodeProps) -> Element),
+		image: (props: ImageProps) -> Element,
+		chart: (props: ChartProps) -> Element,
+		tabs: (props: TabsProps) -> Element,
+		stack: (props: StackProps) -> Element,
+		columns: (props: ColumnsProps) -> Element,
+		split: (props: SplitProps) -> Element,
+		field: (props: FieldProps) -> Element,
+		form: (props: FormProps) -> Element,
+		badge: (props: BadgeProps) -> Element,
+		kbd: ((keys: string) -> Element) & ((props: { key: (string | number)?, keys: string }) -> Element),
+		span: (props: SpanProps) -> Element,
+		stat: (props: StatProps) -> Element,
+	},
+	--- Pages: tabs of the editor area an extension fills.
+	pages: {
+		--- Says what a page declared in extension.toml shows.
+		register: (id: string, render: (page: Page) -> (Child | { Child } | nil)) -> (),
+		--- Opens the page in a tab, or brings its tab forward.
+		open: (id: string, options: PageOptions?) -> (),
+	},
+	--- Web pages of the extension's own, in tabs. Only with the `webview` permission; nil otherwise.
+	webview: {
+		--- Says who hears a web page declared in extension.toml.
+		register: (id: string, handlers: WebHandlers) -> (),
+		--- Opens a web page the manifest does not declare, or a declared one with other content.
+		open: (options: WebOptions) -> (),
+	}?,
+	--- Reading and writing JSON.
+	json: {
+		--- The value, or nil and a message when the text is not JSON.
+		decode: (text: string) -> (any, string?),
+		--- Lists and empty tables are arrays, other tables objects with their keys in order.
+		encode: (value: any, pretty: boolean?) -> string,
 	},
 	--- What the extension remembers between runs.
 	storage: {

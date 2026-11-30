@@ -21,11 +21,18 @@ pub enum Permission {
     FilesOutsideProject,
     /// `vireo.process`: starting programs.
     Process,
+    /// `vireo.webview`: showing web content of the extension's own in a tab.
+    Webview,
 }
 
 impl Permission {
     /// Every permission, in the order they are listed to people.
-    pub const ALL: [Self; 3] = [Self::Network, Self::FilesOutsideProject, Self::Process];
+    pub const ALL: [Self; 4] = [
+        Self::Network,
+        Self::FilesOutsideProject,
+        Self::Process,
+        Self::Webview,
+    ];
 
     /// The name used in `extension.toml`.
     pub fn name(self) -> &'static str {
@@ -33,6 +40,7 @@ impl Permission {
             Self::Network => "network",
             Self::FilesOutsideProject => "files:outside-project",
             Self::Process => "process",
+            Self::Webview => "webview",
         }
     }
 
@@ -42,6 +50,7 @@ impl Permission {
             Self::Network => "Send and receive data over the network.",
             Self::FilesOutsideProject => "Read files outside the folders you have open.",
             Self::Process => "Run programs on this computer.",
+            Self::Webview => "Show web pages of its own in a tab.",
         }
     }
 }

@@ -10,13 +10,21 @@
 
 mod api;
 mod build;
+mod elements;
 mod runtime;
+mod surface;
 mod tree;
 
 use std::sync::Arc;
 
-pub(crate) use api::{ui_table, views_table};
+pub(crate) use api::{pages_table, ui_table, views_table, webview_table};
+pub use elements::{
+    Align, Badge, Cell, Chart, ChartKind, Code, Column, Columns, Field, Form, Height, Image,
+    ImageSource, Kbd, Markdown, Num, Series, Sort, Span, Split, SplitSize, Stack, Stat, TabItem,
+    Table, TableRow, Tabs, TextSpan,
+};
 pub(crate) use runtime::ViewRuntime;
+pub(crate) use surface::base_of;
 pub use tree::{
     Action, Button, ButtonKind, Children, Divider, Empty, HandlerId, Input, Link, List, MAX_DEPTH,
     MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
@@ -60,14 +68,16 @@ pub enum ViewValue {
         /// The selected rows, in the order of the list; just `key` when one is.
         keys: Vec<String>,
     },
-    /// Rows were dragged to another place of their list.
+    /// Rows were dragged to a place of a list.
     Move {
-        /// The keys of the rows dragged, in the order of the list.
+        /// The keys of the rows dragged, in the order of the list they came from.
         keys: Vec<String>,
-        /// The key of the row they were dropped on.
-        target: String,
+        /// The key of the row they were dropped on; none when the list has no row there.
+        target: Option<String>,
         /// Whether they go after that row; before it otherwise.
         after: bool,
+        /// The key of the list they came from.
+        from: String,
     },
 }
 

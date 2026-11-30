@@ -15,7 +15,7 @@ description = "..."            # optional
 authors = ["..."]              # optional
 main = "init.luau"             # optional entry script, inside the extension folder
 activation = ["onStartup", "onCommand:acme.word-count.count", "onLanguage:Rust", "onSave"]
-permissions = ["network", "files:outside-project", "process"]   # optional, see Permissions
+permissions = ["network", "files:outside-project", "process", "webview"]   # optional, see Permissions
 
 [[themes]]                     # path to a Vireo theme, relative, must exist, .toml
 path = "themes/dusk.toml"
@@ -47,15 +47,28 @@ icon = "chart-bar"             # optional Lucide icon name; a puzzle piece when 
 tools = [                      # optional buttons in the header, up to 8
 	{ icon = "refresh-cw", tooltip = "Refresh", command = "acme.word-count.count" },
 ]
+
+[[pages]]
+id = "acme.word-count.report"  # must start with the extension id and a dot
+title = "Report"               # the title of the tab
+icon = "chart-column"          # optional Lucide icon name
+webview = "web/report.html"    # optional: a web page of the extension's own, see Web pages
+
+[[editors]]
+id = "acme.word-count.editor"
+title = "Word Report"          # what Open With calls it
+patterns = ["*.words.json"]    # names of the files it opens, not paths
+page = "acme.word-count.report"  # the page that shows the file
+default = true                 # opening such a file shows it here instead of in the text editor
 ```
 
-`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders) and `process` (run programs). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
+`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs) and `webview` (show web pages of its own in a tab). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
 
 Unknown keys are errors. Errors name the file and, when it can be found, the line. Paths use `/`, are relative and may not leave the extension folder (symlinks included).
 
 **`api`** is the major version of this reference. Vireo refuses an extension that names another one (`the extension needs api 2, but this Vireo supports api 1; update Vireo`). A minor part (`"1.2"`) is accepted and ignored; new functions are added to a version without breaking it.
 
-**`activation`** lists the events that start the script. When it is missing or empty, every declared command is an `onCommand` event and every declared view an `onView` event. An extension starts at most once and stays running until `deactivate_all`.
+**`activation`** lists the events that start the script. When it is missing or empty, every declared command is an `onCommand` event, every declared view an `onView` event and every declared page an `onPage` event. An extension starts at most once and stays running until `deactivate_all`.
 
 | Event | Starts the extension when |
 | --- | --- |
@@ -64,6 +77,7 @@ Unknown keys are errors. Errors name the file and, when it can be found, the lin
 | `onLanguage:<name>` | a file in that language (case-insensitive) is opened or saved |
 | `onSave` | any file is saved |
 | `onView:<id>` | the view is shown for the first time |
+| `onPage:<id>` | the page is opened for the first time, including a file opened in an editor that shows it |
 
 What the manifest declares below is known without running the script, so key bindings, menus and status bar items exist before the extension starts. Running one starts it.
 
@@ -253,6 +267,7 @@ A view with `location = "sidebar"` is drawn in the sidebar, with a button on the
 | `network` | `vireo.http`: requests to servers on the network |
 | `files:outside-project` | `vireo.workspace.read_file` on files outside the open folders |
 | `process` | `vireo.process`: starting programs |
+| `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed |
 
 `Manifest::permissions` and `Permission::describe` give the list and a sentence for each, for the screen that asks before an extension is installed.
 
@@ -524,6 +539,21 @@ A workspace is the file it is saved in, when it is saved to one: its folders can
 
 The files are in `extension-data/<extension id>/` in Vireo's configuration folder.
 
+### JSON
+
+```lua
+vireo.json.decode(text)          -- value, or nil and a message
+vireo.json.encode(value, pretty?) -- text
+```
+
+For the many files that are JSON, and for the documents of [custom editors](#custom-editors). `decode` turns objects into tables with text keys, arrays into lists and numbers into numbers; JSON's `null` is nil, so a key that holds it is absent. A mistake in the text is not an error: `decode` answers `nil, "message with the place"`. `encode` writes a table that is a list, or empty, as an array and any other as an object, with its keys in order so that the same value is always the same text; `pretty` indents it by two spaces. It raises an error for values JSON cannot hold: functions, and numbers that are not finite.
+
+```lua
+local board, err = vireo.json.decode(page.document:text())
+board.title = "Launch plan"
+page.document:set_text(vireo.json.encode(board, true))
+```
+
 ### Callbacks and `await`
 
 Every function that has to wait for the interface, the disk or the network takes a **callback as its last argument** and calls it later, on the extension's thread, with `(value, err)`: `value` is nil when the person dismissed a question, and `err` is a message when something failed.
@@ -663,12 +693,27 @@ Every element is made by a helper of `vireo.ui`, which takes one table and retur
 | `ui.progress` | a bar that fills |
 | `ui.empty` | what to say when there is nothing to show |
 | `ui.divider` | a thin line between two groups |
+| `ui.table` | rows and columns that scroll, sort and select |
+| `ui.markdown` | markdown, drawn as the preview draws it |
+| `ui.code` | a block of highlighted code |
+| `ui.image` | a PNG, JPEG or SVG |
+| `ui.chart` | a line, area, bar or spark chart |
+| `ui.tabs` | pill tabs, each with something to show |
+| `ui.stack`, `ui.columns`, `ui.split` | laying elements out: in a line, side by side, in two panes |
+| `ui.field` and `ui.form` | a control with a label and a message; fields laid out as a form |
+| `ui.badge`, `ui.kbd`, `ui.span` | small things for a line of text |
+| `ui.stat` | a number that matters, with a label |
 
 ```lua
 vireo.ui.section(props)   vireo.ui.list(props)     vireo.ui.row(props)
 vireo.ui.text(props)      vireo.ui.button(props)   vireo.ui.link(props)
 vireo.ui.input(props)     vireo.ui.toggle(props)   vireo.ui.select(props)
 vireo.ui.progress(props)  vireo.ui.empty(props)    vireo.ui.divider()
+vireo.ui.table(props)     vireo.ui.markdown(props) vireo.ui.code(props)
+vireo.ui.image(props)     vireo.ui.chart(props)    vireo.ui.tabs(props)
+vireo.ui.stack(props)     vireo.ui.columns(props)  vireo.ui.split(props)
+vireo.ui.field(props)     vireo.ui.form(props)     vireo.ui.badge(props)
+vireo.ui.kbd(keys)        vireo.ui.span(props)     vireo.ui.stat(props)
 ```
 
 A view returns one element or a table of them, top to bottom. Icons are Lucide names such as `"file"` or `"folder-open"`, any icon of [lucide.dev](https://lucide.dev/icons); a name that is not one draws nothing.
@@ -730,12 +775,20 @@ end } }
 
 **The context menu** of a row opens with a right click, and with Shift+F10 or the Menu key on the row the cursor is on, under that row, with its first entry selected.
 
-**Moving rows.** A list with an `on_move` function can be reordered by dragging: rows, and all the rows selected with the one picked up, are dropped on another row of the same list, and the function is called with their keys, the key of the row they were dropped on and `"after"` when they came from above it, `"before"` when from below. It is the script that reorders its data and describes the list again; nothing moves until it does.
+**Moving rows.** A list with an `on_move` function can be reordered by dragging: rows, and all the rows selected with the one picked up, are dropped on a row of the list, and a line in the accent color shows where they would land, above that row or below it. The function is called with their keys, the key of the row they were dropped on, `"before"` or `"after"` as the line said, and the key of the list they came from. It is the script that reorders its data and describes the list again; nothing moves until it does.
 
 ```lua
-on_move = function(keys, target, place)
+on_move = function(keys, target, place, from)
 	order = reorder(order, keys, target, place == "after")
 end
+```
+
+**Moving rows between lists.** Lists that give the same `group` take rows from one another, as the columns of a board do. The function of the list the rows are dropped in is called, with the key of the list they came from last; the `from` of a list that is not in a group is its own key. An empty list that can be dropped on shows a dashed place for it, and then `target` is `nil` and `place` is `"after"`.
+
+```lua
+ui.list{ key = "doing", group = "cards", on_move = function(keys, target, place, from)
+	move_cards(from, "doing", keys, target, place == "after")
+end, rows = cards_of("doing") }
 ```
 
 `children` is a table of rows, or a function that returns one. A function is called **only when the row is opened**, and the row shows a spinner until its rows arrive, so a huge tree can be read as it is explored:
@@ -753,7 +806,17 @@ ui.text("Plain words.")
 ui.text{ content = "Saved **3** files to `out/`.", markdown = true, tone = "muted" }
 ```
 
-With `markdown = true` the text may use `**bold**`, `_italic_` and `` `code` ``, and nothing else; a marker with no partner stays as written. Text wraps.
+With `markdown = true` the text may use `**bold**`, `_italic_` and `` `code` ``, and nothing else; a marker with no partner stays as written. Text wraps. For anything bigger, use [`ui.markdown`](#uimarkdown).
+
+**Links and other things in a line.** Give the words and the elements as the array part of the text, in the order they are read: strings, `ui.link`, `ui.badge`, `ui.kbd` and `ui.span`. They flow and wrap together like words.
+
+```lua
+ui.text{ "Run ", ui.link{ label = "the build", on_click = build }, " or press ", ui.kbd("Ctrl+Shift+B"),
+	", then look for ", ui.badge{ label = "3 errors", tone = "error" }, ".", tone = "muted" }
+ui.text{ "This is ", ui.span{ "important", bold = true, tone = "warning" }, " and so is ", ui.span{ "this", code = true } }
+```
+
+`ui.span{ "words", bold = true, italic = true, code = true, tone = "warning" }` styles a stretch of words; `tone` is any of the tones of [`ui.row`](#uilist-and-uirow).
 
 #### ui.button
 
@@ -822,9 +885,317 @@ ui.empty{
 ui.divider()
 ```
 
+### Tables, text and pictures
+
+#### ui.table
+
+```lua
+ui.table{
+	key = "files",
+	columns = {
+		"name",                                   -- a column is a key, or a table
+		{ key = "size", title = "Size", width = 90, align = "end", sortable = true },
+		{ key = "modified", title = "Modified", sortable = true },
+	},
+	rows = {
+		{ key = "a", name = "main.rs", size = 4096, modified = "today" },
+		{ key = "b", name = { text = "lib.rs", icon = "file-code", tone = "accent" }, size = 1024 },
+	},
+	sort = { column = "size", descending = true },   -- how it starts; the person's choice wins
+	height = "fit",           -- "fit" (the default), "fill" or a number of pixels
+	multiple = true,
+	empty = "No files match.",
+	on_select = function(key, keys) end,
+	on_click = function(key, keys) end,
+	on_sort = function(column, descending) end,
+	menu = { { label = "Open", on_click = function(key, keys) end } },
+}
+```
+
+A row is a table with a `key`, unique in the table, and a value for each column under the column's key. A value is text, a number (shown whole, or with at most two decimals), a switch (shown as Yes or No), or a table `{ text, tone, icon, badge = true, value }`: `badge` draws the text in a pill, and `value` is the number the cell sorts by when its text is not the number. A row's own `tone` tints all its text. A column without a `width` shares the room that is left.
+
+A table is virtualized: ten thousand rows cost what the rows in sight cost, and sorting is done by Vireo from the words or numbers of the cells, without calling the script. A column with `sortable = true` sorts when its heading is clicked: ascending, descending, then as the script has it; `on_sort` hears it with the key of the column and whether it is descending. `height = "fit"` is as tall as the rows, up to about a dozen, and scrolls beyond that; `"fill"` takes all the room of the pane it is in.
+
+Selecting works as in a [list](#uilist-and-uirow) with the pointer: a click selects, Ctrl and Shift select several in a table with `multiple`, and `menu` opens on a right click. The functions get the key of the row and the keys of all that are selected with it.
+
+#### ui.markdown
+
+```lua
+ui.markdown{ content = "# Notes\n\nSee [the guide](docs/guide.md) or [run it](command:acme.notes.run).\n" }
+ui.markdown("A paragraph with a [link](https://example.com).")
+```
+
+Markdown as the markdown preview draws it: headings, lists, tables, task lists, quotes and alerts, code blocks with their colors, images that are files of the project. A link to a web address opens in the browser, `command:<id>` runs a command of the extension or of Vireo, and a path opens that file of the project in a tab. Any other link, or all of them when you would rather decide, goes to `on_link = function(url) end`.
+
+#### ui.code
+
+```lua
+ui.code{ content = "fn main() {\n    println!(\"hi\");\n}", language = "Rust" }
+```
+
+A block of code, highlighted with the colors of the editor and read-only. `language` is a name Vireo knows, such as `"Rust"` or `"Python"`; without one the code is plain.
+
+#### ui.image
+
+```lua
+ui.image{ src = "assets/logo.svg", width = 96, alt = "The logo" }   -- a file of the extension folder
+ui.image{ src = "project:docs/screenshot.png" }                      -- a file of the project
+ui.image{ svg = [[<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>]] }
+ui.image{ data = png_in_base64 }                                     -- PNG or JPEG bytes as base64
+```
+
+Give exactly one of `src`, `svg` and `data`. A `src` is a relative path with `/` separators that stays inside its folder, links included. An image that cannot be read shows its `alt`. `width` and `height` are in pixels at a zoom of one; the image is never wider than the room it has.
+
+#### ui.chart
+
+```lua
+ui.chart{ type = "line", values = { 3, 5, 4, 8, 9, 7 }, labels = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" } }
+ui.chart{
+	type = "bar", height = 180, unit = "%",
+	labels = { "Rust", "Luau", "Docs" },
+	series = {
+		{ name = "Before", values = { 40, 20, 10 }, tone = "muted" },
+		{ name = "After", values = { 62, 35, 18 } },
+	},
+}
+ui.chart{ type = "spark", values = recent_counts }
+```
+
+`type` is `"line"` (the default), `"area"`, `"bar"` or `"spark"`, which has no axes and is the size of a word. Give `values` for one series, or `series` for several, each with a `name`, its `values` and a `tone` (the accent, then the others in turn, when it is left out). `min` and `max` fix the vertical axis, `unit` follows its numbers, `height` is in pixels. Everything is drawn in the colors of the theme with no animation, up to 10,000 points a series.
+
+#### ui.stat
+
+```lua
+ui.stat{ label = "Open issues", value = "42", delta = "-6 this week", tone = "success", spark = { 50, 49, 47, 48, 44, 42 } }
+```
+
+A number that matters: a quiet label, the value large, a `delta` tinted by `tone`, a `hint` under it and a `spark` beside it.
+
+#### ui.badge and ui.kbd
+
+```lua
+ui.badge{ label = "beta", tone = "warning", icon = "flask-conical" }
+ui.kbd("Ctrl+Shift+P")
+```
+
+A badge is a short word or number in a pill, tinted by `tone`. `ui.kbd` draws the keys as keys: written as people read them, joined by `+`, with chords separated by spaces. Both stand alone or inside a [paragraph](#uitext).
+
+### Layout
+
+Elements go top to bottom. These put them somewhere else. Each takes its elements as its array part, or as `children`.
+
+#### ui.stack
+
+```lua
+ui.stack{ horizontal = true, gap = 8, wrap = true, align = "center", padding = 12,
+	ui.button{ label = "Run" }, ui.badge{ label = "3" }, ui.text("Ready") }
+```
+
+A line of elements: one under the other, or with `horizontal = true` side by side. `gap` and `padding` are in pixels from 0 to 64 (a gap of 8 by default); `wrap` lets a horizontal stack continue below; `align` is `"start"`, `"center"` or `"end"` across the line.
+
+#### ui.columns
+
+```lua
+ui.columns{ gap = 16, weights = { 2, 1, 1 }, board_column("todo"), board_column("doing"), board_column("done") }
+```
+
+Elements side by side that share the width, each as wide as its `weight` says compared with the others (1 when left out). Put several things in a column with a `ui.stack`.
+
+#### ui.split
+
+```lua
+ui.split{ direction = "horizontal", size = 260, min = 160, ui.stack{ files }, ui.stack{ editor } }
+ui.split{ direction = "vertical", share = 0.3, top, bottom }
+```
+
+Two panes with a divider the person drags (a double click puts it back). `direction` is `"horizontal"` for panes side by side, the default, or `"vertical"`. The first pane starts at `size` pixels, or at `share` of the whole (a number between 0 and 1), and neither pane is smaller than `min` pixels. Give the two panes as the array part, or as `first` and `second`.
+
+#### ui.tabs
+
+```lua
+ui.tabs{ key = "main", selected = current, on_change = function(key) current = key end, tabs = {
+	{ key = "files", label = "Files", icon = "files", badge = 12, content = files_view() },
+	{ key = "log", label = "Log", content = { ui.text("..."), log_list } },
+} }
+```
+
+Pill tabs, as Vireo's own. A tab has a `key`, a `label`, an optional `icon` and `badge`, and its `content`: an element or a table of them. Every tab is described each time; build only what is cheap, or what the tab needs once it is selected. Without `selected` the person's last choice is kept; with it the script owns the choice, and `on_change` hears the key of the tab clicked.
+
+#### Pages that fill their tab
+
+A [page](#pages) whose tree is just one `ui.split`, `ui.columns`, `ui.stack` or `ui.tabs` fills its tab, and each pane of it scrolls by itself, so tools, dashboards with a fixed header and editors with side panels need no sizes. Any other page scrolls as a whole, as a view does.
+
+### Forms
+
+#### ui.field and ui.form
+
+```lua
+ui.form{
+	ui.field{ label = "Name", required = true, error = name_error, hint = "Shown in the tab.",
+		ui.input{ key = "name", value = name, on_change = function(text) name = text end } },
+	ui.field{ label = "Kind", ui.select{ key = "kind", options = { "board", "list" }, value = kind } },
+	actions = { ui.button{ label = "Create", style = "primary", on_click = create } },
+}
+```
+
+A `ui.field` puts a label above any control (an input, a select, a toggle or anything else), with a `hint` quietly under it; the `error` takes the hint's place in the color of errors with an icon, and `required` marks the label. A `ui.form` lays fields out with comfortable gaps and a limited width, and puts its `actions`, which are buttons, at the end. Checking the values is the script's: describe the form again with the messages.
+
 ### What a script cannot do
 
 An element is a plain table: no styles, colors, sizes or custom drawing, so every view has Vireo's own look. A render may hold at most 200,000 elements nested at most 32 deep, and text is cut at 64 KiB; give rows lazy `children` instead of building a whole tree. A mistake in a tree (an element that is not from `vireo.ui`, two rows with one key, a `label` that is not a string) does not raise a notification: the view says what is wrong, in the script's own words, with a button to try again.
+
+## Pages
+
+A page is a tab of the editor area that an extension fills: a dashboard, a board, a tool. It is described with the same elements as a view, drawn by the same code and updated the same way (the script runs on its own thread, Vireo draws what it last described and compares trees, so nothing moves that did not change), and it has everything a tab has: it can be split, dragged, pinned, and it comes back with the session. A view lives in the sidebar or the panel and is for glancing; a page has the room for the work.
+
+```toml
+[[pages]]
+id = "acme.pulse.dashboard"
+title = "Project Pulse"
+icon = "activity"
+```
+
+```lua
+vireo.pages.register("acme.pulse.dashboard", function(page)
+	return ui.columns{
+		ui.stat{ label = "Files", value = tostring(#files) },
+		ui.chart{ type = "bar", values = counts },
+	}
+end)
+```
+
+```lua
+vireo.pages.register(id, render)
+```
+Says what a page declared in `extension.toml` shows. `render(page)` is called when the tab is first drawn and after anything done in it, as for a view; `page` is the same table a view's render function receives, with `page.id`, `page:refresh()`, `page:render(tree)` and the members below.
+
+```lua
+vireo.pages.open(id, options?)
+```
+Opens the page in a tab, or brings its tab forward. The palette lists each declared page as `<extension name>: <title>`, so people can open it without a command; `open` is for a command, a button or an event of your own. `options` is `{ title, icon, instance, render }`:
+
+- `title` and `icon` replace those of the manifest for this tab.
+- `instance` makes the tab one of several of the page, such as one for each file or name: the tabs share the render function and are told apart by this text, which `page.instance` returns.
+- `render` makes a page the manifest does not declare. Its id starts with the extension's, and it is not restored with the session.
+
+```lua
+vireo.commands.register("acme.pulse.open", function()
+	vireo.pages.open("acme.pulse.dashboard")
+end)
+
+for _, folder in vireo.workspace.folders() do
+	vireo.pages.open("acme.pulse.folder", { instance = folder, title = folder, render = render_folder })
+end
+```
+
+What `page` has besides what a view's table has:
+
+| Member | Is |
+| --- | --- |
+| `page.instance` | the instance of this tab, or nil |
+| `page:set_title(text)`, `page:set_icon(name)` | change the tab |
+| `page:close()` | close the tab |
+| `page.document` | the file the page edits, see [Custom editors](#custom-editors); nil for a page that is not an editor |
+
+Pages declared in the manifest are restored where they were when Vireo starts again, the extension starting when its page is first drawn, as for a view; until it has drawn, the tab shows a quiet placeholder.
+
+**Performance.** A page costs nothing before it is opened. After that it costs what a view does: the script's time is on its own thread under the usual limits, and the window only ever sees finished trees, compared against the last one.
+
+## Web pages
+
+When the elements are not enough, a page can be a web page of the extension's own, shown in a tab by the web view of Vireo's browser. It needs the `webview` permission, and the web view starts only when such a tab is opened.
+
+```toml
+permissions = ["webview"]
+
+[[pages]]
+id = "acme.graph.view"
+title = "Graph"
+webview = "web/index.html"
+```
+
+```lua
+vireo.webview.register("acme.graph.view", {
+	on_message = function(message, panel)
+		if message.type == "ready" then
+			panel:post({ type = "data", nodes = nodes })
+		end
+	end,
+})
+```
+
+```lua
+vireo.webview.register(id, handlers)
+```
+Says who hears a web page declared in the manifest. `handlers` is `{ on_message, on_document }`, both optional: `on_message(message, panel)` runs when the page posts a message, with the message as a value and the `panel`, the table a page's script receives (see [Pages](#pages)) with `panel:post(message)` besides; `on_document(panel)` runs when the document of an editor changed by something else.
+
+```lua
+vireo.webview.open(options)
+```
+Opens a web page that the manifest does not declare, or a declared one with other content. `options` is `{ id, title, icon, instance, html, file, on_message, on_document }`: give `html`, a document as text, or `file`, an HTML file of the extension folder, and the same functions as `register`.
+
+```lua
+vireo.webview.open{ id = "acme.graph.preview", title = "Preview", html = "<h1>Hello</h1>",
+	on_message = function(message, panel) vireo.log(message.type) end }
+```
+
+**In the page.** Vireo adds two things to every document of a panel before its own scripts run:
+
+```js
+vireo.postMessage({ type: "ready" });          // to the extension's on_message
+vireo.onmessage = (message) => { /* ... */ };  // from panel:post; what came earlier waits for it
+window.addEventListener("vireotheme", () => {}); // the theme changed
+```
+
+and the theme as CSS variables on `:root`, which follow the interface when it changes theme: `--vireo-background`, `--vireo-surface`, `--vireo-elevated`, `--vireo-border`, `--vireo-border-focused`, `--vireo-text`, `--vireo-text-muted`, `--vireo-text-disabled`, `--vireo-accent`, `--vireo-accent-text`, `--vireo-hover`, `--vireo-active`, `--vireo-selection`, `--vireo-error`, `--vireo-warning`, `--vireo-success`, `--vireo-info`, `--vireo-editor-background`, `--vireo-editor-text`, `--vireo-font`, `--vireo-mono-font` and `--vireo-radius`. The page is given a background, a text color and a font from them, with the least weight in the cascade, so a page that styles itself wins. Messages are JSON: whatever `vireo.json` can encode, and whatever `JSON.stringify` can.
+
+**What a page may load.** Files are served from the extension's folder at `https://<extension id with dashes>.vireo-ext.invalid/`, and from nowhere else: `..`, absolute paths and links that leave the folder are not found. The page runs under a strict content security policy: its own files, `data:` and `blob:`, inline styles and scripts, and no frames, plugins or forms. The network is not reachable unless the extension also asked for `network`; then the page may load from, and be taken to, web addresses. Links that open a new window open in the system browser, and only with `network`. The page gets no camera, microphone, location or other permission, and cannot start programs.
+
+## Custom editors
+
+An extension can open the files of a type in a page of its own instead of the text editor: a board for `*.board.json`, a table for `*.csv`, a preview for a drawing format. A `[[editors]]` entry binds names to a page, and the page reads and writes the file through its `document`.
+
+```toml
+[[pages]]
+id = "acme.board.main"
+title = "Board"
+
+[[editors]]
+id = "acme.board.editor"
+title = "Kanban Board"
+patterns = ["*.board.json"]
+page = "acme.board.main"
+default = true
+```
+
+`patterns` match the name of the file, ignoring case, not its path. With `default = true` opening such a file, from the explorer, a search or a link, shows this page instead of the text editor; without it the text editor opens as always. Either way **File: Open With…** lists the text editor and every editor of the file's type, and opens the file in the one chosen. There is a tab for each file: the page's render function is called for each with `page.instance` the path of the file.
+
+```lua
+vireo.pages.register("acme.board.main", function(page)
+	local document = page.document
+	local board = vireo.json.decode(document:text())
+	return {
+		ui.text("**" .. board.title .. "**"),
+		ui.button{ label = "Add a card", on_click = function()
+			table.insert(board.cards, { title = "New" })
+			document:set_text(vireo.json.encode(board, true))
+		end },
+	}
+end)
+```
+
+`page.document` is the file as the page sees it. What it reads and what it sets is kept apart from the file on disk until it is saved, which is what the tab's unsaved mark is.
+
+| Member | Does |
+| --- | --- |
+| `document.path` | the path of the file |
+| `document:text()` | what the document holds now, with what the page set and has not saved |
+| `document:dirty()` | whether that differs from the file |
+| `document:set_text(text)` | changes the document; the tab shows the unsaved mark, and the page is drawn again. Up to 8 MiB |
+| `document:save()` | writes the file; the page is drawn again |
+| `document:revert()` | throws the changes away and reads the file again |
+
+Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file. A file changed by another program is not noticed while its tab is open; `revert` reads it again. A page that is a [web page](#web-pages) edits a document the same way: its `panel.document` has the same members, and `on_document` hears of a revert.
 
 ## Limits
 

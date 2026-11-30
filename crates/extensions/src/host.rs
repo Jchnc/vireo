@@ -13,8 +13,8 @@ use crate::error::ExtensionError;
 use crate::extension::Extension;
 use crate::manifest::Activation;
 use crate::profile::{Profile, Profiler};
-use crate::snapshot::{EditorSnapshot, Folder, Position, Shared};
-use crate::ui::{ViewEvent, ViewTool, ViewUpdate};
+use crate::snapshot::{DocumentSnapshot, EditorSnapshot, Folder, Position, Shared};
+use crate::ui::{ViewEvent, ViewTool, ViewUpdate, base_of};
 use crate::worker::{self, Job, WorkerSpec};
 
 /// Largest document sent to a command as `ctx.text`; bigger ones are omitted.
@@ -64,6 +64,26 @@ pub struct PickItem {
     pub label: String,
     /// Muted text after the label.
     pub detail: Option<String>,
+}
+
+/// Where the content of a web page comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebSource {
+    /// A document the script wrote.
+    Html(String),
+    /// An HTML file of the extension folder, by its path inside it.
+    File(String),
+}
+
+/// What a page does to the document it edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentChange {
+    /// Its text is this now, unsaved.
+    Set(String),
+    /// Write it to the file.
+    Save,
+    /// Throw the changes away and read the file again.
+    Revert,
 }
 
 /// What a script asks the interface to do. Delivered on the extension's own
@@ -208,6 +228,58 @@ pub enum Request {
         extension: String,
         /// The command.
         id: String,
+    },
+    /// Open a page in a tab of the editor area, or bring its tab forward. A page the manifest
+    /// declares is described by the manifest unless the script gives more.
+    OpenPage {
+        /// Extension id.
+        extension: String,
+        /// Id of the page.
+        page: String,
+        /// Tells the tabs of one page apart: a document, or a name the script chose.
+        instance: Option<String>,
+        /// The title of the tab; the manifest's, or the id, when left out.
+        title: Option<String>,
+        /// Lucide icon name of the tab.
+        icon: Option<String>,
+        /// What a web page shows, when it is not the file the manifest declares.
+        web: Option<WebSource>,
+    },
+    /// Change the title or icon of a page's tab.
+    PageMeta {
+        /// Extension id.
+        extension: String,
+        /// Key of the page: its id, and its instance after a `#`.
+        key: String,
+        /// The new title.
+        title: Option<String>,
+        /// The new Lucide icon name.
+        icon: Option<String>,
+    },
+    /// Close a page's tab.
+    ClosePage {
+        /// Extension id.
+        extension: String,
+        /// Key of the page.
+        key: String,
+    },
+    /// Send a message to the web page `key` shows, which its `onmessage` hears.
+    WebviewPost {
+        /// Extension id.
+        extension: String,
+        /// Key of the page.
+        key: String,
+        /// The message, as JSON.
+        message: Value,
+    },
+    /// Something a page did to the document it edits.
+    Document {
+        /// Extension id.
+        extension: String,
+        /// Key of the page.
+        key: String,
+        /// What it did.
+        change: DocumentChange,
     },
     /// A script failed or ran out of time or memory; the extension stays usable.
     ScriptError {
@@ -425,6 +497,8 @@ struct State {
     commands: HashMap<String, String>,
     /// View id → id of the extension that declares it.
     views: HashMap<String, String>,
+    /// Page id → id of the extension that declares it.
+    pages: HashMap<String, String>,
     workers: HashMap<String, Worker>,
 }
 
@@ -468,7 +542,14 @@ impl Host {
         state.registered = extensions.to_vec();
         state.commands.clear();
         state.views.clear();
+        state.pages.clear();
         for extension in extensions {
+            for page in &extension.manifest.pages {
+                state
+                    .pages
+                    .entry(page.id.clone())
+                    .or_insert_with(|| extension.manifest.id.clone());
+            }
             for view in &extension.manifest.views {
                 state
                     .views
@@ -563,10 +644,8 @@ impl Host {
         seq: u64,
     ) -> Result<(), ExtensionError> {
         let mut state = self.lock();
-        let owner = state
-            .views
-            .get(view_id)
-            .cloned()
+        let base = base_of(view_id);
+        let owner = Self::owner_of(&state, base)
             .ok_or_else(|| ExtensionError::UnknownView(view_id.to_owned()))?;
         if !state.workers.contains_key(&owner) {
             if !matches!(event, ViewEvent::Show) {
@@ -578,10 +657,9 @@ impl Host {
                 .find(|extension| extension.manifest.id == owner)
                 .cloned()
                 .ok_or_else(|| ExtensionError::UnknownView(view_id.to_owned()))?;
-            let lazy =
-                extension.manifest.activation.iter().any(
-                    |activation| matches!(activation, Activation::OnView(id) if id == view_id),
-                );
+            let lazy = extension.manifest.activation.iter().any(|activation| {
+                matches!(activation, Activation::OnView(id) | Activation::OnPage(id) if id == base)
+            });
             if !lazy {
                 return Err(ExtensionError::ViewNotActivated {
                     extension: owner,
@@ -595,7 +673,68 @@ impl Host {
             event,
             seq,
         };
-        if Self::send(&mut state, &owner, job) {
+        Self::send_or_fail(&mut state, owner, job)
+    }
+
+    /// Tells a web page's extension what the page posted.
+    pub fn webview_message(&self, key: &str, message: Value) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let owner = Self::owner_of(&state, base_of(key))
+            .ok_or_else(|| ExtensionError::UnknownView(key.to_owned()))?;
+        let job = Job::Web {
+            key: key.to_owned(),
+            message,
+        };
+        Self::send_or_fail(&mut state, owner, job)
+    }
+
+    /// Tells the interface's idea of the document of the page `key`: what it holds, or `None`
+    /// when the page has none any more. Call it before the page is shown, so that the script
+    /// finds the document there, and again whenever the text or the file changed on the
+    /// interface's side; then call [`Host::document_changed`].
+    pub fn set_document(&self, key: &str, document: Option<DocumentSnapshot>) {
+        self.shared.set_document(key, document);
+    }
+
+    /// Tells the page `key` that its document was changed by something other than the script:
+    /// a revert, or the file changing on disk. The page is drawn again.
+    pub fn document_changed(&self, key: &str) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let Some(owner) = Self::owner_of(&state, base_of(key)) else {
+            return Ok(());
+        };
+        if !state.workers.contains_key(&owner) {
+            return Ok(());
+        }
+        Self::send_or_fail(
+            &mut state,
+            owner,
+            Job::Document {
+                key: key.to_owned(),
+            },
+        )
+    }
+
+    /// The extension a view or page belongs to: the one that declares it, or for a page the
+    /// script made up, the one whose id it starts with.
+    fn owner_of(state: &State, base: &str) -> Option<String> {
+        state
+            .views
+            .get(base)
+            .or_else(|| state.pages.get(base))
+            .cloned()
+            .or_else(|| {
+                state
+                    .workers
+                    .keys()
+                    .filter(|id| base.starts_with(&format!("{id}.")))
+                    .max_by_key(|id| id.len())
+                    .cloned()
+            })
+    }
+
+    fn send_or_fail(state: &mut State, owner: String, job: Job) -> Result<(), ExtensionError> {
+        if Self::send(state, &owner, job) {
             Ok(())
         } else {
             Err(ExtensionError::Start {

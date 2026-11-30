@@ -49,7 +49,8 @@ fn an_unsupported_api_is_refused_with_a_clear_message() {
 #[test]
 fn permissions_are_known_names_listed_once() {
     let manifest =
-        parse("permissions = [\"network\", \"files:outside-project\", \"process\"]\n").unwrap();
+        parse("permissions = [\"network\", \"files:outside-project\", \"process\", \"webview\"]\n")
+            .unwrap();
     assert_eq!(manifest.permissions, Permission::ALL);
     assert!(manifest.has_permission(Permission::Process));
     assert!(!parse("").unwrap().has_permission(Permission::Network));
