@@ -186,12 +186,17 @@ impl ExtensionView {
             .drop_mark
             .as_ref()
             .filter(|mark| mark.row == row.id && cx.has_active_drag());
+        let recorder = self
+            .nested
+            .contains(&row.id)
+            .then(|| self.bounds_recorder(&row.id));
         let accent = cx.theme().primary;
         div()
             .relative()
             .w_full()
             .px_1()
             .child(item)
+            .children(recorder)
             .when_some(mark, |el, mark| {
                 // The line where the rows would land: above the row or below it.
                 let line = div()

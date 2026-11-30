@@ -16,6 +16,7 @@ use vireo_ui::zoom::zoomed;
 
 use super::id::ViewId;
 use super::lines::{self, Branch, RowLine};
+use super::nav::{Route, Target};
 use super::view::ExtensionView;
 use super::{ExtendNext, ExtendPrevious, SelectAll};
 
@@ -92,17 +93,16 @@ impl ExtensionView {
         self.refresh_scope(cx);
         if let Some(at) = lines::find_row(&self.lines, id) {
             self.list.scroll_to_reveal_item(at);
-            if let Some(handler) =
-                lines::row_at(&self.lines, at).and_then(|row| row.list.select.clone())
-            {
-                self.run_row(&handler, id, cx);
-            }
+        }
+        if let Some(handler) = self.row_by_id(id).and_then(|row| row.list.select.clone()) {
+            self.run_row(&handler, id, cx);
         }
         cx.notify();
     }
 
     /// Selects the row `id` and no other, and tells the list's function.
     pub(super) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.table_focus = None;
         self.anchor = Some(id.to_owned());
         self.set_selection(id, HashSet::from([id.to_owned()]), cx);
     }
@@ -118,7 +118,17 @@ impl ExtensionView {
     }
 
     /// Selects the rows from where the selection started to the row `id`.
-    fn extend_to(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn extend_to(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.nested.contains(id) {
+            let from = self.anchor.clone().or_else(|| self.selected.clone());
+            let chosen = from
+                .map(|from| self.siblings_between(&from, id))
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            self.set_selection(id, chosen, cx);
+            return;
+        }
         let from = self
             .anchor
             .as_deref()
@@ -140,6 +150,22 @@ impl ExtensionView {
 
     /// Moves the end of the selection by `by` rows.
     fn extend_by(&mut self, by: isize, cx: &mut Context<Self>) {
+        match self.route() {
+            Route::Table(id) => {
+                let target = if by < 0 {
+                    Target::Previous
+                } else {
+                    Target::Next
+                };
+                self.table_step(&id, target, true, cx);
+                return;
+            }
+            Route::Nested(id) => {
+                self.nested_extend(&id, by, cx);
+                return;
+            }
+            Route::Lines => {}
+        }
         let Some(id) = self.selected.clone().filter(|id| self.takes_several(id)) else {
             return;
         };
@@ -168,6 +194,22 @@ impl ExtensionView {
 
     /// Selects every row of the list the cursor is in, when it takes several.
     pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        match self.route() {
+            Route::Table(id) => {
+                self.table_select_all(&id, cx);
+                return;
+            }
+            Route::Nested(id) if self.takes_several(&id) => {
+                let chosen = self
+                    .siblings(&id)
+                    .into_iter()
+                    .map(|row| row.row.id.clone())
+                    .collect();
+                self.set_selection(&id, chosen, cx);
+                return;
+            }
+            Route::Nested(_) | Route::Lines => {}
+        }
         let Some(id) = self.selected.clone().filter(|id| self.takes_several(id)) else {
             return;
         };
@@ -206,6 +248,10 @@ impl ExtensionView {
     /// What Enter does on the cursor: what a click on it does, though the rows selected with it
     /// stay selected for its function to hear.
     pub(super) fn activate_cursor(&mut self, cx: &mut Context<Self>) {
+        if let Route::Table(id) = self.route() {
+            self.table_activate(&id, cx);
+            return;
+        }
         let Some(id) = self.selected.clone() else {
             return;
         };
@@ -243,6 +289,9 @@ impl ExtensionView {
     /// Where the context menu of the cursor opens when the keyboard asks for it, and notes that
     /// the menu is about the cursor; nothing when the cursor has no menu.
     pub(super) fn menu_anchor(&mut self) -> Option<Point<Pixels>> {
+        if !matches!(self.route(), Route::Lines) {
+            return self.outside_menu_anchor();
+        }
         let id = self.selected.clone()?;
         let at = lines::find_row(&self.lines, &id)?;
         if lines::row_at(&self.lines, at)?.row.menu.is_empty() {

@@ -8,6 +8,10 @@
     reason = "a chart has a few thousand points at most, which pixels do not need more digits for"
 )]
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use vireo_extensions::{Chart, ChartKind, Num, Series, Tone};
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -37,6 +41,10 @@ const GRID: usize = 4;
 
 /// The least width of a label along the bottom, so that they are thinned out when they crowd.
 const LABEL_WIDTH: f32 = 54.0;
+
+/// How wide the charts were drawn, in pixels, by the id of the chart, so that their labels are
+/// thinned out for the room they have.
+pub(super) type ChartWidths = Rc<RefCell<HashMap<String, f32>>>;
 
 /// The tones the series of a chart take in turn when the script does not choose.
 const SEQUENCE: [Tone; 5] = [
@@ -228,7 +236,7 @@ fn paint(chart: &Chart, colors: &[Hsla], grid: Hsla, bounds: Bounds<Pixels>, win
 impl ExtensionView {
     /// The chart drawn: its plot with the axes of a line, area or bar chart, or just the line
     /// of a spark.
-    pub(super) fn chart_block(chart: &Chart, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn chart_block(&self, chart: &Chart, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let colors: Vec<Hsla> = chart
             .series
@@ -263,7 +271,7 @@ impl ExtensionView {
                 let value = high - (high - low) * line as f64 / (GRID - 1) as f64;
                 short(value, unit)
             }));
-        let labels = (!chart.labels.is_empty()).then(|| Self::chart_labels(chart, cx));
+        let labels = (!chart.labels.is_empty()).then(|| self.chart_labels(chart, cx));
         let legend = (chart.series.len() > 1).then(|| {
             h_flex()
                 .gap(zoomed(12.0))
@@ -293,27 +301,62 @@ impl ExtensionView {
     }
 
     /// The names along the bottom of a chart, thinned out so that they do not run into each other.
-    fn chart_labels(chart: &Chart, cx: &Context<Self>) -> AnyElement {
+    fn chart_labels(&self, chart: &Chart, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let count = chart.labels.len();
-        // About how many labels fit at the width a chart usually has.
-        let fit = (480.0 / LABEL_WIDTH) as usize;
-        let step = count.div_ceil(fit.max(2)).max(1);
+        // How many labels fit in the room the chart had when it was last drawn, or at the width
+        // a chart usually has before that.
+        let room = self
+            .chart_widths
+            .borrow()
+            .get(&chart.id)
+            .map_or(480.0, |width| width / f32::from(zoomed(1.0)) - AXIS_WIDTH);
+        let fit = (room / LABEL_WIDTH) as usize;
+        let step = count.div_ceil(fit.max(1)).max(1);
         h_flex()
+            .relative()
             .w_full()
             .pl(zoomed(AXIS_WIDTH))
             .text_size(zoomed(10.5))
             .text_color(theme.muted_foreground)
             .children(chart.labels.iter().enumerate().map(|(at, label)| {
+                // A label that is kept has the room of those that are not, so it is not cut.
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_center()
+                    .flex()
+                    .justify_center()
+                    .whitespace_nowrap()
                     .when(at % step != 0, Styled::invisible)
                     .child(label.clone())
             }))
+            .child(self.width_recorder(&chart.id, cx))
             .into_any_element()
+    }
+
+    /// Notes how wide the chart `id` is drawn, and has the view drawn again when that changed.
+    fn width_recorder(&self, id: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (widths, id, view) = (
+            Rc::clone(&self.chart_widths),
+            id.to_owned(),
+            cx.weak_entity(),
+        );
+        canvas(
+            move |bounds, window, cx| {
+                let width = f32::from(bounds.size.width);
+                let known = widths.borrow().get(&id).copied();
+                if known.is_none_or(|known| (known - width).abs() > 1.0) {
+                    widths.borrow_mut().insert(id.clone(), width);
+                    let view = view.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full()
     }
 
     /// A tiny line of numbers, as the spark of a stat.

@@ -46,6 +46,35 @@ pub(super) fn is_container(node: &Node) -> bool {
     matches!(node, Node::Columns(_) | Node::Split(_) | Node::Tabs(_))
 }
 
+/// The ids of the tables of `nodes`, in the order they are drawn.
+pub(super) fn table_ids(nodes: &[Node]) -> Vec<String> {
+    fn walk(nodes: &[Node], found: &mut Vec<String>) {
+        for node in nodes {
+            match node {
+                Node::Table(table) => found.push(table.id.clone()),
+                Node::Section(section) => walk(&section.children, found),
+                Node::Stack(stack) => walk(&stack.children, found),
+                Node::Columns(columns) => walk(&columns.children, found),
+                Node::Split(split) => {
+                    walk(&split.first, found);
+                    walk(&split.second, found);
+                }
+                Node::Tabs(tabs) => {
+                    for tab in &tabs.tabs {
+                        walk(&tab.children, found);
+                    }
+                }
+                Node::Field(field) => walk(&field.children, found),
+                Node::Form(form) => walk(&form.children, found),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(nodes, &mut found);
+    found
+}
+
 /// The lines of the parts of the containers a view holds, by the name of the part.
 pub(super) type Panes = HashMap<String, Arc<Vec<Line>>>;
 

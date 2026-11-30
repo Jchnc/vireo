@@ -18,7 +18,7 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, Context, FontWeight, ImageFormat, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Div, FontWeight, ImageFormat, InteractiveElement as _, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
     div, img, px, relative,
 };
@@ -64,7 +64,7 @@ impl ExtensionView {
             Node::Markdown(markdown) => self.markdown_block(markdown, cx),
             Node::Code(code) => Self::code_block(code, cx),
             Node::Image(image) => self.image_block(image, cx),
-            Node::Chart(chart) => padded(Self::chart_block(chart, cx)),
+            Node::Chart(chart) => padded(self.chart_block(chart, cx)),
             Node::Tabs(tabs) => self.tabs_block(tabs, window, cx),
             Node::Stack(stack) => self.stack_block(stack, window, cx),
             Node::Columns(columns) => self.columns_block(columns, window, cx),
@@ -272,26 +272,33 @@ impl ExtensionView {
                     });
                 }
             });
+        // Neither pane gets narrower than the least the script asked for, even in a tab that has
+        // less room than the size of the first pane, which then gives way.
+        let least = zoomed(f32::from(split.min));
+        let keep = move |pane: Div| {
+            if horizontal {
+                pane.min_w(least)
+            } else {
+                pane.min_h(least)
+            }
+        };
         // The first pane has the size the person gave it, the script's size until then.
-        let pane =
-            div()
-                .relative()
-                .flex_none()
-                .overflow_hidden()
-                .map(|pane| match (moved, split.size) {
-                    (Some(pixels), _) => sized(pane, horizontal, zoomed(pixels)),
-                    (None, SplitSize::Pixels(pixels)) => {
-                        sized(pane, horizontal, zoomed(f32::from(pixels)))
+        let pane = keep(div().relative().flex_shrink(1.0).overflow_hidden()).map(|pane| {
+            match (moved, split.size) {
+                (Some(pixels), _) => sized(pane, horizontal, zoomed(pixels)),
+                (None, SplitSize::Pixels(pixels)) => {
+                    sized(pane, horizontal, zoomed(f32::from(pixels)))
+                }
+                (None, SplitSize::Share(share)) => {
+                    let share = f32::from(share) / 1000.0;
+                    if horizontal {
+                        pane.w(relative(share)).h_full()
+                    } else {
+                        pane.h(relative(share)).w_full()
                     }
-                    (None, SplitSize::Share(share)) => {
-                        let share = f32::from(share) / 1000.0;
-                        if horizontal {
-                            pane.w(relative(share)).h_full()
-                        } else {
-                            pane.h(relative(share)).w_full()
-                        }
-                    }
-                });
+                }
+            }
+        });
         let tracker =
             dragging.then(|| Self::follow_split(&id, f32::from(split.min), horizontal, cx));
         let divider = div().flex_none().bg(theme.border).map(|line| {
@@ -308,14 +315,7 @@ impl ExtensionView {
             .size_full()
             .child(pane.child(first).child(handle))
             .child(divider)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(second),
-            )
+            .child(keep(div().flex_1().min_w_0().min_h_0().overflow_hidden()).child(second))
             .children(tracker)
             .when(dragging, |el| el.child(ResizeHandle::overlay(edge)));
         if self.fills {
@@ -825,11 +825,7 @@ fn kbd_element(kbd: &Kbd) -> AnyElement {
 }
 
 /// `pane` sized to `size` along the split and to the whole of the other way.
-fn sized(
-    pane: vireo_ui::gpui::Div,
-    horizontal: bool,
-    size: vireo_ui::gpui::Pixels,
-) -> vireo_ui::gpui::Div {
+fn sized(pane: Div, horizontal: bool, size: vireo_ui::gpui::Pixels) -> Div {
     if horizontal {
         pane.w(size).h_full()
     } else {
@@ -842,7 +838,7 @@ trait Fills {
     fn h_full_if(self, fills: bool) -> Self;
 }
 
-impl Fills for vireo_ui::gpui::Div {
+impl Fills for Div {
     fn h_full_if(self, fills: bool) -> Self {
         if fills { self.h_full() } else { self }
     }

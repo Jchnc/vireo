@@ -28,6 +28,7 @@ use vireo_ui::zoom::{crisp, zoomed};
 
 use super::id::ViewId;
 use super::lines::{self, Line, Memory, Nested, Panes, RowLine};
+use super::nav::{Route, Target};
 use super::table::TableState;
 use super::{
     Activate, Collapse, Expand, KEY_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious,
@@ -132,6 +133,14 @@ pub(crate) struct ExtensionView {
     pub(super) fills: bool,
     /// The id of the split whose divider is being dragged.
     pub(super) split_drag: Option<String>,
+    /// The table the cursor is in, when it is in one.
+    pub(super) table_focus: Option<String>,
+    /// The ids of the tables, in the order they are drawn.
+    pub(super) table_order: Vec<String>,
+    /// Where the rows outside the view's own list were last drawn.
+    pub(super) row_bounds: super::nav::RowBounds,
+    /// How wide each chart was drawn.
+    pub(super) chart_widths: super::chart::ChartWidths,
     /// The table row the context menu that is opening is about.
     pub(super) menu_table: Option<(String, String)>,
     /// The markdown of each element, parsed, with the source it was parsed from.
@@ -192,6 +201,10 @@ impl ExtensionView {
             surface: Surface::View,
             fills: false,
             split_drag: None,
+            table_focus: None,
+            table_order: Vec::new(),
+            row_bounds: super::nav::RowBounds::default(),
+            chart_widths: super::chart::ChartWidths::default(),
             menu_table: None,
             documents: HashMap::new(),
             pictures: HashMap::new(),
@@ -306,6 +319,8 @@ impl ExtensionView {
         }
         self.lines = next;
         (self.panes, self.nested) = lines::collect(&self.lines, &self.memory);
+        self.table_order = lines::table_ids(&tree.nodes);
+        self.row_bounds.borrow_mut().clear();
         self.fills = self.surface == Surface::Page
             && matches!(&self.lines[..], [Line::Block(node)] if lines::is_container(node));
         if self.selected.is_none() {
@@ -397,44 +412,41 @@ impl ExtensionView {
         self.relayout(cx);
     }
 
-    fn select_at(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
+    pub(super) fn select_at(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
         if let Some(row) = at.and_then(|at| lines::row_at(&self.lines, at)) {
             let id = row.row.id.clone();
             self.select(&id, cx);
         }
     }
 
-    fn selected_line(&self) -> Option<usize> {
+    pub(super) fn selected_line(&self) -> Option<usize> {
         self.selected
             .as_deref()
             .and_then(|id| lines::find_row(&self.lines, id))
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let at = lines::step_row(&self.lines, self.selected_line(), by);
-        self.select_at(at, cx);
-    }
-
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-1, cx);
+        self.navigate(Target::Previous, cx);
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(1, cx);
+        self.navigate(Target::Next, cx);
     }
 
     fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
-        let at = lines::step_row(&self.lines, None, 1);
-        self.select_at(at, cx);
+        self.navigate(Target::First, cx);
     }
 
     fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
-        let at = lines::step_row(&self.lines, None, -1);
-        self.select_at(at, cx);
+        self.navigate(Target::Last, cx);
     }
 
     /// Opens the selected branch; an open one steps into its first child.
     fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
+        if let Route::Nested(id) = self.route() {
+            self.nested_expand(&id, cx);
+            return;
+        }
         let Some(at) = self.selected_line() else {
             return;
         };
@@ -456,6 +468,10 @@ impl ExtensionView {
 
     /// Closes the selected branch; anything else selects the row it is in.
     fn collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
+        if let Route::Nested(id) = self.route() {
+            self.nested_collapse(&id, cx);
+            return;
+        }
         let Some(at) = self.selected_line() else {
             return;
         };

@@ -13,8 +13,8 @@ use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, Modifiers, MouseButton, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, list, px,
+    ListAlignment, ListState, Modifiers, MouseButton, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, list, point, px,
 };
 use vireo_ui::list::ListRow;
 use vireo_ui::menu::{Menu, MenuItem};
@@ -23,6 +23,7 @@ use vireo_ui::sidebar::EmptyState;
 use vireo_ui::zoom::{crisp, zoomed};
 
 use super::draw::{cell_pill, tone_color};
+use super::nav::{Target, target_index};
 use super::view::ExtensionView;
 
 /// How tall a row of a table is, at a zoom of one.
@@ -43,6 +44,20 @@ const GUTTER: f32 = 16.0;
 
 /// How far past the visible rows the list measures.
 const OVERDRAW: f32 = 240.0;
+
+/// How far in from the left of a row the context menu of the keyboard opens, at a zoom of one.
+const MENU_INSET: f32 = 28.0;
+
+/// How the row that is chosen joins what is selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Selecting {
+    /// It is all that is selected.
+    Alone,
+    /// It is added, or taken out when it is selected.
+    Toggle,
+    /// Everything from where the selection started to it is selected.
+    Extend,
+}
 
 /// What a table remembers between two trees of its view.
 pub(super) struct TableState {
@@ -367,44 +382,154 @@ impl ExtensionView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        let multiple = self
+            .tables
+            .get(id)
+            .is_some_and(|state| state.table.multiple);
+        let how = if multiple && modifiers.control {
+            Selecting::Toggle
+        } else if multiple && modifiers.shift {
+            Selecting::Extend
+        } else {
+            Selecting::Alone
+        };
+        self.select_table_key(id, key, how, cx);
+        if how == Selecting::Alone {
+            self.run_table_click(id, cx);
+        }
+    }
+
+    /// Changes what is selected in the table `id` to include the row `key`, as `how` says, makes
+    /// the row the cursor, takes the keys of the view's own rows out of the selection and tells
+    /// the script.
+    fn select_table_key(&mut self, id: &str, key: &str, how: Selecting, cx: &mut Context<Self>) {
         let Some(state) = self.tables.get_mut(id) else {
             return;
         };
-        let multiple = state.table.multiple;
-        let plain = !(multiple && (modifiers.control || modifiers.shift));
-        if multiple && modifiers.control {
-            if !state.chosen.remove(key) {
-                state.chosen.insert(key.to_owned());
+        match how {
+            Selecting::Toggle => {
+                if !state.chosen.remove(key) {
+                    state.chosen.insert(key.to_owned());
+                }
+                state.anchor = Some(key.to_owned());
             }
-            state.anchor = Some(key.to_owned());
-        } else if multiple && modifiers.shift {
-            let from = state.anchor.clone().or_else(|| state.cursor.clone());
-            state.chosen = from.map_or_else(
-                || HashSet::from([key.to_owned()]),
-                |from| state.between(&from, key),
-            );
-        } else {
-            state.chosen = HashSet::from([key.to_owned()]);
-            state.anchor = Some(key.to_owned());
+            Selecting::Extend => {
+                let from = state.anchor.clone().or_else(|| state.cursor.clone());
+                state.chosen = from.map_or_else(
+                    || HashSet::from([key.to_owned()]),
+                    |from| state.between(&from, key),
+                );
+            }
+            Selecting::Alone => {
+                state.chosen = HashSet::from([key.to_owned()]);
+                state.anchor = Some(key.to_owned());
+            }
         }
         state.cursor = Some(key.to_owned());
-        let selected = self.table_keys(id);
-        let (on_select, on_click) = self
-            .tables
-            .get(id)
-            .map(|state| (state.table.on_select.clone(), state.table.on_click.clone()))
-            .unwrap_or_default();
-        let value = ViewValue::Keys {
-            key: key.to_owned(),
-            keys: selected,
-        };
-        if let Some(handler) = on_select {
-            self.run(&handler, value.clone(), cx);
+        if let Some(at) = state
+            .order
+            .iter()
+            .position(|&row| state.table.rows[row].key == key)
+        {
+            state.list.scroll_to_reveal_item(at);
         }
-        if plain && let Some(handler) = on_click {
+        let on_select = state.table.on_select.clone();
+        // The cursor is in the table, and no longer in a list of the view.
+        self.table_focus = Some(id.to_owned());
+        self.selected = None;
+        self.chosen.clear();
+        if let Some(handler) = on_select {
+            let value = ViewValue::Keys {
+                key: key.to_owned(),
+                keys: self.table_keys(id),
+            };
             self.run(&handler, value, cx);
         }
         cx.notify();
+    }
+
+    /// Tells the script that the row the cursor is on in the table `id` was used.
+    fn run_table_click(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.tables.get(id) else {
+            return;
+        };
+        let (Some(handler), Some(key)) = (state.table.on_click.clone(), state.cursor.clone())
+        else {
+            return;
+        };
+        let value = ViewValue::Keys {
+            key,
+            keys: self.table_keys(id),
+        };
+        self.run(&handler, value, cx);
+    }
+
+    /// Moves the cursor of the table `id` to `target`, extending the selection when it is asked
+    /// to and the table takes several rows.
+    pub(super) fn table_step(
+        &mut self,
+        id: &str,
+        target: Target,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.tables.get(id) else {
+            return;
+        };
+        let at = state.cursor.as_ref().and_then(|key| {
+            state
+                .order
+                .iter()
+                .position(|&row| &state.table.rows[row].key == key)
+        });
+        let Some(to) = target_index(target, at, state.order.len()) else {
+            return;
+        };
+        let key = state.table.rows[state.order[to]].key.clone();
+        let how = if extend && state.table.multiple {
+            Selecting::Extend
+        } else {
+            Selecting::Alone
+        };
+        self.select_table_key(id, &key, how, cx);
+    }
+
+    /// What Enter does on the cursor of the table `id`: what a click on its row does.
+    pub(super) fn table_activate(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self
+            .tables
+            .get(id)
+            .is_some_and(|state| state.cursor.is_some())
+        {
+            self.run_table_click(id, cx);
+        }
+    }
+
+    /// Selects every row of the table `id`, when it takes several.
+    pub(super) fn table_select_all(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.tables.get_mut(id).filter(|state| state.table.multiple) else {
+            return;
+        };
+        state.chosen = state.table.rows.iter().map(|row| row.key.clone()).collect();
+        cx.notify();
+    }
+
+    /// Where the context menu of the cursor of the table `id` opens when the keyboard asks for
+    /// it, and notes that the menu is about it; nothing when the table has no menu or the row is
+    /// not in sight.
+    pub(super) fn table_menu_anchor(&mut self, id: &str) -> Option<Point<Pixels>> {
+        let state = self.tables.get(id)?;
+        if state.table.menu.is_empty() {
+            return None;
+        }
+        let key = state.cursor.clone()?;
+        let at = state
+            .order
+            .iter()
+            .position(|&row| state.table.rows[row].key == key)?;
+        let bounds = state.list.bounds_for_item(at)?;
+        self.menu_table = Some((id.to_owned(), key));
+        Some(point(bounds.left() + zoomed(MENU_INSET), bounds.bottom()))
     }
 
     /// The keys of the rows selected in the table `id`, in the order they are shown.

@@ -13,6 +13,7 @@ mod draw;
 mod id;
 mod inline;
 mod lines;
+mod nav;
 mod rich;
 mod selection;
 mod table;
