@@ -135,6 +135,18 @@ impl ViewRuntime {
         let call = {
             let mut shared = self.lock();
             let Some(slot) = shared.slots.get_mut(id) else {
+                drop(shared);
+                // A view the manifest declares and the script never registered would wait for
+                // ever; say so instead.
+                (self.sink)(Request::ViewUpdate(ViewUpdate {
+                    extension: self.extension.to_string(),
+                    view: id.to_owned(),
+                    handled: seq,
+                    state: ViewState::Failed(
+                        "the script did not register this view with `vireo.views.register`"
+                            .to_owned(),
+                    ),
+                }));
                 return Ok(());
             };
             slot.handled = seq;

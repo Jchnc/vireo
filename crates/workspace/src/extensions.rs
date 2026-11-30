@@ -294,3 +294,53 @@ fn carry_out(request: Request, cx: &mut App) {
         workspace.extension_request(request, window, cx);
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use vireo_extensions::Level;
+
+    use super::*;
+
+    fn update(view: &str, handled: u64) -> Request {
+        Request::ViewUpdate(ViewUpdate {
+            extension: "acme.notes".to_owned(),
+            view: view.to_owned(),
+            handled,
+            state: ViewState::Failed(String::new()),
+        })
+    }
+
+    fn message(text: &str) -> Request {
+        Request::ShowMessage {
+            extension: "acme.notes".to_owned(),
+            level: Level::Info,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_view_drawn_again_while_the_window_was_busy_is_applied_once_with_the_latest() {
+        let batch = vec![
+            update("acme.notes.a", 1),
+            message("one"),
+            update("acme.notes.b", 2),
+            update("acme.notes.a", 3),
+            message("two"),
+        ];
+        assert_eq!(
+            coalesce(batch),
+            [
+                message("one"),
+                update("acme.notes.b", 2),
+                update("acme.notes.a", 3),
+                message("two"),
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_but_updates_of_the_same_view_is_dropped() {
+        let batch = vec![message("a"), message("a"), update("acme.notes.a", 1)];
+        assert_eq!(coalesce(batch.clone()), batch);
+    }
+}

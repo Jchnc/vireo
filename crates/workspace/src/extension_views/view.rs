@@ -11,13 +11,14 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::{InputEvent, InputState};
 use vireo_ui::gpui::component::select::{SelectEvent, SelectState};
 use vireo_ui::gpui::component::{ActiveTheme as _, v_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    Window, div, list, px,
+    ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    Subscription, Window, div, list, px,
 };
 use vireo_ui::list::Scope;
-use vireo_ui::loading::SkeletonRows;
+use vireo_ui::loading::{SkeletonRows, Spinner, after_delay};
 use vireo_ui::scrolled;
 use vireo_ui::sidebar::{EmptyState, LinkButton};
 use vireo_ui::zoom::{crisp, zoomed};
@@ -107,6 +108,9 @@ pub(crate) struct ExtensionView {
     /// The number of the latest event sent, and of the latest the extension has dealt with.
     sent: u64,
     pub(super) handled: u64,
+    /// The width of the list when every line was last given the height of a row, or nothing
+    /// when some has not been.
+    hinted_width: Pixels,
 }
 
 impl Focusable for ExtensionView {
@@ -131,6 +135,7 @@ impl ExtensionView {
             choices: HashMap::new(),
             sent: 0,
             handled: 0,
+            hinted_width: Pixels::ZERO,
         }
     }
 
@@ -166,6 +171,8 @@ impl ExtensionView {
     pub(super) fn emit(&mut self, event: ViewEvent, cx: &mut Context<Self>) -> u64 {
         let seq = extensions::send_view_event(self.id, event, cx);
         self.sent = seq;
+        // The view shows that it waits for the extension if that takes a while.
+        cx.notify();
         seq
     }
 
@@ -188,15 +195,9 @@ impl ExtensionView {
         };
         let next = lines::flatten(&tree.nodes, &self.memory);
         if let Some((replaced, count)) = lines::changed(&self.lines, &next) {
-            if replaced.len().max(count) * 2 > next.len().max(self.lines.len()) {
-                // Most of it is new, so it starts afresh with the height of a row for every line:
-                // the scrollbar is sized by what is measured, and a long list would otherwise
-                // look short until it had been scrolled through.
-                self.list
-                    .reset_with_uniform_height(next.len(), crisp(ROW_HEIGHT));
-            } else {
-                self.list.splice(replaced, count);
-            }
+            self.list.splice(replaced, count);
+            // The lines that are new have no height yet, see `hint_heights`.
+            self.hinted_width = Pixels::ZERO;
         }
         self.lines = next;
         if self.selected.is_none() {
@@ -204,6 +205,20 @@ impl ExtensionView {
         }
         self.refresh_scope(cx);
         cx.notify();
+    }
+
+    /// Tells the list that every line is as tall as a row until it has measured it. The
+    /// scrollbar is sized by what the list knows of the lines, so without this a long list would
+    /// look short until it had been scrolled through. The list forgets it whenever its width
+    /// changes, so it is said again then.
+    fn hint_heights(&mut self) {
+        let width = self.list.viewport_bounds().size.width;
+        if width > Pixels::ZERO && width != self.hinted_width {
+            self.list
+                .clone()
+                .with_uniform_item_height(crisp(ROW_HEIGHT));
+            self.hinted_width = width;
+        }
     }
 
     /// The guide that stands out around the selected row.
@@ -560,6 +575,7 @@ impl Render for ExtensionView {
                     .into_any_element()
             }
             Status::Ready => {
+                self.hint_heights();
                 let this = cx.entity();
                 let rows = list(self.list.clone(), move |ix, window, cx| {
                     this.update(cx, |view, cx| view.line(ix, window, cx))
@@ -569,6 +585,10 @@ impl Render for ExtensionView {
                 scrolled(rows, &self.list).into_any_element()
             }
         };
+        // An event is on its way to the extension, which has not dealt with it yet. A quick
+        // answer shows nothing, and a slow one a quiet spinner in the corner: the view stays
+        // as it was and keeps taking input.
+        let waiting = self.status == Status::Ready && self.sent > self.handled;
         v_flex()
             .id(self.id.as_str())
             .key_context(KEY_CONTEXT)
@@ -583,6 +603,26 @@ impl Render for ExtensionView {
             .size_full()
             .text_size(zoomed(12.5))
             .text_color(cx.theme().sidebar_foreground)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .when(waiting, |el| {
+                        // In the header row above the view, which an extension's view gives no tools to
+                        // share it with, so that it covers none of the view's fields.
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(zoomed(-22.0))
+                                .right(zoomed(12.0))
+                                .child(after_delay(
+                                    div().child(Spinner::new().size(12.0)),
+                                    "extension-view-busy",
+                                )),
+                        )
+                    }),
+            )
     }
 }

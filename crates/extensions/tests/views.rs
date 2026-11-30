@@ -350,6 +350,16 @@ fn a_view_must_be_declared_before_a_script_registers_it() {
 }
 
 #[test]
+fn a_declared_view_the_script_never_registered_says_so() {
+    let rig = rig("-- nothing registered");
+    rig.show();
+    match rig.update().state {
+        ViewState::Failed(message) => assert!(message.contains("did not register"), "{message}"),
+        ViewState::Ready(_) => panic!("there is nothing to draw"),
+    }
+}
+
+#[test]
 fn unknown_views_and_views_that_do_not_start_the_extension_are_refused() {
     let rig = rig(NOTES);
     assert!(matches!(
