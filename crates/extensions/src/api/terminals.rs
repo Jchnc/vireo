@@ -48,6 +48,7 @@ fn open_terminal(lua: &Lua, env: &Env, options: &Table) -> Result<Table> {
     handlers.set("output", options.get::<Value>("on_output")?)?;
     handlers.set("exit", options.get::<Value>("on_exit")?)?;
     let id = env.listen(handlers)?;
+    env.context.profiler.terminal(true);
     env.context.send(Request::OpenTerminal {
         extension: env.context.id.clone(),
         id,

@@ -126,6 +126,8 @@ struct Shared {
     /// Whether the session is of a program that was running before, which the adapter leaves
     /// running when it ends.
     attached: AtomicBool,
+    /// Whether the events Vireo has no use for are passed on as [`Event::Custom`].
+    custom_events: AtomicBool,
     /// Whether the adapter is being ended already.
     closing: AtomicBool,
 }
@@ -306,6 +308,7 @@ impl Client {
                 opener: Mutex::new(None),
                 serves: AtomicBool::new(false),
                 attached: AtomicBool::new(false),
+                custom_events: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
             }),
         };
@@ -445,6 +448,33 @@ impl Client {
     /// does.
     pub fn is_running(&self) -> bool {
         !exited(&self.shared)
+    }
+
+    /// Passes the events of the adapter that Vireo has no use for itself on as
+    /// [`Event::Custom`], which are dropped otherwise.
+    pub fn forward_custom_events(&self, forward: bool) {
+        self.shared.custom_events.store(forward, Ordering::Relaxed);
+    }
+
+    /// Sends a request that is none of those of the protocol that Vireo knows, as the adapter
+    /// names it. The answer is the body of the response.
+    pub fn custom_request(&self, command: &str, arguments: Value) -> Call<Value> {
+        let (sender, receiver) = oneshot::channel();
+        let id = self.send_request(
+            command,
+            arguments,
+            Box::new(move |result| {
+                // The caller may have dropped the future; nothing to report then.
+                let _ = sender.send(result);
+            }),
+        );
+        Call {
+            shared: Arc::clone(&self.shared),
+            id,
+            receiver,
+            done: false,
+            body: PhantomData,
+        }
     }
 
     /// Says that the session is one of a program that was running before: ending the session
@@ -591,8 +621,12 @@ impl Client {
                     .unwrap_or_default()
                     .to_owned();
                 let body = message.get_mut("body").map_or(Value::Null, Value::take);
-                let Some(event) = Event::parse(&name, body) else {
-                    return;
+                let event = match Event::parse(&name, body.clone()) {
+                    Some(event) => event,
+                    None if self.shared.custom_events.load(Ordering::Relaxed) => {
+                        Event::Custom { name, body }
+                    }
+                    None => return,
                 };
                 if let Event::Capabilities(update) = &event {
                     let mut known = lock(&self.shared.capabilities);

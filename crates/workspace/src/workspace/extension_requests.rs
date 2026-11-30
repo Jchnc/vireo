@@ -192,6 +192,17 @@ impl Workspace {
                 self.extensions.set_progress(extension, id, notice);
                 cx.notify();
             }
+            Request::DebugRequest {
+                extension,
+                command,
+                arguments,
+                token,
+            } => self.extension_debug_request(&extension, command, arguments, token, window, cx),
+            Request::StartDebugging {
+                extension,
+                config,
+                token,
+            } => self.extension_start_debugging(&extension, config, token, window, cx),
             Request::TestsListed {
                 provider, tests, ..
             } => self.provider_listed(&provider, &tests, cx),

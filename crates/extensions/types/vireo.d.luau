@@ -881,6 +881,30 @@ type TestHandlers = {
 	stop: ((provider: TestProvider, run: number) -> ())?,
 }
 
+--- A launch configuration as launch.json writes it: the keys every debugger takes and the attributes the debugger declares.
+type DebugConfig = {
+	name: string,
+	type: string,
+	request: string?,
+	program: string?,
+	args: { string }?,
+	cwd: string?,
+	env: { [string]: string }?,
+	stopOnEntry: boolean?,
+	[string]: any,
+}
+
+type DebugContext = {
+	--- The debugger the configuration is for.
+	type: string,
+	--- The folder that is open, the project first.
+	folder: string?,
+}
+
+type DebugStarted = { type: string, name: string, request: string }
+type DebugStopped = { reason: string, description: string?, thread: number? }
+type DebugAdapterEvent = { name: string, body: any }
+
 declare vireo: {
 	--- The extension's own manifest values.
 	extension: {
@@ -998,6 +1022,19 @@ declare vireo: {
 	--- Sources of tests for the Testing view, declared in extension.toml.
 	testing: {
 		register: (id: string, handlers: TestHandlers) -> (),
+	},
+	--- Debugging with the adapters the extension declares in extension.toml.
+	debug: {
+		--- Fills in a configuration of the debugger `type` before its session starts, and may wait with
+		--- `vireo.await`. Change the table it is given or return another; return `false` to give the
+		--- session up.
+		register_config_provider: (type: string, provider: (config: DebugConfig, ctx: DebugContext) -> (DebugConfig | boolean)?) -> (),
+		--- Hears about the sessions of the extension's own debuggers.
+		on: ((event: "started", handler: (e: DebugStarted) -> ()) -> ()) & ((event: "stopped", handler: (e: DebugStopped) -> ()) -> ()) & ((event: "terminated", handler: (e: {}) -> ()) -> ()) & ((event: "event", handler: (e: DebugAdapterEvent) -> ()) -> ()),
+		--- Sends the adapter of the running session a request of its own; the callback gets its answer.
+		custom_request: (command: string, arguments: any, callback: ((body: any, err: string?) -> ())?) -> (),
+		--- Starts a session with a configuration of one of the extension's debuggers.
+		start: (config: DebugConfig, callback: ((ok: boolean?, err: string?) -> ())?) -> (),
 	},
 	--- Calls between extensions: the functions one exports and a dependency offers.
 	extensions: {

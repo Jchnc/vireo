@@ -90,6 +90,22 @@ impl ViewRuntime {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// How many views, pages and web pages the script holds: what it registered or opened.
+    pub(crate) fn counts(&self) -> (usize, usize, usize) {
+        let shared = self.lock();
+        let mut counts = (0, 0, 0);
+        for (key, slot) in &shared.slots {
+            if self.declared.contains(key.as_str()) {
+                counts.0 += 1;
+            } else if slot.render.is_some() {
+                counts.1 += 1;
+            } else {
+                counts.2 += 1;
+            }
+        }
+        counts
+    }
+
     /// `vireo.views.register(id, render)`.
     pub(crate) fn register(&self, lua: &Lua, id: &str, render: Function) -> Result<()> {
         if !self.declared.contains(id) {

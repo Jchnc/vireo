@@ -1,0 +1,452 @@
+//! Debugging with an adapter an extension declares: reaching it, letting the extension's script
+//! fill the configuration in, and telling the script what goes on in the session.
+//!
+//! Once the adapter is connected the session is like any other. Nothing in the debug view knows
+//! where the adapter came from; only the few places that tell the extension what happens ask
+//! which extension the session belongs to.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures::future::{Either, select};
+use serde_json::Value;
+use vireo_dap::{AdapterCommand, Client, Connection, DapError, LaunchConfig};
+use vireo_extensions::{DebuggerConnection, Permission, Token};
+use vireo_ui::gpui::{AppContext as _, Context, Window};
+
+use super::launch::{Launch, traffic_log};
+use crate::debug_console::Tone;
+use crate::extensions::{self, DebuggerSpec};
+use crate::workspace::Workspace;
+
+/// How long a configuration provider may take to answer. It may ask the person something, so
+/// this is long, and it only keeps a session from waiting for ever.
+const PROVIDER_WAIT: Duration = Duration::from_secs(120);
+
+/// Where the adapter of an extension is.
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    /// A program to start.
+    Start(AdapterCommand),
+    /// An adapter that runs already, listening on a host and a port.
+    Listening(String, u16),
+}
+
+/// How to get at the adapter a debugger declares, on this platform.
+fn reach(spec: &DebuggerSpec) -> Result<Reach, String> {
+    let debugger = &spec.debugger;
+    if let Some(address) = &debugger.address {
+        let (host, port) = address
+            .rsplit_once(':')
+            .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
+            .ok_or_else(|| format!("`{address}` is not a host and a port."))?;
+        return Ok(Reach::Listening(host.to_owned(), port));
+    }
+    let launch = debugger.launch();
+    let program = launch.program.ok_or_else(|| {
+        format!(
+            "{} has no adapter to start on this platform.",
+            debugger.label
+        )
+    })?;
+    // A path inside the extension is run from there, a bare name is looked for on the PATH.
+    let program = if program.contains(['/', '\\']) {
+        spec.dir.join(&program)
+    } else {
+        PathBuf::from(&program)
+    };
+    let folder = spec.dir.display().to_string();
+    Ok(Reach::Start(AdapterCommand {
+        program,
+        args: launch
+            .args
+            .iter()
+            .map(|arg| arg.replace("${extensionFolder}", &folder))
+            .collect(),
+        cwd: Some(spec.dir.clone()),
+        env: launch.env,
+        connection: match debugger.connection {
+            DebuggerConnection::Stdio => Connection::Stdio,
+            DebuggerConnection::Tcp => Connection::Tcp,
+            DebuggerConnection::Server => Connection::Server,
+        },
+    }))
+}
+
+/// What the person is told of an adapter of an extension that could not be started.
+fn failure_message(spec: &DebuggerSpec, error: &DapError) -> String {
+    match error {
+        DapError::NotFound(what) => format!(
+            "{} needs `{what}`, which was not found. Put it on the PATH, or in the folder of \
+             {}.",
+            spec.debugger.label, spec.name
+        ),
+        other => other.to_string(),
+    }
+}
+
+/// The debugger of an extension that debugs programs in `language`, compared ignoring case.
+fn debugger_for<'a>(specs: &'a [DebuggerSpec], language: &str) -> Option<&'a DebuggerSpec> {
+    specs.iter().find(|spec| {
+        spec.debugger
+            .languages
+            .iter()
+            .any(|debugged| debugged.eq_ignore_ascii_case(language))
+    })
+}
+
+/// What starts `spec` when nothing else is chosen: its first configuration that launches a
+/// program, in the folder `root`. A `program` that names a file that is not there is left out,
+/// so that the extension's configuration provider, which knows better, fills it in.
+fn first_launch(spec: &DebuggerSpec, root: &Path) -> Option<LaunchConfig> {
+    let configuration = spec.debugger.configurations.iter().find(|configuration| {
+        configuration.body.get("request").and_then(Value::as_str) != Some("attach")
+    })?;
+    let mut body = configuration.body.clone();
+    let folder = root.display().to_string();
+    let missing = body
+        .get("program")
+        .and_then(Value::as_str)
+        .is_some_and(|program| {
+            !Path::new(&program.replace("${workspaceFolder}", &folder)).exists()
+        });
+    if missing {
+        body.remove("program");
+    }
+    serde_json::from_value(Value::Object(body)).ok()
+}
+
+impl Workspace {
+    /// What F5 starts when no configuration is chosen and none could be: the debugger of an
+    /// extension for the language of the file that is open, with its first configuration.
+    pub(super) fn extension_fallback(&self, cx: &Context<Self>) -> Option<(PathBuf, Launch)> {
+        let editor = self.active_editor()?.read(cx);
+        let path = editor.path()?.to_path_buf();
+        let root = self.root_for(&path)?.to_path_buf();
+        let names = [
+            editor.language().map(|language| language.name().to_owned()),
+            vireo_language::scan::language_of(&path).map(str::to_owned),
+        ];
+        let specs = extensions::debuggers(cx);
+        let spec = names
+            .iter()
+            .flatten()
+            .find_map(|name| debugger_for(&specs, name))?;
+        let config = first_launch(spec, &root)?;
+        Some((root, Launch::Config(Box::new(config))))
+    }
+
+    /// Starts a session with the adapter of `spec`: first the script of its extension may fill
+    /// the configuration in, then the adapter is started or reached.
+    pub(super) fn connect_extension_adapter(
+        &mut self,
+        config: LaunchConfig,
+        spec: DebuggerSpec,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if spec.debugger.runs_a_program()
+            && !extensions::has_permission(&spec.extension, Permission::Process, cx)
+        {
+            let reason = format!(
+                "{} runs a program, and {} was not allowed to.",
+                spec.debugger.label, spec.name
+            );
+            self.debug_failed(id, &reason, window, cx);
+            return;
+        }
+        let kind = spec.debugger.kind.clone();
+        let given = config.passthrough_arguments(&kind);
+        let answer = match extensions::resolve_debug_config(&kind, given, cx) {
+            Ok(answer) => answer,
+            Err(reason) => {
+                self.debug_failed(id, &reason, window, cx);
+                return;
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let timer = cx.background_executor().timer(PROVIDER_WAIT);
+            let resolved = match select(answer, timer).await {
+                Either::Left((Ok(resolution), _)) => resolution,
+                Either::Left((Err(_), _)) => {
+                    Err("the extension stopped before it answered".to_owned())
+                }
+                Either::Right(_) => Err("it did not answer".to_owned()),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.extension_config_resolved(&spec, config, resolved, id, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The script answered, or could not: go on with the configuration it made, or give up.
+    fn extension_config_resolved(
+        &mut self,
+        spec: &DebuggerSpec,
+        config: LaunchConfig,
+        resolved: Result<Option<Value>, String>,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .debug
+            .pending
+            .as_ref()
+            .is_none_or(|pending| pending.id != id)
+        {
+            // The session was given up while the script thought.
+            return;
+        }
+        let config = match resolved {
+            Ok(Some(mut filled)) => {
+                // A table without entries is written as a list in the script's answer.
+                if let Some(table) = filled.as_object_mut()
+                    && table
+                        .get("env")
+                        .is_some_and(|env| env.as_array().is_some_and(Vec::is_empty))
+                {
+                    table.remove("env");
+                }
+                match serde_json::from_value::<LaunchConfig>(filled) {
+                    Ok(filled) => LaunchConfig {
+                        pre_launch_task: config.pre_launch_task,
+                        adapter_path: config.adapter_path,
+                        ..filled
+                    },
+                    Err(error) => {
+                        let reason = format!(
+                            "The configuration provider of {} made a configuration that cannot \
+                             be read: {error}",
+                            spec.name
+                        );
+                        self.debug_failed(id, &reason, window, cx);
+                        return;
+                    }
+                }
+            }
+            Ok(None) => {
+                self.debug.pending = None;
+                self.end_debug_session(false, cx);
+                self.debug.console.update(cx, |console, cx| {
+                    console.print("Debugging was not started.", Tone::Note, cx);
+                });
+                return;
+            }
+            Err(message) => {
+                let reason = format!(
+                    "The configuration provider of {} failed: {message}",
+                    spec.name
+                );
+                self.debug_failed(id, &reason, window, cx);
+                return;
+            }
+        };
+        self.start_extension_adapter(spec, config, id, window, cx);
+    }
+
+    /// Starts the adapter, or connects to the one that runs, and begins the session.
+    fn start_extension_adapter(
+        &mut self,
+        spec: &DebuggerSpec,
+        config: LaunchConfig,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reach = match reach(spec) {
+            Ok(reach) => reach,
+            Err(reason) => {
+                self.debug_failed(id, &reason, window, cx);
+                return;
+            }
+        };
+        let (sink, traffic) = traffic_log();
+        let log = self.forward_traffic(traffic, cx);
+        let spec = spec.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let connected = cx
+                .background_spawn(async move {
+                    match reach {
+                        Reach::Start(command) => Client::spawn(&command, Some(sink)),
+                        Reach::Listening(host, port) => {
+                            Client::connect_tcp(&host, port, Some(sink))
+                        }
+                    }
+                })
+                .await
+                .map_err(|error| DapError::Config(failure_message(&spec, &error)));
+            let _ = this.update_in(cx, |this, window, cx| {
+                let arguments = config.passthrough_arguments(&spec.debugger.kind);
+                let connected = connected.map(|(client, events)| {
+                    (client, events, spec.debugger.kind.clone(), Ok(arguments))
+                });
+                this.session_connected(id, &config, connected, log, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Answers a request of the script to the adapter of the running session, which must be
+    /// one of the extension's own.
+    pub(in crate::workspace) fn extension_debug_request(
+        &mut self,
+        extension: &str,
+        command: String,
+        arguments: Value,
+        token: Option<Token>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.extension_client(extension) else {
+            if let Some(token) = token {
+                let none = "No debugging session of this extension is running.".to_owned();
+                extensions::answer(&token, Err(none), cx);
+            }
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = client.custom_request(&command, arguments).await;
+            let _ = this.update(cx, |_, cx| {
+                if let Some(token) = token {
+                    extensions::answer(&token, answer.map_err(|error| error.to_string()), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Starts the session a script asked for, in the project that is open.
+    pub(in crate::workspace) fn extension_start_debugging(
+        &mut self,
+        extension: &str,
+        mut config: Value,
+        token: Option<Token>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let started = (|| {
+            let root = self
+                .active_project(cx)
+                .map(|project| project.root.clone())
+                .ok_or("Open a folder to debug in.")?;
+            if let Some(table) = config.as_object_mut() {
+                table
+                    .entry("name")
+                    .or_insert_with(|| Value::String("Debug".to_owned()));
+            }
+            let config: LaunchConfig =
+                serde_json::from_value(config).map_err(|error| error.to_string())?;
+            let owned = config
+                .adapter
+                .as_deref()
+                .and_then(|kind| extensions::debugger_owner(kind, cx))
+                .is_some_and(|owner| owner == extension);
+            if !owned {
+                return Err("A script starts sessions of its own debuggers only.".to_owned());
+            }
+            Ok((root, config))
+        })();
+        let answer = match started {
+            Ok((root, config)) => {
+                self.begin_debug(&Launch::Config(Box::new(config)), &root, window, cx);
+                Ok(Value::Bool(true))
+            }
+            Err(reason) => Err(reason),
+        };
+        if let Some(token) = token {
+            extensions::answer(&token, answer, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::json;
+    use vireo_extensions::DebuggerContribution;
+
+    use super::*;
+
+    fn spec(debugger: Value) -> DebuggerSpec {
+        DebuggerSpec {
+            extension: "acme.dbg".to_owned(),
+            name: "Dbg".to_owned(),
+            dir: Path::new("/extensions/acme.dbg").to_path_buf(),
+            debugger: serde_json::from_value::<DebuggerContribution>(debugger).expect("a debugger"),
+        }
+    }
+
+    #[test]
+    fn a_program_in_the_extension_runs_from_there_and_a_name_is_left_to_the_path() {
+        let inside = spec(json!({
+            "type": "a", "label": "A", "program": "bin/adapter",
+            "args": ["--root", "${extensionFolder}"], "connection": "tcp",
+        }));
+        let Ok(Reach::Start(command)) = reach(&inside) else {
+            panic!("a program to start");
+        };
+        assert!(command.program.starts_with("/extensions/acme.dbg"));
+        assert!(command.program.ends_with("adapter"));
+        assert!(command.args[1].contains("acme.dbg"));
+        assert_eq!(command.connection, Connection::Tcp);
+
+        let named = spec(json!({ "type": "a", "label": "A", "program": "dart" }));
+        let Ok(Reach::Start(command)) = reach(&named) else {
+            panic!("a program to start");
+        };
+        assert_eq!(command.program, Path::new("dart"));
+    }
+
+    #[test]
+    fn a_language_picks_the_first_debugger_that_names_it_ignoring_case() {
+        let dart =
+            spec(json!({ "type": "d", "label": "D", "program": "d", "languages": ["Dart"] }));
+        let specs = [dart];
+        assert!(debugger_for(&specs, "dart").is_some());
+        assert!(debugger_for(&specs, "Rust").is_none());
+    }
+
+    #[test]
+    fn the_first_launch_skips_attaching_and_a_program_that_is_not_there() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let dart = spec(json!({
+            "type": "d", "label": "D", "program": "d", "languages": ["Dart"],
+            "configurations": [
+                { "label": "Attach", "body": { "name": "Attach", "request": "attach" } },
+                { "label": "Run", "body": { "name": "Run", "program": "${workspaceFolder}/bin/main.dart", "args": ["x"] } }
+            ]
+        }));
+        let config = first_launch(&dart, folder.path()).expect("a configuration");
+        assert_eq!(config.name, "Run");
+        assert_eq!(config.program, None);
+        assert_eq!(config.args, ["x"]);
+
+        std::fs::create_dir_all(folder.path().join("bin")).expect("folders");
+        std::fs::write(folder.path().join("bin/main.dart"), "").expect("a program");
+        let config = first_launch(&dart, folder.path()).expect("a configuration");
+        assert_eq!(
+            config.program.as_deref(),
+            Some("${workspaceFolder}/bin/main.dart")
+        );
+    }
+
+    #[test]
+    fn an_adapter_that_runs_already_is_reached_by_its_address() {
+        let listening = spec(json!({ "type": "a", "label": "A", "address": "127.0.0.1:4711" }));
+        assert_eq!(
+            reach(&listening),
+            Ok(Reach::Listening("127.0.0.1".to_owned(), 4711))
+        );
+    }
+
+    #[test]
+    fn a_missing_adapter_says_where_it_was_looked_for() {
+        let spec = spec(json!({ "type": "a", "label": "Alpha", "program": "alpha" }));
+        let message = failure_message(&spec, &DapError::NotFound("alpha".to_owned()));
+        assert!(message.contains("Alpha needs `alpha`") && message.contains("PATH"));
+    }
+}

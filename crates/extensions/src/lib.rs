@@ -12,6 +12,7 @@ mod builtin;
 mod check;
 pub mod cli;
 mod contributions;
+mod debuggers;
 mod decoration;
 mod error;
 mod extension;
@@ -38,6 +39,11 @@ pub use contributions::{
     API_VERSION, Condition, KeybindingContribution, MenuContribution, MenuPlace, Permission,
     SettingContribution, SettingKind, StatusItemContribution, When,
 };
+pub use debuggers::{
+    AdapterLaunch, AttributeKind, AttributeRequest, DebugEvent, DebuggerAttribute,
+    DebuggerConfiguration, DebuggerConnection, DebuggerContribution, DebuggerVariant,
+    RESERVED_TYPES,
+};
 pub use decoration::{Decoration, DecorationKind, Tone};
 pub use error::ExtensionError;
 pub use extension::{Extension, load_dir};
@@ -61,7 +67,7 @@ pub use package::{
     shipped_files, uninstall,
 };
 pub use preferences::{PREFERENCES_FILE, Preferences};
-pub use profile::Profile;
+pub use profile::{Activity, FunctionCost, HISTORY_SECONDS, Holdings, Profile, RecentError};
 pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
 pub use schema::{SCHEMA_FILE, json_schema};
 pub use site::{ScriptSite, script_site};

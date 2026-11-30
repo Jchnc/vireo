@@ -22,10 +22,11 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use serde_json::Value;
 use vireo_extensions::{
-    CommandContext, EditorSnapshot, Event, Extension, Folder, Host, MenuPlace, PREFERENCES_FILE,
-    Preferences, Profile, ProviderInfo, ProviderKind, ProviderRequest, Provision, Request,
-    ServerContribution, Severity, Snippet, Token, ToolAction, ViewEvent, ViewLocation, ViewState,
-    ViewTool, ViewUpdate, When, builtin_command, check, script_site,
+    Activity, CommandContext, DebugEvent, DebuggerContribution, EditorSnapshot, Event, Extension,
+    Folder, FunctionCost, Host, MenuPlace, PREFERENCES_FILE, Preferences, Profile, ProviderInfo,
+    ProviderKind, ProviderRequest, Provision, Request, ServerContribution, Severity, Snippet,
+    Token, ToolAction, ViewEvent, ViewLocation, ViewState, ViewTool, ViewUpdate, When,
+    builtin_command, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -158,6 +159,10 @@ pub(crate) struct Extensions {
     contributed: Contributed,
     /// What is wrong in the folders under development, by key of the extension.
     problems: HashMap<String, Vec<Problem>>,
+    /// The extensions that keep taking long, by id, with how many slow calls the last minute
+    /// held when they were reported, and whether the monitor was opened since. They stay until
+    /// the extension starts over or is switched off.
+    slow: HashMap<String, (u32, bool)>,
 }
 
 /// A mistake in a file of an extension under development.
@@ -349,6 +354,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
         file_marks: system::FileMarks::default(),
         contributed,
         problems: HashMap::new(),
+        slow: HashMap::new(),
     });
     apply(true, cx);
     // Every script started over, so every view is drawn anew.
@@ -368,7 +374,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
 /// is registered and what runs at startup is started. `reread` reads the files of themes again.
 fn apply(reread: bool, cx: &mut App) {
     let mut contributed = std::mem::take(&mut cx.global_mut::<Extensions>().contributed);
-    let (list, servers_before) = {
+    let (list, servers_before, debuggers_before) = {
         let state = cx.global_mut::<Extensions>();
         let list: Vec<Extension> = state
             .entries
@@ -376,7 +382,8 @@ fn apply(reread: bool, cx: &mut App) {
             .filter(|entry| entry.enabled)
             .filter_map(|entry| entry.extension().cloned())
             .collect();
-        (list, std::mem::take(&mut state.servers))
+        let debuggers_before = debuggers_of(&state.list);
+        (list, std::mem::take(&mut state.servers), debuggers_before)
     };
     contribute(&list, &mut contributed, reread, cx);
     // What extensions add to windows goes with them: key bindings, the settings page, status bar
@@ -421,9 +428,11 @@ fn apply(reread: bool, cx: &mut App) {
         .iter()
         .flat_map(|extension| extension.manifest.language_servers.clone())
         .collect();
+    let debuggers_now = debuggers_of(&list);
     let changes = Changes {
         servers: state.servers != servers_before,
         settings: settings_changed,
+        debuggers: debuggers_before != debuggers_now,
         ..Changes::default()
     };
     state.status_items = list.iter().flat_map(status_specs).collect();
@@ -447,6 +456,13 @@ fn apply(reread: bool, cx: &mut App) {
     state.list = list;
     state.contributed = contributed;
     announce(changes, cx);
+}
+
+/// The debuggers the extensions of `list` declare.
+fn debuggers_of(list: &[Extension]) -> Vec<DebuggerContribution> {
+    list.iter()
+        .flat_map(|extension| extension.manifest.debuggers.clone())
+        .collect()
 }
 
 /// Puts what the extensions of `list` contribute to the registries, and takes out what extensions
@@ -521,6 +537,10 @@ fn contribute(list: &[Extension], contributed: &mut Contributed, reread: bool, c
 
 /// What changed besides the list of extensions, for the windows to follow.
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one change"
+)]
 pub(crate) struct Changes {
     /// The extensions whose scripts started over, whose marks and status items are stale.
     pub restarted: Vec<String>,
@@ -528,6 +548,8 @@ pub(crate) struct Changes {
     pub servers: bool,
     /// The settings extensions declare.
     pub settings: bool,
+    /// The debuggers extensions declare, which launch files are checked by.
+    pub debuggers: bool,
     /// Every script started over, as when the folders are read again.
     pub fresh: bool,
 }
@@ -627,6 +649,7 @@ pub(crate) fn set_enabled(key: &str, enabled: bool, cx: &mut App) {
     entry.enabled = enabled;
     state.preferences.set_enabled(&id, enabled);
     state.failures.remove(&id);
+    state.slow.remove(&id);
     save_preferences(state.preferences.clone(), cx);
     if !enabled {
         cx.global::<Extensions>().host.deactivate(&id);
@@ -672,6 +695,7 @@ pub(crate) fn reload_extension(key: &str, cx: &mut App) -> Task<()> {
             let develop = entry.origin == Origin::Develop;
             entry.loaded = loaded.map_err(|error| catalog::readable(&error, &dir));
             state.failures.remove(&old_id);
+            state.slow.remove(&old_id);
             state.problems.remove(&key);
             state.host.deactivate(&old_id);
             apply(true, cx);
@@ -1443,6 +1467,155 @@ pub(crate) fn answer(token: &Token, answer: Result<Value, String>, cx: &App) {
     }
 }
 
+/// An extension and what it does while it runs, as the monitor lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MonitorRow {
+    pub key: String,
+    pub id: String,
+    pub name: String,
+    pub state: State,
+    pub enabled: bool,
+    /// Whether the manifest could be read, so the extension can be switched and restarted.
+    pub loaded: bool,
+    pub activity: Option<Activity>,
+    /// Whether it was reported for taking long since it started.
+    pub slow: bool,
+}
+
+/// Every extension with what it does, for the monitor. Cheap: it reads counters the scripts'
+/// threads keep, and runs nothing.
+pub(crate) fn monitor_rows(cx: &App) -> Vec<MonitorRow> {
+    let Some(state) = cx.try_global::<Extensions>() else {
+        return Vec::new();
+    };
+    let mut activities: HashMap<String, Activity> = state.host.activities().into_iter().collect();
+    items(cx)
+        .into_iter()
+        .map(|item| MonitorRow {
+            activity: activities.remove(&item.id),
+            slow: state.slow.contains_key(&item.id),
+            loaded: item.is_loaded(),
+            key: item.key,
+            name: item.name,
+            state: item.state,
+            enabled: item.enabled,
+            id: item.id,
+        })
+        .collect()
+}
+
+/// A debug adapter an extension declares, and the extension it comes from.
+#[derive(Debug, Clone)]
+pub(crate) struct DebuggerSpec {
+    /// The id of the extension.
+    pub extension: String,
+    /// The name of the extension, for what is said to people.
+    pub name: String,
+    /// The folder of the extension, which the adapter's program may be in.
+    pub dir: PathBuf,
+    pub debugger: DebuggerContribution,
+}
+
+/// The debuggers of the extensions that are switched on, in the order they are listed.
+pub(crate) fn debuggers(cx: &App) -> Vec<DebuggerSpec> {
+    let Some(state) = cx.try_global::<Extensions>() else {
+        return Vec::new();
+    };
+    state
+        .list
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .manifest
+                .debuggers
+                .iter()
+                .map(|debugger| DebuggerSpec {
+                    extension: extension.manifest.id.clone(),
+                    name: extension.manifest.name.clone(),
+                    dir: extension.dir.clone(),
+                    debugger: debugger.clone(),
+                })
+        })
+        .collect()
+}
+
+/// The debugger of type `kind`, if an extension that is switched on declares one.
+pub(crate) fn debugger(kind: &str, cx: &App) -> Option<DebuggerSpec> {
+    debuggers(cx)
+        .into_iter()
+        .find(|spec| spec.debugger.kind == kind)
+}
+
+/// The id of the extension that declares the debugger `kind`.
+pub(crate) fn debugger_owner(kind: &str, cx: &App) -> Option<String> {
+    cx.try_global::<Extensions>()?.host.debugger_owner(kind)
+}
+
+/// Lets the script of the extension that declares `kind` fill in a configuration; see
+/// [`Host::resolve_debug_config`].
+pub(crate) fn resolve_debug_config(
+    kind: &str,
+    config: Value,
+    cx: &App,
+) -> Result<futures::channel::oneshot::Receiver<Result<Option<Value>, String>>, String> {
+    let state = cx
+        .try_global::<Extensions>()
+        .ok_or_else(|| "Extensions are not loaded yet.".to_owned())?;
+    state
+        .host
+        .resolve_debug_config(kind, config)
+        .map_err(|error| error.to_string())
+}
+
+/// Tells an extension what happened in a session of one of its debuggers.
+pub(crate) fn debug_event(extension: &str, event: DebugEvent, cx: &App) {
+    if let Some(state) = cx.try_global::<Extensions>() {
+        state.host.debug_event(extension, event);
+    }
+}
+
+/// Starts counting the calls of the running extension `id` by function, for a profile.
+pub(crate) fn begin_capture(id: &str, cx: &App) {
+    if let Some(state) = cx.try_global::<Extensions>() {
+        state.host.begin_capture(id);
+    }
+}
+
+/// Ends the count of [`begin_capture`] and returns it.
+pub(crate) fn end_capture(id: &str, cx: &App) -> Vec<FunctionCost> {
+    cx.try_global::<Extensions>()
+        .map(|state| state.host.end_capture(id))
+        .unwrap_or_default()
+}
+
+/// The extensions that were reported as slow and not looked at since, by name, with the number
+/// of slow calls in the last minute.
+pub(crate) fn slow_extensions(cx: &App) -> Vec<(String, u32)> {
+    let Some(state) = cx.try_global::<Extensions>() else {
+        return Vec::new();
+    };
+    let mut slow: Vec<(String, u32)> = state
+        .slow
+        .iter()
+        .filter(|(_, (_, seen))| !seen)
+        .map(|(id, (calls, _))| (extension_name_of(id, cx), *calls))
+        .collect();
+    slow.sort();
+    slow
+}
+
+/// The monitor was looked at: what it was warned about is no longer news.
+pub(crate) fn acknowledge_slow(cx: &mut App) {
+    if let Some(state) = state_mut(cx).filter(|state| state.slow.values().any(|(_, seen)| !seen)) {
+        for (_, seen) in state.slow.values_mut() {
+            *seen = true;
+        }
+        for target in crate::windows::all(cx) {
+            target.update(cx, |_, _, cx| cx.notify());
+        }
+    }
+}
+
 /// What each running extension has cost so far, by extension id.
 pub fn profiles(cx: &App) -> Vec<(String, Profile)> {
     cx.try_global::<Extensions>()
@@ -1465,6 +1638,15 @@ pub(crate) fn run_in_window(id: String, cx: &mut App) {
 /// Does what a script asked, in the window used last. What a view draws goes to every window,
 /// which each show it.
 fn carry_out(request: Request, cx: &mut App) {
+    if let Request::SlowExtension { extension, calls } = &request {
+        if let Some(state) = state_mut(cx) {
+            state.slow.insert(extension.clone(), (*calls, false));
+        }
+        for target in crate::windows::all(cx) {
+            target.update(cx, |_, _, cx| cx.notify());
+        }
+        return;
+    }
     if let Request::ViewBadge { .. } | Request::ViewTools { .. } = &request {
         if cx.has_global::<Extensions>() {
             let extensions = cx.global_mut::<Extensions>();

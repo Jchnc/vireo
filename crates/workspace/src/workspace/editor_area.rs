@@ -260,7 +260,8 @@ fn render_body(
         Some(key @ TabKey::Page(_)) => workspace.surface_body(*key),
         Some(key @ TabKey::Extension(_)) => workspace
             .extension_page_for(*key)
-            .map(|view| view.clone().into_any_element()),
+            .map(|view| view.clone().into_any_element())
+            .or_else(|| workspace.extension_monitor_for(*key)),
         Some(key @ TabKey::Browser(_)) => workspace
             .browser_for(*key)
             .map(|view| view.clone().into_any_element()),

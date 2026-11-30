@@ -24,6 +24,7 @@ fn examples_load_without_errors() {
     assert_eq!(
         ids,
         [
+            "vireo.dart-debugger",
             "vireo.dusk-theme",
             "vireo.env-guard",
             "vireo.harbor-light",
@@ -188,6 +189,7 @@ fn session_files_groups_what_was_opened_by_language() {
 #[test]
 fn examples_pass_the_checks() {
     for example in [
+        "dart-debugger",
         "dusk-theme",
         "harbor-light",
         "margin-notes",
@@ -530,4 +532,120 @@ fn env_guard_completes_references_and_keys() {
         panic!("not completions");
     };
     assert!(list.items.iter().any(|item| item.label == "GREETING"));
+}
+
+/// The Dart debugger example on a host whose requests are collected.
+fn dart_host() -> (Host, mpsc::Receiver<Request>) {
+    let (extensions, _) = load_dir(&examples());
+    let (sender, received) = mpsc::channel();
+    let host = Host::new(move |request| {
+        let _ = sender.send(request);
+    });
+    host.register(&extensions);
+    (host, received)
+}
+
+#[test]
+fn the_dart_debugger_runs_a_program_in_the_package_it_belongs_to() {
+    let work = tempfile::tempdir().expect("a folder");
+    let package = work.path().join("app");
+    std::fs::create_dir_all(package.join("bin")).expect("folders");
+    std::fs::write(
+        package.join("pubspec.yaml"),
+        "name: app
+",
+    )
+    .expect("pubspec");
+    let program = package.join("bin/main.dart");
+    std::fs::write(
+        &program,
+        "void main() {}
+",
+    )
+    .expect("program");
+    let (host, _received) = dart_host();
+    host.set_folders(vec![vireo_extensions::Folder::local(work.path())]);
+
+    let config = serde_json::json!({
+        "name": "Run", "type": "dart",
+        "program": program.display().to_string(),
+        "cwd": work.path().display().to_string(),
+    });
+    let answer = host
+        .resolve_debug_config("dart", config)
+        .expect("a debugger of an extension");
+    let resolved = futures::executor::block_on(answer)
+        .expect("the script answered")
+        .expect("no error")
+        .expect("not given up");
+    assert_eq!(resolved["cwd"], package.display().to_string());
+    assert_eq!(resolved["program"], program.display().to_string());
+}
+
+#[test]
+fn the_dart_debugger_gives_up_when_there_is_nothing_to_run() {
+    let work = tempfile::tempdir().expect("a folder");
+    let (host, received) = dart_host();
+    host.set_folders(vec![vireo_extensions::Folder::local(work.path())]);
+
+    let config = serde_json::json!({ "name": "Run", "type": "dart" });
+    let answer = host
+        .resolve_debug_config("dart", config)
+        .expect("a debugger");
+    let resolved = futures::executor::block_on(answer).expect("the script answered");
+    assert_eq!(resolved, Ok(None));
+    match received
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a notice")
+    {
+        Request::ShowMessage { text, .. } => assert!(text.contains("Open the Dart file")),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn the_dart_debugger_shows_what_the_session_does_and_talks_to_its_adapter() {
+    let (host, received) = dart_host();
+    // The extension runs once something asks it to.
+    let answer = host
+        .resolve_debug_config(
+            "dart",
+            serde_json::json!({ "name": "Run", "type": "dart", "request": "attach" }),
+        )
+        .expect("a debugger");
+    let _ = futures::executor::block_on(answer);
+
+    host.debug_event(
+        "vireo.dart-debugger",
+        vireo_extensions::DebugEvent::Stopped {
+            reason: "breakpoint".to_owned(),
+            description: None,
+            thread: Some(1),
+        },
+    );
+    match received
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a status")
+    {
+        Request::SetStatus { key, text, .. } => {
+            assert_eq!(key, "dart");
+            assert_eq!(text.as_deref(), Some("Dart: paused (breakpoint)"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    host.run_command("vireo.dart-debugger.vm-info", CommandContext::default())
+        .expect("a declared command");
+    match received
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a request")
+    {
+        Request::DebugRequest {
+            command, arguments, ..
+        } => {
+            assert_eq!(command, "callService");
+            assert_eq!(arguments, serde_json::json!({ "method": "getVM" }));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
 }

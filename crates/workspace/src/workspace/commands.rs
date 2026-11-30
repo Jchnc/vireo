@@ -37,12 +37,12 @@ use crate::actions::{
     SelectIndentation, SelectLanguage, SelectLaunchConfiguration, SelectLineEnding, SelectTheme,
     SendRequest, ShowAbout, ShowCommitGraph, ShowDebug, ShowExplorer, ShowExtensions,
     ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowRemote, ShowReplace, ShowRequests,
-    ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging,
-    StepInto, StepOut, StepOver, StopDebugging, StopTests, SwitchWindow, TerminateTask,
-    ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole, ToggleEnvValues,
-    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
-    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleTestWatch,
-    ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
+    ShowRunningExtensions, ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput,
+    ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging, StopTests,
+    SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
+    ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
@@ -231,6 +231,7 @@ fn remote_commands() -> Vec<Command> {
 fn extension_commands() -> Vec<Command> {
     vec![
         command!("Extensions: Show Extensions", ShowExtensions),
+        command!("Extensions: Show Running Extensions", ShowRunningExtensions),
         command!("Extensions: Install from File…", InstallExtensionFromFile),
         command!(
             "Extensions: Install from Folder…",

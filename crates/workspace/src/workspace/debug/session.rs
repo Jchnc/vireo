@@ -29,6 +29,8 @@ use crate::debug::expression::expression_at;
 use crate::debug::model::{
     Change, FrameInfo, Phase, ScopeInfo, TargetRow, ThreadInfo, Watched, focus_after,
 };
+use vireo_extensions::DebugEvent;
+
 use crate::debug_console::Tone;
 use crate::debug_panel::ExceptionRow;
 use crate::workspace::Workspace;
@@ -101,6 +103,9 @@ pub(in crate::workspace) struct Session {
     id: u64,
     /// What the adapter is called, for the targets it asks for.
     adapter_id: String,
+    /// The id of the extension whose debugger it is, when it is one an extension declared. It
+    /// hears what goes on in the session.
+    extension: Option<String>,
     /// What the first target was launched or attached with, which a restart sends again.
     arguments: Value,
     /// The kinds of exceptions the program stops on, as chosen; what the adapter has on by
@@ -202,9 +207,22 @@ impl Workspace {
             .and_then(Value::as_str)
             .unwrap_or("Debug session")
             .to_owned();
+        let extension = crate::extensions::debugger_owner(&plan.adapter_id, cx);
+        if let Some(owner) = &extension {
+            crate::extensions::debug_event(
+                owner,
+                DebugEvent::Started {
+                    kind: plan.adapter_id.clone(),
+                    name: name.clone(),
+                    attach: plan.attach,
+                },
+                cx,
+            );
+        }
         self.debug.session = Some(Session {
             id,
             adapter_id: plan.adapter_id.clone(),
+            extension,
             arguments: plan.arguments.clone(),
             exception_filters: plan.exception_filters.clone(),
             targets: Vec::new(),
@@ -243,6 +261,10 @@ impl Workspace {
         } = opened;
         let attach = plan.attach;
         client.set_attached(attach);
+        let listened = self
+            .session_mut(session)
+            .is_some_and(|session| session.extension.is_some());
+        client.forward_custom_events(listened);
         let Some(known) = self.session_mut(session) else {
             client.close(!attach);
             return;
@@ -299,6 +321,27 @@ impl Workspace {
             .session
             .as_mut()
             .filter(|session| session.id == id)
+    }
+
+    /// Tells the extension whose debugger the session is of what happened in it.
+    fn tell_debug_extension(&self, event: DebugEvent, cx: &Context<Self>) {
+        let owner = self
+            .debug
+            .session
+            .as_ref()
+            .and_then(|session| session.extension.as_deref());
+        if let Some(owner) = owner {
+            crate::extensions::debug_event(owner, event, cx);
+        }
+    }
+
+    /// The connection to the adapter of the target that is looked at, when the session is one
+    /// of a debugger of the extension `extension`.
+    pub(super) fn extension_client(&self, extension: &str) -> Option<Client> {
+        let session = self.debug.session.as_ref()?;
+        (session.extension.as_deref() == Some(extension))
+            .then(|| session.focused().map(|target| target.client.clone()))
+            .flatten()
     }
 
     /// The connection to the adapter of the target `at`, while it is there.
@@ -504,6 +547,12 @@ impl Workspace {
     /// Ends the session, if there is one. With `announce` the console says so.
     pub(super) fn end_debug_session(&mut self, announce: bool, cx: &mut Context<Self>) {
         let had = self.debug.session.take();
+        if let Some(owner) = had
+            .as_ref()
+            .and_then(|session| session.extension.as_deref())
+        {
+            crate::extensions::debug_event(owner, DebugEvent::Terminated, cx);
+        }
         let waiting = self.debug.pending.take();
         // The build tool that runs tests under the debugger goes with the session.
         if let Some(task) = self.debug.test_task.take() {
@@ -576,7 +625,20 @@ impl Workspace {
                     }
                 });
             }
-            Event::Stopped(stop) => self.debug_stopped(at, &stop, window, cx),
+            Event::Stopped(stop) => {
+                self.tell_debug_extension(
+                    DebugEvent::Stopped {
+                        reason: stop.reason.clone(),
+                        description: stop.description.clone(),
+                        thread: stop.thread_id,
+                    },
+                    cx,
+                );
+                self.debug_stopped(at, &stop, window, cx);
+            }
+            Event::Custom { name, body } => {
+                self.tell_debug_extension(DebugEvent::Adapter { name, body }, cx);
+            }
             Event::Continued(_) => {
                 if self
                     .target_mut(at)

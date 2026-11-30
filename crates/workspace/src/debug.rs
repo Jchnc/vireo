@@ -7,6 +7,7 @@
 pub(crate) mod cargo_build;
 pub(crate) mod config;
 pub(crate) mod expression;
+pub(crate) mod launch_schema;
 pub(crate) mod model;
 pub(crate) mod saved;
 pub(crate) mod stack;

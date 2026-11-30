@@ -10,10 +10,11 @@ use mlua::{Error, Function, Lua, LuaOptions, Result, StdLib, Table, VmState};
 use serde_json::Value;
 use vireo_fs::PathChange;
 
-use crate::api::{self, ApiContext, Call, ProvideJob, Registry};
+use crate::api::{self, ApiContext, Call, ConfigJob, ProvideJob, Registry};
+use crate::debuggers::DebugEvent;
 use crate::extension::Extension;
 use crate::host::{CommandContext, Event, EventKind, Interest, Limits, Request, RequestSink};
-use crate::profile::Profiler;
+use crate::profile::{HoldSources, Profiler};
 use crate::snapshot::Shared;
 use crate::system::{TerminalEvent, TestRequest};
 use crate::ui::ViewEvent;
@@ -72,6 +73,10 @@ pub(crate) enum Job {
         provider: String,
         request: TestRequest,
     },
+    /// A configuration of one of the extension's debuggers is about to start a session.
+    DebugConfig(Box<ConfigJob>),
+    /// Something happened in a session of one of the extension's debuggers.
+    Debug(DebugEvent),
     /// Ends the thread; the queue stays open while the VM can still send to itself.
     Stop,
 }
@@ -130,6 +135,8 @@ pub(crate) fn run(
             Job::Cancel(id) => vm.run_cancel(id),
             Job::Call(call) => vm.run_call(call),
             Job::Test { provider, request } => vm.run_test(&provider, request),
+            Job::DebugConfig(job) => vm.run_debug_config(*job),
+            Job::Debug(event) => vm.run_debug_event(&event),
             Job::Stop => break,
         }
         vm.flush_views();
@@ -148,6 +155,8 @@ struct Vm {
     interest: Arc<Interest>,
     profiler: Arc<Profiler>,
     time_limit: Duration,
+    /// What counts as a slow call, and how many make a warning.
+    slow: (Duration, u32),
 }
 
 impl Vm {
@@ -171,6 +180,11 @@ impl Vm {
         let env = api::Env::new(&context, &registry.pending, &registry.listeners);
         lua.sandbox(true)?;
 
+        spec.profiler.hold_from(HoldSources {
+            views: registry.views.clone(),
+            timers: Arc::clone(&registry.timers),
+            watches: Arc::clone(&registry.watches),
+        });
         let budget = Arc::new(Budget::new(spec.cancel));
         let interrupt = Arc::clone(&budget);
         lua.set_interrupt(move |_| interrupt.check());
@@ -186,6 +200,7 @@ impl Vm {
             interest: spec.interest,
             profiler: spec.profiler,
             time_limit: spec.limits.time_budget,
+            slow: (spec.limits.slow_call, spec.limits.slow_limit),
         })
     }
 
@@ -393,6 +408,7 @@ impl Vm {
                 }
                 TerminalEvent::Exited(code) => {
                     self.registry.listeners.set(id, mlua::Value::Nil)?;
+                    self.profiler.terminal(false);
                     if let Some(function) = handlers.get::<Option<Function>>("exit")? {
                         function.call::<()>(code)?;
                     }
@@ -413,6 +429,31 @@ impl Vm {
         self.call(&format!("test provider `{provider}`"), || {
             api::serve_test(&self.lua, &self.env, &self.registry, provider, request)
         });
+    }
+
+    fn run_debug_config(&self, job: ConfigJob) {
+        let what = format!("configuration provider of `{}`", job.kind);
+        self.call(&what, || {
+            api::resolve_debug_config(&self.lua, &self.registry, job)
+        });
+    }
+
+    fn run_debug_event(&self, event: &DebugEvent) {
+        let name = api::debug_event_name(event);
+        let handlers: Vec<Function> = self
+            .registry
+            .debug_handlers
+            .get::<Table>(name)
+            .and_then(|list| {
+                list.sequence_values::<Function>()
+                    .collect::<Result<Vec<_>>>()
+            })
+            .unwrap_or_default();
+        for handler in handlers {
+            self.call(&format!("`{name}` debug handler"), || {
+                handler.call::<()>(api::debug_event_table(&self.lua, event)?)
+            });
+        }
     }
 
     fn command_table(&self, context: &CommandContext) -> Result<Table> {
@@ -436,8 +477,15 @@ impl Vm {
     fn call_within(&self, limit: Duration, what: &str, run: impl FnOnce() -> Result<()>) {
         let started = Instant::now();
         self.guarded_within(limit, what, run);
-        self.profiler
-            .call(started.elapsed(), self.lua.used_memory());
+        let warn = self
+            .profiler
+            .call(what, started.elapsed(), self.lua.used_memory(), self.slow);
+        if let Some(calls) = warn {
+            (self.sink)(Request::SlowExtension {
+                extension: self.extension.manifest.id.clone(),
+                calls,
+            });
+        }
     }
 
     /// Runs one entry into Lua under the time budget and reports failures.
@@ -461,6 +509,7 @@ impl Vm {
         let id = &self.extension.manifest.id;
         let message = format!("{what} failed: {}", describe(&error));
         tracing::warn!("[{id}] {message}");
+        self.profiler.error(&message);
         (self.sink)(Request::ScriptError {
             extension: id.clone(),
             message,

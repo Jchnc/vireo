@@ -10,14 +10,17 @@ use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
-    App, AppContext as _, Context, Div, Entity, EntityId, InteractiveElement as _,
-    PathPromptOptions, SharedString, Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, InteractiveElement as _,
+    IntoElement as _, PathPromptOptions, SharedString, Subscription, Window,
 };
 use vireo_ui::toast::Toast;
 
 use super::sidebar::SidebarView;
 use super::{TabKey, Workspace};
-use crate::actions::{InstallExtensionFromFile, InstallExtensionFromFolder, ShowExtensions};
+use crate::actions::{
+    InstallExtensionFromFile, InstallExtensionFromFolder, ShowExtensions, ShowRunningExtensions,
+};
+use crate::extension_monitor::{ExtensionMonitor, MonitorEvent};
 use crate::extension_page::{ExtensionPage, PageEvent};
 use crate::extensions::{self, Item, catalog::Origin, details};
 use crate::extensions_panel::{ExtensionsEvent, ExtensionsPanel};
@@ -29,6 +32,8 @@ pub(super) struct ExtensionsState {
     pub(super) panel: Entity<ExtensionsPanel>,
     /// The open pages of single extensions.
     pages: Vec<PageTab>,
+    /// The page that lists what the running extensions do, when it is open.
+    monitor: Option<MonitorTab>,
     /// The tabs of the pages extensions fill.
     pub(super) surfaces: Vec<super::pages::SurfaceTab>,
     /// What follows the web pages of those tabs.
@@ -41,6 +46,11 @@ pub(super) struct ExtensionsState {
 
 struct PageTab {
     view: Entity<ExtensionPage>,
+    _events: Subscription,
+}
+
+struct MonitorTab {
+    view: Entity<ExtensionMonitor>,
     _events: Subscription,
 }
 
@@ -63,6 +73,7 @@ impl Workspace {
         ExtensionsState {
             panel,
             pages: Vec::new(),
+            monitor: None,
             surfaces: Vec::new(),
             web_events: Vec::new(),
             raw_problems: Vec::new(),
@@ -74,6 +85,7 @@ impl Workspace {
     /// Registers the Extensions commands on the workspace's root element.
     pub(super) fn extension_actions(root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(Self::show_extensions))
+            .on_action(cx.listener(Self::show_running_extensions))
             .on_action(cx.listener(Self::install_extension_from_file))
             .on_action(cx.listener(Self::install_extension_from_folder))
             .on_action(cx.listener(Self::new_extension))
@@ -82,6 +94,15 @@ impl Workspace {
 
     fn show_extensions(&mut self, _: &ShowExtensions, window: &mut Window, cx: &mut Context<Self>) {
         self.show_sidebar_view(SidebarView::Extensions, window, cx);
+    }
+
+    fn show_running_extensions(
+        &mut self,
+        _: &ShowRunningExtensions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_extension_monitor(window, cx);
     }
 
     /// Puts the cursor in the filter of the Extensions view.
@@ -149,6 +170,11 @@ impl Workspace {
         }
         if changes.servers {
             self.extension_servers_loaded(window, cx);
+        } else if changes.debuggers {
+            self.json_servers_stale(window, cx);
+        }
+        if changes.debuggers {
+            self.reread_launch_files(cx);
         }
     }
 
@@ -182,6 +208,7 @@ impl Workspace {
             ExtensionsEvent::InstallFolder => Self::choose_extension_to_install(false, window, cx),
             ExtensionsEvent::New => self.start_new_extension(window, cx),
             ExtensionsEvent::Develop => Self::choose_extension_to_develop(window, cx),
+            ExtensionsEvent::ShowRunning => self.open_extension_monitor(window, cx),
             ExtensionsEvent::ReloadAll => Self::reload_all_extensions(window, cx),
             ExtensionsEvent::OpenExtensionsFolder => Self::show_extensions_folder(window, cx),
         }
@@ -270,6 +297,53 @@ impl Workspace {
         self.show_extension_tab(id, window, cx);
     }
 
+    /// Shows the page that lists what the running extensions do, opening it behind the other
+    /// tabs of the focused group when it is not open. Looking at it is what takes away the
+    /// warning in the status bar.
+    pub(crate) fn open_extension_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = if let Some(tab) = &self.extensions_ui.monitor {
+            tab.view.entity_id()
+        } else {
+            let view = cx.new(ExtensionMonitor::new);
+            let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                this.monitor_event(event, window, cx);
+            });
+            let id = view.entity_id();
+            self.extensions_ui.monitor = Some(MonitorTab {
+                view,
+                _events: events,
+            });
+            self.area
+                .groups
+                .append(self.area.groups.focused(), TabKey::Extension(id));
+            self.groups_changed(window, cx);
+            id
+        };
+        self.show_extension_tab(id, window, cx);
+        extensions::acknowledge_slow(cx);
+    }
+
+    fn monitor_event(&mut self, event: &MonitorEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            MonitorEvent::Restart(key) => {
+                Self::extension_action(Action::Reload(key.clone()), window, cx);
+            }
+            MonitorEvent::Toggle(key) => {
+                Self::extension_action(Action::Toggle(key.clone()), window, cx);
+            }
+            MonitorEvent::OpenDetails(key) => self.open_extension_page(key, window, cx),
+        }
+    }
+
+    /// The monitor page, when `key` is its tab.
+    pub(crate) fn extension_monitor_for(&self, key: TabKey) -> Option<AnyElement> {
+        let TabKey::Extension(id) = key else {
+            return None;
+        };
+        let tab = self.extensions_ui.monitor.as_ref()?;
+        (tab.view.entity_id() == id).then(|| tab.view.clone().into_any_element())
+    }
+
     /// Brings the tab of an extension's page forward and gives it the keys.
     pub(super) fn show_extension_tab(
         &mut self,
@@ -303,7 +377,15 @@ impl Workspace {
         self.extensions_ui
             .pages
             .retain(|tab| tab.view.entity_id() != id);
-        if self.extensions_ui.pages.len() != before {
+        let monitor_closed = self
+            .extensions_ui
+            .monitor
+            .as_ref()
+            .is_some_and(|tab| tab.view.entity_id() == id);
+        if monitor_closed {
+            self.extensions_ui.monitor = None;
+        }
+        if self.extensions_ui.pages.len() != before || monitor_closed {
             self.remove_tab(TabKey::Extension(id));
             self.groups_changed(window, cx);
         }
@@ -342,7 +424,11 @@ impl Workspace {
         key: TabKey,
         cx: &App,
     ) -> Option<(SharedString, IconName)> {
-        let view = self.extension_page_for(key)?;
+        let Some(view) = self.extension_page_for(key) else {
+            return self
+                .extension_monitor_for(key)
+                .map(|_| ("Running Extensions".into(), IconName::Activity));
+        };
         Some((view.read(cx).name().to_owned().into(), IconName::Blocks))
     }
 
@@ -351,7 +437,14 @@ impl Workspace {
         self.extensions_ui
             .pages
             .iter()
-            .map(|tab| TabKey::Extension(tab.view.entity_id()))
+            .map(|tab| tab.view.entity_id())
+            .chain(
+                self.extensions_ui
+                    .monitor
+                    .iter()
+                    .map(|tab| tab.view.entity_id()),
+            )
+            .map(TabKey::Extension)
             .collect()
     }
 

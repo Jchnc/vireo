@@ -540,3 +540,81 @@ fn snippets_are_read_with_the_extension_and_a_bad_file_names_its_line() {
     assert_eq!(extension.snippets[0].language, "Markdown");
     assert_eq!(extension.snippets[0].snippets[0].body, "---");
 }
+
+const DEBUGGER: &str = r#"
+id = "acme.dbg"
+name = "Dbg"
+version = "1.0.0"
+permissions = ["process"]
+
+[[debuggers]]
+type = "dbg"
+label = "Dbg"
+languages = ["Dbg"]
+program = "dbg-adapter"
+args = ["--stdio"]
+
+[[debuggers.attributes]]
+name = "mode"
+description = "How to run."
+choices = ["fast", "slow"]
+
+[[debuggers.configurations]]
+label = "Dbg: launch"
+[debuggers.configurations.body]
+name = "Debug it"
+"#;
+
+#[test]
+fn a_debugger_is_read_and_its_configurations_name_their_debugger() {
+    let manifest = parse(DEBUGGER).unwrap();
+    let debugger = &manifest.debuggers[0];
+    assert_eq!(debugger.kind, "dbg");
+    assert_eq!(debugger.attributes[0].choices, ["fast", "slow"]);
+    // A configuration that does not say which debugger it is for is for this one.
+    assert_eq!(debugger.configurations[0].body["adapter"], "dbg");
+    // It starts the extension when a session of it begins.
+    assert_eq!(manifest.activation, [Activation::OnDebug("dbg".into())]);
+}
+
+#[test]
+fn rejects_bad_debuggers() {
+    let swap = |from: &str, to: &str| DEBUGGER.replace(from, to);
+    assert!(error_text(&swap("type = \"dbg\"", "type = \"codelldb\"")).contains("Vireo's own"));
+    assert!(error_text(&swap("type = \"dbg\"", "type = \"Dbg 1\"")).contains("invalid"));
+    assert!(
+        error_text(&swap("permissions = [\"process\"]\n", "")).contains("`process` permission")
+    );
+    assert!(
+        error_text(&swap("program = \"dbg-adapter\"", "program = \"../out\""))
+            .contains("inside the extension folder")
+    );
+    assert!(
+        error_text(&swap("program = \"dbg-adapter\"\nargs = [\"--stdio\"]", ""))
+            .contains("needs a `program`")
+    );
+    assert!(
+        error_text(&swap(
+            "label = \"Dbg\"\nlanguages",
+            "label = \" \"\nlanguages"
+        ))
+        .contains("non-empty `label`")
+    );
+    assert!(
+        error_text(&swap(
+            "name = \"Debug it\"",
+            "name = \"Debug it\"\ntype = \"other\""
+        ))
+        .contains("not `dbg`")
+    );
+    assert!(error_text(&format!("{DEBUGGER}\n[[debuggers]]\ntype = \"dbg\"\nlabel = \"Again\"\naddress = \"127.0.0.1:1\"\n"))
+        .contains("declared twice"));
+}
+
+#[test]
+fn an_adapter_that_runs_already_needs_no_permission() {
+    let source = "id = \"acme.dbg\"\nname = \"Dbg\"\nversion = \"1.0.0\"\n[[debuggers]]\ntype = \"dbg\"\nlabel = \"Dbg\"\naddress = \"127.0.0.1:4711\"\n";
+    assert!(parse(source).is_ok());
+    let bad = source.replace("127.0.0.1:4711", "localhost");
+    assert!(error_text(&bad).contains("must be `host:port`"));
+}
