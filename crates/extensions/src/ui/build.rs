@@ -6,6 +6,8 @@
 //! every function under an id the interface can name, and stops a runaway
 //! render at [`MAX_NODES`] elements.
 
+mod rich;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -18,6 +20,7 @@ use super::tree::{
     MAX_NODES, MAX_TEXT_BYTES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text,
     Toggle, ViewTree,
 };
+use rich::{badge, chart, code, image, kbd, stat};
 
 /// Joins the parts of an id. It never occurs in what a person types.
 const SEPARATOR: char = '\u{1f}';
@@ -126,6 +129,7 @@ impl Builder<'_> {
                 return Ok(Some(Node::Text(Text {
                     id: join(parent, &format!("text-{index}")),
                     content: cut(&text.to_str()?),
+                    spans: Vec::new(),
                     tone: None,
                     markdown: false,
                 })));
@@ -146,7 +150,7 @@ impl Builder<'_> {
         let node = match kind.as_str() {
             "section" => Node::Section(self.section(table, id, depth)?),
             "list" => Node::List(self.list(table, id, depth)?),
-            "text" => Node::Text(text(table, id)?),
+            "text" => Node::Text(self.text(table, id)?),
             "button" => Node::Button(self.button(table, id)?),
             "link" => Node::Link(self.link(table, id)?),
             "input" => Node::Input(self.input(table, id)?),
@@ -155,6 +159,25 @@ impl Builder<'_> {
             "progress" => Node::Progress(progress(table, id)?),
             "empty" => Node::Empty(self.empty(table, id)?),
             "divider" => Node::Divider(Divider { id }),
+            "table" => Node::Table(self.table(table, id)?),
+            "markdown" => Node::Markdown(self.markdown(table, id)?),
+            "code" => Node::Code(code(table, id)?),
+            "image" => Node::Image(image(table, id)?),
+            "chart" => Node::Chart(chart(table, id)?),
+            "tabs" => Node::Tabs(self.tabs(table, id, depth)?),
+            "stack" => Node::Stack(self.stack(table, id, depth)?),
+            "columns" => Node::Columns(self.columns(table, id, depth)?),
+            "split" => Node::Split(self.split(table, id, depth)?),
+            "field" => Node::Field(self.field(table, id, depth)?),
+            "form" => Node::Form(self.form(table, id, depth)?),
+            "badge" => Node::Badge(badge(table, id)?),
+            "kbd" => Node::Kbd(kbd(table, id)?),
+            "stat" => Node::Stat(stat(table, id)?),
+            "span" => {
+                return Err(Error::runtime(
+                    "a `ui.span` belongs in a paragraph: put it inside `vireo.ui.text`",
+                ));
+            }
             "row" => {
                 return Err(Error::runtime(
                     "a row belongs in a list: put it inside `vireo.ui.list`",
@@ -222,6 +245,8 @@ impl Builder<'_> {
         let on_select = self.handler(table, "on_select", &id)?;
         let on_move = self.handler(table, "on_move", &id)?;
         let multiple = flag(table, "multiple")?.unwrap_or(false);
+        let group = opt_text(table, "group")?;
+        let key = key_of(&id).to_owned();
         let selected = opt_text(table, "selected")?.map(|key| join(&id, &key));
         let rows = self.rows(&items(table, "rows")?, &id, depth + 1)?;
         self.keys.clear();
@@ -232,6 +257,8 @@ impl Builder<'_> {
             on_select,
             multiple,
             on_move,
+            group,
+            key,
         })
     }
 
@@ -466,15 +493,6 @@ impl Builder<'_> {
             id,
         })
     }
-}
-
-fn text(table: &Table, id: String) -> Result<Text> {
-    Ok(Text {
-        content: cut(&required(table, "content", "text")?),
-        tone: tone(table)?,
-        markdown: flag(table, "markdown")?.unwrap_or(false),
-        id,
-    })
 }
 
 fn progress(table: &Table, id: String) -> Result<Progress> {

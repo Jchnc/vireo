@@ -1,5 +1,6 @@
 //! A view's lines as the widgets every view of the sidebar is made of.
 
+use std::sync::Arc;
 use vireo_extensions::{
     Action, ButtonKind, Empty, Input, Link, MenuEntry, Node, Progress, Select, Text, Toggle, Tone,
     ViewValue,
@@ -8,6 +9,7 @@ use vireo_ui::form::{
     Button, ButtonKind as Look, FieldSize, IconButton, SearchField, SelectField, Switch, TextField,
 };
 use vireo_ui::gpui::assets::IconName;
+
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
@@ -22,7 +24,7 @@ use vireo_ui::sidebar::{EmptyState, INSET, LinkButton, ROW_INSET, SectionHeader,
 use vireo_ui::zoom::zoomed;
 
 use super::inline::{self, Style};
-use super::lines::{self, Branch, Header, Line, RowLine};
+use super::lines::{Branch, Header, Line, ListInfo, RowLine};
 use super::selection::DraggedRows;
 use super::view::ExtensionView;
 use crate::drag::DragChip;
@@ -42,11 +44,51 @@ impl ExtensionView {
         let Some(line) = self.lines.get(ix).cloned() else {
             return div().into_any_element();
         };
+        self.draw_line(ix, &line, window, cx)
+    }
+
+    /// The element of `line`, whose elements are told apart from those of other lines by `ix`.
+    pub(super) fn draw_line(
+        &mut self,
+        ix: usize,
+        line: &Line,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match line {
-            Line::Header(header) => Self::header_line(ix, &header, cx),
-            Line::Row(row) => self.row_line(ix, &row, window, cx),
-            Line::Block(node) => self.block_line(ix, &node, window, cx),
+            Line::Header(header) => Self::header_line(ix, header, cx),
+            Line::Row(row) => self.row_line(ix, row, window, cx),
+            Line::Block(node) => self.block_line(ix, node, window, cx),
+            Line::Drop(list) => self.drop_line(ix, list, cx),
         }
+    }
+
+    /// The place rows can be dropped on a list that has none.
+    fn drop_line(&mut self, ix: usize, list: &Arc<ListInfo>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (view, group, id) = (self.id, list.group.clone(), list.id.clone());
+        let target = Arc::clone(list);
+        div()
+            .id(("ext-drop", ix))
+            .mx(zoomed(INSET))
+            .h(zoomed(32.0))
+            .rounded(zoomed(4.0))
+            .border_1()
+            .border_dashed()
+            .border_color(theme.border)
+            .drag_over::<DraggedRows>(move |style, from, _, _| {
+                if from.view == view
+                    && (from.list == id || (group.is_some() && from.group == group))
+                {
+                    style.border_color(theme.primary)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, from: &DraggedRows, _, cx| {
+                this.drop_rows_into(from, &target, cx);
+            }))
+            .into_any_element()
     }
 
     fn header_line(ix: usize, header: &Header, cx: &mut Context<Self>) -> AnyElement {
@@ -104,7 +146,7 @@ impl ExtensionView {
         let focused = self.focus_handle_contains(window, cx);
         let (click, disclose, press) = (row.id.clone(), row.id.clone(), row.id.clone());
         let actions = Self::action_buttons(ix, &row.actions, Some(&row.id), cx);
-        let guides = (line.in_tree && line.depth > 0)
+        let guides = (line.in_tree && line.depth > 0 && !self.nested.contains(&row.id))
             .then(|| tree_guides::guides(ix, line.depth, self.scope.as_ref(), cx))
             .flatten();
         let item = ListRow::new(("ext-row", ix))
@@ -140,33 +182,64 @@ impl ExtensionView {
             (Some(_), Some(dragged)) => Self::draggable(item, dragged, &row.id, cx),
             _ => item.into_any_element(),
         };
-        div().w_full().px_1().child(item).into_any_element()
+        let mark = self
+            .drop_mark
+            .as_ref()
+            .filter(|mark| mark.row == row.id && cx.has_active_drag());
+        let recorder = self
+            .nested
+            .contains(&row.id)
+            .then(|| self.bounds_recorder(&row.id));
+        let accent = cx.theme().primary;
+        div()
+            .relative()
+            .w_full()
+            .px_1()
+            .child(item)
+            .children(recorder)
+            .when_some(mark, |el, mark| {
+                // The line where the rows would land: above the row or below it.
+                let line = div()
+                    .absolute()
+                    .left(zoomed(4.0))
+                    .right(zoomed(4.0))
+                    .h(zoomed(2.0))
+                    .rounded_full()
+                    .bg(accent);
+                el.child(if mark.after {
+                    line.bottom(zoomed(-1.0))
+                } else {
+                    line.top(zoomed(-1.0))
+                })
+            })
+            .into_any_element()
     }
 
-    /// `item`, which can be picked up and dropped on another row of its list.
+    /// `item`, which can be picked up and dropped on another row of a list of its group.
     fn draggable(
         item: ListRow,
         dragged: DraggedRows,
         id: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (view, list) = (dragged.view, dragged.list.clone());
         let target = id.to_owned();
-        let highlight = cx.theme().list_active;
-        let accent = cx.theme().primary;
+        let over = id.to_owned();
+        let leave = id.to_owned();
         item.on_drag(dragged, |dragged, _, _, cx| {
             cx.new(|_| DragChip::new(dragged.label.clone()))
         })
-        .drag_over::<DraggedRows>(move |style, from, _, _| {
-            if from.view == view && from.list == list {
-                style.bg(highlight).border_color(accent)
-            } else {
-                style
-            }
-        })
+        .on_drag_move(cx.listener(
+            move |this, event: &vireo_ui::gpui::DragMoveEvent<DraggedRows>, _, cx| {
+                this.mark_drop(&over, event, cx);
+            },
+        ))
         .on_drop(cx.listener(move |this, from: &DraggedRows, _, cx| {
             this.drop_rows(from, &target, cx);
         }))
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| this.clear_drop_mark(&leave, cx)),
+        )
         .into_any_element()
     }
 
@@ -174,11 +247,14 @@ impl ExtensionView {
     /// the view opens. Its entries run their functions with the key of the row and of those
     /// selected with it. Nothing when no row asked for it, or the row has no entries.
     pub(super) fn row_menu(&mut self, cx: &mut Context<Self>) -> Menu {
+        if let Some(menu) = self.table_menu(cx) {
+            return menu;
+        }
         let Some(id) = self.menu_row.take() else {
             return Menu::new();
         };
-        let entries = lines::find_row(&self.lines, &id)
-            .and_then(|at| lines::row_at(&self.lines, at))
+        let entries = self
+            .row_by_id(&id)
             .map(|line| line.row.menu.clone())
             .unwrap_or_default();
         menu_of(&cx.weak_entity(), &entries, &id)
@@ -196,7 +272,8 @@ impl ExtensionView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
-            Node::Text(text) => paragraph(text, cx),
+            Node::Text(text) if text.spans.is_empty() => paragraph(text, cx),
+            Node::Text(text) => Self::rich_paragraph(text, cx),
             Node::Button(button) => toolbar()
                 .child(Self::button(ix, button, cx))
                 .into_any_element(),
@@ -214,10 +291,15 @@ impl ExtensionView {
                 .into_any_element(),
             // A section or a list is laid out into lines of its own.
             Node::Section(_) | Node::List(_) => div().into_any_element(),
+            other => self.rich_block(ix, other, window, cx),
         }
     }
 
-    fn button(ix: usize, button: &vireo_extensions::Button, cx: &mut Context<Self>) -> Button {
+    pub(super) fn button(
+        ix: usize,
+        button: &vireo_extensions::Button,
+        cx: &mut Context<Self>,
+    ) -> Button {
         let handler = button.on_click.clone();
         let look = match button.kind {
             ButtonKind::Primary => Look::Primary,
@@ -351,7 +433,7 @@ fn disclosure(branch: Branch) -> Disclosure {
 }
 
 /// The color a tone is drawn in; the plain tone is the color of the text around it.
-fn tone_color(tone: Option<Tone>, cx: &Context<ExtensionView>) -> Option<Hsla> {
+pub(super) fn tone_color(tone: Option<Tone>, cx: &Context<ExtensionView>) -> Option<Hsla> {
     let theme = cx.theme();
     Some(match tone? {
         Tone::Muted => theme.muted_foreground,
@@ -361,6 +443,41 @@ fn tone_color(tone: Option<Tone>, cx: &Context<ExtensionView>) -> Option<Hsla> {
         Tone::Warning => theme.warning,
         Tone::Error => theme.danger,
     })
+}
+
+/// A short word in a pill, tinted by `tone`; without one the pill is a quiet grey.
+pub(super) fn pill(
+    label: &str,
+    tone: Option<Tone>,
+    icon: Option<IconName>,
+    cx: &Context<ExtensionView>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let color = tone_color(tone, cx);
+    h_flex()
+        .flex_none()
+        .items_center()
+        .gap(zoomed(3.0))
+        .h(zoomed(18.0))
+        .px(zoomed(7.0))
+        .rounded_full()
+        .text_size(zoomed(11.0))
+        .bg(color.map_or(theme.secondary, |color| color.opacity(0.14)))
+        .text_color(color.unwrap_or(theme.secondary_foreground))
+        .when_some(icon, |el, icon| {
+            el.child(vireo_ui::gpui::component::Icon::new(icon).size(zoomed(11.0)))
+        })
+        .child(label.to_owned())
+        .into_any_element()
+}
+
+/// The pill of a cell of a table.
+pub(super) fn cell_pill(
+    label: &str,
+    tone: Option<Tone>,
+    cx: &Context<ExtensionView>,
+) -> AnyElement {
+    pill(label, tone, None, cx)
 }
 
 fn tinted(label: &str, tone: Option<Tone>, cx: &Context<ExtensionView>) -> AnyElement {

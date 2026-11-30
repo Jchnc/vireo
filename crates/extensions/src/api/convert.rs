@@ -70,14 +70,20 @@ fn lua_to_json_at(value: &Value, depth: usize) -> std::result::Result<Json, Stri
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 Json::Array(items)
             } else {
-                let mut entries = serde_json::Map::new();
+                let mut pairs = Vec::new();
                 for pair in table.pairs::<Value, Value>() {
                     let (key, item) = pair.map_err(|error| error.to_string())?;
                     let Value::String(key) = key else {
                         return Err("a stored table is a list or has only text keys".to_owned());
                     };
                     let key = key.to_str().map_err(|_| "keys must be text".to_owned())?;
-                    entries.insert(key.to_owned(), lua_to_json_at(&item, depth + 1)?);
+                    pairs.push((key.to_owned(), item));
+                }
+                // In order, so that the same table is always the same text.
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut entries = serde_json::Map::new();
+                for (key, item) in pairs {
+                    entries.insert(key, lua_to_json_at(&item, depth + 1)?);
                 }
                 Json::Object(entries)
             }

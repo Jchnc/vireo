@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mlua::{Error, Function, Lua, Result, Table, Value};
 
 use super::build::{self, Built};
+use super::surface::{Template, base_of};
 use super::tree::{HandlerId, ToolAction, ViewTool, ViewTree};
 use super::{ViewEvent, ViewState, ViewUpdate, ViewValue};
 use crate::host::{Request, RequestSink};
@@ -18,31 +19,37 @@ use crate::manifest::MAX_VIEW_TOOLS;
 use crate::worker::describe;
 
 /// What the script registered for one view, and what the interface knows of it.
-struct Slot {
-    render: Function,
+pub(super) struct Slot {
+    /// What describes it; a web page has none, and nothing is ever drawn of it.
+    pub(super) render: Option<Function>,
+    /// The functions a web page hears with.
+    pub(super) web: Option<super::surface::WebHandlers>,
     /// The `view` table the render function is called with.
-    object: Table,
+    pub(super) object: Table,
     /// The interface shows the view; until it does nothing is drawn.
-    shown: bool,
+    pub(super) shown: bool,
     /// The render function is due.
-    stale: bool,
+    pub(super) stale: bool,
     /// A tree the script handed over with `view:render(tree)`.
-    pushed: Option<Value>,
+    pub(super) pushed: Option<Value>,
     /// The tree the interface has.
-    last: Option<Arc<ViewTree>>,
+    pub(super) last: Option<Arc<ViewTree>>,
     /// The functions the ids of `last` name.
-    handlers: HashMap<String, Function>,
+    pub(super) handlers: HashMap<String, Function>,
     /// Rows with lazy children that the person opened.
-    open_lazy: HashSet<String>,
+    pub(super) open_lazy: HashSet<String>,
     /// The latest event the interface sent that has been dealt with.
-    handled: u64,
+    pub(super) handled: u64,
     /// The interface waits to hear that `handled` was reached.
-    owed: bool,
+    pub(super) owed: bool,
 }
 
 #[derive(Default)]
-struct Shared {
-    slots: HashMap<String, Slot>,
+pub(super) struct Shared {
+    pub(super) slots: HashMap<String, Slot>,
+    /// What a page that has an instance for each document or each name is made from, by the
+    /// id of the page.
+    pub(super) templates: HashMap<String, Template>,
     /// The functions of the tools a script set in the headers of its views, by view and then by
     /// the id the interface sends back.
     tools: HashMap<String, HashMap<String, Function>>,
@@ -52,23 +59,34 @@ struct Shared {
 /// and the worker, which feeds it events and asks it to update the interface.
 #[derive(Clone)]
 pub(crate) struct ViewRuntime {
-    extension: Arc<str>,
-    sink: RequestSink,
+    pub(super) extension: Arc<str>,
+    pub(super) sink: RequestSink,
     declared: Arc<HashSet<String>>,
+    /// The pages the manifest declares.
+    pub(super) pages: Arc<HashSet<String>>,
+    /// What the interface told the host, which the `document` of a page reads.
+    pub(super) snapshot: Arc<crate::snapshot::Shared>,
     shared: Arc<Mutex<Shared>>,
 }
 
 impl ViewRuntime {
-    pub(crate) fn new(extension: &str, declared: HashSet<String>, sink: RequestSink) -> Self {
+    pub(crate) fn new(
+        extension: &str,
+        (declared, pages): (HashSet<String>, HashSet<String>),
+        snapshot: Arc<crate::snapshot::Shared>,
+        sink: RequestSink,
+    ) -> Self {
         Self {
             extension: extension.into(),
             sink,
             declared: Arc::new(declared),
+            pages: Arc::new(pages),
+            snapshot,
             shared: Arc::new(Mutex::new(Shared::default())),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Shared> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -82,29 +100,39 @@ impl ViewRuntime {
         if self.lock().slots.contains_key(id) {
             return Err(Error::runtime(format!("view `{id}` is already registered")));
         }
-        let object = self.object(lua, id)?;
-        self.lock().slots.insert(
-            id.to_owned(),
-            Slot {
-                render,
-                object,
-                shown: false,
-                stale: false,
-                pushed: None,
-                last: None,
-                handlers: HashMap::new(),
-                open_lazy: HashSet::new(),
-                handled: 0,
-                owed: false,
-            },
-        );
+        let slot = self.slot(lua, id, Some(render), None)?;
+        self.lock().slots.insert(id.to_owned(), slot);
         Ok(())
+    }
+
+    /// A slot for the view or page `key`, which nothing has been shown of yet.
+    pub(super) fn slot(
+        &self,
+        lua: &Lua,
+        key: &str,
+        render: Option<Function>,
+        web: Option<super::surface::WebHandlers>,
+    ) -> Result<Slot> {
+        Ok(Slot {
+            render,
+            web,
+            object: self.object(lua, key)?,
+            shown: false,
+            stale: false,
+            pushed: None,
+            last: None,
+            handlers: HashMap::new(),
+            open_lazy: HashSet::new(),
+            handled: 0,
+            owed: false,
+        })
     }
 
     /// The `view` table a render function receives.
     fn object(&self, lua: &Lua, id: &str) -> Result<Table> {
         let object = lua.create_table()?;
-        object.set("id", id)?;
+        object.set("id", base_of(id))?;
+        self.page_members(lua, &object, id)?;
         let runtime = self.clone();
         let view = id.to_owned();
         object.set(
@@ -209,7 +237,11 @@ impl ViewRuntime {
 
     /// Takes in an event of the interface. The functions it names run now;
     /// the view is drawn again by [`flush`](Self::flush).
-    pub(crate) fn event(&self, id: &str, event: ViewEvent, seq: u64) -> Result<()> {
+    pub(crate) fn event(&self, lua: &Lua, id: &str, event: ViewEvent, seq: u64) -> Result<()> {
+        // A page that has an instance for each document is made when its first one is shown.
+        if matches!(event, ViewEvent::Show) {
+            self.instantiate(lua, id)?;
+        }
         let call = {
             let mut shared = self.lock();
             // A tool of the header is a function of the script that no tree names.
@@ -283,7 +315,11 @@ impl ViewRuntime {
             .lock()
             .slots
             .iter()
-            .filter(|(_, slot)| slot.shown && (slot.stale || slot.pushed.is_some() || slot.owed))
+            .filter(|(_, slot)| {
+                slot.render.is_some()
+                    && slot.shown
+                    && (slot.stale || slot.pushed.is_some() || slot.owed)
+            })
             .map(|(id, _)| id.clone())
             .collect();
         due.sort_unstable();
@@ -329,6 +365,9 @@ impl ViewRuntime {
             };
             let stale = std::mem::take(&mut slot.stale);
             (slot.render.clone(), slot.object.clone(), stale)
+        };
+        let Some(render) = render else {
+            return Ok(None);
         };
         // The function may hand the tree back, or push it with `view:render`.
         let returned = if stale {
@@ -386,7 +425,8 @@ fn call_with(function: &Function, value: ViewValue) -> Result<()> {
             keys,
             target,
             after,
-        } => function.call::<()>((keys, target, if after { "after" } else { "before" })),
+            from,
+        } => function.call::<()>((keys, target, if after { "after" } else { "before" }, from)),
     }
 }
 

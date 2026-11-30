@@ -40,6 +40,7 @@ use vireo_webview::{Chord, Chords, Emulation, Event, Failure, Options, WebView};
 
 pub(crate) use home::announce;
 use page::{Paint, Shadow};
+pub(crate) use page::{background, background_rgb};
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
@@ -182,7 +183,7 @@ impl Focusable for BrowserView {
 
 /// Where the web view keeps its cookies, cache and storage: in the
 /// configuration folder of Vireo, apart from every other browser's.
-fn profile_dir() -> PathBuf {
+pub(crate) fn profile_dir() -> PathBuf {
     vireo_platform::config_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("webview")
@@ -199,13 +200,14 @@ impl BrowserView {
         cx: &mut Context<Self>,
     ) -> Self {
         let (sender, mut receiver) = mpsc::unbounded();
-        let (options_dark, options_background) = (cx.theme().is_dark(), page::background_rgb(cx));
+        let (options_dark, options_background) = (cx.theme().is_dark(), background_rgb(cx));
         let options = Options {
             parent: vireo_ui::native_window(window).unwrap_or_default(),
             profile: profile_dir(),
             dark: options_dark,
             background: options_background,
             url: url.clone(),
+            panel: None,
         };
         let webview = Rc::new(WebView::create(&options, sender));
         let events = cx.spawn_in(window, async move |this, cx| {
@@ -380,7 +382,7 @@ impl BrowserView {
                 });
             }
             Event::Focus(true) => window.focus(&self.page_focus, cx),
-            Event::Focus(false) => {}
+            Event::Focus(false) | Event::Message(_) => {}
             Event::CloseRequested => cx.emit(BrowserEvent::Close),
             Event::Snapshot(picture) => self.take_picture(picture),
         }
@@ -614,7 +616,7 @@ impl BrowserView {
 }
 
 /// The keystroke the keymap sees for a chord of the page.
-fn keystroke(chord: Chord) -> Keystroke {
+pub(crate) fn keystroke(chord: Chord) -> Keystroke {
     Keystroke {
         modifiers: Modifiers {
             control: chord.ctrl,
@@ -662,7 +664,7 @@ fn interface_chord(context: Option<&str>, key: &str, modifiers: Modifiers) -> Op
 impl Render for BrowserView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Pages that ask see the theme, and a page that has not drawn yet shows its color.
-        let colors = (cx.theme().is_dark(), page::background_rgb(cx));
+        let colors = (cx.theme().is_dark(), background_rgb(cx));
         if colors != self.colors {
             self.webview.set_dark(colors.0);
             self.webview.set_background(colors.1);

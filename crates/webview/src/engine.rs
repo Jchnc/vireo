@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[cfg(windows)]
 mod webview2;
@@ -148,6 +149,25 @@ pub enum Event {
     /// What the page looks like, as a JPEG, asked for with [`WebView::capture`]; `None` when
     /// it could not be had.
     Snapshot(Option<Vec<u8>>),
+    /// The page of a panel posted this message, as JSON.
+    Message(String),
+}
+
+/// What makes a web view the panel of an extension rather than a browser page: the page is
+/// the extension's own, its files are served from its folder and nothing else is loaded, and it
+/// can post messages to the extension and hear its.
+#[derive(Debug, Clone)]
+pub struct Panel {
+    /// The name of the pretend server the page is at; `https://<host>/` is the folder.
+    pub host: String,
+    /// The folder of the extension, the only place files are served from.
+    pub root: PathBuf,
+    /// A document that is served at `/__html` instead of a file, for a panel the script wrote.
+    pub html: Option<Arc<str>>,
+    /// Whether the page may load from, and be taken to, other places on the network.
+    pub network: bool,
+    /// What runs in every document before its own scripts: the bridge and the theme.
+    pub script: String,
 }
 
 /// What a web view is made with.
@@ -165,4 +185,6 @@ pub struct Options {
     pub background: [u8; 3],
     /// What to show first.
     pub url: Option<String>,
+    /// Set for the panel of an extension.
+    pub panel: Option<Panel>,
 }

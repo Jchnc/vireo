@@ -8,19 +8,25 @@
 //! extension therefore shows a quiet placeholder where its view will be, and never holds up
 //! the window.
 
+mod chart;
 mod draw;
 mod id;
 mod inline;
 mod lines;
+mod nav;
+mod rich;
 mod selection;
+mod table;
 mod view;
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
 use vireo_ui::gpui::{App, KeyBinding, actions};
 
+use crate::actions::{RedoDocument, UndoDocument};
+
 pub(crate) use id::ViewId;
-pub(crate) use view::{ExtensionView, tools};
+pub(crate) use view::{ExtensionView, Surface, tools};
 
 pub(crate) const KEY_CONTEXT: &str = "ExtensionView";
 
@@ -55,5 +61,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("shift-up", ExtendPrevious, context),
         KeyBinding::new("shift-down", ExtendNext, context),
         KeyBinding::new("ctrl-a", SelectAll, context),
+        KeyBinding::new("ctrl-z", UndoDocument, context),
+        KeyBinding::new("ctrl-y", RedoDocument, context),
+        KeyBinding::new("ctrl-shift-z", RedoDocument, context),
     ]);
 }

@@ -42,6 +42,7 @@ mod conflicts;
 mod debug;
 mod ghost;
 mod inline;
+mod lens;
 mod lightbulb;
 mod marks;
 mod minimap;
@@ -56,6 +57,7 @@ use conflicts::ConflictMarks;
 use debug::DebugMarks;
 use ghost::Ghost;
 use inline::Inline;
+use lens::LensMarks;
 use lightbulb::BulbMark;
 use marks::FoldMarks;
 pub(crate) use minimap::{Grip, Mark, Minimap, Row};
@@ -159,6 +161,8 @@ pub(crate) struct Frame {
     bulb: BulbMark,
     /// Merge conflicts: tints, links and scrollbar marks.
     conflicts: ConflictMarks,
+    /// Code lenses after lines.
+    lens: LensMarks,
     /// The overview along the right edge.
     minimap: Option<Minimap>,
     /// Where the pointer changes its shape or a click lands.
@@ -191,6 +195,8 @@ struct Hitboxes {
     bulb: Vec<Hitbox>,
     /// Over the links of merge conflicts.
     conflicts: Vec<Hitbox>,
+    /// Over the code lenses.
+    lens: Vec<Hitbox>,
     /// Over the chips in the text, which a click opens.
     chips: Vec<Hitbox>,
 }
@@ -205,10 +211,11 @@ impl Hitboxes {
             &DebugMarks,
             (&BookmarkMarks, &BulbMark),
         ),
-        chips: &ChipMarks,
+        (chips, lens): (&ChipMarks, &LensMarks),
         window: &mut Window,
     ) -> Self {
         Self {
+            lens: hitboxes(&lens.hits, window),
             chips: hitboxes(&chips.hits(), window),
             folds: hitboxes(folds, window),
             changes: hitboxes(changes, window),
@@ -321,6 +328,7 @@ impl Element for EditorElement {
             .chain(&boxes.bookmarks)
             .chain(&boxes.bulb)
             .chain(&boxes.conflicts)
+            .chain(&boxes.lens)
             .chain(&boxes.chips)
         {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
@@ -483,6 +491,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
     frame.inline.paint(line_height, window, cx);
     frame.adornments.paint_texts(line_height, window, cx);
     frame.conflicts.paint_links(line_height, window, cx);
+    frame.lens.paint(line_height, window, cx);
     for cursor in &frame.cursors {
         window.paint_quad(if frame.hollow_cursors {
             fill(*cursor, Hsla::transparent_black())
@@ -673,9 +682,9 @@ impl EditorView {
                 inline.has(row)
             });
         annotations.underlines.append(&mut adornments.underlines);
-        let ghost = self.blame_ghost(text, &grid, &style, (&inline, &bulb), (window, cx));
+        let (lens, ghost) =
+            self.after_line_text(text, (&grid, &style), (&inline, &bulb), (window, cx));
         let conflicts = self.conflict_marks(&rows, &shaped, &grid, &style, (window, cx));
-        self.changes.hits.clone_from(&annotations.markers.hits);
 
         let background = to_hsla(colors.editor_background);
         let glyphs = cursor_glyphs(focused, &decorations.glyphs, background, &style, window);
@@ -723,7 +732,7 @@ impl EditorView {
             hitboxes: Hitboxes::new(
                 (&marks.hits, &annotations.markers.hits),
                 (&inline, &run, &conflicts, &debug, (&bookmarks, &bulb)),
-                &annotations.chips,
+                (&annotations.chips, &lens),
                 window,
             ),
             annotations,
@@ -737,6 +746,7 @@ impl EditorView {
             bookmarks,
             bulb,
             conflicts,
+            lens,
             minimap,
             hint_tips: Vec::new(),
             run_tips: Vec::new(),
@@ -995,10 +1005,12 @@ impl EditorView {
         let hints = hint_boxes(rows, shaped, grid);
         let chips = self.chip_marks(rows, shaped, grid, digit_width, cx);
         self.chip_hits = chips.hits();
+        let markers = self.change_markers(rows, grid, layout.gutter, cx);
+        self.changes.hits.clone_from(&markers.hits);
         Annotations {
             chips,
             underlines: self.squiggles(rows, shaped, grid, digit_width, cx),
-            markers: self.change_markers(rows, grid, layout.gutter, cx),
+            markers,
             occurrences: self.occurrence_boxes(rows, shaped, grid),
             matches: self.match_boxes(rows, shaped, grid),
             brackets: self.bracket_boxes(rows, shaped, grid),

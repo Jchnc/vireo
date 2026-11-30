@@ -11,6 +11,7 @@ use ropey::Rope;
 use serde_json::{Map, Value};
 use vireo_fs::Fs;
 
+use crate::languages::Providers;
 use crate::storage::{Storage, WorkspaceKey};
 use crate::worker::Job;
 
@@ -89,6 +90,25 @@ impl EditorSnapshot {
     }
 }
 
+/// A file opened in a page of an extension that edits its type, as of the last time the
+/// interface or the page's script changed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentSnapshot {
+    /// Path of the file.
+    pub path: String,
+    /// What the file holds now, with what the page changed and has not saved.
+    pub text: Arc<str>,
+    /// What the file holds on disk.
+    pub saved: Arc<str>,
+}
+
+impl DocumentSnapshot {
+    /// Whether the page changed the text since it was saved.
+    pub fn is_dirty(&self) -> bool {
+        self.text != self.saved
+    }
+}
+
 /// A folder open in the window, and the file system its files are on: the local disk, or the
 /// machine of a remote folder, whose paths are only meaningful to that file system.
 #[derive(Clone)]
@@ -125,10 +145,14 @@ pub(crate) struct Shared {
     folders: RwLock<Vec<Folder>>,
     /// The file the open workspace is saved in, if it is.
     workspace_file: RwLock<Option<PathBuf>>,
+    /// The documents open in pages, by the key of the page.
+    documents: RwLock<HashMap<String, Arc<DocumentSnapshot>>>,
     /// Setting values people have set, by extension id.
     settings: RwLock<HashMap<String, Map<String, Value>>>,
     /// What extensions remember between runs.
     pub(crate) storage: Storage,
+    /// The language providers the scripts registered.
+    pub(crate) providers: Providers,
     /// The queue of each running extension, by id, which calls from another extension go to.
     mailboxes: RwLock<HashMap<String, Sender<Job>>>,
 }
@@ -143,6 +167,29 @@ impl Shared {
 
     pub(crate) fn set_editor(&self, snapshot: Option<EditorSnapshot>) {
         *self.editor.write().unwrap_or_else(PoisonError::into_inner) = snapshot.map(Arc::new);
+    }
+
+    pub(crate) fn document(&self, key: &str) -> Option<Arc<DocumentSnapshot>> {
+        self.documents
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .cloned()
+    }
+
+    pub(crate) fn set_document(&self, key: &str, document: Option<DocumentSnapshot>) {
+        let mut all = self
+            .documents
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        match document {
+            Some(document) => {
+                all.insert(key.to_owned(), Arc::new(document));
+            }
+            None => {
+                all.remove(key);
+            }
+        }
     }
 
     /// The open folders, the project first.

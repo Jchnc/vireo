@@ -1,0 +1,374 @@
+//! A web page of an extension, shown in a tab.
+//!
+//! The page is drawn by the web view, in a window laid over a rectangle of this view, as the
+//! browser's pages are. It is the extension's own: its files are served from the extension's
+//! folder and nothing else, it hears the theme as CSS variables that follow the interface, and
+//! it talks to its script through `vireo.postMessage` and `vireo.onmessage`. The web view starts
+//! when the tab is opened, never before.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use vireo_ui::ActiveVireoTheme as _;
+use vireo_ui::gpui::assets::IconName;
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use vireo_ui::gpui::{
+    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, Styled as _, Task, Window, canvas, div,
+};
+use vireo_ui::loading::{Spinner, after_delay};
+use vireo_ui::occlusion;
+use vireo_ui::zoom::zoomed;
+use vireo_webview::{Event, Failure, Hole, Layout, Options, Panel, Rect, WebView};
+
+use crate::browser;
+
+/// The bridge that runs in every document of a panel.
+const BRIDGE: &str = include_str!("web_panel/bridge.js");
+
+/// What a panel tells the window.
+pub(crate) enum WebPanelEvent {
+    /// The page posted this message, as JSON.
+    Message(String),
+    /// The page asked to be closed.
+    Close,
+}
+
+impl EventEmitter<WebPanelEvent> for WebPanel {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Status {
+    Starting,
+    Ready,
+    Failed(Failure),
+    Crashed,
+}
+
+/// Where a panel's document comes from.
+pub(crate) enum Source {
+    /// An HTML file of the extension folder, by its path inside it.
+    File(String),
+    /// A document a script wrote.
+    Html(Arc<str>),
+}
+
+/// A web page of an extension.
+pub(crate) struct WebPanel {
+    webview: Rc<WebView>,
+    status: Status,
+    focus: FocusHandle,
+    /// The CSS the page was last given, to send it again only when the theme changed.
+    theme: String,
+    /// Whether the first document has loaded, before which a message would find no listener.
+    loaded: bool,
+    /// What was posted before that, in order.
+    waiting: Vec<String>,
+    _events: Task<()>,
+    /// Lets what the interface draws over the page cut it away: a menu, the palette, a toast.
+    _watch: occlusion::Watch,
+}
+
+impl Focusable for WebPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// The CSS variables of the theme the page sees, and the plain defaults of a document.
+fn theme_css(cx: &App) -> String {
+    let theme = cx.theme();
+    let colors = &cx.vireo_theme().colors;
+    let mode = if theme.is_dark() { "dark" } else { "light" };
+    let (ui, mono) = (&theme.font_family, &theme.mono_font_family);
+    format!(
+        ":root{{color-scheme:{mode};\
+         --vireo-background:{};--vireo-surface:{};--vireo-elevated:{};--vireo-border:{};\
+         --vireo-border-focused:{};--vireo-text:{};--vireo-text-muted:{};--vireo-text-disabled:{};\
+         --vireo-accent:{};--vireo-accent-text:{};--vireo-hover:{};--vireo-active:{};\
+         --vireo-selection:{};--vireo-error:{};--vireo-warning:{};--vireo-success:{};--vireo-info:{};\
+         --vireo-editor-background:{};--vireo-editor-text:{};\
+         --vireo-font:\"{ui}\",system-ui,sans-serif;--vireo-mono-font:\"{mono}\",monospace;\
+         --vireo-radius:6px}}\
+         :where(html){{background:var(--vireo-background);color:var(--vireo-text);\
+         font:13px/1.45 var(--vireo-font)}}\
+         :where(code,pre,kbd){{font-family:var(--vireo-mono-font)}}",
+        colors.background,
+        colors.surface,
+        colors.elevated_surface,
+        colors.border,
+        colors.border_focused,
+        colors.text,
+        colors.text_muted,
+        colors.text_disabled,
+        colors.accent,
+        colors.accent_foreground,
+        colors.hover,
+        colors.active,
+        colors.selection,
+        colors.error,
+        colors.warning,
+        colors.success,
+        colors.info,
+        colors.editor_background,
+        colors.editor_foreground,
+    )
+}
+
+/// The name of the pretend server of the extension `id`: `https://<host>/` is its folder.
+pub(crate) fn host_of(id: &str) -> String {
+    format!("{}.vireo-ext.invalid", id.replace('.', "-"))
+}
+
+impl WebPanel {
+    /// Starts a web view for the page of the extension `id`, whose folder is `dir`.
+    pub(crate) fn new(
+        id: &str,
+        dir: PathBuf,
+        source: &Source,
+        network: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let host = host_of(id);
+        let theme = theme_css(cx);
+        let (path, html) = match source {
+            Source::File(file) => (file.clone(), None),
+            Source::Html(html) => ("__html".to_owned(), Some(Arc::clone(html))),
+        };
+        let mut url = url::Url::parse(&format!("https://{host}/")).expect("a valid address");
+        if let Ok(joined) = url.join(&path) {
+            url = joined;
+        }
+        let script = BRIDGE.replace(
+            "__VIREO_THEME__",
+            &serde_json::to_string(&theme).unwrap_or_else(|_| "\"\"".to_owned()),
+        );
+        let (sender, mut receiver) = mpsc::unbounded();
+        let options = Options {
+            parent: vireo_ui::native_window(window).unwrap_or_default(),
+            profile: browser::profile_dir(),
+            dark: cx.theme().is_dark(),
+            background: browser::background_rgb(cx),
+            url: Some(url.to_string()),
+            panel: Some(Panel {
+                host,
+                root: dir,
+                html,
+                network,
+                script,
+            }),
+        };
+        let webview = Rc::new(WebView::create(&options, sender));
+        webview.set_chords(browser::interface_chords(cx));
+        let events = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = receiver.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.handle(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            webview,
+            status: Status::Starting,
+            focus: cx.focus_handle(),
+            theme,
+            loaded: false,
+            waiting: Vec::new(),
+            _events: events,
+            _watch: occlusion::watch(cx),
+        }
+    }
+
+    /// The web view, which the window hides while the tab is behind another.
+    pub(crate) fn webview(&self) -> &WebView {
+        &self.webview
+    }
+
+    /// Tells the page which keys are the interface's.
+    pub(crate) fn set_chords(&self, cx: &App) {
+        self.webview.set_chords(browser::interface_chords(cx));
+    }
+
+    /// Sends a message, as JSON, which the page's `onmessage` hears. Messages sent before the
+    /// page has loaded wait for it.
+    pub(crate) fn post(&mut self, json: String) {
+        if self.loaded {
+            self.webview.post(&json);
+        } else {
+            self.waiting.push(json);
+        }
+    }
+
+    /// Gives the page the theme when it changed.
+    fn sync_theme(&mut self, cx: &App) {
+        let css = theme_css(cx);
+        if css == self.theme {
+            return;
+        }
+        self.webview.set_dark(cx.theme().is_dark());
+        self.webview.set_background(browser::background_rgb(cx));
+        if let Ok(quoted) = serde_json::to_string(&css) {
+            self.webview.run_script(&format!("vireo.__theme({quoted})"));
+        }
+        self.theme = css;
+    }
+
+    fn handle(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Ready => self.status = Status::Ready,
+            Event::Failed(failure) => self.status = Status::Failed(failure),
+            Event::Crashed => self.status = Status::Crashed,
+            Event::Loading(false) if !self.loaded => {
+                self.loaded = true;
+                for json in std::mem::take(&mut self.waiting) {
+                    self.webview.post(&json);
+                }
+            }
+            Event::Message(json) => cx.emit(WebPanelEvent::Message(json)),
+            Event::Chord(chord) => {
+                let stroke = browser::keystroke(chord);
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_keystroke(stroke, cx);
+                });
+            }
+            Event::Focus(true) => window.focus(&self.focus, cx),
+            Event::CloseRequested => cx.emit(WebPanelEvent::Close),
+            Event::NewWindow(url) if url.starts_with("http://") || url.starts_with("https://") => {
+                vireo_ui::link::open(&url, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+/// A whole number of device pixels, which is what a window can be placed at.
+#[allow(clippy::cast_possible_truncation)]
+fn device_pixels(logical: f32, scale: f32) -> i32 {
+    (logical * scale).round() as i32
+}
+
+/// Puts the window of the page over `bounds`, and cuts away what the interface draws over it.
+fn place(
+    webview: &WebView,
+    visible: bool,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = window.scale_factor();
+    let rect = |bounds: Bounds<Pixels>| Rect {
+        x: device_pixels(f32::from(bounds.origin.x), scale),
+        y: device_pixels(f32::from(bounds.origin.y), scale),
+        width: device_pixels(f32::from(bounds.size.width), scale),
+        height: device_pixels(f32::from(bounds.size.height), scale),
+    };
+    let holes = occlusion::take(window, cx)
+        .into_iter()
+        .map(|covered| Hole {
+            rect: rect(covered.bounds),
+        })
+        .collect();
+    webview.set_layout(&Layout {
+        bounds: rect(bounds),
+        visible,
+        zoom: 1.0,
+        viewport: None,
+        dpi: f64::from(scale),
+        holes,
+    });
+}
+
+impl Render for WebPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_theme(cx);
+        let theme = cx.theme().clone();
+        let showing = self.status == Status::Ready;
+        let webview = Rc::clone(&self.webview);
+        let note = |icon: IconName, title: &str, detail: &str| {
+            v_flex()
+                .gap(zoomed(6.0))
+                .items_center()
+                .max_w(zoomed(360.0))
+                .child(
+                    Icon::new(icon)
+                        .size(zoomed(28.0))
+                        .text_color(theme.muted_foreground.opacity(0.6)),
+                )
+                .child(div().text_size(zoomed(14.0)).child(title.to_owned()))
+                .child(
+                    div()
+                        .text_size(zoomed(12.0))
+                        .text_color(theme.muted_foreground)
+                        .text_center()
+                        .child(detail.to_owned()),
+                )
+        };
+        let standin = match &self.status {
+            Status::Starting => Some(
+                after_delay(
+                    v_flex().items_center().child(Spinner::new().size(18.0)),
+                    "web-panel-starting",
+                )
+                .into_any_element(),
+            ),
+            Status::Failed(Failure::RuntimeMissing) => Some(
+                note(
+                    IconName::TriangleAlert,
+                    "The web view is not installed",
+                    "This page needs the Microsoft Edge WebView2 runtime, which comes with Windows 11 and Edge.",
+                )
+                .into_any_element(),
+            ),
+            Status::Failed(Failure::Unsupported) => Some(
+                note(
+                    IconName::Globe,
+                    "Web pages are not available here",
+                    "This platform has no web view yet.",
+                )
+                .into_any_element(),
+            ),
+            Status::Failed(Failure::Other(reason)) => Some(
+                note(IconName::TriangleAlert, "The web view did not start", reason)
+                    .into_any_element(),
+            ),
+            Status::Crashed => Some(
+                note(
+                    IconName::TriangleAlert,
+                    "This page stopped working",
+                    "The process that draws it ended. Close the tab and open it again.",
+                )
+                .into_any_element(),
+            ),
+            Status::Ready => None,
+        };
+        div()
+            .id("web-panel")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .bg(browser::background(cx))
+            .children(standin.map(|standin| {
+                h_flex()
+                    .absolute()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(standin)
+            }))
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |_, bounds, window, cx| place(&webview, showing, bounds, window, cx),
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+}

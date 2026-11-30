@@ -1,0 +1,11 @@
+id = "vireo.project-pulse"
+name = "Project Pulse"
+version = "1.0.0"
+api = "1"
+description = "A dashboard page for the open project: its largest files, its languages and the notes left in its code."
+main = "init.luau"
+
+[[pages]]
+id = "vireo.project-pulse.dashboard"
+title = "Project Pulse"
+icon = "activity"

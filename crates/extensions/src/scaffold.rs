@@ -26,11 +26,19 @@ pub enum Template {
     View,
     /// A language: file types, comments and brackets, and room for a grammar.
     Language,
+    /// A page in a tab of the editor area.
+    Page,
 }
 
 impl Template {
     /// Every template, in the order they are offered.
-    pub const ALL: [Self; 4] = [Self::Command, Self::Theme, Self::View, Self::Language];
+    pub const ALL: [Self; 5] = [
+        Self::Command,
+        Self::Theme,
+        Self::View,
+        Self::Page,
+        Self::Language,
+    ];
 
     /// The name used on the command line.
     pub fn name(self) -> &'static str {
@@ -39,6 +47,7 @@ impl Template {
             Self::Theme => "theme",
             Self::View => "view",
             Self::Language => "language",
+            Self::Page => "page",
         }
     }
 
@@ -49,6 +58,7 @@ impl Template {
             Self::Theme => "A color theme that extends Vireo Dark",
             Self::View => "A view in the sidebar, drawn from a Luau description",
             Self::Language => "A language with a tree-sitter grammar built to WebAssembly",
+            Self::Page => "A page in a tab of the editor area, with tabs, a table and a chart",
         }
     }
 }
@@ -189,6 +199,11 @@ pub fn scaffold(
                 ("queries/outline.scm", language::OUTLINE),
             ],
         ),
+        Template::Page => (
+            PAGE_MANIFEST,
+            "init.luau",
+            &[("init.luau", PAGE_SCRIPT), ("README.md", PAGE_README)],
+        ),
         Template::Theme => (
             THEME_MANIFEST,
             "themes/{folder}.toml",
@@ -221,6 +236,69 @@ pub fn scaffold(
         id,
     })
 }
+
+const PAGE_MANIFEST: &str = r#"id = "{id}"
+name = "{title}"
+version = "0.1.0"
+api = "1"
+description = "Describe what {title} shows."
+main = "init.luau"
+
+[[pages]]
+id = "{id}.main"
+title = "{title}"
+icon = "layout-dashboard"
+"#;
+
+const PAGE_SCRIPT: &str = r#"--!strict
+-- A page is a tab of the editor area. Describe it with the elements of `vireo.ui`; Vireo draws
+-- it with its own widgets and draws it again after anything done in it.
+
+local ui = vireo.ui
+
+local counts = { 4, 7, 5, 9, 8 }
+
+vireo.pages.register("{id}.main", function(page)
+	return ui.tabs{
+		key = "tabs",
+		tabs = {
+			{ key = "summary", label = "Summary", content = ui.stack{
+				padding = 16,
+				ui.columns{
+					ui.stat{ label = "Total", value = tostring(#counts) },
+					ui.stat{ label = "Best", value = tostring(math.max(table.unpack(counts))), tone = "success" },
+				},
+				ui.chart{ type = "bar", values = counts },
+			} },
+			{ key = "details", label = "Details", content = ui.stack{
+				padding = 16,
+				ui.table{
+					columns = { "step", { key = "count", title = "Count", align = "end", sortable = true } },
+					rows = {
+						{ key = "a", step = "First", count = counts[1] },
+						{ key = "b", step = "Second", count = counts[2] },
+					},
+				},
+			} },
+		},
+	}
+end)
+"#;
+
+const PAGE_README: &str = r#"# {title}
+
+Describe what {title} shows. This page is shown on the extension's details page in Vireo.
+
+## Using it
+
+Run **{title}: {title}** from the command palette: every page an extension declares is listed
+there. `vireo.pages.open("{id}.main")` opens it from a command or a button.
+
+## Developing
+
+Open the command palette and run "Extensions: Develop Extension from Folder...", then choose this
+folder. Saving any file reloads the extension, and the page is drawn again.
+"#;
 
 const COMMAND_MANIFEST: &str = r#"id = "{id}"
 name = "{title}"

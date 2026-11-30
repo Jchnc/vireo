@@ -284,8 +284,10 @@ pub struct FileSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct FormatSettings {
     /// Who formats: `auto` (Vireo's own formatter for the kinds of file it has one for, else the
-    /// language server), `builtin`, `language_server`, `prettier` or `biome` (the one the
-    /// project has installed), or `off`. Set it for a language with a `"[language]"` block.
+    /// language server, else a formatter an extension registered), `builtin`, `language_server`,
+    /// `extension` (the formatter an extension registered for the language), `prettier` or
+    /// `biome` (the one the project has installed), or `off`. Set it for a language with a
+    /// `"[language]"` block.
     pub formatter: Formatter,
     /// Let `auto` run the `prettier` or `biome` the project has installed, when it has one,
     /// instead of Vireo's own formatter.
@@ -330,6 +332,8 @@ pub enum Formatter {
     Builtin,
     /// The language server of the file.
     LanguageServer,
+    /// The formatter an extension registered for the language.
+    Extension,
     /// The `prettier` the project has installed.
     Prettier,
     /// The `biome` the project has installed.

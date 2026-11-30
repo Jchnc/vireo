@@ -234,6 +234,7 @@ icon_assets!(
         ZoomOut,
         X,
         Smartphone,
+        Table,
         Tablet,
         Laptop,
         Monitor,

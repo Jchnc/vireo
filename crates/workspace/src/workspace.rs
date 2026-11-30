@@ -23,6 +23,10 @@ mod empty_space;
 mod env_values;
 mod exchange;
 mod explain;
+mod ext_diagnostics;
+mod ext_format;
+mod ext_inline;
+mod ext_language;
 mod extension_develop;
 mod extension_edits;
 mod extension_manager;
@@ -52,6 +56,7 @@ mod navigate;
 mod onboarding;
 mod operations;
 mod outline;
+mod pages;
 mod panel;
 mod parts;
 mod perf;
@@ -81,6 +86,7 @@ mod sidebar;
 mod snippets;
 mod stash;
 mod state;
+mod surface_documents;
 mod symbols;
 mod sync;
 mod tab_drag;
@@ -252,6 +258,12 @@ pub struct Workspace {
     visited: Option<vireo_ui::gpui::WeakEntity<EditorView>>,
     /// What the window keeps for extensions: status items, marks, event timers.
     extensions: extension_sync::ExtensionState,
+    /// What the window keeps of the questions it asked language providers of extensions.
+    ext_language: ext_language::ExtLanguage,
+    /// The suggestions after the cursor and the code lenses.
+    ext_inline: ext_inline::Inline,
+    /// What extensions reported with `vireo.diagnostics`.
+    extension_diagnostics: ext_diagnostics::ExtensionDiagnostics,
     terminal: Option<(Entity<TerminalPanel>, Subscription)>,
     /// Which view the bottom panel shows, when it is open.
     bottom: Option<crate::bottom_tabs::Tab>,
@@ -396,6 +408,9 @@ impl Workspace {
             remembered: Remembered::default(),
             visited: None,
             extensions: extension_sync::ExtensionState::default(),
+            ext_language: ext_language::ExtLanguage::default(),
+            ext_inline: ext_inline::Inline::default(),
+            extension_diagnostics: ext_diagnostics::ExtensionDiagnostics::default(),
             terminal: None,
             bottom: None,
             problems,
@@ -555,8 +570,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let EditorEvent::Pasted { range, version } = &event {
-            self.link_pasted_mentions(editor, range.clone(), *version, window, cx);
+        if self.inline_event(editor, &event, window, cx) {
+            return;
         }
         match event {
             EditorEvent::Changed => self.editor_changed(editor, window, cx),
@@ -623,6 +638,7 @@ impl Workspace {
             EditorEvent::SignatureHelpRequested { offset } => {
                 self.lsp_signature_help(editor, offset, window, cx);
             }
+            EditorEvent::InlineSuggestionRequested | EditorEvent::CodeLensClicked { .. } => {}
             EditorEvent::BlameRequested => self.load_blame(editor, cx),
             EditorEvent::CommitDetailsRequested { id } => {
                 Self::load_commit_details(editor, id, cx);
@@ -674,6 +690,8 @@ impl Workspace {
         self.schedule_diff(editor, cx);
         self.follow_marked_lines(editor, cx);
         self.extension_text_changed(editor, cx);
+        self.ext_text_changed(editor, window, cx);
+        self.ext_inline_text_changed(editor, window, cx);
         self.sync_window_title(window, cx);
         cx.notify();
     }
@@ -696,6 +714,7 @@ impl Workspace {
         self.docs.open(view.entity_id());
         self.lsp_open(&view, window, cx);
         self.schedule_outline(&view, window, cx);
+        self.refresh_ext_features_on_open(&view, window, cx);
         self.load_git_base(&view, cx);
         self.apply_editor_settings(&view, window, cx);
         self.setup_note_editor(&view, cx);
@@ -712,6 +731,7 @@ impl Workspace {
         self.apply_breakpoint_marks(&view, cx);
         self.apply_bookmark_marks(&view, cx);
         self.draw_extension_marks(&view, None, cx);
+        self.draw_extension_diagnostics(&view, cx);
         let opened = view.clone();
         let key = TabKey::Editor(view.entity_id());
         let item = Item {
@@ -784,6 +804,14 @@ impl Workspace {
     }
 
     fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_with_default_editor(&path, window, cx) {
+            return;
+        }
+        self.open_path_as_text(path, window, cx);
+    }
+
+    /// Opens `path` in the text editor, whatever editors extensions offer for its type.
+    fn open_path_as_text(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.open_editor(&path, cx) {
             self.activate_editor(&editor, window, cx);
             return;
@@ -995,6 +1023,10 @@ impl Workspace {
             return;
         }
         if let Some(handle) = self.active_request_focus(cx) {
+            window.focus(&handle, cx);
+            return;
+        }
+        if let Some(handle) = self.active_surface_focus(cx) {
             window.focus(&handle, cx);
             return;
         }
@@ -1272,6 +1304,9 @@ impl Workspace {
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save_active_surface(window, cx) {
+            return;
+        }
         if let Some(editor) = self.active_editor().cloned() {
             self.save_then(&editor, window, cx, Box::new(|_, _, _| {}));
         }
@@ -1302,6 +1337,8 @@ impl Workspace {
             self.close_browser(id, window, cx);
         } else if let Some(id) = self.active_request().map(|view| view.entity_id()) {
             self.close_request_asking(id, window, cx);
+        } else if let Some(id) = self.active_surface_id() {
+            self.close_surface_asking(id, window, cx);
         } else if let Some(editor) = self.active_editor().cloned() {
             self.close_item(&editor, window, cx);
         }
@@ -1749,6 +1786,10 @@ impl Workspace {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::new_browser_tab))
             .on_action(cx.listener(Self::open_in_browser))
+            .on_action(cx.listener(Self::open_with))
+            .on_action(cx.listener(Self::undo_document))
+            .on_action(cx.listener(Self::redo_document))
+            .on_action(cx.listener(Self::open_web_panel_devtools))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
@@ -1797,6 +1838,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_extensions_folder))
             .on_action(cx.listener(Self::reload_extensions))
             .on_action(cx.listener(Self::run_extension_action))
+            .on_action(cx.listener(Self::open_extension_file))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_settings_json))
             .on_action(cx.listener(Self::open_folder_settings_json))
@@ -1835,6 +1877,7 @@ impl Render for Workspace {
         self.sync_bookmarks_visibility(cx);
         self.sync_ref_roots(cx);
         self.hide_unseen_browsers(cx);
+        self.hide_unseen_panels(cx);
         self.crumbs.measure_with(window);
         self.watch_layout(cx);
         let (title, rail, sidebar, status) = self.parts.chrome(

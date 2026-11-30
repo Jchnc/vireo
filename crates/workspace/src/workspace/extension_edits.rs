@@ -22,7 +22,10 @@ pub(super) struct EditRequest {
     pub title: Option<String>,
     pub preview: bool,
     pub files: Vec<FileEdits>,
-    pub token: Token,
+    /// Files already left out, with the reason, which the person is told of with the rest.
+    pub skipped: Vec<(PathBuf, String)>,
+    /// Who hears how it went; none when nobody waits for it.
+    pub token: Option<Token>,
 }
 
 /// Where the text of a file comes from, and where its changes go.
@@ -54,9 +57,10 @@ impl Workspace {
             title,
             preview,
             files,
+            skipped,
             token,
         } = request;
-        let mut skipped: Vec<(PathBuf, String)> = Vec::new();
+        let mut skipped = skipped;
         let mut open: Vec<(
             PathBuf,
             Vec<vireo_extensions::TextEdit>,
@@ -137,7 +141,7 @@ impl Workspace {
         skipped: Vec<(PathBuf, String)>,
         preview: bool,
         title: Option<String>,
-        token: Token,
+        token: Option<Token>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -176,7 +180,7 @@ impl Workspace {
             let _ = this.update_in(cx, |_, window, cx| {
                 if accepted {
                     Self::write_changes(changes, skipped, token, window, cx);
-                } else {
+                } else if let Some(token) = token {
                     extensions::answer(&token, Ok(Value::Null), cx);
                 }
             });
@@ -189,7 +193,7 @@ impl Workspace {
     fn write_changes(
         changes: Vec<Change>,
         mut skipped: Vec<(PathBuf, String)>,
-        token: Token,
+        token: Option<Token>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -223,8 +227,12 @@ impl Workspace {
                     Err(error) => skipped.push((path, error.to_string())),
                 }
             }
-            cx.update(|_, cx| extensions::answer(&token, Ok(outcome(applied, &skipped)), cx))
-                .ok();
+            cx.update(|_, cx| {
+                if let Some(token) = &token {
+                    extensions::answer(token, Ok(outcome(applied, &skipped)), cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }

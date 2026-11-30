@@ -57,12 +57,21 @@ pub struct Manifest {
     /// Contributed language servers.
     #[serde(default)]
     pub language_servers: Vec<ServerContribution>,
+    /// Snippet files, one for each language, offered in completion.
+    #[serde(default)]
+    pub snippets: Vec<SnippetContribution>,
     /// Commands the script may register.
     #[serde(default)]
     pub commands: Vec<CommandContribution>,
     /// Views the script may register.
     #[serde(default)]
     pub views: Vec<ViewContribution>,
+    /// Pages the script may open in the editor area.
+    #[serde(default)]
+    pub pages: Vec<PageContribution>,
+    /// File types the extension opens in one of its pages.
+    #[serde(default)]
+    pub editors: Vec<EditorContribution>,
     /// Key bindings for the extension's commands.
     #[serde(default)]
     pub keybindings: Vec<KeybindingContribution>,
@@ -91,9 +100,9 @@ pub struct Manifest {
     #[serde(default)]
     pub permissions: Vec<Permission>,
     /// Events that start the script. Unset or empty, the script starts when
-    /// one of the declared commands runs, one of the declared views is
+    /// one of the declared commands runs, one of the declared views or pages is
     /// opened or the Testing view lists tests. After parsing it is never empty
-    /// when the extension declares commands, views or test providers.
+    /// when the extension declares commands, views, pages or test providers.
     #[serde(default)]
     pub activation: Vec<Activation>,
 }
@@ -128,6 +137,20 @@ pub struct ServerContribution {
     /// Arguments passed to the executable.
     #[serde(default)]
     pub args: Vec<String>,
+}
+
+/// A file of snippets for one language.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SnippetContribution {
+    /// Language the snippets are for, as Vireo names it, such as `Markdown`; compared ignoring
+    /// case.
+    pub language: String,
+    /// Path of the `.toml` file that holds them, relative to the extension folder. Each
+    /// `[[snippet]]` in it has a `name`, a `prefix` (one word or a list) and a `body` (text or
+    /// a list of lines, with `$1`, `${1:default}` and `${1|a,b|}` placeholders), and may have a
+    /// `description`.
+    pub path: String,
 }
 
 /// A command shown in the palette and implemented by the script.
@@ -183,6 +206,56 @@ pub struct ToolContribution {
     pub command: String,
 }
 
+/// A page the extension opens in a tab of the editor area. The script describes it like a
+/// view, or the page is a web page of the extension's own.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PageContribution {
+    /// Page id; starts with the extension id followed by `.`.
+    pub id: String,
+    /// The title of the tab.
+    pub title: String,
+    /// Lucide icon name of the tab; a puzzle piece when missing.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// An HTML file of the extension folder that is the page, shown in a web view; the
+    /// `webview` permission is needed. Without it the script describes the page.
+    #[serde(default)]
+    pub webview: Option<String>,
+}
+
+/// A file type the extension opens in one of its pages: the page reads and writes the
+/// document through the API, and the tab shows when it has unsaved changes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorContribution {
+    /// Editor id; starts with the extension id followed by `.`.
+    pub id: String,
+    /// What the editor is called in the Open With menu.
+    pub title: String,
+    /// Patterns for the file names it opens, such as `*.board.json`; they match the name of the
+    /// file, not its path.
+    pub patterns: Vec<String>,
+    /// The page that shows the document, declared in `pages`.
+    pub page: String,
+    /// Whether opening a file of the type shows it in this editor. Otherwise the text editor
+    /// opens it, and Open With offers this one.
+    #[serde(default)]
+    pub default: bool,
+}
+
+impl EditorContribution {
+    /// Whether the editor opens a file with this name, which is compared ignoring case.
+    pub fn matches(&self, file_name: &str) -> bool {
+        self.patterns.iter().any(|pattern| {
+            globset::GlobBuilder::new(pattern)
+                .case_insensitive(true)
+                .build()
+                .is_ok_and(|glob| glob.compile_matcher().is_match(file_name))
+        })
+    }
+}
+
 /// The most tools a view's header may hold.
 pub const MAX_VIEW_TOOLS: usize = 8;
 
@@ -202,6 +275,8 @@ pub enum Activation {
     OnView(String),
     /// When the Testing view first lists tests.
     OnTests,
+    /// When the page with this id is opened for the first time.
+    OnPage(String),
 }
 
 impl TryFrom<String> for Activation {
@@ -218,9 +293,10 @@ impl TryFrom<String> for Activation {
                     Ok(Self::OnLanguage(name.to_owned()))
                 }
                 Some(("onView", id)) if !id.is_empty() => Ok(Self::OnView(id.to_owned())),
+                Some(("onPage", id)) if !id.is_empty() => Ok(Self::OnPage(id.to_owned())),
                 _ => Err(format!(
                     "unknown activation event `{other}`; expected `onStartup`, `onSave`, \
-                     `onCommand:<id>`, `onLanguage:<name>` or `onView:<id>`"
+                     `onCommand:<id>`, `onLanguage:<name>`, `onView:<id>` or `onPage:<id>`"
                 )),
             },
         }
@@ -262,6 +338,11 @@ impl JsonSchema for Activation {
                     "type": "string",
                     "pattern": "^onView:.+$",
                     "description": "`onView:<id>`: When the view with this id is shown for the first time."
+                },
+                {
+                    "type": "string",
+                    "pattern": "^onPage:.+$",
+                    "description": "`onPage:<id>`: When the page with this id is opened for the first time."
                 }
             ]
         })
@@ -277,6 +358,7 @@ impl fmt::Display for Activation {
             Self::OnCommand(id) => write!(f, "onCommand:{id}"),
             Self::OnLanguage(name) => write!(f, "onLanguage:{name}"),
             Self::OnView(id) => write!(f, "onView:{id}"),
+            Self::OnPage(id) => write!(f, "onPage:{id}"),
         }
     }
 }
@@ -370,8 +452,25 @@ impl Manifest {
                 }
             }
         }
+        for snippets in &self.snippets {
+            check_relative(&snippets.path, "snippets path")
+                .map_err(|message| fail(&snippets.path, message))?;
+            if !has_extension(&snippets.path, "toml") {
+                return Err(fail(
+                    &snippets.path,
+                    format!("snippets file `{}` must be a `.toml` file", snippets.path),
+                ));
+            }
+            if snippets.language.trim().is_empty() {
+                return Err(fail(
+                    &snippets.path,
+                    format!("the snippets in `{}` need a `language`", snippets.path),
+                ));
+            }
+        }
         self.validate_commands(&fail)?;
         self.validate_views(&fail)?;
+        self.validate_pages(&fail)?;
         self.validate_contributions(&fail)?;
         self.validate_automation(&fail)?;
         self.validate_activation(&fail)
@@ -590,6 +689,100 @@ impl Manifest {
         Ok(())
     }
 
+    /// The pages and the editors that open in them.
+    fn validate_pages(
+        &self,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        let prefix = format!("{}.", self.id);
+        let mut seen = HashSet::new();
+        for page in &self.pages {
+            let id = page.id.as_str();
+            if id.strip_prefix(&prefix).unwrap_or_default().is_empty() {
+                return Err(fail(
+                    id,
+                    format!("page id `{id}` must start with `{prefix}` and continue after it"),
+                ));
+            }
+            check_id(id, "page id").map_err(|message| fail(id, message))?;
+            if page.title.trim().is_empty() {
+                return Err(fail(id, format!("page `{id}` needs a non-empty `title`")));
+            }
+            if page
+                .icon
+                .as_deref()
+                .is_some_and(|icon| icon.trim().is_empty())
+            {
+                return Err(fail(id, format!("`icon` of page `{id}` must not be empty")));
+            }
+            if let Some(file) = &page.webview {
+                check_relative(file, "webview file").map_err(|message| fail(file, message))?;
+                if !has_extension(file, "html") && !has_extension(file, "htm") {
+                    return Err(fail(
+                        file,
+                        format!("webview file `{file}` of page `{id}` must be an `.html` file"),
+                    ));
+                }
+                if !self.has_permission(Permission::Webview) {
+                    return Err(fail(
+                        file,
+                        format!("page `{id}` is a web page, which needs the `webview` permission"),
+                    ));
+                }
+            }
+            if !seen.insert(id) || self.views.iter().any(|view| view.id == id) {
+                return Err(fail(id, format!("`{id}` is declared twice")));
+            }
+        }
+        let mut editors = HashSet::new();
+        for editor in &self.editors {
+            let id = editor.id.as_str();
+            if id.strip_prefix(&prefix).unwrap_or_default().is_empty() {
+                return Err(fail(
+                    id,
+                    format!("editor id `{id}` must start with `{prefix}` and continue after it"),
+                ));
+            }
+            check_id(id, "editor id").map_err(|message| fail(id, message))?;
+            if editor.title.trim().is_empty() {
+                return Err(fail(id, format!("editor `{id}` needs a non-empty `title`")));
+            }
+            if !editors.insert(id) {
+                return Err(fail(id, format!("editor `{id}` is declared twice")));
+            }
+            if !self.pages.iter().any(|page| page.id == editor.page) {
+                return Err(fail(
+                    &editor.page,
+                    format!(
+                        "editor `{id}` opens `{}`, which is not a declared page",
+                        editor.page
+                    ),
+                ));
+            }
+            if editor.patterns.is_empty() {
+                return Err(fail(
+                    id,
+                    format!("editor `{id}` needs at least one pattern, such as `*.board.json`"),
+                ));
+            }
+            for pattern in &editor.patterns {
+                if pattern.is_empty()
+                    || pattern.contains(['/', '\\'])
+                    || globset::Glob::new(pattern).is_err()
+                {
+                    return Err(fail(
+                        pattern,
+                        format!(
+                            "pattern `{pattern}` of editor `{id}` must be a file name pattern \
+                             such as `*.board.json`"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The tools in the header of `view`: each has an icon, a tip and a command that exists.
     fn validate_tools(
         &self,
@@ -648,6 +841,14 @@ impl Manifest {
                     format!("activation `{event}` refers to a view that is not declared"),
                 ));
             }
+            if let Activation::OnPage(id) = event
+                && !self.pages.iter().any(|page| &page.id == id)
+            {
+                return Err(fail(
+                    id,
+                    format!("activation `{event}` refers to a page that is not declared"),
+                ));
+            }
         }
         if self.activation.is_empty() {
             self.activation = self
@@ -658,6 +859,11 @@ impl Manifest {
                     self.views
                         .iter()
                         .map(|view| Activation::OnView(view.id.clone())),
+                )
+                .chain(
+                    self.pages
+                        .iter()
+                        .map(|page| Activation::OnPage(page.id.clone())),
                 )
                 .chain((!self.test_providers.is_empty()).then_some(Activation::OnTests))
                 .collect();

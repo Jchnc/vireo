@@ -1,0 +1,18 @@
+id = "vireo.kanban"
+name = "Kanban"
+version = "1.0.0"
+api = "1"
+description = "Opens *.board.json files as a board of cards that you drag between columns."
+main = "init.luau"
+
+[[pages]]
+id = "vireo.kanban.board"
+title = "Board"
+icon = "kanban"
+
+[[editors]]
+id = "vireo.kanban.editor"
+title = "Kanban Board"
+patterns = ["*.board.json"]
+page = "vireo.kanban.board"
+default = true

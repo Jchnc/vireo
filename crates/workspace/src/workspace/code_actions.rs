@@ -3,27 +3,94 @@
 //! a question asked once the cursor has rested lights.
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
+use vireo_editor_core::Edit;
 use vireo_editor_view::{CodeActionItem, EditorView, Fix, LightbulbKind};
+use vireo_extensions::{FileEdits, Permission, Provided, ProviderKind, Query};
 use vireo_lsp::{LanguageServer, LspError, lsp_types};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{Context, Entity, EntityId, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::ext_language::{Answer as Reply, GRACE, Round, offset_at, position_at};
+use super::extension_edits::EditRequest;
+use super::extension_requests::command_context;
+use crate::extensions;
 
 /// How long the cursor rests before the lightbulb asks what can be done where it is, so that
 /// moving or typing does not ask at every step.
 const BULB_DELAY: Duration = Duration::from_millis(350);
+
+/// An action a provider of an extension offered, in the terms of the document it was asked
+/// about.
+pub(super) struct ProvidedAction {
+    /// Id of the extension that offered it.
+    extension: String,
+    title: String,
+    kind: String,
+    preferred: bool,
+    /// The edits, as byte ranges of the text at buffer `version`.
+    edits: Vec<Edit>,
+    /// Edits to other files, as the extension gave them.
+    files: Vec<FileEdits>,
+    version: u64,
+    /// The command of the extension to run after the edits, with what it gets as `ctx.args`.
+    command: Option<(String, Option<Value>)>,
+}
+
+impl ProvidedAction {
+    /// Whether the lightbulb calls it a fix.
+    fn is_fix(&self) -> bool {
+        self.preferred || self.kind.starts_with("quickfix")
+    }
+}
 
 /// The actions in the list under the cursor of an editor, until one is chosen.
 pub(super) struct Offered {
     editor: EntityId,
     actions: Vec<lsp_types::CodeAction>,
     fixes: Vec<Fix>,
+    provided: Vec<ProvidedAction>,
     server: Option<Arc<LanguageServer>>,
+}
+
+/// What providers offered, as actions of the document `editor` shows now. Edits are placed on the
+/// text they were asked about.
+fn provided_actions(answers: Vec<Reply>, rope: &ropey::Rope, version: u64) -> Vec<ProvidedAction> {
+    answers
+        .into_iter()
+        .filter_map(|answer| match answer.provided {
+            Provided::Actions(actions) => Some((answer.extension, actions)),
+            _ => None,
+        })
+        .flat_map(|(extension, actions)| {
+            actions
+                .into_iter()
+                .map(move |action| (extension.clone(), action))
+        })
+        .map(|(extension, action)| ProvidedAction {
+            extension,
+            files: action.files,
+            title: action.title,
+            kind: action.kind,
+            preferred: action.preferred,
+            edits: action
+                .edits
+                .iter()
+                .map(|edit| Edit {
+                    range: offset_at(rope, edit.start)..offset_at(rope, edit.end),
+                    text: edit.text.clone(),
+                })
+                .collect(),
+            version,
+            command: action.command.map(|command| (command, action.args)),
+        })
+        .collect()
 }
 
 /// The server's answer to a question about the actions in a range.
@@ -41,29 +108,87 @@ impl Workspace {
     ) {
         // Tasks suggest fixes of their own, which need no language server.
         let fixes = editor.read(cx).fixes_in(&range);
+        let round = Self::ask_code_actions(editor, &range, cx);
         let Some((server, request)) = self.code_actions_request(editor, &range, cx) else {
-            if fixes.is_empty() {
-                window.push_notification(
-                    Toast::warning("No language server offers actions for this file."),
-                    cx,
-                );
-            } else {
-                self.offer_code_actions(Vec::new(), fixes, None, editor, cx);
-            }
+            let Some((round, rope, version)) = round else {
+                if fixes.is_empty() {
+                    window.push_notification(
+                        Toast::warning("No language server offers actions for this file."),
+                        cx,
+                    );
+                } else {
+                    self.offer_code_actions(Vec::new(), fixes, Vec::new(), None, editor, cx);
+                }
+                return;
+            };
+            let editor = editor.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let collected = round.collect(None, cx.background_executor()).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let provided = provided_actions(collected.into_answers(cx), &rope, version);
+                    this.offer_or_say_none(Vec::new(), fixes, provided, None, &editor, window, cx);
+                });
+            })
+            .detach();
             return;
         };
         let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
             let actions = request.await.unwrap_or_default();
+            let (round, text) = match round {
+                Some((round, rope, version)) => (Some(round), Some((rope, version))),
+                None => (None, None),
+            };
+            let collected = Round::gather(round, Some(GRACE), cx.background_executor()).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if actions.is_empty() && fixes.is_empty() {
-                    window.push_notification(Toast::info("No code actions available here."), cx);
-                } else {
-                    this.offer_code_actions(actions, fixes, Some(server), &editor, cx);
-                }
+                let provided = text.map_or_else(Vec::new, |(rope, version)| {
+                    provided_actions(collected.into_answers(cx), &rope, version)
+                });
+                this.offer_or_say_none(actions, fixes, provided, Some(server), &editor, window, cx);
             });
         })
         .detach();
+    }
+
+    /// Asks the code action providers of extensions about `range` of `editor`, with the text
+    /// and the buffer version the answer is placed on.
+    fn ask_code_actions(
+        editor: &Entity<EditorView>,
+        range: &Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Round, ropey::Rope, u64)> {
+        let (rope, version) = {
+            let buffer = editor.read(cx).editor().buffer();
+            (buffer.rope().clone(), buffer.version())
+        };
+        let query = Query::Range {
+            from: position_at(&rope, range.start),
+            to: position_at(&rope, range.end),
+        };
+        let round = Round::ask(ProviderKind::CodeActions, editor, (query, None), cx)?;
+        Some((round, rope, version))
+    }
+
+    /// Lists what was offered, or says that nothing was.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what was offered, and where to show it"
+    )]
+    fn offer_or_say_none(
+        &mut self,
+        actions: Answer,
+        fixes: Vec<Fix>,
+        provided: Vec<ProvidedAction>,
+        server: Option<Arc<LanguageServer>>,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if actions.is_empty() && fixes.is_empty() && provided.is_empty() {
+            window.push_notification(Toast::info("No code actions available here."), cx);
+        } else {
+            self.offer_code_actions(actions, fixes, provided, server, editor, cx);
+        }
     }
 
     /// Asks the server of `editor`'s document for the actions in `range`, given the diagnostics
@@ -110,6 +235,7 @@ impl Workspace {
         &mut self,
         mut actions: Answer,
         fixes: Vec<Fix>,
+        provided: Vec<ProvidedAction>,
         server: Option<Arc<LanguageServer>>,
         editor: &Entity<EditorView>,
         cx: &mut Context<Self>,
@@ -131,11 +257,16 @@ impl Workspace {
                 title: fix.title.clone(),
                 kind: "quick fix".to_owned(),
             }))
+            .chain(provided.iter().map(|action| CodeActionItem {
+                title: action.title.clone(),
+                kind: kind_label(&action.kind).to_owned(),
+            }))
             .collect();
         self.lsp.offered = Some(Offered {
             editor: editor.entity_id(),
             actions,
             fixes,
+            provided,
             server,
         });
         editor.update(cx, |view, cx| view.show_code_actions(items, cx));
@@ -158,6 +289,7 @@ impl Workspace {
         let Offered {
             mut actions,
             fixes,
+            mut provided,
             server,
             ..
         } = offered;
@@ -166,6 +298,13 @@ impl Workspace {
             .and_then(|index| fixes.get(index))
         {
             editor.update(cx, |view, cx| view.apply_fix(fix, window, cx));
+            return;
+        }
+        if let Some(position) = index.checked_sub(actions.len() + fixes.len())
+            && position < provided.len()
+        {
+            let action = provided.swap_remove(position);
+            self.run_provided_action(editor, action, window, cx);
             return;
         }
         if index >= actions.len() {
@@ -199,6 +338,68 @@ impl Workspace {
         .detach();
     }
 
+    /// Makes the edits of an action a provider offered, as one undo step, and runs its command.
+    fn run_provided_action(
+        &mut self,
+        editor: &Entity<EditorView>,
+        action: ProvidedAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Other files are changed only by an extension that may, and the person sees how.
+        if !action.files.is_empty()
+            && !extensions::has_permission(&action.extension, Permission::FilesWrite, cx)
+        {
+            let name = extensions::extension_name_of(&action.extension, cx);
+            window.push_notification(
+                Toast::error(format!(
+                    "{name} needs the files:write permission to change other files."
+                )),
+                cx,
+            );
+            return;
+        }
+        if !action.edits.is_empty() {
+            let applied = editor.update(cx, |view, cx| {
+                view.editor().buffer().version() == action.version
+                    && view.apply_edits(action.edits, window, cx)
+            });
+            if !applied {
+                window.push_notification(
+                    Toast::warning("The text changed since this action was offered."),
+                    cx,
+                );
+                return;
+            }
+        }
+        if !action.files.is_empty() {
+            let current = editor.read(cx).path().map(Path::to_path_buf);
+            let roots: Vec<PathBuf> = self
+                .projects
+                .iter()
+                .map(|project| project.root.clone())
+                .collect();
+            let (files, skipped) = action_files(action.files, current.as_deref(), &roots);
+            self.apply_extension_edits(
+                EditRequest {
+                    title: Some(action.title),
+                    preview: true,
+                    files,
+                    skipped,
+                    token: None,
+                },
+                window,
+                cx,
+            );
+        }
+        if let Some((command, args)) = action.command {
+            let context = command_context(editor, cx);
+            if let Err(message) = extensions::run_command_with(&command, args, context, cx) {
+                window.push_notification(Toast::error(message), cx);
+            }
+        }
+    }
+
     /// Asks what can be done at the cursor of `editor` once it has rested, in place of any
     /// question still waiting, and lights the lightbulb of its line when something can. The bulb
     /// stays as it is until the answer is in, so that it does not blink as the line is typed.
@@ -227,17 +428,26 @@ impl Workspace {
                 let request = this
                     .code_actions_request(&editor, &range, cx)
                     .map(|(_, request)| request);
-                (line, (range, version), fixes, request)
+                let round = Self::ask_code_actions(&editor, &range, cx);
+                (line, (range, version), fixes, (request, round))
             });
-            let Ok((line, place, fixes, request)) = asked else {
+            let Ok((line, place, fixes, (request, round))) = asked else {
                 return;
             };
             let actions = match request {
                 Some(request) => request.await.unwrap_or_default(),
                 None => Vec::new(),
             };
+            let (round, text) = match round {
+                Some((round, rope, version)) => (Some(round), Some((rope, version))),
+                None => (None, None),
+            };
+            let collected = Round::gather(round, Some(GRACE), cx.background_executor()).await;
             let _ = this.update(cx, |this, cx| {
                 this.lsp.bulb_tasks.remove(&this.doc_id(&editor));
+                let provided = text.map_or_else(Vec::new, |(rope, version)| {
+                    provided_actions(collected.into_answers(cx), &rope, version)
+                });
                 editor.update(cx, |view, cx| {
                     // What was asked is not what is under the cursor now: another question is
                     // on its way.
@@ -246,7 +456,8 @@ impl Workspace {
                         view.editor().buffer().version(),
                     );
                     if now == place {
-                        view.set_lightbulb(bulb_kind(&actions, fixes).map(|kind| (line, kind)), cx);
+                        let kind = bulb_kind(&actions, fixes, &provided);
+                        view.set_lightbulb(kind.map(|kind| (line, kind)), cx);
                     }
                 });
             });
@@ -255,16 +466,60 @@ impl Workspace {
     }
 }
 
+/// The files of an action as the edit machinery takes them, and those left out with the reason.
+/// A relative path is of the first open folder; a path must lie in an open folder, and the
+/// document the action was asked for is changed with `edits`, not here.
+fn action_files(
+    files: Vec<FileEdits>,
+    current: Option<&Path>,
+    roots: &[PathBuf],
+) -> (Vec<FileEdits>, Vec<(PathBuf, String)>) {
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    for file in files {
+        let mut path = PathBuf::from(&file.path);
+        if path.is_relative()
+            && let Some(root) = roots.first()
+        {
+            path = root.join(path);
+        }
+        if Some(path.as_path()) == current {
+            skipped.push((
+                path,
+                "the document itself is changed with `edits`".to_owned(),
+            ));
+        } else if !roots.iter().any(|root| path.starts_with(root)) {
+            skipped.push((path, "it is outside the open folders".to_owned()));
+        } else {
+            kept.push(FileEdits {
+                path: path.display().to_string(),
+                edits: file.edits,
+            });
+        }
+    }
+    (kept, skipped)
+}
+
 /// What the lightbulb says of the `actions` the server offered and the `fixes` tasks suggested:
 /// a fix when there is a quick fix or a preferred action, a refactoring when there is only
 /// other actions, and nothing when there is none.
-fn bulb_kind(actions: &[lsp_types::CodeAction], fixes: usize) -> Option<LightbulbKind> {
+fn bulb_kind(
+    actions: &[lsp_types::CodeAction],
+    fixes: usize,
+    provided: &[ProvidedAction],
+) -> Option<LightbulbKind> {
     let mut offered = actions.iter().filter(|action| action.disabled.is_none());
     let first = offered.next();
-    if fixes > 0 || first.is_some_and(is_fix) || offered.any(is_fix) {
+    if fixes > 0
+        || first.is_some_and(is_fix)
+        || offered.any(is_fix)
+        || provided.iter().any(ProvidedAction::is_fix)
+    {
         Some(LightbulbKind::Fix)
     } else {
-        first.map(|_| LightbulbKind::Refactor)
+        first
+            .map(|_| LightbulbKind::Refactor)
+            .or_else(|| (!provided.is_empty()).then_some(LightbulbKind::Refactor))
     }
 }
 
@@ -317,34 +572,120 @@ mod tests {
 
     #[test]
     fn the_bulb_is_lit_by_what_can_be_done() {
-        assert_eq!(bulb_kind(&[], 0), None);
+        assert_eq!(bulb_kind(&[], 0, &[]), None);
         let refactor = action(Some("refactor.extract"), false, false);
         assert_eq!(
-            bulb_kind(std::slice::from_ref(&refactor), 0),
+            bulb_kind(std::slice::from_ref(&refactor), 0, &[]),
             Some(LightbulbKind::Refactor)
         );
         let fix = action(Some("quickfix"), false, false);
         assert_eq!(
-            bulb_kind(&[refactor.clone(), fix], 0),
+            bulb_kind(&[refactor.clone(), fix], 0, &[]),
             Some(LightbulbKind::Fix)
         );
         // The action the server prefers is a fix whatever its kind.
         let preferred = action(None, true, false);
         assert_eq!(
-            bulb_kind(&[refactor, preferred], 0),
+            bulb_kind(&[refactor, preferred], 0, &[]),
             Some(LightbulbKind::Fix)
         );
     }
 
+    fn provided(kind: &str, preferred: bool) -> ProvidedAction {
+        ProvidedAction {
+            extension: "a.b".into(),
+            files: Vec::new(),
+            title: "Do".into(),
+            kind: kind.into(),
+            preferred,
+            edits: Vec::new(),
+            version: 1,
+            command: None,
+        }
+    }
+
+    #[test]
+    fn what_a_provider_offers_lights_the_bulb_by_its_kind() {
+        let fix = [provided("quickfix", false)];
+        assert_eq!(bulb_kind(&[], 0, &fix), Some(LightbulbKind::Fix));
+        let preferred = [provided("refactor", true)];
+        assert_eq!(bulb_kind(&[], 0, &preferred), Some(LightbulbKind::Fix));
+        let refactor = [provided("refactor.extract", false)];
+        assert_eq!(bulb_kind(&[], 0, &refactor), Some(LightbulbKind::Refactor));
+    }
+
+    #[test]
+    fn provided_actions_are_placed_on_the_text_they_were_asked_about() {
+        let rope = ropey::Rope::from_str(
+            "a
+bé c
+",
+        );
+        let answer = Reply {
+            extension: "a.b".to_owned(),
+            provided: Provided::Actions(vec![vireo_extensions::CodeAction {
+                title: "Fix".to_owned(),
+                kind: "quickfix".to_owned(),
+                files: Vec::new(),
+                edits: vec![vireo_extensions::TextEdit {
+                    start: vireo_extensions::Position::new(1, 2),
+                    end: vireo_extensions::Position::new(1, 3),
+                    text: "_".to_owned(),
+                }],
+                command: Some("a.b.run".to_owned()),
+                args: None,
+                preferred: false,
+            }]),
+        };
+        let actions = provided_actions(vec![answer], &rope, 7);
+        assert_eq!(actions[0].edits[0].range, 5..6);
+        assert_eq!(actions[0].version, 7);
+        assert!(actions[0].is_fix());
+        assert_eq!(
+            actions[0].command.as_ref().map(|c| c.0.as_str()),
+            Some("a.b.run")
+        );
+    }
+
+    #[test]
+    fn the_files_of_an_action_are_of_the_open_folders_and_never_the_document() {
+        let roots = [PathBuf::from("/work/app")];
+        let file = |path: &str| FileEdits {
+            path: path.to_owned(),
+            edits: Vec::new(),
+        };
+        let (kept, skipped) = action_files(
+            vec![
+                file("src/lib.rs"),
+                file("/work/app/src/main.rs"),
+                file("/elsewhere/x.rs"),
+                file("/work/app/src/current.rs"),
+            ],
+            Some(Path::new("/work/app/src/current.rs")),
+            &roots,
+        );
+        let kept: Vec<_> = kept.iter().map(|file| Path::new(&file.path)).collect();
+        assert_eq!(
+            kept,
+            [
+                Path::new("/work/app/src/lib.rs"),
+                Path::new("/work/app/src/main.rs")
+            ]
+        );
+        assert_eq!(skipped.len(), 2);
+        assert!(skipped[0].1.contains("outside"), "{skipped:?}");
+        assert!(skipped[1].1.contains("`edits`"), "{skipped:?}");
+    }
+
     #[test]
     fn the_fixes_of_tasks_light_the_bulb_without_a_server() {
-        assert_eq!(bulb_kind(&[], 1), Some(LightbulbKind::Fix));
+        assert_eq!(bulb_kind(&[], 1, &[]), Some(LightbulbKind::Fix));
     }
 
     #[test]
     fn an_action_that_cannot_be_done_lights_nothing() {
         let off = action(Some("quickfix"), true, true);
-        assert_eq!(bulb_kind(&[off], 0), None);
+        assert_eq!(bulb_kind(&[off], 0, &[]), None);
     }
 
     #[test]

@@ -4,21 +4,26 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ropey::Rope;
 use serde_json::{Map, Value};
 use vireo_fs::PathChange;
 
+use crate::api::ProvideJob;
 use crate::decoration::Decoration;
 use crate::error::ExtensionError;
 use crate::extension::Extension;
+use crate::languages::{
+    ExtensionDiagnostic, ProviderInfo, ProviderKind, ProviderRequest, Provision,
+};
 use crate::manifest::Activation;
 use crate::profile::{Profile, Profiler};
-use crate::snapshot::{EditorSnapshot, Folder, Position, Shared};
+use crate::snapshot::{DocumentSnapshot, EditorSnapshot, Folder, Position, Shared};
 use crate::system::{
     FileEdits, FileMark, TerminalEvent, TerminalSpec, TestItem, TestJob, TestOutcome, TestRequest,
 };
-use crate::ui::{ViewEvent, ViewTool, ViewUpdate};
+use crate::ui::{ViewEvent, ViewTool, ViewUpdate, base_of};
 use crate::worker::{self, Job, WorkerSpec};
 
 /// Largest document sent to a command as `ctx.text`; bigger ones are omitted.
@@ -68,6 +73,26 @@ pub struct PickItem {
     pub label: String,
     /// Muted text after the label.
     pub detail: Option<String>,
+}
+
+/// Where the content of a web page comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebSource {
+    /// A document the script wrote.
+    Html(String),
+    /// An HTML file of the extension folder, by its path inside it.
+    File(String),
+}
+
+/// What a page does to the document it edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentChange {
+    /// Its text is this now, unsaved.
+    Set(String),
+    /// Write it to the file.
+    Save,
+    /// Throw the changes away and read the file again.
+    Revert,
 }
 
 /// What a script asks the interface to do. Delivered on the extension's own
@@ -213,6 +238,58 @@ pub enum Request {
         /// The command.
         id: String,
     },
+    /// Open a page in a tab of the editor area, or bring its tab forward. A page the manifest
+    /// declares is described by the manifest unless the script gives more.
+    OpenPage {
+        /// Extension id.
+        extension: String,
+        /// Id of the page.
+        page: String,
+        /// Tells the tabs of one page apart: a document, or a name the script chose.
+        instance: Option<String>,
+        /// The title of the tab; the manifest's, or the id, when left out.
+        title: Option<String>,
+        /// Lucide icon name of the tab.
+        icon: Option<String>,
+        /// What a web page shows, when it is not the file the manifest declares.
+        web: Option<WebSource>,
+    },
+    /// Change the title or icon of a page's tab.
+    PageMeta {
+        /// Extension id.
+        extension: String,
+        /// Key of the page: its id, and its instance after a `#`.
+        key: String,
+        /// The new title.
+        title: Option<String>,
+        /// The new Lucide icon name.
+        icon: Option<String>,
+    },
+    /// Close a page's tab.
+    ClosePage {
+        /// Extension id.
+        extension: String,
+        /// Key of the page.
+        key: String,
+    },
+    /// Send a message to the web page `key` shows, which its `onmessage` hears.
+    WebviewPost {
+        /// Extension id.
+        extension: String,
+        /// Key of the page.
+        key: String,
+        /// The message, as JSON.
+        message: Value,
+    },
+    /// Something a page did to the document it edits.
+    Document {
+        /// Extension id.
+        extension: String,
+        /// Key of the page.
+        key: String,
+        /// What it did.
+        change: DocumentChange,
+    },
     /// Apply edits to several files as one change. With `preview` the person sees the changes
     /// first and may decline. Answer with `{ "applied": <files>, "skipped": [{ "path", "reason" }] }`,
     /// or `null` when the person declined.
@@ -326,6 +403,34 @@ pub enum Request {
         /// Short description without a stack trace.
         message: String,
     },
+    /// A script registered a language provider, so what the interface asked before may now be
+    /// answered.
+    ProvidersChanged {
+        /// Extension id.
+        extension: String,
+    },
+    /// Replace what a diagnostics collection reports for `file`; no items clears them.
+    Diagnostics {
+        /// Extension id.
+        extension: String,
+        /// Name of the collection, as the script gave it to `vireo.diagnostics.create`.
+        collection: String,
+        /// Path of the file.
+        file: String,
+        /// The text the positions are of and its version, when the file is the active editor.
+        text: Option<(u64, Rope)>,
+        /// The diagnostics.
+        items: Vec<ExtensionDiagnostic>,
+    },
+    /// Remove what a diagnostics collection reports for `file`, or for every file.
+    ClearDiagnostics {
+        /// Extension id.
+        extension: String,
+        /// Name of the collection.
+        collection: String,
+        /// Path of the file; every file when unset.
+        file: Option<String>,
+    },
 }
 
 /// Editor state passed to a command handler as `ctx`.
@@ -339,6 +444,9 @@ pub struct CommandContext {
     pub selection: String,
     /// The whole document. Dropped when larger than [`MAX_TEXT_BYTES`].
     pub text: Option<String>,
+    /// What the command is given as `ctx.args`: the `args` of a code action or a code lens
+    /// that ran it.
+    pub args: Option<Value>,
 }
 
 /// The kinds of [`Event`], by the name a script subscribes with.
@@ -546,6 +654,8 @@ struct State {
     commands: HashMap<String, String>,
     /// View id → id of the extension that declares it.
     views: HashMap<String, String>,
+    /// Page id → id of the extension that declares it.
+    pages: HashMap<String, String>,
     /// Test provider id → id of the extension that declares it.
     providers: HashMap<String, String>,
     workers: HashMap<String, Worker>,
@@ -593,12 +703,19 @@ impl Host {
         state.registered = extensions.to_vec();
         state.commands.clear();
         state.views.clear();
+        state.pages.clear();
         state.providers.clear();
         for extension in extensions {
             for provider in &extension.manifest.test_providers {
                 state
                     .providers
                     .entry(provider.id.clone())
+                    .or_insert_with(|| extension.manifest.id.clone());
+            }
+            for page in &extension.manifest.pages {
+                state
+                    .pages
+                    .entry(page.id.clone())
                     .or_insert_with(|| extension.manifest.id.clone());
             }
             for view in &extension.manifest.views {
@@ -695,10 +812,8 @@ impl Host {
         seq: u64,
     ) -> Result<(), ExtensionError> {
         let mut state = self.lock();
-        let owner = state
-            .views
-            .get(view_id)
-            .cloned()
+        let base = base_of(view_id);
+        let owner = Self::owner_of(&state, base)
             .ok_or_else(|| ExtensionError::UnknownView(view_id.to_owned()))?;
         if !state.workers.contains_key(&owner) {
             if !matches!(event, ViewEvent::Show) {
@@ -710,10 +825,9 @@ impl Host {
                 .find(|extension| extension.manifest.id == owner)
                 .cloned()
                 .ok_or_else(|| ExtensionError::UnknownView(view_id.to_owned()))?;
-            let lazy =
-                extension.manifest.activation.iter().any(
-                    |activation| matches!(activation, Activation::OnView(id) if id == view_id),
-                );
+            let lazy = extension.manifest.activation.iter().any(|activation| {
+                matches!(activation, Activation::OnView(id) | Activation::OnPage(id) if id == base)
+            });
             if !lazy {
                 return Err(ExtensionError::ViewNotActivated {
                     extension: owner,
@@ -727,7 +841,68 @@ impl Host {
             event,
             seq,
         };
-        if Self::send(&mut state, &owner, job) {
+        Self::send_or_fail(&mut state, owner, job)
+    }
+
+    /// Tells a web page's extension what the page posted.
+    pub fn webview_message(&self, key: &str, message: Value) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let owner = Self::owner_of(&state, base_of(key))
+            .ok_or_else(|| ExtensionError::UnknownView(key.to_owned()))?;
+        let job = Job::Web {
+            key: key.to_owned(),
+            message,
+        };
+        Self::send_or_fail(&mut state, owner, job)
+    }
+
+    /// Tells the interface's idea of the document of the page `key`: what it holds, or `None`
+    /// when the page has none any more. Call it before the page is shown, so that the script
+    /// finds the document there, and again whenever the text or the file changed on the
+    /// interface's side; then call [`Host::document_changed`].
+    pub fn set_document(&self, key: &str, document: Option<DocumentSnapshot>) {
+        self.shared.set_document(key, document);
+    }
+
+    /// Tells the page `key` that its document was changed by something other than the script:
+    /// a revert, or the file changing on disk. The page is drawn again.
+    pub fn document_changed(&self, key: &str) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let Some(owner) = Self::owner_of(&state, base_of(key)) else {
+            return Ok(());
+        };
+        if !state.workers.contains_key(&owner) {
+            return Ok(());
+        }
+        Self::send_or_fail(
+            &mut state,
+            owner,
+            Job::Document {
+                key: key.to_owned(),
+            },
+        )
+    }
+
+    /// The extension a view or page belongs to: the one that declares it, or for a page the
+    /// script made up, the one whose id it starts with.
+    fn owner_of(state: &State, base: &str) -> Option<String> {
+        state
+            .views
+            .get(base)
+            .or_else(|| state.pages.get(base))
+            .cloned()
+            .or_else(|| {
+                state
+                    .workers
+                    .keys()
+                    .filter(|id| base.starts_with(&format!("{id}.")))
+                    .max_by_key(|id| id.len())
+                    .cloned()
+            })
+    }
+
+    fn send_or_fail(state: &mut State, owner: String, job: Job) -> Result<(), ExtensionError> {
+        if Self::send(state, &owner, job) {
             Ok(())
         } else {
             Err(ExtensionError::Start {
@@ -871,6 +1046,50 @@ impl Host {
         }
     }
 
+    /// The providers of `kind` for a document in `language` at `path`, which running extensions
+    /// registered. Cheap, and empty without running a script: call it freely, and before
+    /// working anything out for a request.
+    pub fn providers(
+        &self,
+        kind: ProviderKind,
+        language: Option<&str>,
+        path: Option<&str>,
+    ) -> Vec<ProviderInfo> {
+        self.shared.providers.find(kind, language, path)
+    }
+
+    /// What the running extension `extension` provides, each kind with the languages and
+    /// patterns it is for, in the order it registered them.
+    pub fn provided_by(&self, extension: &str) -> Vec<(ProviderKind, String)> {
+        self.shared.providers.of(extension)
+    }
+
+    /// Whether any running extension registered a provider of `kind`.
+    pub fn has_providers(&self, kind: ProviderKind) -> bool {
+        self.shared.providers.any(kind)
+    }
+
+    /// Asks `provider` and returns at once with where the answer will arrive. The request is
+    /// dropped without running when it is cancelled, or its deadline passed, before the
+    /// extension's thread gets to it.
+    pub fn provide(&self, provider: &ProviderInfo, request: ProviderRequest) -> Provision {
+        let (reply, answer) = futures::channel::oneshot::channel();
+        let job = Job::Provide(Box::new(ProvideJob {
+            provider: provider.id,
+            kind: provider.kind,
+            request,
+            deadline_at: Instant::now() + provider.deadline,
+            reply,
+        }));
+        let mut state = self.lock();
+        // A stopped extension drops the job, which ends the wait of whoever holds the answer.
+        Self::send(&mut state, &provider.extension, job);
+        Provision {
+            answer,
+            deadline: provider.deadline,
+        }
+    }
+
     /// Answers the question `token` names.
     pub fn answer(&self, token: &Token, answer: Result<Value, String>) {
         let mut state = self.lock();
@@ -913,6 +1132,7 @@ impl Host {
     /// dropped and its thread is joined. Does nothing when it is not running.
     pub fn deactivate(&self, extension_id: &str) {
         let worker = self.lock().workers.remove(extension_id);
+        self.shared.providers.remove(extension_id);
         self.shared.remove_mailbox(extension_id);
         self.stop(worker);
     }
@@ -920,11 +1140,13 @@ impl Host {
     /// Stops every extension: running scripts are interrupted, queued work is
     /// dropped and the threads are joined.
     pub fn deactivate_all(&self) {
-        let workers: Vec<Worker> = self
-            .lock()
-            .workers
-            .drain()
-            .map(|(_, worker)| worker)
+        let drained: Vec<(String, Worker)> = self.lock().workers.drain().collect();
+        let workers: Vec<Worker> = drained
+            .into_iter()
+            .map(|(id, worker)| {
+                self.shared.providers.remove(&id);
+                worker
+            })
             .collect();
         self.shared.clear_mailboxes();
         // All are told before any is waited for, so they stop side by side.
@@ -1016,6 +1238,8 @@ impl Host {
             extension: id.clone(),
             message,
         };
+        // A thread that died left its providers behind; the script registers them again.
+        self.shared.providers.remove(&id);
 
         let (jobs, queue) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);

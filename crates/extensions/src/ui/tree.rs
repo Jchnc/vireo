@@ -11,6 +11,11 @@ use std::sync::Arc;
 
 pub use crate::decoration::Tone;
 
+use super::elements::{
+    Badge, Chart, Code, Columns, Field, Form, Image, Kbd, Markdown, Span, Split, Stack, Stat,
+    Table, Tabs,
+};
+
 /// The most nodes (sections, rows, controls) one render may produce.
 pub const MAX_NODES: usize = 200_000;
 
@@ -56,6 +61,34 @@ pub enum Node {
     Empty(Empty),
     /// A thin line between two groups.
     Divider(Divider),
+    /// Rows and columns that scroll, sort and select.
+    Table(Table),
+    /// Markdown, drawn as the preview draws it.
+    Markdown(Markdown),
+    /// A read-only block of highlighted code.
+    Code(Code),
+    /// An image.
+    Image(Image),
+    /// A line, area, bar or spark chart.
+    Chart(Chart),
+    /// Pill tabs, each with something to show.
+    Tabs(Tabs),
+    /// A group of elements in a line.
+    Stack(Stack),
+    /// Elements side by side that share the width.
+    Columns(Columns),
+    /// Two panes with a divider.
+    Split(Split),
+    /// A control with a label and a message.
+    Field(Field),
+    /// Fields laid out as a form.
+    Form(Form),
+    /// A short word or number in a pill.
+    Badge(Badge),
+    /// A key or a chord.
+    Kbd(Kbd),
+    /// A number that matters, with a label.
+    Stat(Stat),
 }
 
 impl Node {
@@ -73,6 +106,20 @@ impl Node {
             Self::Progress(node) => &node.id,
             Self::Empty(node) => &node.id,
             Self::Divider(node) => &node.id,
+            Self::Table(node) => &node.id,
+            Self::Markdown(node) => &node.id,
+            Self::Code(node) => &node.id,
+            Self::Image(node) => &node.id,
+            Self::Chart(node) => &node.id,
+            Self::Tabs(node) => &node.id,
+            Self::Stack(node) => &node.id,
+            Self::Columns(node) => &node.id,
+            Self::Split(node) => &node.id,
+            Self::Field(node) => &node.id,
+            Self::Form(node) => &node.id,
+            Self::Badge(node) => &node.id,
+            Self::Kbd(node) => &node.id,
+            Self::Stat(node) => &node.id,
         }
     }
 }
@@ -145,10 +192,15 @@ pub struct List {
     pub on_select: Option<HandlerId>,
     /// Whether several rows can be selected at once, with the Ctrl and Shift keys.
     pub multiple: bool,
-    /// Runs when rows are dragged to another place of the list: with the keys of the rows, the
-    /// key of the row they were dropped on, and whether they go before or after it. A list
-    /// without one cannot be reordered.
+    /// Runs when rows are dragged to a place of the list: with the keys of the rows, the key of
+    /// the row they were dropped on and whether they go before or after it, and the key of the
+    /// list they came from. A list without one cannot be dropped on.
     pub on_move: Option<HandlerId>,
+    /// Lists with the same group take rows from one another; a list alone in its group takes
+    /// only its own.
+    pub group: Option<String>,
+    /// The key the script gave the list, which the lists of a group tell each other apart by.
+    pub key: String,
 }
 
 /// A row of a list.
@@ -216,8 +268,11 @@ pub enum MenuEntry {
 pub struct Text {
     /// Unique id.
     pub id: String,
-    /// The words, with `**bold**`, `_italic_` and `` `code` `` when `markdown`.
+    /// The words, with `**bold**`, `_italic_` and `` `code` `` when `markdown`. Empty when the
+    /// paragraph is given as `spans`.
     pub content: String,
+    /// A paragraph that holds more than words: links, badges and keys among them.
+    pub spans: Vec<Span>,
     /// How it is tinted; none keeps the color of the text around it.
     pub tone: Option<Tone>,
     /// Whether the content is read as the small markdown subset.
@@ -370,6 +425,23 @@ fn node_count(node: &Node) -> usize {
     1 + match node {
         Node::Section(section) => section.children.iter().map(node_count).sum(),
         Node::List(list) => list.rows.iter().map(|row| row_count(row)).sum(),
+        Node::Table(table) => table.rows.len(),
+        Node::Tabs(tabs) => tabs
+            .tabs
+            .iter()
+            .flat_map(|tab| &tab.children)
+            .map(node_count)
+            .sum(),
+        Node::Stack(Stack { children, .. })
+        | Node::Columns(Columns { children, .. })
+        | Node::Field(Field { children, .. })
+        | Node::Form(Form { children, .. }) => children.iter().map(node_count).sum(),
+        Node::Split(split) => split
+            .first
+            .iter()
+            .chain(&split.second)
+            .map(node_count)
+            .sum(),
         _ => 0,
     }
 }
@@ -414,6 +486,8 @@ mod tests {
                 on_select: None,
                 multiple: false,
                 on_move: None,
+                group: None,
+                key: "list".to_owned(),
             })],
         };
         assert_eq!(count_nodes(&tree), 5);

@@ -40,6 +40,8 @@ pub(crate) struct Inserted {
     /// The whole label, when the display text shows it shortened.
     pub full: Option<SharedString>,
     trailing: bool,
+    /// Whether it is the suggestion after the cursor.
+    pub ghost: bool,
 }
 
 /// What replaces each character of a hidden value, one for each column it
@@ -128,6 +130,7 @@ impl DisplayMap {
                 pill: start + hint.pill.start..start + hint.pill.end,
                 full: hint.full.clone(),
                 trailing: hint.trailing,
+                ghost: hint.ghost,
             });
         }
         out.push_str(&text[copied..]);

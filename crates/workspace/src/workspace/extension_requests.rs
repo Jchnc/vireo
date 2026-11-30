@@ -21,7 +21,7 @@ use super::sidebar::SidebarView;
 use crate::actions::{OpenExtensionsFolder, ReloadExtensions};
 use crate::bottom_tabs::Tab;
 use crate::extension_views::{ExtensionView, ViewId};
-use crate::extensions::{self, RunExtensionCommand, ShowPanelView};
+use crate::extensions::{self, OpenExtensionFile, RunExtensionCommand, ShowPanelView};
 use crate::go_to::CommandId;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
@@ -88,6 +88,9 @@ impl Workspace {
             | Request::ViewBadge { .. }
             | Request::ViewTools { .. }
             | Request::DecorateFiles { .. } => {}
+            request @ (Request::ProvidersChanged { .. }
+            | Request::Diagnostics { .. }
+            | Request::ClearDiagnostics { .. }) => self.language_request(request, window, cx),
             Request::Decorate {
                 extension,
                 file,
@@ -133,7 +136,7 @@ impl Workspace {
     }
 
     /// What scripts ask of the workspace beyond the editor: edits across files, terminals, tasks,
-    /// progress and tests.
+    /// progress, tests and pages.
     fn system_request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         match request {
             Request::ApplyEdits {
@@ -147,7 +150,8 @@ impl Workspace {
                     title,
                     preview,
                     files,
-                    token,
+                    skipped: Vec::new(),
+                    token: Some(token),
                 },
                 window,
                 cx,
@@ -203,6 +207,11 @@ impl Workspace {
                 error,
                 ..
             } => self.provider_job_ended(&provider, job, error, window, cx),
+            Request::OpenPage { .. }
+            | Request::PageMeta { .. }
+            | Request::ClosePage { .. }
+            | Request::WebviewPost { .. }
+            | Request::Document { .. } => self.page_request(request, window, cx),
             _ => {}
         }
     }
@@ -239,6 +248,17 @@ impl Workspace {
         if let Some(view) = self.sidebar.extension_views.get(&ViewId::new(&update.view)) {
             view.update(cx, |view, cx| view.apply(update, cx));
         }
+        self.apply_surface_update(update, cx);
+    }
+
+    /// Opens the file `action` names in a tab.
+    pub(super) fn open_extension_file(
+        &mut self,
+        action: &OpenExtensionFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path(PathBuf::from(&action.path), window, cx);
     }
 
     /// The extensions changed: the rail offers the views they contribute now. What a view drew
@@ -276,6 +296,33 @@ impl Workspace {
             && !changes.fresh
         {
             self.sidebar.view = SidebarView::Explorer;
+        }
+        // The pages of extensions that started over are drawn by their new scripts.
+        for tab in &self.extensions_ui.surfaces {
+            if !(changes.fresh || changes.restarted.contains(&tab.extension)) {
+                continue;
+            }
+            // The extensions load after the windows open, so the document of a tab restored at
+            // the start was not given to them yet.
+            if let Some(document) = &tab.document {
+                extensions::set_document(&tab.key, Some(document.snapshot()), cx);
+            }
+            match &tab.body {
+                // A page that reads its file starts when the file is read; one a script wrote
+                // starts when the script writes it again.
+                _ if tab.waiting.is_some() => {}
+                super::pages::Body::Tree(view) => view.update(cx, ExtensionView::show),
+                // The new script hears that its web page is there, to answer it.
+                super::pages::Body::Web(_) => {
+                    let key = ViewId::new(&tab.key);
+                    extensions::send_view_event(
+                        key,
+                        Some(tab.extension.clone()),
+                        vireo_extensions::ViewEvent::Show,
+                        cx,
+                    );
+                }
+            }
         }
         // A tab of the panel that is gone gives way too; the panel closes.
         if let Some(Tab::Extension(id)) = self.bottom
@@ -432,6 +479,20 @@ impl Workspace {
             self.run_command(&CommandId::Builtin(builtin.title), window, cx);
             return;
         }
+        // A page is listed with the commands, and is opened instead of run.
+        if let Some(page) = extensions::page_decl(id, cx).cloned() {
+            self.open_surface(
+                &page.extension,
+                &page.id,
+                None,
+                None,
+                None,
+                super::pages::Contents::default(),
+                window,
+                cx,
+            );
+            return;
+        }
         // A view is listed with the commands, and is shown instead of run.
         match extensions::view_named(id, cx) {
             Some((view, ViewLocation::Sidebar)) => {
@@ -539,7 +600,10 @@ fn display_path(path: &Path) -> String {
     path.display().to_string()
 }
 
-fn command_context(editor: &Entity<EditorView>, cx: &Context<Workspace>) -> CommandContext {
+pub(super) fn command_context(
+    editor: &Entity<EditorView>,
+    cx: &Context<Workspace>,
+) -> CommandContext {
     let view = editor.read(cx);
     let buffer = view.editor().buffer();
     let selection = view.editor().selections().newest().range();
@@ -548,5 +612,6 @@ fn command_context(editor: &Entity<EditorView>, cx: &Context<Workspace>) -> Comm
         language: view.language().map(|language| language.name().to_owned()),
         selection: buffer.slice(selection).to_string(),
         text: (buffer.len() <= MAX_TEXT_BYTES).then(|| buffer.rope().to_string()),
+        args: None,
     }
 }

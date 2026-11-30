@@ -137,6 +137,55 @@ name = "TOML"
 highlights = "queries/extra.scm"   # patterns here win over the ones TOML already has
 ```
 
+## Pages and web pages
+
+A view is small and lives beside the editor. When an extension has more to show or to do, it can open a **page**, a tab of the editor area, that is described with the same elements and also with tables, markdown, code, images, charts, tabs, splits and forms. A page can be split like any tab, comes back with the session and costs nothing until it is opened:
+
+```toml
+[[pages]]
+id = "acme.pulse.dashboard"
+title = "Project Pulse"
+icon = "activity"
+```
+
+```lua
+vireo.pages.register("acme.pulse.dashboard", function(page)
+	return vireo.ui.stack{ padding = 16,
+		vireo.ui.stat{ label = "Files", value = "128" },
+		vireo.ui.chart{ type = "bar", values = { 4, 8, 6, 9 } } }
+end)
+```
+
+The palette lists **Project Pulse** (as `<extension name>: <title>`), and `vireo.pages.open` opens it from a command or a button. When the elements are not enough, a page can be a **web page** of the extension's own, shown by the web view: it needs the `webview` permission, is served only from the extension's folder, follows the theme through CSS variables and talks to the script with `vireo.postMessage` and `vireo.onmessage`. And an extension can be the editor of a file type: a `[[editors]]` entry binds `*.board.json` to a page, which reads and writes the file through `page.document`, with the unsaved mark, Ctrl+S and **File: Open With…** coming from Vireo. The details are in [Pages](../../crates/extensions/README.md#pages), [Web pages](../../crates/extensions/README.md#web-pages) and [Custom editors](../../crates/extensions/README.md#custom-editors).
+
+### Cookbook: a board for `*.board.json`
+
+`examples/extensions/kanban` turns a JSON file into a board of columns and cards. The file is the document: the script reads it with `vireo.json.decode(page.document:text())`, changes the table and writes it back with `page.document:set_text(vireo.json.encode(board, true))`, so every change is an edit of the file that shows the unsaved mark and is written by Ctrl+S. Lists that share a `group` take cards from one another, and `on_move` hears which cards moved, to which list, before or after which card, while Vireo draws the line where they would land:
+
+```lua
+ui.list{ key = column.id, group = "cards", multiple = true,
+	on_move = function(keys, target, place, from)
+		move_cards(state, from, column, keys, target, place == "after")
+		commit(page, state)
+	end,
+	rows = rows }
+```
+
+`examples/extensions/project-pulse` is a dashboard page: it reads the project with `vireo.workspace.find_files` and `read_file`, and shows stats, a sortable table of the largest files, a chart of the languages and the notes left in the code, with a progress badge while it reads.
+
+## Language features
+
+An extension can add what a language server adds, for the languages and files it names: completion, hover, go to definition, references, symbols, quick fixes, formatting, inlay hints, code lenses, signature help, ghost-text suggestions and folding, written as `vireo.languages.register_*` providers; and problems, with `vireo.diagnostics`. What they answer is merged with the language server's, in the same popup, list and panel. Providers run on the extension's own thread with a deadline for every question, so they cannot slow typing down. [Language features](../../crates/extensions/README.md#language-features) has an example for each, the performance contract and the `[[snippets]]` contribution.
+
+```lua
+vireo.languages.register_hover("markdown", function(ctx)
+	local line = ctx.doc.line(ctx.position.line)
+	if line:find("TODO", 1, true) then
+		return "**TODO** marks work that is not done."
+	end
+end)
+```
+
 ## Working with the project
 
 An extension can do more than answer commands. With the right permissions it can change files and watch them, start terminals and run tasks, read the git history, mark files in the explorer, show progress, keep timers and offer tests to the Testing view, and it can call functions another extension exports. What each needs and does:
@@ -204,6 +253,19 @@ Each extension in the Extensions view has buttons to disable, reload and open it
 
 ## Cookbook
 
+### A language tool for a file type
+
+`examples/extensions/env-guard` is a complete tool for `.env` files in about 700 lines of Luau: diagnostics with quick fixes, a formatter, completion, hover, go to definition and references, outline and folding, inlay hints that show what `${VARIABLES}` resolve to, code lenses that count their uses, ghost-text defaults and snippets. Read it in this order:
+
+1. `extension.toml`: `activation = ["onLanguage:Dotenv"]` starts it only when a `.env` file is opened, and `[[snippets]]` ships the snippets.
+2. `init.luau`: one `register_*` call per feature. Each provider is a function that gets `ctx` and returns what Vireo asked for, or nothing.
+3. `parse.luau`: read the document once per question into plain tables; every provider is then a few lines. Columns are bytes inside the file and characters in the API, so the file converts at the edges (`col` and `byte`).
+4. `lint.luau`: a diagnostic is a range, a message and, when the fix is mechanical, the edits that make it. They appear in the lightbulb with no provider of their own.
+5. The lint is the one thing that runs on its own: `vireo.on("change", check)`. Vireo reports a change 300 ms after typing pauses, with at most one waiting.
+
+To make your own, create an extension, list the language in `activation`, and register one provider at a time; the page of the extension in the Extensions view lists the features it provides and what it costs.
+
+
 ### A release helper
 
 `examples/extensions/release-helper` prepares a release with most of the workspace API in about 300 lines of Luau. Its manifest asks for `process` (the checks run as a task) and `files:write` (the version changes), declares a `Run checks` task, a view, a status bar item and two settings. The interesting parts of `init.luau`:
@@ -236,4 +298,4 @@ Edit a query with the folder loaded for development and the open file is colored
 
 ## Examples
 
-[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), an extension that edits files, runs tasks and reads git to prepare a release (`release-helper`), a language Vireo does not ship, from a grammar built to WebAssembly (`kdl-language`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
+[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), an extension that edits files, runs tasks and reads git to prepare a release (`release-helper`), a language Vireo does not ship, from a grammar built to WebAssembly (`kdl-language`), a board that opens `*.board.json` files as a page with drag and drop (`kanban`), a dashboard page (`project-pulse`), a language tool for `.env` files with a dozen providers (`env-guard`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.

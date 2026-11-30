@@ -23,8 +23,9 @@ use futures::channel::mpsc;
 use serde_json::Value;
 use vireo_extensions::{
     CommandContext, EditorSnapshot, Event, Extension, Folder, Host, MenuPlace, PREFERENCES_FILE,
-    Preferences, Profile, Request, ServerContribution, Severity, Token, ToolAction, ViewEvent,
-    ViewLocation, ViewState, ViewTool, ViewUpdate, When, builtin_command, check, script_site,
+    Preferences, Profile, ProviderInfo, ProviderKind, ProviderRequest, Provision, Request,
+    ServerContribution, Severity, Snippet, Token, ToolAction, ViewEvent, ViewLocation, ViewState,
+    ViewTool, ViewUpdate, When, builtin_command, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
 use vireo_language::Contribution;
@@ -58,6 +59,13 @@ pub(crate) struct ShowPanelView {
     pub id: String,
 }
 
+/// Opens the file at `path` in a tab. A link in a text of an extension carries it.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = extensions, no_json)]
+pub(crate) struct OpenExtensionFile {
+    pub path: String,
+}
+
 /// Runs the extension command `id`. The key bindings, menu items and status
 /// items of extensions carry it.
 #[derive(Clone, PartialEq, Action)]
@@ -66,6 +74,36 @@ pub(crate) struct RunExtensionCommand {
     pub id: String,
     /// The file or folder the command is about, when a menu on it ran it.
     pub path: Option<String>,
+}
+
+/// A page an extension declares: a tab it can open.
+#[derive(Clone)]
+pub(crate) struct PageDecl {
+    pub extension: String,
+    pub id: String,
+    pub title: String,
+    /// The Lucide name of its icon.
+    pub icon: Option<String>,
+    /// The HTML file of the extension folder a web page shows.
+    pub webview: Option<String>,
+}
+
+/// A file type an extension opens in one of its pages.
+#[derive(Clone)]
+pub(crate) struct EditorDecl {
+    pub extension: String,
+    pub title: String,
+    pub page: String,
+    /// Whether opening a file of the type shows it here rather than in the text editor.
+    pub default: bool,
+    contribution: vireo_extensions::EditorContribution,
+}
+
+impl EditorDecl {
+    /// Whether the editor opens a file with this name.
+    pub(crate) fn opens(&self, file_name: &str) -> bool {
+        self.contribution.matches(file_name)
+    }
 }
 
 /// A status bar item an extension declares in its manifest.
@@ -102,6 +140,10 @@ pub(crate) struct Extensions {
     pub(crate) menus: Vec<MenuSpec>,
     /// The views of the extensions that are switched on.
     pub(crate) views: Vec<ViewDecl>,
+    /// Their pages.
+    pub(crate) pages: Vec<PageDecl>,
+    /// The file types they open in those pages.
+    pub(crate) editors: Vec<EditorDecl>,
     /// The counts on the icons of views, by view.
     pub(crate) badges: HashMap<ViewId, u32>,
     /// The buttons scripts put in the headers of their views, by view, in place of the declared.
@@ -300,6 +342,8 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
         status_items: Vec::new(),
         menus: Vec::new(),
         views: Vec::new(),
+        pages: Vec::new(),
+        editors: Vec::new(),
         badges: HashMap::new(),
         tools: HashMap::new(),
         entries,
@@ -389,6 +433,18 @@ fn apply(reread: bool, cx: &mut App) {
     state.status_items = list.iter().flat_map(status_specs).collect();
     state.menus = list.iter().flat_map(menu_specs).collect();
     state.views = view_decls(&list);
+    state.pages = page_decls(&list);
+    state.editors = editor_decls(&list);
+    state.commands.extend(state.pages.iter().map(|page| {
+        let name = list
+            .iter()
+            .find(|extension| extension.manifest.id == page.extension)
+            .map_or_else(
+                || page.extension.clone(),
+                |extension| extension.manifest.name.clone(),
+            );
+        (format!("{name}: {}", page.title), page.id.clone())
+    }));
     let declared: HashSet<ViewId> = state.views.iter().map(|view| view.id).collect();
     state.badges.retain(|id, _| declared.contains(id));
     state.tools.retain(|id, _| declared.contains(id));
@@ -566,7 +622,14 @@ pub(crate) fn page_data(key: &str, cx: &App) -> Option<crate::extension_page::Pa
         activation: manifest
             .map(|m| m.activation.iter().map(ToString::to_string).collect())
             .unwrap_or_default(),
-        groups: manifest.map(details::contributions).unwrap_or_default(),
+        groups: manifest
+            .map(details::contributions)
+            .unwrap_or_default()
+            .into_iter()
+            .chain(details::language_features(
+                &state.host.provided_by(&item.id),
+            ))
+            .collect(),
         permissions: manifest.map(details::permissions).unwrap_or_default(),
         cost: state.host.profile(&item.id),
         item,
@@ -590,6 +653,16 @@ pub(crate) fn set_enabled(key: &str, enabled: bool, cx: &mut App) {
         cx.global::<Extensions>().host.deactivate(&id);
     }
     apply(false, cx);
+    // What the extension showed, such as hints and diagnostics, goes when it is switched off.
+    if !enabled {
+        announce(
+            Changes {
+                restarted: vec![id],
+                ..Changes::default()
+            },
+            cx,
+        );
+    }
 }
 
 /// Reads one extension's folder again and starts it over.
@@ -667,6 +740,15 @@ pub(crate) fn remove(key: &str, cx: &mut App) {
         let entry = state.entries.remove(at);
         state.host.deactivate(&entry.id());
         state.failures.remove(&entry.id());
+        apply(false, cx);
+        announce(
+            Changes {
+                restarted: vec![entry.id()],
+                ..Changes::default()
+            },
+            cx,
+        );
+        return;
     }
     apply(false, cx);
 }
@@ -739,6 +821,17 @@ pub(crate) fn develop_site(id: &str, message: &str, cx: &App) -> Option<(PathBuf
         .find(|entry| entry.id() == id && entry.origin == Origin::Develop)?;
     let site = script_site(message, id)?;
     Some((entry.dir.join(site.file), site.line))
+}
+
+/// Whether the extension `id` is one the person is developing, loaded from a folder they chose
+/// rather than installed.
+pub(crate) fn is_developing(id: &str, cx: &App) -> bool {
+    cx.try_global::<Extensions>().is_some_and(|extensions| {
+        extensions
+            .entries
+            .iter()
+            .any(|entry| entry.id() == id && entry.origin == Origin::Develop)
+    })
 }
 
 /// A script error as people read it: without the id that scripts are named under.
@@ -1040,6 +1133,56 @@ fn view_decls(list: &[Extension]) -> Vec<ViewDecl> {
         .collect()
 }
 
+/// The pages the extensions declare, in the order of their manifests.
+fn page_decls(list: &[Extension]) -> Vec<PageDecl> {
+    list.iter()
+        .flat_map(|extension| {
+            extension.manifest.pages.iter().map(|page| PageDecl {
+                extension: extension.manifest.id.clone(),
+                id: page.id.clone(),
+                title: page.title.clone(),
+                icon: page.icon.clone(),
+                webview: page.webview.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The editors the extensions declare, in the order of their manifests.
+fn editor_decls(list: &[Extension]) -> Vec<EditorDecl> {
+    list.iter()
+        .flat_map(|extension| {
+            extension.manifest.editors.iter().map(|editor| EditorDecl {
+                extension: extension.manifest.id.clone(),
+                title: editor.title.clone(),
+                page: editor.page.clone(),
+                default: editor.default,
+                contribution: editor.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The page `id`, if an extension that is switched on declares it.
+pub(crate) fn page_decl<'a>(id: &str, cx: &'a App) -> Option<&'a PageDecl> {
+    cx.try_global::<Extensions>()?
+        .pages
+        .iter()
+        .find(|page| page.id == id)
+}
+
+/// The editors that open a file called `file_name`, the ones that open it by default first.
+pub(crate) fn editors_for<'a>(file_name: &str, cx: &'a App) -> Vec<&'a EditorDecl> {
+    let mut found: Vec<&EditorDecl> = cx
+        .try_global::<Extensions>()
+        .into_iter()
+        .flat_map(|extensions| &extensions.editors)
+        .filter(|editor| editor.opens(file_name))
+        .collect();
+    found.sort_by_key(|editor| !editor.default);
+    found
+}
+
 /// The views the extensions contribute to `location`, in the order of their manifests.
 fn views_in(location: ViewLocation, cx: &App) -> Vec<ViewId> {
     cx.try_global::<Extensions>()
@@ -1077,6 +1220,24 @@ pub(crate) fn view_named(id: &str, cx: &App) -> Option<(ViewId, ViewLocation)> {
         .map(|view| (view.id, view.location))
 }
 
+/// Whether the extension `id`, which is switched on, asked for `permission`.
+pub(crate) fn permits(id: &str, permission: vireo_extensions::Permission, cx: &App) -> bool {
+    cx.try_global::<Extensions>().is_some_and(|extensions| {
+        extensions.list.iter().any(|extension| {
+            extension.manifest.id == id && extension.manifest.has_permission(permission)
+        })
+    })
+}
+
+/// The folder of the extension `id`, if it is switched on.
+pub(crate) fn extension_dir(id: &str, cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Extensions>()?
+        .list
+        .iter()
+        .find(|extension| extension.manifest.id == id)
+        .map(|extension| extension.dir.clone())
+}
+
 /// The count on the icon of the view `id`, if it has one.
 pub(crate) fn view_badge(id: ViewId, cx: &App) -> Option<u32> {
     cx.try_global::<Extensions>()?.badges.get(&id).copied()
@@ -1103,13 +1264,18 @@ pub(crate) fn view_title(id: ViewId, cx: &App) -> SharedString {
 /// time the view is shown. The extension's thread does the work, and so does a thread of the
 /// window for the little that is left to the host, so that starting an extension never holds
 /// the window up. Returns the number the extension's answer to it will carry.
-pub(crate) fn send_view_event(id: ViewId, event: ViewEvent, cx: &mut App) -> u64 {
+pub(crate) fn send_view_event(
+    id: ViewId,
+    extension: Option<String>,
+    event: ViewEvent,
+    cx: &mut App,
+) -> u64 {
     let seq = VIEW_EVENTS.fetch_add(1, Ordering::Relaxed) + 1;
     let Some(extensions) = cx.try_global::<Extensions>() else {
         return seq;
     };
     let host = Arc::clone(&extensions.host);
-    let extension = view_decl(id, cx).map(|view| view.extension.clone());
+    let extension = extension.or_else(|| view_decl(id, cx).map(|view| view.extension.clone()));
     cx.spawn(async move |cx| {
         let sent = cx
             .background_executor()
@@ -1139,6 +1305,9 @@ fn coalesce(batch: Vec<Request>) -> Vec<Request> {
             Request::ViewUpdate(update) => {
                 seen.insert((update.extension.clone(), update.view.clone()))
             }
+            Request::ProvidersChanged { extension } => {
+                seen.insert((extension.clone(), String::new()))
+            }
             _ => true,
         })
         .collect();
@@ -1166,6 +1335,126 @@ pub(crate) fn set_settings(extension: &str, values: serde_json::Map<String, Valu
     if let Some(extensions) = cx.try_global::<Extensions>() {
         extensions.host.set_settings(extension, values);
     }
+}
+
+/// Tells extensions what the page `key` edits: the file, as the interface has it.
+pub(crate) fn set_document(
+    key: &str,
+    document: Option<vireo_extensions::DocumentSnapshot>,
+    cx: &App,
+) {
+    if let Some(extensions) = cx.try_global::<Extensions>() {
+        extensions.host.set_document(key, document);
+    }
+}
+
+/// Tells the page `key` that its document changed under it.
+pub(crate) fn document_changed(key: &str, cx: &App) {
+    if let Some(extensions) = cx.try_global::<Extensions>() {
+        let _ = extensions.host.document_changed(key);
+    }
+}
+
+/// Hands what a web page posted to its extension.
+pub(crate) fn web_message(key: &str, message: Value, cx: &App) {
+    if let Some(extensions) = cx.try_global::<Extensions>() {
+        let _ = extensions.host.webview_message(key, message);
+    }
+}
+
+/// The language providers of `kind` for a document in `language` at `path`. Reading them runs
+/// no script, so it is cheap to ask on every request.
+pub(crate) fn language_providers(
+    kind: ProviderKind,
+    language: Option<&str>,
+    path: Option<&str>,
+    cx: &App,
+) -> Vec<ProviderInfo> {
+    cx.try_global::<Extensions>()
+        .map_or_else(Vec::new, |extensions| {
+            extensions.host.providers(kind, language, path)
+        })
+}
+
+/// Whether any extension provides `kind` for some document.
+pub(crate) fn has_providers(kind: ProviderKind, cx: &App) -> bool {
+    cx.try_global::<Extensions>()
+        .is_some_and(|extensions| extensions.host.has_providers(kind))
+}
+
+/// Asks a provider; `None` when extensions are not loaded.
+pub(crate) fn ask_provider(
+    provider: &ProviderInfo,
+    request: ProviderRequest,
+    cx: &App,
+) -> Option<Provision> {
+    let extensions = cx.try_global::<Extensions>()?;
+    Some(extensions.host.provide(provider, request))
+}
+
+/// What the providers of an extension said was wrong with them, shown with its other failures
+/// but not as a notice: a provider is asked all the time, and would flood the screen.
+pub(crate) fn provider_failed(id: &str, message: &str, cx: &mut App) {
+    let message = tidy(message, id);
+    let known = cx
+        .try_global::<Extensions>()
+        .is_some_and(|extensions| extensions.failures.get(id) == Some(&message));
+    if !known {
+        tracing::warn!(extension = id, "{message}");
+        record_failure(id, &message, cx);
+    }
+}
+
+/// The snippets extensions ship for `language`, with the name of the extension that ships each.
+pub(crate) fn extension_snippets(language: Option<&str>, cx: &App) -> Vec<(String, Snippet)> {
+    let (Some(language), Some(extensions)) = (language, cx.try_global::<Extensions>()) else {
+        return Vec::new();
+    };
+    extensions
+        .list
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .snippets
+                .iter()
+                .filter(|set| set.language.eq_ignore_ascii_case(language))
+                .flat_map(|set| set.snippets.iter())
+                .map(|snippet| (extension.manifest.name.clone(), snippet.clone()))
+        })
+        .collect()
+}
+
+/// Runs a command of an extension with `args`, which it reads as `ctx.args`.
+pub(crate) fn run_command_with(
+    id: &str,
+    args: Option<Value>,
+    mut context: CommandContext,
+    cx: &App,
+) -> Result<(), String> {
+    context.args = args;
+    run_command(id, context, cx)
+}
+
+/// Whether the extension `id` asked for `permission`.
+pub(crate) fn has_permission(id: &str, permission: vireo_extensions::Permission, cx: &App) -> bool {
+    cx.try_global::<Extensions>().is_some_and(|extensions| {
+        extensions.list.iter().any(|extension| {
+            extension.manifest.id == id && extension.manifest.has_permission(permission)
+        })
+    })
+}
+
+/// The name of the extension `id` as people read it; its id when it is not loaded.
+pub(crate) fn extension_name_of(id: &str, cx: &App) -> String {
+    cx.try_global::<Extensions>()
+        .and_then(|extensions| {
+            extensions
+                .list
+                .iter()
+                .find(|extension| extension.manifest.id == id)
+                .map(|extension| extension.manifest.name.clone())
+        })
+        .unwrap_or_else(|| id.to_owned())
 }
 
 /// Gives the script the answer to a question it asked.
