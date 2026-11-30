@@ -193,6 +193,39 @@ fn one_extension_stops_without_touching_the_others() {
 }
 
 #[test]
+fn the_profile_counts_what_an_extension_has_cost() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let ext = make(
+        root.path(),
+        "acme.cost",
+        &command_manifest("acme.cost", "go"),
+        "vireo.commands.register('acme.cost.go', function() vireo.window.show_message('x') end)",
+    );
+    assert!(host.profile("acme.cost").is_none());
+    host.activate(&ext).unwrap();
+    host.register(&[ext]);
+    let started = host.profile("acme.cost").unwrap();
+    assert_eq!(started.calls, 0);
+    for _ in 0..3 {
+        host.run_command("acme.cost.go", CommandContext::default())
+            .unwrap();
+    }
+    collector.wait_messages(3);
+    // The count follows the message by a moment: the call ends after it.
+    let deadline = Instant::now() + WAIT;
+    while host.profile("acme.cost").unwrap().calls < 3 {
+        assert!(Instant::now() < deadline, "the calls were not counted");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let profile = host.profile("acme.cost").unwrap();
+    assert_eq!(profile.calls, 3);
+    assert!(profile.total >= profile.max && profile.max > Duration::ZERO);
+    assert!(profile.memory_bytes > 0);
+    assert!(profile.mean() <= profile.max);
+}
+
+#[test]
 fn commands_receive_context_and_issue_requests() {
     let root = TempDir::new().unwrap();
     let (host, collector) = host(Limits::default());

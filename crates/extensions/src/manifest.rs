@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::contributions::Permission;
 use crate::error::ExtensionError;
 
 /// File name of the manifest inside an extension folder.
@@ -45,6 +46,10 @@ pub struct Manifest {
     /// Commands the script may register.
     #[serde(default)]
     pub commands: Vec<CommandContribution>,
+    /// What the extension asks to be allowed to do; the APIs behind a
+    /// permission do not exist without it.
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
     /// Events that start the script. After parsing it is never empty when the
     /// extension declares commands: an unset or empty list means
     /// [`Activation::OnCommand`] for every declared command.

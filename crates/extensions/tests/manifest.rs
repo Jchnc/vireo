@@ -297,6 +297,35 @@ fn rejects_bad_commands() {
 }
 
 #[test]
+fn permissions_are_named_and_unknown_ones_are_errors() {
+    let manifest = parse(
+        "id = \"a.b\"
+name = \"N\"
+version = \"1.0.0\"
+permissions = [\"network\", \"process\"]
+",
+    )
+    .unwrap();
+    assert_eq!(
+        manifest.permissions,
+        [
+            vireo_extensions::Permission::Network,
+            vireo_extensions::Permission::Process
+        ]
+    );
+    assert_eq!(manifest.permissions[0].name(), "network");
+    assert_ne!(manifest.permissions[0].describe(), "");
+    let text = error_text(
+        "id = \"a.b\"
+name = \"N\"
+version = \"1.0.0\"
+permissions = [\"everything\"]
+",
+    );
+    assert!(text.contains("unknown permission `everything`"), "{text}");
+}
+
+#[test]
 fn rejects_bad_activation_events() {
     for event in [
         "onFocus",

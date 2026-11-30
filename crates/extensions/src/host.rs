@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::error::ExtensionError;
 use crate::extension::Extension;
 use crate::manifest::Activation;
+use crate::profile::{Profile, Profiler};
 use crate::worker::{self, Job, WorkerSpec};
 
 /// Largest document sent to a command as `ctx.text`; bigger ones are omitted.
@@ -140,6 +141,7 @@ struct Worker {
     jobs: Sender<Job>,
     cancel: Arc<AtomicBool>,
     thread: JoinHandle<()>,
+    profiler: Arc<Profiler>,
 }
 
 #[derive(Default)]
@@ -283,6 +285,14 @@ impl Host {
         self.lock().workers.contains_key(extension_id)
     }
 
+    /// What the running extension has cost so far; `None` when it is not running.
+    pub fn profile(&self, extension_id: &str) -> Option<Profile> {
+        self.lock()
+            .workers
+            .get(extension_id)
+            .map(|worker| worker.profiler.read())
+    }
+
     /// Stops one extension: its running script is interrupted, queued work is
     /// dropped and its thread is joined. Does nothing when it is not running.
     pub fn deactivate(&self, extension_id: &str) {
@@ -363,11 +373,13 @@ impl Host {
         let (jobs, queue) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
+        let profiler = Arc::new(Profiler::default());
         let spec = WorkerSpec {
             extension: extension.clone(),
             sink: Arc::clone(&self.sink),
             limits: self.limits,
             cancel: Arc::clone(&cancel),
+            profiler: Arc::clone(&profiler),
         };
         let thread = thread::Builder::new()
             .name(format!("ext-{id}"))
@@ -383,6 +395,7 @@ impl Host {
                         jobs,
                         cancel,
                         thread,
+                        profiler,
                     },
                 );
                 Ok(())

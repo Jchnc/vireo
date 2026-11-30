@@ -11,6 +11,7 @@ use mlua::{Error, Function, Lua, LuaOptions, Result, StdLib, Table, VmState};
 use crate::api::{self, ApiContext, Registry};
 use crate::extension::Extension;
 use crate::host::{CommandContext, Event, Limits, Request, RequestSink};
+use crate::profile::Profiler;
 
 /// Work queued for an extension's thread.
 pub(crate) enum Job {
@@ -23,6 +24,7 @@ pub(crate) struct WorkerSpec {
     pub sink: RequestSink,
     pub limits: Limits,
     pub cancel: Arc<AtomicBool>,
+    pub profiler: Arc<Profiler>,
 }
 
 /// Thread body: builds the VM, tells the host whether that worked, runs the
@@ -32,6 +34,7 @@ pub(crate) fn run(
     jobs: &Receiver<Job>,
     ready: &SyncSender<std::result::Result<(), String>>,
 ) {
+    let started = Instant::now();
     let vm = match Vm::new(spec) {
         Ok(vm) => vm,
         Err(error) => {
@@ -43,6 +46,8 @@ pub(crate) fn run(
     let _ = ready.send(Ok(()));
 
     vm.run_main();
+    vm.profiler.activated(started.elapsed());
+    vm.profiler.memory(vm.lua.used_memory());
     for job in jobs {
         if vm.budget.cancel.load(Ordering::Relaxed) {
             break;
@@ -60,6 +65,7 @@ struct Vm {
     budget: Arc<Budget>,
     extension: Extension,
     sink: RequestSink,
+    profiler: Arc<Profiler>,
     time_limit: Duration,
 }
 
@@ -101,6 +107,7 @@ impl Vm {
             budget,
             extension: spec.extension,
             sink: spec.sink,
+            profiler: spec.profiler,
             time_limit: spec.limits.time_budget,
         })
     }
@@ -120,7 +127,7 @@ impl Vm {
     }
 
     fn run_command(&self, id: &str, context: &CommandContext) {
-        self.guarded(&format!("command `{id}`"), || {
+        self.call(&format!("command `{id}`"), || {
             let Some(handler) = self.registry.commands.get::<Option<Function>>(id)? else {
                 return Err(Error::runtime("the script did not register this command"));
             };
@@ -144,7 +151,7 @@ impl Vm {
             .unwrap_or_default();
         // Each handler gets its own budget so one slow subscriber cannot starve the next.
         for handler in handlers {
-            self.guarded(&format!("`{name}` handler"), || {
+            self.call(&format!("`{name}` handler"), || {
                 let table = self.lua.create_table()?;
                 table.set("file", file.as_str())?;
                 table.set("language", language.as_deref())?;
@@ -160,6 +167,14 @@ impl Vm {
         table.set("selection", context.selection.as_str())?;
         table.set("text", context.text.as_deref())?;
         Ok(table)
+    }
+
+    /// [`Self::guarded`] for entries that count in the profile.
+    fn call(&self, what: &str, run: impl FnOnce() -> Result<()>) {
+        let started = Instant::now();
+        self.guarded(what, run);
+        self.profiler
+            .call(started.elapsed(), self.lua.used_memory());
     }
 
     /// Runs one entry into Lua under the time budget and reports failures.

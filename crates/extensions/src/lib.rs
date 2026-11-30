@@ -9,18 +9,21 @@
 mod api;
 mod check;
 pub mod cli;
+mod contributions;
 mod error;
 mod extension;
 mod host;
 mod manifest;
 mod package;
 mod preferences;
+mod profile;
 mod scaffold;
 mod site;
 mod types;
 mod worker;
 
 pub use check::{Finding, README_FILE, Report, Severity, check};
+pub use contributions::Permission;
 pub use error::ExtensionError;
 pub use extension::{Extension, load_dir};
 pub use host::{CommandContext, Event, Host, Level, Limits, MAX_TEXT_BYTES, Request};
@@ -33,6 +36,7 @@ pub use package::{
     shipped_files, uninstall,
 };
 pub use preferences::{PREFERENCES_FILE, Preferences};
+pub use profile::Profile;
 pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
 pub use site::{ScriptSite, script_site};
 pub use types::{API_TYPES, TYPES_FILE};
