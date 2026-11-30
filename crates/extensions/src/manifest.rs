@@ -865,9 +865,10 @@ fn check_debugger_contents(
                 format!("configuration `{label}` needs a `name` in its body"),
             ));
         }
-        match body.get("type").and_then(|value| value.as_str()) {
+        let named = body.get("adapter").or_else(|| body.get("type"));
+        match named.and_then(|value| value.as_str()) {
             None => {
-                body.insert("type".to_owned(), kind.clone().into());
+                body.insert("adapter".to_owned(), kind.clone().into());
             }
             Some(found) if found == kind => {}
             Some(found) => {

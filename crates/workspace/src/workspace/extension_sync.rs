@@ -103,7 +103,7 @@ impl ExtensionState {
 
 /// The quiet warning in the status bar about extensions that keep taking long, which opens the
 /// monitor. Nothing while none was reported or since the monitor was opened.
-fn slow_item(cx: &App) -> Option<ExtraStatus> {
+pub(super) fn slow_item(cx: &App) -> Option<ExtraStatus> {
     let slow = extensions::slow_extensions(cx);
     let (name, calls) = slow.first()?;
     let (text, tooltip) = match slow.len() {

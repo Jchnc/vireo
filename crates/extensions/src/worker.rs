@@ -416,9 +416,7 @@ impl Vm {
     }
 
     fn run_debug_event(&self, event: &DebugEvent) {
-        let Ok((name, _)) = api::fill_debug_event(&self.lua, event) else {
-            return;
-        };
+        let name = api::debug_event_name(event);
         let handlers: Vec<Function> = self
             .registry
             .debug_handlers
@@ -430,7 +428,7 @@ impl Vm {
             .unwrap_or_default();
         for handler in handlers {
             self.call(&format!("`{name}` debug handler"), || {
-                handler.call::<()>(api::fill_debug_event(&self.lua, event)?.1)
+                handler.call::<()>(api::debug_event_table(&self.lua, event)?)
             });
         }
     }

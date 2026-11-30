@@ -308,7 +308,7 @@ request = "launch"                  # optional: "launch" or "attach"; both when 
 [[debuggers.configurations]]        # what "Add Launch Configuration" offers, and launch.json completes
 label = "Dart: launch a program"
 description = "Runs a Dart file and stops at its breakpoints."
-[debuggers.configurations.body]     # the entry as launch.json writes it; `type` is filled in
+[debuggers.configurations.body]     # the entry as launch.json writes it; `adapter` is filled in
 name = "Debug Dart program"
 program = "${workspaceFolder}/bin/main.dart"
 ```

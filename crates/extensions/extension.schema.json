@@ -150,7 +150,7 @@
       "properties": {
         "body": {
           "additionalProperties": true,
-          "description": "The entry as launch.json writes it: a table with a `name`, the `type` of the debugger and\nits attributes. `${workspaceFolder}` stands for the folder that is open.",
+          "description": "The entry as launch.json writes it: a table with a `name` and the attributes; its\n`adapter` is the debugger's type when left out. `${workspaceFolder}` stands for the\nfolder that is open.",
           "type": "object"
         },
         "description": {

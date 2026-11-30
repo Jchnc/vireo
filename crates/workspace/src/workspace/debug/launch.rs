@@ -438,6 +438,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let extension = config
+            .adapter
+            .as_deref()
+            .and_then(|name| crate::extensions::debugger(name, cx));
+        if let Some(spec) = extension {
+            self.connect_extension_adapter(config, spec, id, window, cx);
+            return;
+        }
         let kinds = match config.adapters() {
             Ok(kinds) => kinds,
             Err(error) => {
@@ -512,7 +520,7 @@ impl Workspace {
     }
 
     /// Shows the traffic of the connection in the console, as it comes.
-    fn forward_traffic(
+    pub(super) fn forward_traffic(
         &self,
         mut traffic: mpsc::UnboundedReceiver<(Direction, String)>,
         cx: &mut Context<Self>,
@@ -530,7 +538,7 @@ impl Workspace {
         })
     }
 
-    /// The adapter started, or could not.
+    /// The adapter of a kind Vireo knows started, or could not.
     fn debug_connected(
         &mut self,
         id: u64,
@@ -540,12 +548,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let connected = match connected {
+            Ok((client, events, kind)) => {
+                Ok((client, events, kind.id().to_owned(), config.arguments(kind)))
+            }
+            Err(error) => Err(error),
+        };
+        self.session_connected(id, config, connected, log, window, cx);
+    }
+
+    /// An adapter started, or could not: the session begins, with the name the adapter goes
+    /// by and the arguments of its `launch` or `attach` request.
+    pub(super) fn session_connected(
+        &mut self,
+        id: u64,
+        config: &LaunchConfig,
+        connected: Result<(Client, Events, String, Result<serde_json::Value, DapError>), DapError>,
+        log: vireo_ui::gpui::Task<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current = self
             .debug
             .pending
             .as_ref()
             .is_some_and(|pending| pending.id == id);
-        let (client, events, kind) = match connected {
+        let (client, events, adapter_id, arguments) = match connected {
             Ok(connected) if current => connected,
             Ok((client, ..)) => {
                 // The session was given up while the adapter started.
@@ -560,16 +588,16 @@ impl Workspace {
             }
         };
         self.debug.pending = None;
-        let plan = config.arguments(kind).map(|arguments| Plan {
-            adapter_id: kind.id().to_owned(),
-            arguments,
-            attach: config.request == vireo_dap::RequestKind::Attach,
-            breakpoints: self.debug.breakpoints.clone(),
+        let plan = arguments.map(|arguments| Plan {
             exception_filters: self
                 .debug
                 .running_in
                 .clone()
-                .and_then(|folder| self.remembered_exception_filters(&folder, kind.id())),
+                .and_then(|folder| self.remembered_exception_filters(&folder, &adapter_id)),
+            adapter_id,
+            arguments,
+            attach: config.request == vireo_dap::RequestKind::Attach,
+            breakpoints: self.debug.breakpoints.clone(),
         });
         match plan {
             Ok(plan) => self.attach_session(id, (client, events), plan, log, window, cx),
@@ -653,7 +681,7 @@ fn cargo_config(cargo: &Cargo, built: &Executable, root: &Path) -> LaunchConfig 
 }
 
 /// A log that receives the traffic of a connection from its threads.
-fn traffic_log() -> (LogSink, mpsc::UnboundedReceiver<(Direction, String)>) {
+pub(super) fn traffic_log() -> (LogSink, mpsc::UnboundedReceiver<(Direction, String)>) {
     let (sender, receiver) = mpsc::unbounded();
     let sink: LogSink = Arc::new(move |direction, text| {
         // The window may be gone; nobody reads the traffic then.

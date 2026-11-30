@@ -167,6 +167,9 @@ impl Workspace {
         } else if changes.debuggers {
             self.json_servers_stale(window, cx);
         }
+        if changes.debuggers {
+            self.reread_launch_files(cx);
+        }
     }
 
     fn extensions_event(

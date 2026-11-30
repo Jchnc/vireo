@@ -198,6 +198,51 @@ pub(crate) const TEMPLATES: [Template; 11] = [
     },
 ];
 
+/// The starting points the debuggers of extensions bring, as the label and the detail the list
+/// shows and the entry as the file writes it, its lines not indented.
+pub(crate) fn extension_templates(
+    debuggers: &[crate::extensions::DebuggerSpec],
+) -> Vec<(String, String, String)> {
+    debuggers
+        .iter()
+        .flat_map(|spec| {
+            spec.debugger.configurations.iter().map(|configuration| {
+                let entry = entry_text(&configuration.body);
+                (
+                    configuration.label.clone(),
+                    configuration
+                        .description
+                        .clone()
+                        .unwrap_or_else(|| format!("{}, from {}", spec.debugger.label, spec.name)),
+                    entry,
+                )
+            })
+        })
+        .collect()
+}
+
+/// An entry as the file writes it: `name`, the adapter and the request first, as the starting
+/// points of Vireo's own have them, then the rest.
+fn entry_text(body: &serde_json::Map<String, serde_json::Value>) -> String {
+    const FIRST: [&str; 5] = ["name", "adapter", "type", "request", "program"];
+    let keys = FIRST
+        .into_iter()
+        .filter(|key| body.contains_key(*key))
+        .chain(
+            body.keys()
+                .map(String::as_str)
+                .filter(|key| !FIRST.contains(key)),
+        );
+    let lines: Vec<String> = keys
+        .map(|key| {
+            let value = serde_json::to_string_pretty(&body[key]).unwrap_or_default();
+            let key = serde_json::to_string(key).unwrap_or_default();
+            format!("    {key}: {}", value.replace('\n', "\n    "))
+        })
+        .collect();
+    format!("{{\n{}\n}}", lines.join(",\n"))
+}
+
 /// The starting point `text` for a project whose scripts are run with `runner`, which names
 /// their tasks (`npm:build`, `pnpm:build`, `yarn:build`): the ones that build first ask for
 /// the task of that manager. A folder with no `package.json` has none, and they stay as written.
@@ -328,7 +373,14 @@ pub(crate) struct Parsed {
 
 /// Reads the file, which may have comments, trailing commas and a byte order
 /// mark. Each mistake says where it is in `text`.
+#[cfg(test)]
 pub(crate) fn parse(text: &str) -> Parsed {
+    parse_with(text, &[])
+}
+
+/// [`parse`], for a window whose extensions bring the debuggers `extension_adapters`: a
+/// configuration may name one of them besides the adapters of Vireo's own.
+pub(crate) fn parse_with(text: &str, extension_adapters: &[String]) -> Parsed {
     let found = entries_in(text, "configurations", "launch configurations");
     let mut parsed = Parsed {
         configs: Vec::new(),
@@ -336,7 +388,7 @@ pub(crate) fn parse(text: &str) -> Parsed {
     };
     let mut names = HashSet::new();
     for node in &found.items {
-        match entry(&found.clean, node) {
+        match entry(&found.clean, node, extension_adapters) {
             Ok(config) if names.insert(config.name.clone()) => parsed.configs.push(config),
             Ok(config) => {
                 let message = format!("another configuration is named \"{}\"", config.name);
@@ -350,11 +402,19 @@ pub(crate) fn parse(text: &str) -> Parsed {
     parsed
 }
 
-fn entry(clean: &str, node: &Node) -> Result<LaunchConfig, Located> {
+fn entry(clean: &str, node: &Node, extension_adapters: &[String]) -> Result<LaunchConfig, Located> {
     let mut config: LaunchConfig = read_entry(clean, node)?;
-    config.name = config.name.trim().to_owned();
+    let trimmed = config.name.trim().to_owned();
+    config.name = trimmed;
     if config.name.is_empty() {
         return Err(Located::new(node.place("name"), "the name is empty"));
+    }
+    if config
+        .adapter
+        .as_ref()
+        .is_some_and(|name| extension_adapters.contains(name))
+    {
+        return Ok(config);
     }
     config.adapters().map_err(|error| {
         // The place says which configuration, so its name is left out.
@@ -371,6 +431,38 @@ fn entry(clean: &str, node: &Node) -> Result<LaunchConfig, Located> {
 mod tests {
     use super::*;
     use crate::config_problems::Severity;
+
+    #[test]
+    fn an_adapter_of_an_extension_is_known_only_when_the_extension_is() {
+        let text = r#"{ "configurations": [{ "name": "Run", "adapter": "dart" }] }"#;
+
+        assert_eq!(parse(text).configs.len(), 0);
+        assert_eq!(parse(text).problems.len(), 1);
+        let parsed = parse_with(text, &["dart".to_owned()]);
+        assert_eq!(parsed.configs.len(), 1);
+        assert_eq!(parsed.problems.len(), 0);
+    }
+
+    #[test]
+    fn a_starting_point_of_an_extension_is_written_with_its_name_and_adapter_first() {
+        let body = serde_json::json!({
+            "toolArgs": ["--enable-asserts"],
+            "program": "${workspaceFolder}/bin/main.dart",
+            "adapter": "dart",
+            "name": "Debug Dart"
+        });
+        let text = entry_text(body.as_object().expect("a table"));
+
+        assert_eq!(
+            text,
+            "{\n    \"name\": \"Debug Dart\",\n    \"adapter\": \"dart\",\n    \"program\": \"${workspaceFolder}/bin/main.dart\",\n    \"toolArgs\": [\n      \"--enable-asserts\"\n    ]\n}"
+        );
+        let parsed = parse_with(
+            &format!("{{ \"configurations\": [{text}] }}"),
+            &["dart".to_owned()],
+        );
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    }
 
     #[test]
     fn the_starter_file_is_valid_and_holds_no_configurations() {

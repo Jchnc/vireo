@@ -189,15 +189,24 @@ fn answer(ok: bool, value: &Value, given: &Table) -> Resolution {
     }
 }
 
-/// The name a script listens for `event` by, and the table its handlers get.
-pub(crate) fn fill(lua: &Lua, event: &DebugEvent) -> Result<(&'static str, Table)> {
+/// The name a script listens for `event` by.
+pub(crate) fn event_name(event: &DebugEvent) -> &'static str {
+    match event {
+        DebugEvent::Started { .. } => "started",
+        DebugEvent::Stopped { .. } => "stopped",
+        DebugEvent::Terminated => "terminated",
+        DebugEvent::Adapter { .. } => "event",
+    }
+}
+
+/// The table the handlers of `event` get.
+pub(crate) fn event_table(lua: &Lua, event: &DebugEvent) -> Result<Table> {
     let table = lua.create_table()?;
-    let name = match event {
+    match event {
         DebugEvent::Started { kind, name, attach } => {
             table.set("type", kind.as_str())?;
             table.set("name", name.as_str())?;
             table.set("request", if *attach { "attach" } else { "launch" })?;
-            "started"
         }
         DebugEvent::Stopped {
             reason,
@@ -207,14 +216,12 @@ pub(crate) fn fill(lua: &Lua, event: &DebugEvent) -> Result<(&'static str, Table
             table.set("reason", reason.as_str())?;
             table.set("description", description.as_deref())?;
             table.set("thread", *thread)?;
-            "stopped"
         }
-        DebugEvent::Terminated => "terminated",
+        DebugEvent::Terminated => {}
         DebugEvent::Adapter { name, body } => {
             table.set("name", name.as_str())?;
             table.set("body", json_to_lua(lua, body)?)?;
-            "event"
         }
-    };
-    Ok((name, table))
+    }
+    Ok(table)
 }

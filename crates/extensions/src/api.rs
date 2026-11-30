@@ -36,7 +36,8 @@ use serde_json::Value as Json;
 pub(crate) use self::callbacks::{Env, listener, take_callback};
 pub(crate) use self::convert::json_to_lua;
 pub(crate) use self::debug::{
-    ConfigJob, Resolution, fill as fill_debug_event, resolve as resolve_debug_config,
+    ConfigJob, Resolution, event_name as debug_event_name, event_table as debug_event_table,
+    resolve as resolve_debug_config,
 };
 pub(crate) use self::extensions::{Call, serve as serve_call};
 pub(crate) use self::files::{Watch, kind_name};

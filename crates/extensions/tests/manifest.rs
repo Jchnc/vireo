@@ -572,7 +572,7 @@ fn a_debugger_is_read_and_its_configurations_name_their_debugger() {
     assert_eq!(debugger.kind, "dbg");
     assert_eq!(debugger.attributes[0].choices, ["fast", "slow"]);
     // A configuration that does not say which debugger it is for is for this one.
-    assert_eq!(debugger.configurations[0].body["type"], "dbg");
+    assert_eq!(debugger.configurations[0].body["adapter"], "dbg");
     // It starts the extension when a session of it begins.
     assert_eq!(manifest.activation, [Activation::OnDebug("dbg".into())]);
 }

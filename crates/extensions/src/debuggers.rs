@@ -114,8 +114,9 @@ pub struct DebuggerConfiguration {
     /// What it is for, under the label.
     #[serde(default)]
     pub description: Option<String>,
-    /// The entry as launch.json writes it: a table with a `name`, the `type` of the debugger and
-    /// its attributes. `${workspaceFolder}` stands for the folder that is open.
+    /// The entry as launch.json writes it: a table with a `name` and the attributes; its
+    /// `adapter` is the debugger's type when left out. `${workspaceFolder}` stands for the
+    /// folder that is open.
     #[schemars(with = "BTreeMap<String, Value>")]
     pub body: Map<String, Value>,
 }
