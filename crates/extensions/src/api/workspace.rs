@@ -1,18 +1,18 @@
 //! `vireo.workspace`: folders, files and the work that waits for the disk.
 
-use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
+use futures::future::join_all;
 use globset::Glob;
-use ignore::WalkBuilder;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::{Match, WalkBuilder};
 use mlua::{Error, Function, Lua, Result, Table};
 use serde_json::Value as Json;
-use vireo_fs::{FileKind, Fs};
+use vireo_fs::{DirEntry, FileKind, Fs};
 
 use super::access::Access;
 use super::{Env, Registry, files};
@@ -199,56 +199,118 @@ fn find_local(
     }
 }
 
-/// [`find_local`] for a folder on another machine, listed through its file system one folder
-/// at a time, the nearest first. It reads the `.gitignore` at the top of the folder and no
-/// other, which keeps the listing from reading a file in every folder.
+/// The `.gitignore` files that apply below a folder, as each was read: where it is, and what it
+/// excludes, the outermost first.
+type Ignores = Arc<Vec<(PathBuf, Gitignore)>>;
+
+/// A folder of another machine waiting to be listed.
+struct Waiting {
+    directory: PathBuf,
+    ignores: Ignores,
+}
+
+/// [`find_local`] for a folder on another machine, listed through its file system a level of
+/// folders at a time: every folder of a level is listed at once, and so is every `.gitignore`
+/// those listings show, so that a tree costs a few round trips for each level and not one for
+/// each folder. Each folder obeys the `.gitignore` files above it and its own, the nearest
+/// one winning, as git reads them.
 fn find_remote(
     folder: &Folder,
     glob: &globset::GlobMatcher,
     deadline: Instant,
     found: &mut Vec<String>,
 ) {
-    let ignored = remote_ignore(folder);
-    let mut waiting = VecDeque::from([folder.root.clone()]);
-    while let Some(directory) = waiting.pop_front() {
+    let mut level = vec![Waiting {
+        directory: folder.root.clone(),
+        ignores: Arc::default(),
+    }];
+    while !level.is_empty() {
         if found.len() >= MAX_FOUND || Instant::now() > deadline {
             return;
         }
-        let Ok(mut entries) = block_on(folder.fs.read_dir(&directory)) else {
-            continue;
-        };
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        for entry in entries {
-            let relative = entry.path.strip_prefix(&folder.root).unwrap_or(&entry.path);
-            let is_directory = entry.kind == FileKind::Dir;
-            if entry.name.starts_with('.')
-                || ignored
-                    .matched_path_or_any_parents(relative, is_directory)
-                    .is_ignore()
-            {
-                continue;
-            }
-            match entry.kind {
-                FileKind::Dir => waiting.push_back(entry.path),
-                FileKind::File if glob.is_match(relative) => {
-                    found.push(entry.path.display().to_string());
-                    if found.len() >= MAX_FOUND {
-                        return;
-                    }
+        let listings = block_on(join_all(
+            level
+                .iter()
+                .map(|waiting| folder.fs.read_dir(&waiting.directory)),
+        ));
+        let listings: Vec<Vec<DirEntry>> = listings
+            .into_iter()
+            .map(std::result::Result::unwrap_or_default)
+            .collect();
+        let ignores = block_on(join_all(
+            level
+                .iter()
+                .zip(&listings)
+                .map(|(waiting, entries)| ignores_of(folder, waiting, entries)),
+        ));
+        let mut next = Vec::new();
+        for (mut entries, ignores) in listings.into_iter().zip(ignores) {
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            for entry in entries {
+                let is_directory = entry.kind == FileKind::Dir;
+                if entry.name.starts_with('.') || is_ignored(&ignores, &entry.path, is_directory) {
+                    continue;
                 }
-                _ => {}
+                match entry.kind {
+                    FileKind::Dir => next.push(Waiting {
+                        directory: entry.path,
+                        ignores: Arc::clone(&ignores),
+                    }),
+                    FileKind::File
+                        if glob.is_match(
+                            entry.path.strip_prefix(&folder.root).unwrap_or(&entry.path),
+                        ) =>
+                    {
+                        found.push(entry.path.display().to_string());
+                        if found.len() >= MAX_FOUND {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
+        level = next;
     }
 }
 
-/// What the `.gitignore` at the top of `folder` excludes; nothing when it has none.
-fn remote_ignore(folder: &Folder) -> Gitignore {
+/// The `.gitignore` files that apply in `waiting`: those above it, and its own when `entries`,
+/// its listing, shows one.
+async fn ignores_of(folder: &Folder, waiting: &Waiting, entries: &[DirEntry]) -> Ignores {
+    let own = entries
+        .iter()
+        .any(|entry| entry.name == ".gitignore" && entry.kind == FileKind::File);
+    if !own {
+        return Arc::clone(&waiting.ignores);
+    }
+    let Ok(bytes) = folder.fs.read(&waiting.directory.join(".gitignore")).await else {
+        return Arc::clone(&waiting.ignores);
+    };
     let mut builder = GitignoreBuilder::new("");
-    let top = block_on(folder.fs.read(&folder.root.join(".gitignore"))).unwrap_or_default();
-    for line in String::from_utf8_lossy(&top).lines() {
+    for line in String::from_utf8_lossy(&bytes).lines() {
         // A pattern that does not parse is left out, as git leaves it out.
         let _ = builder.add_line(None, line);
     }
-    builder.build().unwrap_or_else(|_| Gitignore::empty())
+    let Ok(own) = builder.build() else {
+        return Arc::clone(&waiting.ignores);
+    };
+    let mut all = (*waiting.ignores).clone();
+    all.push((waiting.directory.clone(), own));
+    Arc::new(all)
+}
+
+/// Whether the `.gitignore` files exclude `path`: the nearest that says anything about it
+/// decides, so that a folder can take back what one above excluded.
+fn is_ignored(ignores: &[(PathBuf, Gitignore)], path: &Path, is_directory: bool) -> bool {
+    for (directory, ignore) in ignores.iter().rev() {
+        let Ok(relative) = path.strip_prefix(directory) else {
+            continue;
+        };
+        match ignore.matched_path_or_any_parents(relative, is_directory) {
+            Match::Ignore(_) => return true,
+            Match::Whitelist(_) => return false,
+            Match::None => {}
+        }
+    }
+    false
 }
