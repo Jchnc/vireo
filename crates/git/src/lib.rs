@@ -33,6 +33,7 @@ mod hunks_tests;
 mod lanes;
 #[cfg(test)]
 mod lanes_tests;
+mod log;
 mod ops;
 mod remote;
 mod repository;
@@ -67,6 +68,7 @@ pub use graph_walk::GraphWalk;
 pub use head::{current_branch, remote_url};
 pub use history::FileCommit;
 pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};
+pub use log::LogCommit;
 pub use ops::HeadCommit;
 pub use remote::{Overview, Registration, register};
 pub use repository::Repository;
