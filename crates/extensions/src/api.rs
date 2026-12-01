@@ -419,7 +419,7 @@ fn on_function(lua: &Lua, handlers: &Table, interest: &Arc<Interest>) -> Result<
         if kind.is_none() && event != "setting" {
             return Err(Error::runtime(format!(
                 "unknown event `{event}`; expected \"open\", \"save\", \"change\", \
-                 \"active_editor\", \"selection\" or \"setting\""
+                 \"active_editor\", \"selection\", \"folders\" or \"setting\""
             )));
         }
         if let Some(kind) = kind {

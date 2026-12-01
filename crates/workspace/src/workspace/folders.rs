@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
+use vireo_extensions::Event;
 use vireo_ui::confirm::{Prompt, alert, confirm};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
@@ -23,6 +24,7 @@ use super::welcome::display_path;
 use crate::actions::{
     AddFolderToWorkspace, OpenWorkspaceFile, RemoveFolderFromWorkspace, SaveWorkspaceAs,
 };
+use crate::extensions;
 use crate::go_to::files::Folders;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::roots;
@@ -285,6 +287,7 @@ impl Workspace {
         }
         // Scripts read which folders are open, and they were told before this change.
         self.publish_to_extensions(cx);
+        extensions::emit(Event::FoldersChanged, cx);
         self.save_session(cx);
         self.sync_window_title(window, cx);
         cx.notify();
