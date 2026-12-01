@@ -4,6 +4,9 @@
 //! The view lists what [`crate::extensions::items`] says and asks the window to do what is
 //! clicked; it changes nothing by itself.
 
+mod browse;
+
+use std::collections::HashMap;
 use std::ops::Range;
 
 use vireo_ui::form::{FieldSize, IconButton, SearchField};
@@ -27,6 +30,7 @@ use vireo_ui::tool_strip::Tool;
 use vireo_ui::zoom::zoomed;
 
 use crate::extensions::catalog::{Origin, State};
+use crate::extensions::gallery::{self, Entry, PAGE_PREFIX};
 use crate::extensions::{self, Item};
 
 const KEY_CONTEXT: &str = "ExtensionsPanel";
@@ -77,6 +81,27 @@ pub(crate) enum ExtensionsEvent {
     ReloadAll,
     /// Show the extensions folder in the file manager.
     OpenExtensionsFolder,
+    /// Browse was shown: the registries are read if they have not been.
+    BrowseOpened,
+    /// Show the page of an extension a registry lists, by its id.
+    OpenListed(String),
+    /// Install the extension a registry lists, by its id.
+    Install(String),
+    /// Install the newer version of an installed extension, by its id.
+    Update(String),
+    /// Update every extension that has a newer version.
+    UpdateAll,
+    /// Read the registries again and look for updates.
+    CheckUpdates,
+}
+
+/// What the view lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The extensions that are installed or under development.
+    Installed,
+    /// The extensions the registries offer.
+    Browse,
 }
 
 impl EventEmitter<ExtensionsEvent> for ExtensionsPanel {}
@@ -84,13 +109,27 @@ impl EventEmitter<ExtensionsEvent> for ExtensionsPanel {}
 /// A line of the list.
 #[derive(Clone)]
 enum Row {
-    Section { title: &'static str, count: usize },
+    Section {
+        title: &'static str,
+        count: usize,
+    },
     Extension(Box<Item>),
+    /// The button that updates every extension of the section above.
+    UpdateAll(usize),
+    /// An extension a registry offers.
+    Listed(Box<Entry>),
+    /// A line of text that is not an extension.
+    Note(String),
 }
 
 pub(crate) struct ExtensionsPanel {
     filter: Entity<InputState>,
     rows: Vec<Row>,
+    mode: Mode,
+    /// The category Browse is narrowed to.
+    category: Option<String>,
+    /// The newer version of each installed extension that has one, by id.
+    updates: HashMap<String, String>,
     /// Key of the selected extension, which survives the rows being worked out again.
     selected: Option<String>,
     selected_at: Option<usize>,
@@ -158,6 +197,9 @@ impl ExtensionsPanel {
         let mut panel = Self {
             filter,
             rows: Vec::new(),
+            mode: Mode::Installed,
+            category: None,
+            updates: HashMap::new(),
             selected: None,
             selected_at: None,
             scroll: UniformListScrollHandle::new(),
@@ -187,11 +229,66 @@ impl ExtensionsPanel {
 
     fn work_out_rows(&mut self, cx: &App) {
         let query = self.query(cx);
+        self.updates = gallery::state(cx)
+            .map(|browse| {
+                browse
+                    .updates
+                    .iter()
+                    .map(|update| (update.id.clone(), update.release.version.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.rows = match self.mode {
+            Mode::Installed => self.installed_rows(&query, cx),
+            Mode::Browse => self.browse_rows(&query, cx),
+        };
+        self.selected_at = self.selected.as_ref().and_then(|key| self.row_of(key));
+    }
+
+    /// Switches between what is installed and what the registries offer.
+    fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.selected = None;
+        if mode == Mode::Browse {
+            cx.emit(ExtensionsEvent::BrowseOpened);
+        }
+        self.changed(cx);
+        let handle = self.filter.focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// Empties the filter.
+    fn clear_filter_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    /// The rows of the Installed tab: the extensions with a newer version first, then those
+    /// under development and those installed.
+    fn installed_rows(&self, query: &str, cx: &App) -> Vec<Row> {
         let items: Vec<Item> = extensions::items(cx)
             .into_iter()
-            .filter(|item| item.matches(&query))
+            .filter(|item| item.matches(query))
             .collect();
         let mut rows = Vec::new();
+        let (updating, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|item| {
+            item.origin == Origin::Installed && self.updates.contains_key(&item.id)
+        });
+        if !updating.is_empty() {
+            rows.push(Row::Section {
+                title: "Updates",
+                count: updating.len(),
+            });
+            rows.push(Row::UpdateAll(updating.len()));
+            rows.extend(
+                updating
+                    .into_iter()
+                    .map(|item| Row::Extension(Box::new(item))),
+            );
+        }
         for (origin, title) in [
             (Origin::Develop, "In development"),
             (Origin::Installed, "Installed"),
@@ -210,14 +307,24 @@ impl ExtensionsPanel {
                     .map(|item| Row::Extension(Box::new(item.clone()))),
             );
         }
-        self.rows = rows;
-        self.selected_at = self.selected.as_ref().and_then(|key| self.row_of(key));
+        rows
     }
 
     fn row_of(&self, key: &str) -> Option<usize> {
-        self.rows
-            .iter()
-            .position(|row| matches!(row, Row::Extension(item) if item.key == key))
+        self.rows.iter().position(|row| match row {
+            Row::Extension(item) => item.key == key,
+            Row::Listed(entry) => key.strip_prefix(PAGE_PREFIX) == Some(entry.id()),
+            _ => false,
+        })
+    }
+
+    /// The key of the extension a row stands for.
+    fn key_of(row: &Row) -> Option<String> {
+        match row {
+            Row::Extension(item) => Some(item.key.clone()),
+            Row::Listed(entry) => Some(format!("{PAGE_PREFIX}{}", entry.id())),
+            _ => None,
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -225,7 +332,7 @@ impl ExtensionsPanel {
             .rows
             .iter()
             .enumerate()
-            .filter_map(|(at, row)| matches!(row, Row::Extension(_)).then_some(at))
+            .filter_map(|(at, row)| Self::key_of(row).map(|_| at))
             .collect();
         if picks.is_empty() {
             return;
@@ -239,8 +346,8 @@ impl ExtensionsPanel {
             Some(at) => at.saturating_add_signed(by).min(picks.len() - 1),
         };
         let row = picks[next];
-        if let Some(Row::Extension(item)) = self.rows.get(row) {
-            self.selected = Some(item.key.clone());
+        if let Some(key) = self.rows.get(row).and_then(Self::key_of) {
+            self.selected = Some(key);
             self.selected_at = Some(row);
         }
         self.scroll
@@ -258,7 +365,10 @@ impl ExtensionsPanel {
 
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.selected.clone() {
-            cx.emit(ExtensionsEvent::Open(key));
+            cx.emit(match key.strip_prefix(PAGE_PREFIX) {
+                Some(id) => ExtensionsEvent::OpenListed(id.to_owned()),
+                None => ExtensionsEvent::Open(key),
+            });
         }
     }
 
@@ -358,6 +468,7 @@ impl ExtensionsPanel {
                     .tooltip("Reload")
                     .on_click(listener(ExtensionsEvent::Reload))
             }),
+            self.update_button(at, item, cx),
             Some(
                 IconButton::new(("extension-more", at), IconName::Ellipsis)
                     .tooltip("More")
@@ -399,15 +510,7 @@ impl ExtensionsPanel {
                 h_flex()
                     .gap_1p5()
                     .items_center()
-                    .when(!narrow, |row| {
-                        row.children(item.version.as_ref().map(|version| {
-                            div()
-                                .flex_none()
-                                .text_size(zoomed(10.5))
-                                .text_color(theme.muted_foreground.opacity(0.85))
-                                .child(SharedString::from(version.clone()))
-                        }))
-                    })
+                    .when(!narrow, |row| row.children(self.version_label(item, cx)))
                     .child(state_mark(at, item, cx)),
             )
             .selected(self.selected_at == Some(at))
@@ -432,6 +535,36 @@ impl ExtensionsPanel {
         .into_any_element()
     }
 
+    /// The version of an extension in its row, with the newer one when it has an update.
+    fn version_label(&self, item: &Item, cx: &App) -> Option<AnyElement> {
+        let version = item.version.as_ref()?;
+        let text = match self.updates.get(&item.id) {
+            Some(newer) => format!("{version} → {newer}"),
+            None => version.clone(),
+        };
+        Some(
+            div()
+                .flex_none()
+                .text_size(zoomed(10.5))
+                .text_color(cx.theme().muted_foreground.opacity(0.85))
+                .child(SharedString::from(text))
+                .into_any_element(),
+        )
+    }
+
+    /// The button that installs the newer version of an extension that has one.
+    fn update_button(&self, at: usize, item: &Item, cx: &mut Context<Self>) -> Option<IconButton> {
+        let version = self.updates.get(&item.id)?;
+        let id = item.id.clone();
+        Some(
+            IconButton::new(("extension-update", at), IconName::Download)
+                .tooltip(format!("Update to {version}"))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ExtensionsEvent::Update(id.clone()));
+                })),
+        )
+    }
+
     fn render_row(&self, at: usize, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.rows.get(at)? {
             Row::Section { title, count } => SectionHeader::new(("extensions-section", at), *title)
@@ -439,6 +572,15 @@ impl ExtensionsPanel {
                 .open(true)
                 .into_any_element(),
             Row::Extension(item) => self.render_extension(at, item, focused, cx),
+            Row::UpdateAll(count) => {
+                LinkButton::new("extensions-update-all", format!("Update all ({count})"))
+                    .icon(IconName::Download)
+                    .tinted()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ExtensionsEvent::UpdateAll)))
+                    .into_any_element()
+            }
+            Row::Listed(entry) => self.render_listed(at, entry, focused, cx),
+            Row::Note(text) => Self::render_note(text),
         })
     }
 
@@ -538,7 +680,9 @@ impl Render for ExtensionsPanel {
         let drop_tint = theme.primary.opacity(0.08);
         let focused = self.focus.contains_focused(window, cx);
         let searching = !self.query(cx).is_empty();
-        let body: AnyElement = if self.rows.is_empty() {
+        let body: AnyElement = if self.rows.is_empty() && self.mode == Mode::Browse {
+            self.render_browse_empty(searching, cx)
+        } else if self.rows.is_empty() {
             Self::render_empty(searching, cx)
         } else {
             scrolled(
@@ -582,6 +726,12 @@ impl Render for ExtensionsPanel {
                 controls().child(toolbar().child(div().flex_1().min_w_0().child(
                     SearchField::new("extensions-filter", &self.filter).size(FieldSize::Small),
                 ))),
+            )
+            .child(self.render_tabs(cx))
+            .children(
+                (self.mode == Mode::Browse)
+                    .then(|| self.render_categories(cx))
+                    .flatten(),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

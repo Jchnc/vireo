@@ -1,0 +1,226 @@
+{
+  "$defs": {
+    "Listing": {
+      "description": "An extension of a registry.",
+      "properties": {
+        "categories": {
+          "description": "How it is filed, such as `Themes`, `Languages` or `Tools`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "default": "",
+          "description": "One line telling what it does.",
+          "type": "string"
+        },
+        "featured": {
+          "description": "Whether the registry puts it in the featured row.",
+          "type": "boolean"
+        },
+        "homepage": {
+          "description": "Link to its website.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icon": {
+          "description": "Link to its icon, a PNG or SVG; relative to the index when it has no\nscheme.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The extension's id, as in its `extension.toml`.",
+          "type": "string"
+        },
+        "license": {
+          "description": "Its license, as an SPDX name such as `MIT`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name shown in the list.",
+          "type": "string"
+        },
+        "publisher": {
+          "$ref": "#/$defs/Publisher",
+          "description": "Who publishes it."
+        },
+        "readme": {
+          "description": "Link to its README, in Markdown; relative to the index when it has\nno scheme.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "Link to its source code.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "Words a search finds it by.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "versions": {
+          "description": "The versions that can be downloaded, in any order. At least one.",
+          "items": {
+            "$ref": "#/$defs/Release"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "publisher",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "Publisher": {
+      "description": "Who publishes an extension, and the key that checks what they sign.",
+      "properties": {
+        "key": {
+          "description": "The Ed25519 public key, as 64 hexadecimal digits, that checks the\nsignatures of the packages. Without it nothing can be verified.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name shown with the extension.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Release": {
+      "description": "One downloadable version of an extension.",
+      "properties": {
+        "api": {
+          "default": 1,
+          "description": "The extension API the package is written for; `1` when left out.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "date": {
+          "description": "The day it was published, as `2026-11-24`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "min_vireo": {
+          "description": "The oldest version of Vireo that runs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "What changed, in a sentence or two.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "description": "What it asks to be allowed, as in its `extension.toml`. The package's\nown manifest is what counts when it is installed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sha256": {
+          "description": "The SHA-256 digest of the package, in hexadecimal.",
+          "type": "string"
+        },
+        "signature": {
+          "description": "The Ed25519 signature, in hexadecimal, of the package's id, version\nand digest (see [`crate::trust::message`]). Without it the package\nis shown as unsigned.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "The size of the package in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "description": "Where the `.vireoext` package is; relative to the index when it has\nno scheme.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version, as in the extension's `extension.toml`.",
+          "type": "string"
+        },
+        "yanked": {
+          "description": "Withdrawn by its publisher: it is no longer offered, and an\ninstalled copy is advised to update.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "url",
+        "sha256",
+        "size"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The layout of an index file.",
+  "properties": {
+    "extensions": {
+      "default": [],
+      "description": "The extensions, in any order.",
+      "items": {
+        "$ref": "#/$defs/Listing"
+      },
+      "type": "array"
+    },
+    "name": {
+      "description": "What the registry is called, shown in the gallery.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema": {
+      "description": "The layout of the file, `1`.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "updated": {
+      "description": "The day the index was last changed, as `2026-11-24`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "title": "Vireo extension registry index",
+  "type": "object"
+}

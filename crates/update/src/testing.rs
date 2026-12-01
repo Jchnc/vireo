@@ -18,6 +18,7 @@ pub struct Served {
     body: Vec<u8>,
     ranges: bool,
     cut_after: Option<usize>,
+    etag: Option<String>,
 }
 
 impl Served {
@@ -27,7 +28,16 @@ impl Served {
             body: body.into(),
             ranges: true,
             cut_after: None,
+            etag: None,
         }
+    }
+
+    /// Gives the file an `ETag`, and answers `304 Not Modified` to a request
+    /// that holds it.
+    #[must_use]
+    pub fn with_etag(mut self, etag: &str) -> Self {
+        self.etag = Some(etag.to_owned());
+        self
     }
 
     /// Has the server ignore `Range` requests and send the whole file.
@@ -52,6 +62,8 @@ pub struct Request {
     pub path: String,
     /// The value of its `Range` header.
     pub range: Option<String>,
+    /// The value of its `If-None-Match` header.
+    pub if_none_match: Option<String>,
 }
 
 type Files = Arc<Mutex<HashMap<String, Served>>>;
@@ -152,15 +164,18 @@ fn answer(
     reader.read_line(&mut line)?;
     let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
     let mut range = None;
+    let mut if_none_match = None;
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("range")
-        {
-            range = Some(value.trim().to_owned());
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("range") {
+                range = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("if-none-match") {
+                if_none_match = Some(value.trim().to_owned());
+            }
         }
     }
     requests
@@ -169,6 +184,7 @@ fn answer(
         .push(Request {
             path: path.clone(),
             range: range.clone(),
+            if_none_match: if_none_match.clone(),
         });
     let mut stream = stream;
     let file = {
@@ -186,6 +202,16 @@ fn answer(
         )?;
         return stream.shutdown(Shutdown::Both);
     };
+    if file.etag.is_some() && file.etag == if_none_match {
+        stream.write_all(
+            b"HTTP/1.1 304 Not Modified
+Content-Length: 0
+Connection: close
+
+",
+        )?;
+        return stream.shutdown(Shutdown::Both);
+    }
     respond(&mut stream, &file, range.as_deref())?;
     stream.shutdown(Shutdown::Both)
 }
@@ -213,7 +239,12 @@ fn respond(stream: &mut TcpStream, file: &Served, range: Option<&str>) -> std::i
             &file.body[from..],
         ),
         None => (
-            format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n{}Connection: close\r\n\r\n",
+                file.etag
+                    .as_ref()
+                    .map_or_else(String::new, |etag| format!("ETag: {etag}\r\n"))
+            ),
             &file.body[..],
         ),
     };

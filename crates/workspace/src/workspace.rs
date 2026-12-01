@@ -29,6 +29,7 @@ mod ext_inline;
 mod ext_language;
 mod extension_develop;
 mod extension_edits;
+mod extension_gallery;
 mod extension_manager;
 mod extension_requests;
 mod extension_schema;

@@ -71,11 +71,18 @@ impl PublicKey {
 
     /// Checks that `signature`, in hexadecimal, signs `subject`.
     pub fn verify(&self, subject: &Subject<'_>, signature: &str) -> Result<()> {
+        self.verify_message(&message(subject), signature)
+    }
+
+    /// Checks that `signature`, in hexadecimal, signs exactly `message`. For
+    /// what is signed with a key of its own, such as the packages of a
+    /// registry of extensions.
+    pub fn verify_message(&self, message: &[u8], signature: &str) -> Result<()> {
         let bytes: [u8; 64] = hex::decode(signature)
             .and_then(|bytes| bytes.try_into().ok())
             .ok_or(Error::Signature)?;
         self.0
-            .verify_strict(&message(subject), &Signature::from_bytes(&bytes))
+            .verify_strict(message, &Signature::from_bytes(&bytes))
             .map_err(|_| Error::Signature)
     }
 }
@@ -112,7 +119,12 @@ impl KeyPair {
 
     /// The signature of `subject`, in hexadecimal.
     pub fn sign(&self, subject: &Subject<'_>) -> String {
-        hex::encode(&self.0.sign(&message(subject)).to_bytes())
+        self.sign_message(&message(subject))
+    }
+
+    /// The signature of exactly `message`, in hexadecimal.
+    pub fn sign_message(&self, message: &[u8]) -> String {
+        hex::encode(&self.0.sign(message).to_bytes())
     }
 }
 
@@ -207,6 +219,22 @@ mod tests {
         assert!(
             public
                 .verify(&subject(&version, "abcd"), "not hex")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn any_message_can_be_signed_and_checked() {
+        let keys = KeyPair::generate().expect("a key");
+        let signature = keys.sign_message(b"vireo-extension/1");
+        assert!(
+            keys.public()
+                .verify_message(b"vireo-extension/1", &signature)
+                .is_ok()
+        );
+        assert!(
+            keys.public()
+                .verify_message(b"vireo-extension/2", &signature)
                 .is_err()
         );
     }

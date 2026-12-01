@@ -2,6 +2,8 @@
 //! it adds to Vireo, what it asks to be allowed and what it costs, with the buttons that switch,
 //! reload and remove it.
 
+mod listed;
+
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,13 +17,14 @@ use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
 };
 use vireo_ui::scrolled;
 use vireo_ui::zoom::zoomed;
 
 use crate::extensions::catalog::{Origin, State};
 use crate::extensions::details::{Group, duration_text, size_text};
+use crate::extensions::gallery::{self, GalleryPage};
 use crate::extensions::{self, Item};
 use crate::markdown_preview::{Ctx, render_block};
 
@@ -48,6 +51,8 @@ pub(crate) struct PageData {
     /// Each permission the extension asks for, with what it allows in a sentence.
     pub permissions: Vec<(String, String)>,
     pub cost: Option<Profile>,
+    /// What the registries say about it, when one lists it.
+    pub gallery: Option<GalleryPage>,
 }
 
 /// What the page asks of the window. Keys are those of [`Item::key`].
@@ -59,6 +64,16 @@ pub(crate) enum PageEvent {
     OpenFolder(String),
     /// A link to a file in the extension's folder was clicked.
     OpenFile(PathBuf),
+    /// Install the extension a registry lists, by its id.
+    Install(String),
+    /// Install the newer version of an installed extension, by its id.
+    Update(String),
+    /// Go back to the version the last update replaced, by id.
+    Rollback(String),
+    /// Switch whether the extension updates itself, by id.
+    ToggleAutoUpdate(String),
+    /// Stop the download of an extension, by id.
+    Cancel(String),
 }
 
 impl EventEmitter<PageEvent> for ExtensionPage {}
@@ -68,9 +83,12 @@ pub(crate) struct ExtensionPage {
     readme: Option<Arc<Document>>,
     /// Whether the README has been looked for yet.
     readme_read: bool,
+    /// The icon a registry gives the extension, once it is fetched.
+    icon: Option<PathBuf>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     read: Task<()>,
+    fetch_icon: Task<()>,
     /// Looks again at what the extension costs while the page is open.
     watch: Task<()>,
 }
@@ -87,12 +105,15 @@ impl ExtensionPage {
             data,
             readme: None,
             readme_read: false,
+            icon: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             read: Task::ready(()),
+            fetch_icon: Task::ready(()),
             watch: Task::ready(()),
         };
         page.read_readme(cx);
+        page.read_icon(cx);
         page.watch_cost(cx);
         page
     }
@@ -107,9 +128,36 @@ impl ExtensionPage {
 
     /// The extension changed: the page shows it as it is now. The README is read again.
     pub(crate) fn set_data(&mut self, data: PageData, cx: &mut Context<Self>) {
+        // What a registry lists changes while it is downloaded from; its README does not.
+        let same_listing = self.is_listed()
+            && data.item.key == self.data.item.key
+            && data.item.version == self.data.item.version
+            && self.readme_read;
         self.data = data;
-        self.read_readme(cx);
+        if !same_listing {
+            self.read_readme(cx);
+        }
         cx.notify();
+    }
+
+    /// Fetches the icon of an extension a registry lists, which the header shows once it is here.
+    fn read_icon(&mut self, cx: &mut Context<Self>) {
+        if !self.is_listed() {
+            return;
+        }
+        let fetching = gallery::icon(&self.data.item.id, cx);
+        self.fetch_icon = cx.spawn(async move |this, cx| {
+            let icon = fetching.await;
+            let _ = this.update(cx, |this, cx| {
+                this.icon = icon;
+                cx.notify();
+            });
+        });
+    }
+
+    /// Whether the page shows an extension that a registry lists and that is not installed.
+    fn is_listed(&self) -> bool {
+        self.data.item.key.starts_with(gallery::PAGE_PREFIX)
     }
 
     /// Reads what the extension costs once a second, which the extension's own thread keeps
@@ -136,12 +184,17 @@ impl ExtensionPage {
 
     fn read_readme(&mut self, cx: &mut Context<Self>) {
         let path = self.data.dir.join(vireo_extensions::README_FILE);
+        let listed = self
+            .is_listed()
+            .then(|| gallery::readme(&self.data.item.id, cx));
         self.read = cx.spawn(async move |this, cx| {
             let document = cx
                 .background_spawn(async move {
-                    std::fs::read_to_string(path)
-                        .ok()
-                        .map(|text| Arc::new(vireo_markdown::parse(&text)))
+                    match listed {
+                        Some(text) => text.await,
+                        None => std::fs::read_to_string(path).ok(),
+                    }
+                    .map(|text| Arc::new(vireo_markdown::parse(&text)))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -169,6 +222,10 @@ impl ExtensionPage {
 
     /// The buttons that switch, reload, show and remove the extension.
     fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.is_listed() {
+            return self.render_listed_actions(cx);
+        }
+        let update_actions = self.render_update_actions(cx);
         let item = &self.data.item;
         let key = item.key.clone();
         let emit = |event: fn(String) -> PageEvent| {
@@ -179,6 +236,7 @@ impl ExtensionPage {
         h_flex()
             .gap_2()
             .flex_wrap()
+            .children(update_actions)
             .children(loaded.then(|| {
                 Button::new(
                     "extension-page-toggle",
@@ -232,11 +290,13 @@ impl ExtensionPage {
             .justify_center()
             .rounded(zoomed(12.0))
             .bg(theme.primary.opacity(0.14))
-            .child(
-                Icon::new(IconName::Blocks)
+            .child(match &self.icon {
+                Some(path) => img(path.clone()).size(zoomed(36.0)).into_any_element(),
+                None => Icon::new(IconName::Blocks)
                     .size(zoomed(26.0))
-                    .text_color(theme.primary),
-            );
+                    .text_color(theme.primary)
+                    .into_any_element(),
+            });
         h_flex()
             .gap_4()
             .items_start()
@@ -270,8 +330,7 @@ impl ExtensionPage {
                             .items_center()
                             .text_size(zoomed(12.5))
                             .text_color(theme.muted_foreground)
-                            .child(div().size(zoomed(7.0)).rounded_full().bg(state_color))
-                            .child(div().text_color(state_color).child(state_text))
+                            .children(self.render_status(state_text, state_color, &theme))
                             .child(SharedString::from(format!("· {}", item.id)))
                             .children(authors.map(|authors| format!("· {authors}"))),
                     )
@@ -339,8 +398,13 @@ impl ExtensionPage {
                 theme.muted_foreground,
             ));
         }
+        sections.extend(self.gallery_sections(theme));
         sections.push(section(
-            "Permissions",
+            if self.is_listed() {
+                "Asks to be allowed to"
+            } else {
+                "Permissions"
+            },
             if self.data.permissions.is_empty() {
                 vec![line_of(
                     "None requested.".to_owned(),
@@ -357,16 +421,18 @@ impl ExtensionPage {
             },
             theme.muted_foreground,
         ));
-        sections.push(section(
-            "Cost",
-            cost_lines(
-                self.data.cost,
-                &self.data.item.state,
+        if !self.is_listed() {
+            sections.push(section(
+                "Cost",
+                cost_lines(
+                    self.data.cost,
+                    &self.data.item.state,
+                    theme.muted_foreground,
+                    theme.foreground,
+                ),
                 theme.muted_foreground,
-                theme.foreground,
-            ),
-            theme.muted_foreground,
-        ));
+            ));
+        }
         v_flex()
             .flex_none()
             .w(zoomed(ASIDE_WIDTH))

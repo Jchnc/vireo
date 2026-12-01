@@ -3,6 +3,8 @@ name = "KDL Language"
 version = "1.0.0"
 api = "1"
 description = "KDL documents: colors, folds, an outline and indentation, from a grammar built to WebAssembly."
+categories = ["Languages"]
+keywords = ["kdl", "syntax", "outline"]
 authors = ["Vireo"]
 
 [[languages]]
