@@ -43,6 +43,10 @@ struct Options {
     version: Version,
     sign_key: Option<PathBuf>,
     notes: Option<PathBuf>,
+    /// Where the feed says the release notes can be read.
+    notes_url: Option<String>,
+    /// The folder the feed links the files to, instead of the feed's own.
+    assets_url: Option<String>,
     skip_installer: bool,
 }
 
@@ -54,6 +58,8 @@ fn parse(args: impl Iterator<Item = String>, default_version: &str) -> Result<Op
             .context("the version is not a semantic version")?,
         sign_key: env::var_os("VIREO_UPDATE_SIGNING_KEY").map(PathBuf::from),
         notes: None,
+        notes_url: None,
+        assets_url: None,
         skip_installer: false,
     };
     let mut args = args;
@@ -67,11 +73,26 @@ fn parse(args: impl Iterator<Item = String>, default_version: &str) -> Result<Op
             }
             "--sign-key" => options.sign_key = Some(PathBuf::from(value("--sign-key")?)),
             "--notes" => options.notes = Some(PathBuf::from(value("--notes")?)),
+            "--notes-url" => {
+                options.notes_url = Some(web_address("--notes-url", value("--notes-url")?)?);
+            }
+            "--assets-url" => {
+                options.assets_url = Some(web_address("--assets-url", value("--assets-url")?)?);
+            }
             "--skip-installer" => options.skip_installer = true,
             other => bail!("unknown option for dist: {other}"),
         }
     }
     Ok(options)
+}
+
+/// `address` if it is an `https` link, which is what a feed may point at.
+fn web_address(option: &str, address: String) -> Result<String> {
+    if address.starts_with("https://") {
+        Ok(address)
+    } else {
+        bail!("{option} must be an https link, not {address:?}")
+    }
 }
 
 /// The architecture as the names of the files write it.
@@ -103,6 +124,15 @@ pub fn run(
     }
     let options = parse(args, default_version)?;
     let version = &options.version;
+    // Found out before the long build, not after it.
+    let keys = options
+        .sign_key
+        .as_deref()
+        .map(keys::read_private)
+        .transpose()?;
+    if let Some(keys) = &keys {
+        check_key_pair(keys, env::var(PUBLIC_KEY_VAR).ok().as_deref())?;
+    }
     let dist = target.join("dist");
     let stage = dist.join("stage");
     for folder in [&dist, &stage] {
@@ -132,8 +162,8 @@ pub fn run(
         None => println!("-- no installer was made"),
     }
     write_checksums(&dist, &artifacts)?;
-    match &options.sign_key {
-        Some(key) => write_feed(&dist, version, &artifacts, key, options.notes.as_deref())?,
+    match &keys {
+        Some(keys) => write_feed(&dist, &options, &artifacts, keys)?,
         None => println!(
             "-- feed.json not written: pass --sign-key <file> (see `cargo xtask keygen`) to sign the release"
         ),
@@ -346,21 +376,37 @@ fn write_checksums(dist: &Path, artifacts: &[(AssetKind, PathBuf)]) -> Result<()
     Ok(())
 }
 
+/// Refuses a signing key whose public half is not the one built into the
+/// program: a release it signed could never be installed by that program.
+fn check_key_pair(keys: &KeyPair, built_in: Option<&str>) -> Result<()> {
+    let Some(built_in) = built_in.map(str::trim).filter(|key| !key.is_empty()) else {
+        return Ok(());
+    };
+    let public = keys.public().to_hex();
+    if built_in.eq_ignore_ascii_case(&public) {
+        return Ok(());
+    }
+    bail!(
+        "the signing key's public half is {public}, but {PUBLIC_KEY_VAR} is {built_in}; \
+         the program would refuse the updates this key signs"
+    )
+}
+
 /// Writes `feed.json`, listing this release with each file signed.
 fn write_feed(
     dist: &Path,
-    version: &Version,
+    options: &Options,
     artifacts: &[(AssetKind, PathBuf)],
-    key: &Path,
-    notes: Option<&Path>,
+    keys: &KeyPair,
 ) -> Result<()> {
-    let keys = keys::read_private(key)?;
-    let notes = notes
+    let notes = options
+        .notes
+        .as_deref()
         .map(fs::read_to_string)
         .transpose()
         .context("could not read the release notes")?
         .unwrap_or_default();
-    let feed = feed_for(version, artifacts, &keys, notes, utc_date())?;
+    let feed = feed_for(options, artifacts, keys, notes, utc_date())?;
     let text = serde_json::to_string_pretty(&feed)?;
     fs::write(dist.join("feed.json"), text + "\n")?;
     println!(
@@ -370,14 +416,24 @@ fn write_feed(
     Ok(())
 }
 
+/// The link to a file of the release: in the folder `assets_url` names, or
+/// else just its name, which the feed reads as beside itself.
+fn asset_link(assets_url: Option<&str>, name: &str) -> String {
+    match assets_url {
+        Some(folder) => format!("{}/{name}", folder.trim_end_matches('/')),
+        None => name.to_owned(),
+    }
+}
+
 /// The feed that lists the one release, its files linked by name.
 fn feed_for(
-    version: &Version,
+    options: &Options,
     artifacts: &[(AssetKind, PathBuf)],
     keys: &KeyPair,
     notes: String,
     date: String,
 ) -> Result<Feed> {
+    let version = &options.version;
     let platform = platform();
     let assets = artifacts
         .iter()
@@ -389,13 +445,11 @@ fn feed_for(
                 kind: *kind,
                 sha256: &sha256,
             });
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
             Ok(Asset {
                 platform: platform.clone(),
                 kind: *kind,
-                url: path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                url: asset_link(options.assets_url.as_deref(), &name),
                 size: fs::metadata(path)?.len(),
                 sha256,
                 signature,
@@ -408,7 +462,7 @@ fn feed_for(
             version: version.clone(),
             date: Some(date),
             notes,
-            notes_url: None,
+            notes_url: options.notes_url.clone(),
             assets,
         }],
     })
@@ -475,6 +529,39 @@ mod tests {
         assert!(parse(os(&["--version", "latest"]), "0.0.0").is_err());
         assert!(parse(os(&["--sign-key"]), "0.0.0").is_err());
         assert!(parse(os(&["--publish"]), "0.0.0").is_err());
+        assert!(parse(os(&["--assets-url", "http://example.org/"]), "0.0.0").is_err());
+        assert!(parse(os(&["--notes-url", "releases/0.29.0"]), "0.0.0").is_err());
+    }
+
+    #[test]
+    fn links_in_the_feed_can_point_elsewhere() {
+        let options = parse(
+            os(&[
+                "--assets-url",
+                "https://example.org/download/v0.29.0/",
+                "--notes-url",
+                "https://example.org/releases/v0.29.0",
+            ]),
+            "0.29.0",
+        )
+        .expect("options");
+        assert_eq!(
+            asset_link(options.assets_url.as_deref(), "Vireo.zip"),
+            "https://example.org/download/v0.29.0/Vireo.zip"
+        );
+        assert_eq!(asset_link(None, "Vireo.zip"), "Vireo.zip");
+    }
+
+    #[test]
+    fn the_signing_key_must_be_the_one_built_in() {
+        let keys = KeyPair::generate().expect("a key");
+        let other = KeyPair::generate().expect("a key");
+        let public = keys.public().to_hex();
+        assert!(check_key_pair(&keys, None).is_ok());
+        assert!(check_key_pair(&keys, Some("  ")).is_ok());
+        assert!(check_key_pair(&keys, Some(&public)).is_ok());
+        assert!(check_key_pair(&keys, Some(&public.to_uppercase())).is_ok());
+        assert!(check_key_pair(&keys, Some(&other.public().to_hex())).is_err());
     }
 
     #[test]
@@ -509,9 +596,11 @@ mod tests {
         let zip = dir.path().join("Vireo-0.29.0-x64-portable.zip");
         write_zip(&zip, &[("a.txt".to_owned(), b"hello".to_vec())]).expect("a zip");
         let keys = KeyPair::generate().expect("a key");
-        let version: Version = "0.29.0".parse().expect("a version");
+        let options =
+            parse(os(&["--notes-url", "https://example.org/notes"]), "0.29.0").expect("options");
+        let version = options.version.clone();
         let feed = feed_for(
-            &version,
+            &options,
             &[(AssetKind::Portable, zip.clone())],
             &keys,
             "## Notes".into(),
@@ -520,6 +609,10 @@ mod tests {
         .expect("a feed");
         let release = &feed.releases[0];
         assert_eq!(release.notes, "## Notes");
+        assert_eq!(
+            release.notes_url.as_deref(),
+            Some("https://example.org/notes")
+        );
         let asset = &release.assets[0];
         assert_eq!(asset.url, "Vireo-0.29.0-x64-portable.zip");
         assert_eq!(asset.size, fs::metadata(&zip).expect("a file").len());
