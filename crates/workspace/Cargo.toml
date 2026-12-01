@@ -27,6 +27,7 @@ vireo-explain.workspace = true
 vireo-extensions.workspace = true
 vireo-format.workspace = true
 vireo-fs.workspace = true
+vireo-gallery.workspace = true
 vireo-git.workspace = true
 vireo-jvm.workspace = true
 vireo-language.workspace = true

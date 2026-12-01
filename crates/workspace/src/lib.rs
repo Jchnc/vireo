@@ -102,15 +102,24 @@ pub fn run_jvm_program(args: &[std::ffi::OsString]) -> Option<i32> {
     vireo_jvm::launcher::run(args, &jvm_cache_dir())
 }
 
-/// Runs `vireo ext ...`, the commands that create, check and package extensions, when `args`
-/// ask for it; the code it exits with, or `None` for any other start.
+/// Runs `vireo ext ...`, the commands that create, check, package and publish extensions, when
+/// `args` ask for it; the code it exits with, or `None` for any other start.
 pub fn run_extensions_cli(args: &[std::ffi::OsString]) -> Option<i32> {
     let (first, rest) = args.split_first()?;
     if first != "ext" {
         return None;
     }
     vireo_platform::console::attach_parent();
-    Some(vireo_extensions::cli::run(rest))
+    let publishing = rest.first().is_some_and(|command| {
+        vireo_gallery::cli::COMMANDS
+            .iter()
+            .any(|known| command == known)
+    });
+    Some(if publishing {
+        vireo_gallery::cli::run(rest)
+    } else {
+        vireo_extensions::cli::run(rest)
+    })
 }
 
 /// Where what is learned of a Java or Kotlin project and what is built without a build tool are

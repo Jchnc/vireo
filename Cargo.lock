@@ -11218,6 +11218,7 @@ dependencies = [
  "vireo-extensions",
  "vireo-format",
  "vireo-fs",
+ "vireo-gallery",
  "vireo-git",
  "vireo-jvm",
  "vireo-language",

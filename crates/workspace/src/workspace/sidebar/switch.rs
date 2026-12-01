@@ -160,11 +160,18 @@ fn switch_of(pane: SidebarPane, cx: &App) -> Switch {
         let title = contributed.title.clone().into();
         return Switch::contributed(id, icon, title, extensions::view_badge(id, cx));
     }
-    SWITCHES
+    let mut switch = SWITCHES
         .iter()
         .find(|switch| switch.target == view)
         .unwrap_or(&SWITCHES[0])
-        .clone()
+        .clone();
+    // The Extensions icon counts the extensions that have an update.
+    if view == SidebarView::Extensions {
+        switch.badge = u32::try_from(extensions::gallery::update_count(cx))
+            .ok()
+            .filter(|count| *count > 0);
+    }
+    switch
 }
 
 /// A view being dragged by its icon, to take the place of another.
