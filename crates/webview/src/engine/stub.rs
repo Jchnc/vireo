@@ -16,6 +16,10 @@ impl WebView {
     pub const AVAILABLE: bool = false;
 
     /// Reports that there is no web view.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the signature of the web view that has a window"
+    )]
     pub fn create(_options: &Options, events: UnboundedSender<Event>) -> Self {
         let _ = events.unbounded_send(Event::Failed(Failure::Unsupported));
         Self
