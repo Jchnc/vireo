@@ -435,6 +435,7 @@ fn a_test_provider_lists_runs_and_reports() {
                 })
             end,
             run = function(provider, request)
+                request:output("running\n")
                 for _, id in request.ids do
                     request:report({ id = id, status = id == "math.add" and "passed" or "failed", took = 12, message = "boom" })
                 end
@@ -477,6 +478,11 @@ fn a_test_provider_lists_runs_and_reports() {
         }),
     )
     .unwrap();
+    let printed = collector.wait_for(1, |request| matches!(request, Request::TestOutput { .. }));
+    assert!(matches!(
+        &printed[0],
+        Request::TestOutput { run: 7, text, .. } if text == "running\n"
+    ));
     let results = collector.wait_for(2, |request| matches!(request, Request::TestResults { .. }));
     let Request::TestResults {
         run,

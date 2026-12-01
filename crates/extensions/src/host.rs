@@ -386,6 +386,17 @@ pub enum Request {
         /// What happened.
         results: Vec<TestOutcome>,
     },
+    /// A run prints text for the person to read, as a program prints to its terminal.
+    TestOutput {
+        /// Extension id.
+        extension: String,
+        /// The provider id.
+        provider: String,
+        /// The run, as [`TestRunRequest::run`](crate::TestRunRequest).
+        run: u64,
+        /// What it printed, as it came.
+        text: String,
+    },
     /// A listing or a run of a provider ended; `error` says why when it failed.
     TestJobEnded {
         /// Extension id.

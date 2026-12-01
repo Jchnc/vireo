@@ -894,6 +894,8 @@ type TestRun = {
 	debug: boolean,
 	--- Tells how some tests went, as they finish.
 	report: (self: TestRun, results: TestResult | { TestResult }) -> (),
+	--- Prints text for the person to read: the Output button of the Testing view shows it.
+	output: (self: TestRun, text: string) -> (),
 }
 
 type TestHandlers = {
