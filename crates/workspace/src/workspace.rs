@@ -1732,8 +1732,9 @@ impl Workspace {
                 branch: self.branch_summary(cx),
                 task: self.task_status(),
                 remote: self.remote_badge(),
-                // With no editor to draw its items beside, the bar still carries the warning.
-                extra: extension_sync::slow_item(cx).into_iter().collect(),
+                // With no editor, the items that are not for one language still show, and with
+                // them the progress of what an extension is doing.
+                extra: self.extension_status_items(None, cx),
                 ..self.lsp_summary()
             },
             cx,
