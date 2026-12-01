@@ -8,6 +8,7 @@
 
 mod api;
 mod automation;
+mod build_grammar;
 mod builtin;
 mod check;
 pub mod cli;

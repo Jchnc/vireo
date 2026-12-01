@@ -67,6 +67,10 @@ extension.
    tree-sitter build --wasm -o {folder}.wasm
    ```
 
+   Or, once step 3 is done, from this folder: `vireo ext build-grammar
+   <the grammar's folder>` builds it into the file named there and checks the
+   extension.
+
 3. Put the file in `grammar/` and take the `#` off the `[languages.grammar]`
    lines of `extension.toml`.
 4. Write queries in `queries/`. `tree-sitter parse <file>` prints the nodes of

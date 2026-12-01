@@ -93,6 +93,8 @@ It writes a manifest with a `[[languages]]` entry, a README that walks through t
 tree-sitter build --wasm -o kdl.wasm
 ```
 
+Or let Vireo run it, put the module where the manifest says and check the extension, from the extension's folder: `vireo ext build-grammar ../tree-sitter-kdl`.
+
 Put `kdl.wasm` in the extension folder, and name it in the manifest with the file type:
 
 ```toml
