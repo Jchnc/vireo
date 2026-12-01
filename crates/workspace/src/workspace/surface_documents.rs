@@ -469,6 +469,8 @@ impl Workspace {
                         document.saved = text;
                         document.asked = None;
                         extensions::set_document(&key, Some(document.snapshot()), cx);
+                        // The page was drawn when it asked to save, before the file was written.
+                        extensions::document_changed(&key, cx);
                     }
                     cx.notify();
                     then(this, window, cx);
