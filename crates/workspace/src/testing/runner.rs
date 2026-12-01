@@ -104,6 +104,8 @@ pub(crate) enum Debugger {
     },
     /// The build tool's test task, which Vireo's debugger of the Java machine joins.
     Jvm,
+    /// The tests of one Go package, which Delve builds and runs.
+    Delve,
 }
 
 impl Debugger {
@@ -123,7 +125,17 @@ impl Debugger {
                         .iter()
                         .all(|case| case.unit == first.unit && crate_of(case) == crate_of(first))
             }
+            Self::Delve => same_place && cases.iter().all(|case| case.unit == first.unit),
             _ => same_place,
+        }
+    }
+
+    /// What a person is told when the tests chosen are more than one session follows.
+    pub(crate) fn one_at_a_time(self) -> &'static str {
+        match self {
+            Self::Cargo => "Debug the tests of one test executable at a time.",
+            Self::Delve => "Debug the tests of one Go package at a time.",
+            _ => "Debug the tests of one project at a time.",
         }
     }
 }
@@ -432,7 +444,7 @@ mod tests {
         assert_eq!(
             debugged,
             [
-                "cargo", "java", "jest", "mocha", "pytest", "unittest", "vitest"
+                "cargo", "go", "java", "jest", "mocha", "pytest", "unittest", "vitest"
             ]
         );
     }

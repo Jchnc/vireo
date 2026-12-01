@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 use crate::extensions::DebuggerSpec;
 
 /// The adapters of Vireo's own, which `adapter` names, with what each debugs.
-const BUILT_IN: [(&str, &str); 5] = [
+const BUILT_IN: [(&str, &str); 6] = [
     ("codelldb", "CodeLLDB: Rust, C and C++"),
     ("lldb-dap", "LLDB DAP: Rust, C and C++"),
     ("debugpy", "debugpy: Python"),
     ("js-debug", "js-debug: JavaScript and TypeScript"),
     ("java", "Java and Kotlin"),
+    ("delve", "Delve: Go"),
 ];
 
 /// The schema of the launch file, for the adapters of Vireo and those of `debuggers`.

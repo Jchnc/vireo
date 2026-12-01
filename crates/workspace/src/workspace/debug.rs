@@ -5,6 +5,7 @@
 mod children;
 mod explorer;
 mod extension;
+mod go;
 mod jvm;
 mod launch;
 mod session;

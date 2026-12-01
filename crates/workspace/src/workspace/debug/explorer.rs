@@ -11,13 +11,14 @@ use serde_json::json;
 use vireo_dap::{AdapterKind, LaunchConfig};
 use vireo_editor_view::{Runnable, RunnableKind};
 
+use super::go as debug_go;
 use super::jvm::{Jvm, Target};
 use super::launch::{Cargo, Launch};
 use crate::debug::cargo_build::Build;
 use crate::tasks::runnable::{JsRunner, Select, Setup, task_for};
-use crate::testing::js;
 use crate::testing::model::TestCase;
 use crate::testing::runner::{self, Debugger, Selection, TestRunner};
+use crate::testing::{go, js};
 
 /// What debugs `cases`, which are all of one tool and project, as `runner` runs them: `whole`
 /// when they are the tests of units that are run whole, and `everything` when they are all of
@@ -33,7 +34,7 @@ pub(in crate::workspace) fn launch_for_cases(
         return Err(format!("{} tests cannot be debugged.", runner.label()));
     };
     if !debugger.follows(cases) {
-        return Err("Debug the tests of one test executable at a time.".to_owned());
+        return Err(debugger.one_at_a_time().to_owned());
     }
     let first = &cases[0];
     let dir = if first.project.is_empty() {
@@ -60,6 +61,7 @@ pub(in crate::workspace) fn launch_for_cases(
             target: Target::Tests { task, dir },
         }))),
         Debugger::Cargo => cargo(name, first, &task.args, &dir, root),
+        Debugger::Delve => Ok(delve(name, cases, whole, &dir)),
         Debugger::PythonModule(module) => Ok(python(name, module, &task.args, &dir)),
         Debugger::NodePackage {
             package,
@@ -99,6 +101,18 @@ fn cargo(
         args,
         dir: (dir != root).then(|| dir.to_path_buf()),
     })))
+}
+
+/// The tests of one Go package, which Delve builds and runs in the package's folder: all of them
+/// when `whole`, or those the explorer names, as the exact names `go test -run` is told.
+fn delve(name: String, cases: &[TestCase], whole: bool, dir: &Path) -> Launch {
+    let folder = go::package_folder(dir, &cases[0].unit);
+    let names: Vec<&str> = cases
+        .iter()
+        .filter_map(|case| case.filter.rsplit_once("::").map(|(_, name)| name))
+        .collect();
+    let pattern = (!whole && !names.is_empty()).then(|| debug_go::exact(&names));
+    Launch::Config(Box::new(debug_go::tests(name, &folder, pattern.as_deref())))
 }
 
 /// `python -m <module>` with the explorer's arguments, under debugpy.
@@ -336,8 +350,51 @@ mod tests {
 
         assert!(error.contains("one test executable"), "{error}");
         // The tests of a tool no adapter follows have no session at all.
-        let go = [case("go", "demo", "a_test.go", "TestA")];
-        assert!(launch("go", Path::new("/p"), &go).is_err());
+        let dotnet = [case("dotnet", "demo", "ATests.cs", "ATests.Adds")];
+        assert!(launch("dotnet", Path::new("/p"), &dotnet).is_err());
+    }
+
+    #[test]
+    fn go_tests_run_by_delve_in_the_folder_of_their_package_with_their_exact_names() {
+        let cases = [
+            case(
+                "go",
+                "example.com/demo/math",
+                "math_test.go",
+                "example.com/demo/math::TestAdd",
+            ),
+            case(
+                "go",
+                "example.com/demo/math",
+                "math_test.go",
+                "example.com/demo/math::TestSub",
+            ),
+        ];
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("go.mod"), "module example.com/demo\n").expect("go.mod");
+
+        let config = config(launch("go", folder.path(), &cases));
+
+        assert_eq!(config.adapter.as_deref(), Some("delve"));
+        assert_eq!(config.extra["mode"], "test");
+        assert_eq!(config.name, "Debug 2 tests");
+        assert_eq!(
+            Path::new(config.program.as_deref().unwrap_or_default()),
+            folder.path().join("math")
+        );
+        assert_eq!(config.args[2..], ["-test.run", "^(TestAdd|TestSub)$"]);
+        // The tests of two packages are two sessions.
+        let mut two = cases.to_vec();
+        two[1].unit = "example.com/demo/other".to_owned();
+        let error = launch("go", folder.path(), &two).err().expect("an error");
+        assert!(error.contains("one Go package"), "{error}");
+        // A whole package runs every test of it.
+        let runner = runner::by_id("go").expect("a runner");
+        let Ok(Launch::Config(all)) = launch_for_cases(runner, folder.path(), &cases, true, false)
+        else {
+            panic!("a configuration");
+        };
+        assert_eq!(all.args, ["-test.v", "-test.timeout=0"]);
     }
 
     #[test]
