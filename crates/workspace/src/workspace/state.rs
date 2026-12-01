@@ -362,6 +362,11 @@ impl Workspace {
         editor: &Entity<EditorView>,
         cx: &mut Context<Self>,
     ) -> Option<(PathBuf, FileState)> {
+        // A tab that waits for its host has an empty buffer, which is nothing of how the file was
+        // left: what was kept of it is what it is read back into.
+        if self.is_offline(editor.entity_id()) {
+            return None;
+        }
         let path = editor.read(cx).path()?.to_path_buf();
         let preview = self
             .preview
