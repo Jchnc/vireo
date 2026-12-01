@@ -42,18 +42,8 @@ const MAX_INJECTION_DEPTH: u8 = 2;
 /// every keystroke reparse thousands of paragraphs.
 const MAX_LAYERS: usize = 2048;
 
-/// The parser of a thread, and whether it has been given what grammars built
-/// to WebAssembly need to run.
-struct ThreadParser {
-    parser: ts::Parser,
-    wasm: bool,
-}
-
 thread_local! {
-    static PARSER: RefCell<ThreadParser> = RefCell::new(ThreadParser {
-        parser: ts::Parser::new(),
-        wasm: false,
-    });
+    static PARSER: RefCell<ts::Parser> = RefCell::new(ts::Parser::new());
     static CURSOR: RefCell<ts::QueryCursor> = RefCell::new(ts::QueryCursor::new());
 }
 
@@ -301,8 +291,10 @@ fn capture_layer(
     }
 }
 
-/// Runs the thread's parser over `rope`, restricted to `ranges` when not empty.
-/// Returns `None` when cancelled, and when the language has no grammar that loads.
+/// Parses `rope` with `language`, restricted to `ranges` when not empty. A grammar built to
+/// WebAssembly runs on a parser from a small pool that is shared by the threads, so that no
+/// more instances of it exist than parses run at once; any other grammar runs on the thread's
+/// own parser. Returns `None` when cancelled, and when the language has no grammar that loads.
 fn run_parser(
     language: &Language,
     rope: &Rope,
@@ -311,42 +303,47 @@ fn run_parser(
     cancel: &AtomicBool,
 ) -> Option<ts::Tree> {
     let grammar = language.grammar()?;
-    PARSER.with_borrow_mut(|this| {
-        let ThreadParser {
-            parser,
-            wasm: attached,
-        } = this;
-        if language.is_wasm() && !*attached {
-            if let Err(error) = wasm::attach(parser) {
-                tracing::error!(%error, "no WebAssembly runtime for this parser");
-                return None;
-            }
-            *attached = true;
+    let parse = |parser: &mut ts::Parser| parse_on(parser, grammar, rope, ranges, old_tree, cancel);
+    if language.is_wasm() {
+        wasm::with_parser(parse)
+            .inspect_err(|error| tracing::error!(%error, "no WebAssembly runtime for a parser"))
+            .ok()?
+    } else {
+        PARSER.with_borrow_mut(parse)
+    }
+}
+
+fn parse_on(
+    parser: &mut ts::Parser,
+    grammar: &ts::Language,
+    rope: &Rope,
+    ranges: &[ts::Range],
+    old_tree: Option<&ts::Tree>,
+    cancel: &AtomicBool,
+) -> Option<ts::Tree> {
+    if let Err(error) = parser.set_language(grammar) {
+        tracing::error!(%error, "grammar rejected by the parser");
+        return None;
+    }
+    if parser.set_included_ranges(ranges).is_err() {
+        tracing::error!("invalid included ranges for injection");
+        return None;
+    }
+    let mut read = |byte: usize, _: ts::Point| chunk_at(rope, byte);
+    let mut progress = |_: &ts::ParseState| {
+        if cancel.load(Ordering::Relaxed) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
-        if let Err(error) = parser.set_language(grammar) {
-            tracing::error!(%error, "grammar rejected by the parser");
-            return None;
-        }
-        if parser.set_included_ranges(ranges).is_err() {
-            tracing::error!("invalid included ranges for injection");
-            return None;
-        }
-        let mut read = |byte: usize, _: ts::Point| chunk_at(rope, byte);
-        let mut progress = |_: &ts::ParseState| {
-            if cancel.load(Ordering::Relaxed) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        };
-        let options = ts::ParseOptions::new().progress_callback(&mut progress);
-        let tree = parser.parse_with_options(&mut read, old_tree, Some(options));
-        if tree.is_none() {
-            // A cancelled parse would otherwise be resumed by the next one.
-            parser.reset();
-        }
-        tree
-    })
+    };
+    let options = ts::ParseOptions::new().progress_callback(&mut progress);
+    let tree = parser.parse_with_options(&mut read, old_tree, Some(options));
+    if tree.is_none() {
+        // A cancelled parse would otherwise be resumed by the next one.
+        parser.reset();
+    }
+    tree
 }
 
 /// The bytes of `rope` from `byte` to the end of its chunk, empty at the end of the text.

@@ -131,15 +131,38 @@ fn describe_io(error: &io::Error) -> String {
     }
 }
 
-/// Gives `parser` the store a WebAssembly grammar needs to run, if it has not
-/// got one. Called on the parser's own thread before it parses with such a
-/// grammar.
-pub(crate) fn attach(parser: &mut Parser) -> Result<(), String> {
-    let store = WasmStore::new(engine())
-        .map_err(|error| format!("the WebAssembly runtime does not start: {error}"))?;
-    parser
-        .set_wasm_store(store)
-        .map_err(|error| error.to_string())
+/// How many parsers with a store are kept for the next parse. Each holds an instance of every
+/// grammar it has run, 1.5 to 3 MB for one of ordinary size, so a few are kept and the rest
+/// are dropped when a burst of parses is over.
+const POOL_LIMIT: usize = 3;
+
+/// Parsers that have a store and are not parsing now.
+static POOL: Mutex<Vec<Parser>> = Mutex::new(Vec::new());
+
+/// Runs `parse` on a parser that has what grammars built to WebAssembly need to run.
+///
+/// The parsers are pooled instead of kept by the threads that parse: the threads that run
+/// background work are many and each would instantiate the grammar for itself, while the
+/// parses that run at the same time are few.
+pub(crate) fn with_parser<R>(parse: impl FnOnce(&mut Parser) -> R) -> Result<R, String> {
+    let pooled = POOL.lock().unwrap_or_else(PoisonError::into_inner).pop();
+    let mut parser = if let Some(parser) = pooled {
+        parser
+    } else {
+        let mut parser = Parser::new();
+        let store = WasmStore::new(engine())
+            .map_err(|error| format!("the WebAssembly runtime does not start: {error}"))?;
+        parser
+            .set_wasm_store(store)
+            .map_err(|error| error.to_string())?;
+        parser
+    };
+    let result = parse(&mut parser);
+    let mut pool = POOL.lock().unwrap_or_else(PoisonError::into_inner);
+    if pool.len() < POOL_LIMIT {
+        pool.push(parser);
+    }
+    Ok(result)
 }
 
 /// Suffixes of the functions a grammar's external scanner exports next to
