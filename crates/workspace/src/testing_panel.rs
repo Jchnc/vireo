@@ -127,6 +127,10 @@ enum Room {
     Section,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate fact about the panel"
+)]
 pub(crate) struct TestPanel {
     root: Option<PathBuf>,
     suite: Suite,
@@ -136,6 +140,8 @@ pub(crate) struct TestPanel {
     /// The cases of each file, by [`file_key`].
     by_file: HashMap<String, Vec<usize>>,
     load: Load,
+    /// The folder is restricted, so its tests are neither listed nor run.
+    restricted: bool,
     problems: Vec<Problem>,
     tools: Vec<&'static str>,
     /// Keys of the groups folded away.
@@ -194,6 +200,7 @@ impl TestPanel {
             counts: Vec::new(),
             by_file: HashMap::new(),
             load: Load::Idle,
+            restricted: false,
             problems: Vec::new(),
             tools: Vec::new(),
             folded: HashSet::new(),
@@ -281,6 +288,14 @@ impl TestPanel {
     pub(crate) fn listing(&mut self, cx: &mut Context<Self>) {
         self.load = Load::Listing;
         cx.notify();
+    }
+
+    /// Tells whether the folder is restricted, which the panel says where its tests would be.
+    pub(crate) fn set_restricted(&mut self, restricted: bool, cx: &mut Context<Self>) {
+        if self.restricted != restricted {
+            self.restricted = restricted;
+            cx.notify();
+        }
     }
 
     /// The tools listed their tests, keeping what the last runs showed.

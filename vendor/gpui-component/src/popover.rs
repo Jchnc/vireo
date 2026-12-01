@@ -23,7 +23,7 @@ pub(crate) fn init(_: &mut App) {}
 ///
 /// This is shadcn/ui's figure: its popup surfaces carry `animate-in`, whose
 /// duration is 150ms.
-const DROPDOWN_ENTER_DURATION: Duration = Duration::from_millis(150);
+const DROPDOWN_ENTER_DURATION: Duration = crate::theme::DURATION_FAST;
 
 /// Where a dropdown starts out, relative to where it comes to rest.
 ///

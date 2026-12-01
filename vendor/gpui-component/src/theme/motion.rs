@@ -3,6 +3,13 @@ use std::time::Duration;
 use gpui::{Rems, rems};
 use gpui_base::{Easing, Spring};
 
+/// How long a small change takes: a popup, a menu or a tip appearing, a control answering the
+/// pointer. The two lengths are the whole scale an application built on this library moves at.
+pub const DURATION_FAST: Duration = Duration::from_millis(120);
+
+/// How long a larger change takes: a dialog, a notice or a panel coming in.
+pub const DURATION_NORMAL: Duration = Duration::from_millis(180);
+
 /// Semantic motion policy shared by styled components.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -24,8 +31,8 @@ impl Default for MotionTokens {
     fn default() -> Self {
         Self {
             duration_instant: Duration::ZERO,
-            duration_fast: Duration::from_millis(120),
-            duration_normal: Duration::from_millis(180),
+            duration_fast: DURATION_FAST,
+            duration_normal: DURATION_NORMAL,
             duration_slow: Duration::from_millis(280),
             easing_enter: Easing::cubic_bezier(0.16, 1.0, 0.3, 1.0)
                 .expect("static enter curve is valid"),

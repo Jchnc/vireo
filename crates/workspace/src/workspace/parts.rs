@@ -18,6 +18,7 @@ use vireo_ui::gpui::{
     AnyElement, AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels,
     Render, StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div,
 };
+use vireo_ui::motion::{Showings, fade_in};
 use vireo_ui::title_bar::{TitleBar, TitleRoom};
 use vireo_ui::zoom::{crisp, zoomed};
 
@@ -129,6 +130,9 @@ pub(super) struct Parts {
     rail: Entity<Part>,
     sidebar: Entity<Part>,
     status: Entity<Part>,
+    /// When the sidebar and the bottom panel were shown, for them to fade in.
+    sidebar_shown: Showings,
+    panel_shown: Showings,
 }
 
 impl Parts {
@@ -142,6 +146,8 @@ impl Parts {
             rail: part(Kind::Rail),
             sidebar: part(Kind::Sidebar),
             status: part(Kind::Status),
+            sidebar_shown: Showings::default(),
+            panel_shown: Showings::default(),
         }
     }
 
@@ -152,12 +158,19 @@ impl Parts {
         rail: bool,
         sidebar: Option<Pixels>,
     ) -> (TitleBar, Option<AnyElement>, Option<AnyElement>, AnyElement) {
+        let reveal = self.sidebar_shown.seen(sidebar.is_some());
         (
             TitleBar::new().child(self.title()),
             rail.then(|| self.rail()),
-            sidebar.map(|width| self.sidebar(width)),
+            sidebar.map(|width| self.sidebar(width, reveal)),
             self.status(),
         )
+    }
+
+    /// How many times the bottom panel was shown after being hidden, while it shows, for it to
+    /// fade in each time.
+    pub(super) fn panel_reveal(&self, visible: bool) -> Option<u32> {
+        self.panel_shown.seen(visible)
     }
 
     /// How much room the title found in the bar.
@@ -184,14 +197,29 @@ impl Parts {
     }
 
     /// The sidebar, `width` wide before the zoom.
-    fn sidebar(&self, width: Pixels) -> AnyElement {
-        cached(
-            &self.sidebar,
-            StyleRefinement::default()
-                .flex_none()
-                .h_full()
-                .w(zoomed(width.as_f32())),
-        )
+    ///
+    /// Shown again after being hidden, `reveal` has which time it is and the sidebar fades in,
+    /// held in a box of its size so that nothing moves when it does.
+    fn sidebar(&self, width: Pixels, reveal: Option<u32>) -> AnyElement {
+        let style = StyleRefinement::default()
+            .flex_none()
+            .h_full()
+            .w(zoomed(width.as_f32()));
+        match reveal {
+            Some(times) => fade_in(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .w(zoomed(width.as_f32()))
+                    .child(cached(
+                        &self.sidebar,
+                        StyleRefinement::default().size_full(),
+                    )),
+                ("sidebar-in", times),
+            )
+            .into_any_element(),
+            None => cached(&self.sidebar, style),
+        }
     }
 
     fn status(&self) -> AnyElement {

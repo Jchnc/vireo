@@ -207,12 +207,14 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         .filter(|branch| branch.can_sync)
         .map(|branch| sync_button(branch, cx));
     let remote = summary.remote.as_ref().map(|badge| remote_item(badge, cx));
+    let restricted = summary.restricted.then(|| restricted_item(cx));
     h_flex()
         .flex_1()
         .min_w_0()
         .h_full()
         // What does not fit is cut, and never drawn under the entries on the right.
         .overflow_hidden()
+        .children(restricted)
         .children(remote)
         .children(branch)
         .children(sync)
@@ -412,6 +414,23 @@ fn remote_item(badge: &RemoteBadge, cx: &App) -> AnyElement {
                 .item(MenuItem::action("Show Remote", ShowRemote).icon(IconName::Server))
         })
         .into_any_element()
+}
+
+/// The mark that a folder of the window is restricted: its name, a tip that says what that
+/// means, and a click that opens what can be done about it.
+fn restricted_item(cx: &App) -> impl IntoElement + use<> {
+    StatusItem::new("restricted")
+        .icon(IconName::ShieldAlert)
+        .icon_color(cx.theme().warning)
+        .child("Restricted")
+        .tooltip(
+            Tip::new("Restricted mode").detail(
+                "Tasks, debugging, tests and project tools are off. Click to manage trust.",
+            ),
+        )
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::actions::ManageTrust), cx);
+        })
 }
 
 /// The task that ran last: a spinner and its name while it runs, then

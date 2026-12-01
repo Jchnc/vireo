@@ -14,7 +14,6 @@
 mod preview;
 
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use vireo_ui::focus::FocusRing as _;
@@ -27,7 +26,7 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     Animation, AnimationExt as _, App, AppContext as _, Context, Div, ElementId, Entity,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    Stateful, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, ease_out_quint, px,
+    Stateful, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
 };
 use vireo_ui::surface;
 use vireo_ui::zoom::zoomed;
@@ -50,8 +49,6 @@ const EARLIER_FILES: [&str; 3] = ["settings.json", "theme.json", "recent-folders
 const BODY_HEIGHT: f32 = 520.0;
 /// What the card needs besides the choices: its header, footer and the window's margin.
 const CHROME_HEIGHT: f32 = 340.0;
-/// How long the choices of a step take to fade in.
-const STEP_FADE: Duration = Duration::from_millis(280);
 /// What the line under the pills says while none is pointed at.
 const DEFAULT_HINT: &str = "Switch on what you want. Each is a setting you can change later.";
 
@@ -598,7 +595,7 @@ impl Render for Onboarding {
         // The choices fade in and rise a little as the step changes.
         let body = div().child(body).with_animation(
             ("onboarding-step", step.index()),
-            Animation::new(STEP_FADE).with_easing(ease_out_quint()),
+            Animation::new(vireo_ui::motion::STANDARD).with_easing(vireo_ui::motion::enter()),
             |el, progress| {
                 el.relative()
                     .top(zoomed(10.0 * (1.0 - progress)))

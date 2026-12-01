@@ -126,18 +126,22 @@ pub(super) fn popup(
     tip.text_style().line_clamp = Some(UNCLAMPED_LINES);
     overlay(
         placed(Place::centered(trigger, GAP)),
-        popover(tip, theme, Surface::Small)
-            .child(probe)
-            .child(popup_scrollbar("tip-bar", scroll))
-            .child(
-                div()
-                    .id("tip-scroll")
-                    .max_h(zoomed(MAX_HEIGHT))
-                    .pr(popup_gutter(scroll))
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .child(body),
-            ),
+        crate::motion::appear(
+            popover(tip, theme, Surface::Small)
+                .child(probe)
+                .child(popup_scrollbar("tip-bar", scroll))
+                .child(
+                    div()
+                        .id("tip-scroll")
+                        .max_h(zoomed(MAX_HEIGHT))
+                        .pr(popup_gutter(scroll))
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .child(body),
+                ),
+            "tip-in",
+            cx,
+        ),
     )
     .with_priority(PRIORITY)
     .into_any_element()
