@@ -102,7 +102,7 @@ impl Editor {
             .filter_map(|selection| {
                 let range = selection.range();
                 let target = if range.is_empty() {
-                    movement::word_at(&guard, range.start)?
+                    movement::word_at_with(&guard, range.start, &self.settings.typing.word_chars)?
                 } else {
                     range.clone()
                 };

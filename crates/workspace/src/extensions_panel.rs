@@ -75,6 +75,8 @@ pub(crate) enum ExtensionsEvent {
     New,
     /// Choose a folder to load in place and reload when it changes.
     Develop,
+    /// Show the page that lists what the running extensions do.
+    ShowRunning,
     /// Read every extension again.
     ReloadAll,
     /// Show the extensions folder in the file manager.
@@ -147,6 +149,12 @@ pub(crate) fn tools(panel: &Entity<ExtensionsPanel>) -> Vec<Tool> {
     vec![
         Tool::new("extensions-new", IconName::Plus, "New Extension…")
             .on_view(panel, |_, _, cx| cx.emit(ExtensionsEvent::New)),
+        Tool::new(
+            "extensions-running",
+            IconName::Activity,
+            "Show Running Extensions",
+        )
+        .on_view(panel, |_, _, cx| cx.emit(ExtensionsEvent::ShowRunning)),
         Tool::new("extensions-install", IconName::Import, "Install from File…")
             .on_view(panel, |_, _, cx| cx.emit(ExtensionsEvent::InstallFile)),
         Tool::new(

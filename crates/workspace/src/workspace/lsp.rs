@@ -327,7 +327,11 @@ impl Workspace {
             root,
             ServerOptions {
                 initialization_options: java_debug_options(&key.language, root),
-                settings: extension_schema::server_settings(&key.language, root),
+                settings: extension_schema::server_settings(
+                    &key.language,
+                    root,
+                    &crate::extensions::debuggers(cx),
+                ),
             },
             move |event| {
                 let _ = sender.unbounded_send((name.clone(), generation, event));
@@ -585,6 +589,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.lsp_restart(window, cx);
+    }
+
+    /// The debuggers of extensions changed, and the JSON servers know launch files by what they
+    /// were told when they started: they start again, when there are any.
+    pub(crate) fn json_servers_stale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running = self
+            .lsp
+            .servers
+            .keys()
+            .any(|key| matches!(key.language.as_str(), "JSON" | "JSONC"));
+        if running {
+            self.lsp_restart(window, cx);
+        }
     }
 
     /// Puts the servers contributed by extensions to use after they were

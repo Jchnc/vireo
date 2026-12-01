@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mlua::{Lua, LuaOptions, StdLib};
+use vireo_language::LanguageRegistry;
 
 use crate::error::ExtensionError;
 use crate::extension::Extension;
@@ -158,6 +159,7 @@ pub fn check(dir: &Path) -> Report {
         if readable {
             report.check_commands(dir, &extension, &registered);
         }
+        report.check_languages(dir, &extension);
         if !dir.join(README_FILE).is_file() {
             report.push(
                 Path::new(README_FILE),
@@ -211,6 +213,38 @@ impl Report {
                         command.id
                     ),
                 );
+            }
+        }
+    }
+}
+
+impl Report {
+    /// Loads the grammar of each language and compiles its queries, so that a grammar that does
+    /// not load, a node a query names that the grammar lacks and a capture nothing reads are
+    /// found here, with the file and line, and not when the first file of the language is opened.
+    fn check_languages(&mut self, dir: &Path, extension: &Extension) {
+        if extension.manifest.languages.is_empty() {
+            return;
+        }
+        let manifest_source = fs::read_to_string(dir.join(MANIFEST_FILE)).unwrap_or_default();
+        let registry = LanguageRegistry::new();
+        for language in &extension.manifest.languages {
+            for problem in vireo_language::check(&language.spec(dir), &registry) {
+                let (file, line) = match &problem.file {
+                    Some(file) => (
+                        file.strip_prefix(dir).unwrap_or(file).to_owned(),
+                        problem.line,
+                    ),
+                    None => (
+                        PathBuf::from(MANIFEST_FILE),
+                        line_of(&manifest_source, &language.name),
+                    ),
+                };
+                let severity = match problem.severity {
+                    vireo_language::Severity::Error => Severity::Error,
+                    vireo_language::Severity::Warning => Severity::Warning,
+                };
+                self.push(&file, line, severity, problem.message);
             }
         }
     }

@@ -29,6 +29,7 @@ mod edit_plan;
 mod edit_preview;
 mod explain_panel;
 mod extension_keys;
+mod extension_monitor;
 mod extension_page;
 mod extension_views;
 mod extensions;

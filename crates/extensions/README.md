@@ -28,11 +28,12 @@ path = "themes/dusk.toml"
 [[icon_themes]]                # path to an icon theme for files and folders, relative, must exist, .json
 path = "icons/dusk.json"
 
-[[languages]]                  # file associations for languages Vireo already highlights
-name = "Rust"
-extensions = ["rsx"]           # without the dot
+[[languages]]                  # a language: a new one, or more for one that exists, see Languages
+name = "KDL"                   # required; a name that exists extends that language
+extensions = ["kdl"]           # without the dot
 file_names = []                # exact names such as "Justfile"
-line_comment = "//"            # optional override
+line_comment = "// "           # also: aliases, interpreters, first_line, block_comment, brackets, quotes,
+                               # indent_after, word_chars, language_server, [languages.grammar], [languages.queries]
 
 [[snippets]]                   # a file of snippets for one language, see Language features
 language = "Markdown"
@@ -84,9 +85,16 @@ problem_matcher = "auto"       # rustc, cargo, tsc, eslint, gcc, python, generic
 id = "acme.word-count.suite"   # must start with the extension id and a dot
 name = "Word count tests"      # what its tests are grouped under
 debug = false                  # true when the provider handles requests to debug
+
+[[debuggers]]                  # a debug adapter; see Debuggers
+type = "wordy"                 # what launch.json names it by
+label = "Wordy"                # shown to people
+languages = ["Markdown"]       # the languages it debugs
+program = "adapter/wordy-dap"  # started from the extension folder, or found on the PATH; needs "process"
+args = ["--stdio"]
 ```
 
-`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs) and `webview` (show web pages of its own in a tab). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
+`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs), `files:write` (change files in the open folders) and `webview` (show web pages of its own in a tab). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
 
 Unknown keys are errors. Errors name the file and, when it can be found, the line. Paths use `/`, are relative and may not leave the extension folder (symlinks included).
 
@@ -103,6 +111,7 @@ Unknown keys are errors. Errors name the file and, when it can be found, the lin
 | `onView:<id>` | the view is shown for the first time |
 | `onPage:<id>` | the page is opened for the first time, including a file opened in an editor that shows it |
 | `onTests` | the Testing view first lists tests; the default for an extension with `[[test_providers]]` |
+| `onDebug:<type>` | a debugging session of that debugger type starts; the default for each `[[debuggers]]` |
 
 What the manifest declares below is known without running the script, so key bindings, menus and status bar items exist before the extension starts. Running one starts it.
 
@@ -219,6 +228,7 @@ when = "editor"
 | `vireo.debug.step-out` | Debug: Step Out |
 | `vireo.debug.toggle-breakpoint` | Debug: Toggle Breakpoint |
 | `vireo.testing.run-all` | Testing: Run All Tests |
+| `vireo.extensions.show-running` | Extensions: Show Running Extensions |
 | `vireo.bookmarks.toggle` | Bookmarks: Toggle Bookmark |
 | `vireo.bookmarks.next` | Bookmarks: Next Bookmark |
 | `vireo.bookmarks.previous` | Bookmarks: Previous Bookmark |
@@ -283,9 +293,120 @@ tools = [                      # optional buttons in the header, up to 8
 
 A view with `location = "sidebar"` is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. One with `location = "panel"` is a tab of the bottom panel, after Problems, Terminal and Debug Console: it has no icon, its badge is the count after its title, and when the panel is too narrow for every tab it goes behind the chevron with the others. The panel remembers which tab it showed. Either way the script registers what the view shows with `vireo.views.register`, see [Views](#views), and the extension starts the first time the view is shown. The palette lists `View: Show <title>` for each view, which shows it and moves the focus into it. The `tools` are the small icon buttons of the view's header, beside its title; each runs a command, one of the extension's or one of Vireo's, see [Header tools and badges](#header-tools-and-badges).
 
+### Languages
+
+A `[[languages]]` entry adds a language or adds to one that exists. Everything in it is optional except the `name`, and a language needs no script: it is there before the extension ever runs.
+
+```toml
+[[languages]]
+name = "KDL"                   # the name; one that exists (or its alias) is extended, any other is new
+aliases = ["kdl2"]             # other names, such as the word after a Markdown code fence
+extensions = ["kdl"]           # without the dot
+file_names = ["niri.cfg"]      # exact names, one `*` stands for any run of characters: "Dockerfile.*"
+interpreters = []              # programs a #! line names: "node" for #!/usr/bin/env node
+first_line = '^/-\s*kdl-version'   # a regular expression for the first line of the file
+line_comment = "// "           # as the Toggle Comment command writes it
+block_comment = ["/*", "*/"]
+brackets = [["{", "}"], ["(", ")"]]   # pairs that close as you type, show their partner and indent after the opener
+quotes = ["\""]                # characters that close themselves
+indent_after = [":"]           # characters besides the openers after which Enter indents
+word_chars = ["-"]              # characters that are part of a word besides letters, digits and `_`
+language_server = "kdl-ls"     # the name of the [[language_servers]] entry of this extension that serves the language
+
+[languages.grammar]            # the parser, built to WebAssembly
+wasm = "grammar/kdl.wasm"      # relative to the extension folder
+symbol = "kdl"                 # only for a module that holds several grammars
+
+[languages.queries]            # tree-sitter queries, relative to the extension folder
+highlights = "queries/highlights.scm"
+injections = "queries/injections.scm"
+folds = "queries/folds.scm"
+indents = "queries/indents.scm"
+outline = "queries/outline.scm"
+```
+
+**Which language a file is.** The file name is tried first, then the extension, the program of a `#!` line, and last `first_line`. Everything an extension adds is tried before what Vireo has, so an extension can claim `.h` for another language. Names are compared ignoring case.
+
+**Grammar.** The grammar is a tree-sitter grammar built to a WebAssembly module, so nothing is compiled on the machine of whoever installs the extension. Build one in the folder of the grammar with the tree-sitter CLI (`tree-sitter build --wasm -o kdl.wasm`, which fetches its own toolchain) and keep it with the extension; build it with a CLI of the version Vireo reads, and `vireo ext check` says when it is not. The module is read and compiled the first time a file of the language is parsed, off the thread that draws, and once however many files use it. A WebAssembly grammar parses more slowly than a built-in one (1.3 to 1.9 times as long for a whole file, 1.1 to 3.5 times for the reparse after a keystroke, which stays under 3 ms for a file of 100 KB) and takes 5 to 65 ms to compile, the more the bigger the grammar; a language no one opens costs nothing. A language with no `grammar` is only named: its files get the language in the status bar, the comment markers and the language server, but no colors.
+
+**Extending a language Vireo has.** With the name of one that exists, `[[languages]]` adds its extensions, file names and queries to the ones it has, and sets what it states: the comment markers and the typing rules replace the language's. Queries are added after the existing patterns, and where two patterns match the same text the later one wins, so an extension can recolor a built-in language by adding patterns:
+
+```toml
+[[languages]]
+name = "Rust"
+
+[languages.queries]
+highlights = "queries/rust-extra.scm"   # for example: (macro_invocation macro: (identifier) @attribute)
+```
+
+No grammar is needed: the language's own is used. Several extensions may extend one language; they are added in the order the extensions are listed.
+
+**Queries** are tree-sitter queries ([syntax](https://tree-sitter.github.io/tree-sitter/using-parsers/queries/index.html)) in `.scm` files, written against the nodes of the grammar. What a capture is named decides what it does:
+
+| Query | Captures | Used for |
+| --- | --- | --- |
+| `highlights` | a class of the theme: `@keyword`, `@string`, `@comment`, `@function`, `@type`, `@constant`, `@number`, `@variable`, `@property`, `@operator`, `@punctuation`, `@attribute`, `@tag`. A name with more parts (`@string.escape`, `@function.builtin`) is colored like the longest start of it that is listed; `@none` and `@embedded` clear the color of what is around | colors |
+| `injections` | `@injection.content` is the text of another language and `@injection.language` the node whose text names it; `(#set! injection.language "name")` fixes it | colors of regions written in another language, such as the code in a Markdown fence |
+| `folds` | `@fold` is a node that spans lines; `@fold.comment`, `@fold.imports` and `@fold.region` say what the folded lines are. One-line captures of comments or imports on consecutive lines fold together | the fold arrows and the fold commands; without the query, nodes that span lines fold |
+| `indents` | `@indent` is a node whose inner lines are one level deeper than the line it starts on; `@outdent` is a node, such as a closing brace, that takes its line back to that level | the indentation of the new line when Enter is pressed |
+| `outline` | `@item` is a whole item and `@item.<kind>` gives it an icon (`module`, `namespace`, `package`, `file`, `class`, `struct`, `enum`, `enum-member`, `interface`, `function`, `method`, `constructor`, `property`, `field`, `variable`, `constant`, `string`, `number`, `boolean`, `array`, `object`, `key`, `null`, `event`, `operator`, `type-parameter`); `@name` is its name, and several are joined with spaces; with `@body`, the name is the text from `@name` up to the start of `@body`, which makes a signature or a header the name | the breadcrumbs and `@` in Go To, for a file no language server serves; items nest by where they are in the file |
+
+A query that does not compile leaves what it drives off and nothing else: the language keeps its grammar and its other queries. A folder under development is checked after each save and each mistake is marked at its file and line in the Problems panel; `vireo ext check` prints them the same way, and also names the captures nothing reads. For an installed extension, the first file of the language that needs a grammar or a query that does not load shows one notice that names the extension, the file and the line, and the extension's row and page list it as a failure until it is loaded again.
+
+There is no `locals` query. A language server or a provider of the script (`vireo.languages.register_*`, see [Language features](#language-features)) answers what depends on scope, and `highlights` colors by the shape of the syntax. Nor is there a `formatter` key: a formatter is a provider, `vireo.languages.register_formatter("KDL", provider)` in the script, with the name of the language as its selector, and `activation = ["onLanguage:KDL"]` starts the script when a file of the language is opened. Snippets are a `[[snippets]]` entry with the name of the language.
+
+A language a person picks for a document (the status bar, or "Editor: Change Language Mode…") stays for it when extensions are loaded again, as long as the language exists; plain text, picked by hand, stays plain text.
+
+**Typing.** `brackets` are pairs of ASCII characters: typing the opening one writes both, a backspace between an empty pair deletes both, the bracket beside the cursor is shown with its partner, and Enter after the opener indents. `quotes` close themselves unless they follow a word character. `word_chars` adds characters to what a word is, for moving and deleting by words, double-clicking, selecting the next occurrence, growing a selection and changing the case of a word: with `["-"]`, `requests-per-minute` is one word. A key left out keeps Vireo's default for it, so `brackets = [["<", ">"]]` alone changes the brackets and nothing else.
+
+`examples/extensions/kdl-language` is a complete language pack for a language Vireo does not have.
+
 ### Tasks
 
 A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension name>: <name>` beside the tasks found in the project, and runs it in a terminal of the panel with its output read for problems, exactly as the project's own tasks in `.vireo/tasks.json` do (see its template for what `cwd`, `group`, `default` and `problem_matcher` mean). `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. A task runs programs, so the extension must list the `process` permission or its manifest is refused. It needs no script: the task is there before the extension ever runs, and `vireo.tasks.run` starts it from one.
+
+### Debuggers
+
+A `[[debuggers]]` entry adds a debug adapter, a program that speaks the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/). Launch configurations name it by its `type` as the `adapter` of an entry of `.vireo/launch.json`, and from there it is debugged like any adapter of Vireo's own: breakpoints, stepping, variables, the call stack, the debug console and the Run and Debug list work the same, and none of them knows that the adapter came from an extension.
+
+```toml
+[[debuggers]]
+type = "dart"                       # lowercase letters, digits and "-"; not one of Vireo's own adapters
+label = "Dart"                      # shown to people
+languages = ["Dart"]                # the languages whose programs it debugs
+program = "dart"                    # an executable: a path inside the extension folder, or a name on the PATH
+args = ["debug_adapter"]            # {port} is the port to listen on, ${extensionFolder} this folder
+connection = "stdio"                # "stdio" (the default), "tcp" or "server"
+# address = "127.0.0.1:4711"        # an adapter that runs already: nothing is started
+env = { DART_SUPPRESS_ANALYTICS = "true" }
+
+[debuggers.windows]                 # optional: what differs on "windows", "linux" or "macos"
+program = "bin/dart.exe"            # replaces the program; `args` replaces the arguments; `env` adds
+
+[[debuggers.attributes]]            # what launch.json takes besides name, type, request, program, args, cwd, env
+name = "toolArgs"
+type = "array"                      # "string" (the default), "number", "boolean", "array" or "object"
+description = "Arguments for the `dart` tool."
+default = []                        # optional; completion inserts it
+required = false                    # optional
+choices = []                        # optional: the values a string may have
+request = "launch"                  # optional: "launch" or "attach"; both when left out
+
+[[debuggers.configurations]]        # what "Add Launch Configuration" offers, and launch.json completes
+label = "Dart: launch a program"
+description = "Runs a Dart file and stops at its breakpoints."
+[debuggers.configurations.body]     # the entry as launch.json writes it; `adapter` is filled in
+name = "Debug Dart program"
+program = "${workspaceFolder}/bin/main.dart"
+```
+
+A debugger that starts a program needs the `process` permission, or the manifest is refused. `address` reaches an adapter that runs already and needs no permission. With `connection = "stdio"` the adapter is spoken to over its standard input and output; with `"tcp"` Vireo picks a free port, writes it where `{port}` stands in the arguments and connects once the adapter listens, and what the process prints is taken for what the program prints; `"server"` is `"tcp"` for an adapter that reports the program's output itself, so what the process prints is its own and goes to the log.
+
+launch.json is completed and checked by a JSON Schema that Vireo writes from `attributes` and `configurations` of every extension that is switched on, so a new `type` is offered under `adapter` with its label, its attributes are completed with their descriptions and defaults, and a missing `required` one is reported (with the JSON language server installed). The entries of `configurations` are listed by `Debug: Add Launch Configuration` after the ones of Vireo's own. What the entry holds that is not a key of Vireo's own (`program`, `args`, `cwd`, `env`, `stopOnEntry`, `port`, `host`, `pid`) is handed to the adapter in its `launch` or `attach` request as it is written, with `${workspaceFolder}` replaced.
+
+With nothing chosen to run and no entry in launch.json, F5 on a file whose language is one of the debugger's `languages` starts the debugger with its first configuration that launches a program, the way the play buttons of Vireo's own languages debug a file. A `program` of that configuration that names a file that is not there is left out, so the configuration provider below can fill it in. The language is the one Vireo names for the file, or, for a language it does not highlight, the one it knows from the extension of the file (Dart, Swift, Ruby and a few others).
+
+The extension starts when a session of its debugger begins (`onDebug:<type>`). Its script may fill the configuration in first, see [Debugging](#debugging).
 
 ### Permissions
 
@@ -295,7 +416,7 @@ A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension n
 | --- | --- |
 | `network` | `vireo.http`: requests to servers on the network |
 | `files:outside-project` | `vireo.workspace` reading, and with `files:write` changing, files outside the open folders |
-| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]` |
+| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]`; `[[debuggers]]` that start an adapter |
 | `files:write` | `vireo.workspace.write_file`, `create_dir`, `rename`, `delete` and `apply_edit`: changing files in the open folders |
 | `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed |
 
@@ -304,12 +425,12 @@ A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension n
 ## Command line
 
 ```sh
-vireo ext new <name> [--template command|theme|view|page] [--dir <folder>]
+vireo ext new <name> [--template command|theme|view|page|language] [--dir <folder>]
 vireo ext check [<folder>]
 vireo ext pack [<folder>] [--out <file>]
 ```
 
-`new` writes an extension: its manifest, a script or theme, a README, `vireo.d.luau`, the Luau types of the API below, and `extension.schema.json`, the JSON Schema of the manifest, which the manifest names on its first line (`#:schema ./extension.schema.json`) so that editors complete, document and check it. Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. The schema is generated from the manifest types (`vireo_extensions::json_schema`), and a unit test fails when the committed `extension.schema.json` is stale. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
+`new` writes an extension: its manifest, a script, a theme or a language, a README, `vireo.d.luau`, the Luau types of the API below, and `extension.schema.json`, the JSON Schema of the manifest, which the manifest names on its first line (`#:schema ./extension.schema.json`) so that editors complete, document and check it. Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. The schema is generated from the manifest types (`vireo_extensions::json_schema`), and a unit test fails when the committed `extension.schema.json` is stale. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared, and for each language it loads the grammar and compiles every query, so that a module that is not a tree-sitter grammar, a node a query names that the grammar lacks and a capture nothing reads are reported at their file and line. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
 
 `types/vireo.d.luau` follows the API below one member per line; a unit test fails when the two list different functions.
 
@@ -343,6 +464,10 @@ The interface tells the host what scripts may read, and answers their questions:
 | `cancel_progress(id, notice)` | the person cancelled a progress notice |
 | `test_request(provider, TestRequest)` | asks a test provider to list its tests, run some or stop a run; it answers with `TestsListed`, `TestResults` and `TestJobEnded` |
 | `profile(id)`, `profiles()` | what a running extension has cost: activation time, calls, total and longest call time, memory |
+| `activity(id)`, `activities()` | everything the monitor of running extensions shows: that cost, what started the extension, what it holds, its last minute, the calls that were slow and its latest errors |
+| `begin_capture(id)`, `end_capture(id)` | counts the calls of a running extension by the function that was entered (a command, an event handler, a provider, a view) and returns them, the costliest first |
+| `resolve_debug_config(type, config)` | lets the script of the extension that declares a debugger fill in a configuration before its session starts; resolves to the configuration, or to nothing when the script gave the session up |
+| `debug_event(id, DebugEvent)` | tells the extension what happened in a session of one of its debuggers |
 
 Views arrive as `Request::ViewUpdate`: an `Arc<ViewTree>` (the same `Arc` while nothing changed) or the message of a failure. `Request::ViewBadge` sets or clears the count on a view's icon.
 
@@ -816,6 +941,42 @@ vireo.testing.register("acme.lua-tests.suite", {
 	end,
 })
 ```
+
+### Debugging
+
+A script takes part in debugging with the debuggers its own manifest declares, see [Debuggers](#debuggers). The adapter does the debugging; the script fills configurations in, listens and may talk to the adapter.
+
+```lua
+vireo.debug.register_config_provider(type, function(config, ctx) end)
+```
+Fills in a configuration of the debugger `type` just before its session starts, so a configuration can leave out what only the situation knows, such as the file to run. `config` is the entry of launch.json as a table (`${workspaceFolder}` is replaced already); `ctx.type` is the debugger and `ctx.folder` the project. The function runs as `vireo.async` runs a function, so it may wait for a pick or a program with `vireo.await`. Change the table, or return another one; return `false` to give the session up, as when a pick was dismissed. A function that ends in an error shows its message instead of starting the session. Only one provider is registered for a type.
+
+```lua
+vireo.debug.register_config_provider("dart", function(config, ctx)
+	if config.program then return end
+	local file = vireo.editor.path()
+	if not file or not file:match("%.dart$") then
+		vireo.window.show_message("Open a Dart file to debug.", "warning")
+		return false
+	end
+	config.program = file
+end)
+```
+
+```lua
+vireo.debug.on(event, function(e) end)
+```
+Hears about the sessions of the extension's own debuggers; nothing is delivered for the sessions of other adapters. `event` is `"started"` (`e.type`, `e.name`, `e.request` is `"launch"` or `"attach"`), `"stopped"` (`e.reason` as the adapter says it, `e.description`, `e.thread`), `"terminated"` and `"event"`, an event of the adapter that Vireo has no use for itself, such as one of the adapter's own (`e.name`, `e.body`).
+
+```lua
+vireo.debug.custom_request(command, arguments, function(body, err) end)
+```
+Sends the adapter of the running session a request that is not part of Vireo's own use of the protocol and calls back with its answer. The session must be one of the extension's debuggers; otherwise the callback gets an error. `arguments` may be left out.
+
+```lua
+vireo.debug.start({ type = "dart", name = "Debug this file", program = vireo.editor.path() }, function(ok, err) end)
+```
+Starts a session with a configuration of one of the extension's debuggers, as the Run and Debug list would. The callback is told once the session started or why it did not.
 
 ### Calls between extensions
 
@@ -1843,7 +2004,16 @@ Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file.
 | Timers | 256 per extension, none shorter than 50 ms when repeating, none longer than a day |
 | One `apply_edit` | 1 000 files, 50 000 changes |
 | Marks on files | 50 000 per call |
+| A slow call | 200 ms: calls that take this long are counted, and three within a minute put a warning in the status bar |
 
 The first two can be changed with `Host::with_limits`. When the time budget runs out the VM raises an error that `pcall` cannot swallow for long: every later check fails too. A native call that never returns to the VM, such as a pathological `string.find`, is not interrupted. Hitting the memory limit raises an out-of-memory error and the heap is collected afterwards. Either way the host sends `Request::ScriptError` and the extension handles the next job normally.
 
 Waiting costs nothing: a script that has finished its handler is asleep until the next job, and the work behind `read_file`, `find_files`, `http` and `process` happens on other threads.
+
+## Running extensions
+
+`Extensions: Show Running Extensions`, and the button in the header of the Extensions view, open a page that lists every extension and what it does while it runs: how it stands (running, waiting for what starts it, switched off or failed), what started it and how long that took, how many times its script was entered, the time that took in all and the longest, the memory of its VM, what it holds on to (language providers, views, pages, web pages, timers, terminals, file watches) and the last minute of its call time as a small chart, one bar for each second. The columns can be sorted. A row opens to the errors the extension raised lately and to a profile: "Profile for 10 s" counts the calls of that extension by function for ten seconds (a command, an event handler, a provider of one kind, a view) and tells how many there were and how long each took. Restart, Disable and Open details are on the row. The page reads counters that each extension's own thread keeps once a second and draws only what changed; opening it starts nothing.
+
+A call that takes 200 ms or more is slow. It is not stopped, only counted, and the call limit of 2 s stays what ends a script that runs away. When three calls of one extension are slow within a minute Vireo puts a quiet warning in the status bar, `<extension> is slow`, which opens the monitor; looking at the page takes it away until the extension is slow again. `Limits::slow_call` and `Limits::slow_limit` set both numbers. `Request::SlowExtension` carries the warning to the interface, once for each time it starts.
+
+Slow calls run on the extension's own thread, so they never freeze the editor, but a language provider that answers late loses its answer, and a command that spins keeps the extension from its other work. The usual causes are work on the whole document in a handler of `change`, a loop that reads files one by one where `vireo.workspace.find_files` and a single read would do, and a provider that builds what it could cache.

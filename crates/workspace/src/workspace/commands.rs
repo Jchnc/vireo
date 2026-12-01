@@ -37,12 +37,12 @@ use crate::actions::{
     SelectIndentation, SelectLanguage, SelectLaunchConfiguration, SelectLineEnding, SelectTheme,
     SendRequest, ShowAbout, ShowCommitGraph, ShowDebug, ShowExplorer, ShowExtensions,
     ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowRemote, ShowReplace, ShowRequests,
-    ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput, ShowTesting, StartDebugging,
-    StepInto, StepOut, StepOver, StopDebugging, StopTests, SwitchWindow, TerminateTask,
-    ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint, ToggleDebugConsole, ToggleEnvValues,
-    ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap, TogglePerformanceOverlay, TogglePreview,
-    ToggleProblems, ToggleSidebar, ToggleStickyScroll, ToggleTerminal, ToggleTestWatch,
-    ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
+    ShowRunningExtensions, ShowScratchpad, ShowSearch, ShowSourceControl, ShowTaskOutput,
+    ShowTesting, StartDebugging, StepInto, StepOut, StepOver, StopDebugging, StopTests,
+    SwitchWindow, TerminateTask, ToggleAutoSave, ToggleBreadcrumbs, ToggleBreakpoint,
+    ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel, ToggleMinimap,
+    TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar, ToggleStickyScroll,
+    ToggleTerminal, ToggleTestWatch, ToggleWordWrap, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
@@ -231,6 +231,7 @@ fn remote_commands() -> Vec<Command> {
 fn extension_commands() -> Vec<Command> {
     vec![
         command!("Extensions: Show Extensions", ShowExtensions),
+        command!("Extensions: Show Running Extensions", ShowRunningExtensions),
         command!("Extensions: Install from File…", InstallExtensionFromFile),
         command!(
             "Extensions: Install from Folder…",
@@ -657,7 +658,7 @@ impl Workspace {
             .read(cx)
             .language()
             .map(|language| language.name().to_owned());
-        let mut names: Vec<String> = registry.names().map(str::to_owned).collect();
+        let mut names = registry.names();
         names.sort_by_key(|name| name.to_lowercase());
         names.insert(0, "Plain Text".to_owned());
         let (items, highlighted) = items_with_current(names.iter().map(|name| {
@@ -677,7 +678,7 @@ impl Workspace {
                 return;
             };
             let language = registry.by_name(name);
-            editor.update(cx, |view, cx| view.set_language(language, cx));
+            editor.update(cx, |view, cx| view.pick_language(language, cx));
             // Each language can have settings of its own.
             this.apply_language_settings(&editor, window, cx);
             this.focus_active(window, cx);

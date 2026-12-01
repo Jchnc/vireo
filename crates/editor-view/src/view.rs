@@ -1821,7 +1821,8 @@ impl Render for EditorView {
                 this.complete_or_toggle_docs(cx);
             }))
             .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete_forward));
+            .on_action(cx.listener(Self::delete_forward))
+            .on_action(cx.listener(Self::newline));
         let root = edit_actions!(root, cx, {
             MoveLeft => |e| e.move_cursors(Motion::Left, false),
             MoveRight => |e| e.move_cursors(Motion::Right, false),
@@ -1841,7 +1842,6 @@ impl Render for EditorView {
             SelectToEnd => |e| e.move_cursors(Motion::DocumentEnd, true),
             DeleteWordLeft => |e| e.delete_word_left(),
             DeleteWordRight => |e| e.delete_word_right(),
-            Newline => |e| e.newline(),
             Tab => |e| e.tab(),
             Outdent => |e| e.outdent(),
             SelectAll => |e| e.select_all(),

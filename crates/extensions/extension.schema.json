@@ -33,9 +33,59 @@
           "description": "`onPage:<id>`: When the page with this id is opened for the first time.",
           "pattern": "^onPage:.+$",
           "type": "string"
+        },
+        {
+          "description": "`onDebug:<type>`: When a debugging session of this debugger type starts.",
+          "pattern": "^onDebug:.+$",
+          "type": "string"
         }
       ],
       "description": "An event that starts the script."
+    },
+    "AttributeKind": {
+      "description": "What an attribute holds.",
+      "oneOf": [
+        {
+          "const": "string",
+          "description": "`string`: Text.",
+          "type": "string"
+        },
+        {
+          "const": "number",
+          "description": "`number`: A number, whole or not.",
+          "type": "string"
+        },
+        {
+          "const": "boolean",
+          "description": "`boolean`: `true` or `false`.",
+          "type": "string"
+        },
+        {
+          "const": "array",
+          "description": "`array`: A list of texts.",
+          "type": "string"
+        },
+        {
+          "const": "object",
+          "description": "`object`: A table of values.",
+          "type": "string"
+        }
+      ]
+    },
+    "AttributeRequest": {
+      "description": "Which request an attribute belongs to.",
+      "oneOf": [
+        {
+          "const": "launch",
+          "description": "`launch`: Only when a configuration starts the program.",
+          "type": "string"
+        },
+        {
+          "const": "attach",
+          "description": "`attach`: Only when it joins a program that runs already.",
+          "type": "string"
+        }
+      ]
     },
     "CommandContribution": {
       "additionalProperties": false,
@@ -54,6 +104,200 @@
         "id",
         "title"
       ],
+      "type": "object"
+    },
+    "DebuggerAttribute": {
+      "additionalProperties": false,
+      "description": "An attribute launch.json takes for this debugger: what completion offers and validation\nchecks, and what the person reads when pointing at it.",
+      "properties": {
+        "choices": {
+          "default": [],
+          "description": "The values it may have, for a text that is one of a few.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "default": {
+          "description": "The value used when it is left out, which completion inserts. Of the type above."
+        },
+        "description": {
+          "description": "What it is for, as one or two sentences.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The key in launch.json, such as `program`.",
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/AttributeRequest",
+          "description": "The request it applies to; both when left out."
+        },
+        "required": {
+          "default": false,
+          "description": "Whether a configuration must have it.",
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/AttributeKind",
+          "description": "What it holds; text when left out."
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
+    "DebuggerConfiguration": {
+      "additionalProperties": false,
+      "description": "A configuration to start from, which \"Add Launch Configuration\" offers and launch.json\ncompletes as a snippet.",
+      "properties": {
+        "body": {
+          "additionalProperties": true,
+          "description": "The entry as launch.json writes it: a table with a `name` and the attributes; its\n`adapter` is the debugger's type when left out. `${workspaceFolder}` stands for the\nfolder that is open.",
+          "type": "object"
+        },
+        "description": {
+          "description": "What it is for, under the label.",
+          "type": "string"
+        },
+        "label": {
+          "description": "What the list shows, such as `Dart: launch a program`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "body"
+      ],
+      "type": "object"
+    },
+    "DebuggerConnection": {
+      "description": "How Vireo reaches the adapter once it is running.",
+      "oneOf": [
+        {
+          "const": "stdio",
+          "description": "`stdio`: Over the adapter's standard input and output.",
+          "type": "string"
+        },
+        {
+          "const": "tcp",
+          "description": "`tcp`: Over a local port: Vireo picks a free one and writes it where `{port}` stands in the\narguments. What the program prints goes to the terminal that Vireo opens for it.",
+          "type": "string"
+        },
+        {
+          "const": "server",
+          "description": "`server`: Like `tcp`, for an adapter that reports the output of the program itself; what the\nprocess prints is its own, and goes to the log.",
+          "type": "string"
+        }
+      ]
+    },
+    "DebuggerContribution": {
+      "additionalProperties": false,
+      "description": "A debug adapter the extension adds. Configurations name it by its `type`, as the `adapter`\nof an entry of launch.json.",
+      "properties": {
+        "address": {
+          "description": "Where an adapter that runs already listens, as `host:port`. Nothing is started.",
+          "type": "string"
+        },
+        "args": {
+          "default": [],
+          "description": "Its arguments. `{port}` is replaced with the port to listen on, `${extensionFolder}` with\nthe folder of the extension.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attributes": {
+          "description": "The attributes of its configurations beyond those every debugger takes (`name`, `type`,\n`request`, `program`, `args`, `cwd`, `env`, `stopOnEntry`, `preLaunchTask`).",
+          "items": {
+            "$ref": "#/$defs/DebuggerAttribute"
+          },
+          "type": "array"
+        },
+        "configurations": {
+          "description": "Configurations to start from.",
+          "items": {
+            "$ref": "#/$defs/DebuggerConfiguration"
+          },
+          "type": "array"
+        },
+        "connection": {
+          "$ref": "#/$defs/DebuggerConnection",
+          "description": "How Vireo talks to it; over standard input and output when left out."
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Environment variables for the adapter.",
+          "type": "object"
+        },
+        "label": {
+          "description": "The name shown to people.",
+          "type": "string"
+        },
+        "languages": {
+          "default": [],
+          "description": "The languages whose programs it debugs, as Vireo names them, such as `Dart`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "linux": {
+          "$ref": "#/$defs/DebuggerVariant",
+          "description": "What differs on Linux."
+        },
+        "macos": {
+          "$ref": "#/$defs/DebuggerVariant",
+          "description": "What differs on macOS."
+        },
+        "program": {
+          "description": "The executable that is the adapter. A path that starts inside the extension's folder is\nrun from there; a name is looked for on the `PATH`. Running one needs the `process`\npermission. Without it, `address` says where an adapter that runs already listens.",
+          "type": "string"
+        },
+        "type": {
+          "description": "What launch.json names it by: lowercase letters, digits and `-`. Must not be one of\nVireo's own adapters (`codelldb`, `lldb-dap`, `debugpy`, `js-debug`, `java`).",
+          "type": "string"
+        },
+        "windows": {
+          "$ref": "#/$defs/DebuggerVariant",
+          "description": "What differs on Windows."
+        }
+      },
+      "required": [
+        "type",
+        "label"
+      ],
+      "type": "object"
+    },
+    "DebuggerVariant": {
+      "additionalProperties": false,
+      "description": "What a debugger takes a different value of on one platform.",
+      "properties": {
+        "args": {
+          "description": "The arguments on this platform; they replace the debugger's own.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Environment variables added to the debugger's own on this platform.",
+          "type": "object"
+        },
+        "program": {
+          "description": "The executable on this platform.",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "EditorContribution": {
@@ -90,6 +334,24 @@
         "title",
         "patterns",
         "page"
+      ],
+      "type": "object"
+    },
+    "GrammarContribution": {
+      "additionalProperties": false,
+      "description": "A grammar built to WebAssembly, so nothing is compiled on the machine of whoever uses it.\n\nBuild one with the tree-sitter CLI, in the folder of the grammar:\n`tree-sitter build --wasm -o kdl.wasm`. It is read and compiled the first time a file of\nthe language is opened, off the thread that draws, and compiled once however many files use it.",
+      "properties": {
+        "symbol": {
+          "description": "The name the grammar was generated under: the part after `tree_sitter_` in the function\nthe module exports. Read from the module when it holds one grammar, so it is only needed\nfor a module that holds several.",
+          "type": "string"
+        },
+        "wasm": {
+          "description": "Path of the `.wasm` file, relative to the extension folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wasm"
       ],
       "type": "object"
     },
@@ -132,11 +394,40 @@
     },
     "LanguageContribution": {
       "additionalProperties": false,
-      "description": "File associations for a language Vireo already highlights.",
+      "description": "A language: a new one, or more for one Vireo or another extension already has.\n\nWith the name of an existing language (or one of its aliases) the contribution\nextends it: its extensions, file names and queries are added, and its comment\nmarkers and typing rules replace the ones the language has. Any other name is a\nlanguage of its own. A language without a `grammar` is only named: files get the\nlanguage, with comments and a language server, but no colors.\n\n```toml\n[[languages]]\nname = \"KDL\"\nextensions = [\"kdl\"]\nline_comment = \"// \"\nblock_comment = [\"/*\", \"*/\"]\nbrackets = [[\"{\", \"}\"], [\"(\", \")\"]]\n\n[languages.grammar]\nwasm = \"grammar/kdl.wasm\"\n\n[languages.queries]\nhighlights = \"queries/highlights.scm\"\nfolds = \"queries/folds.scm\"\noutline = \"queries/outline.scm\"\n```",
       "properties": {
+        "aliases": {
+          "default": [],
+          "description": "Other names the language answers to, such as the word after a Markdown code fence.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "block_comment": {
+          "description": "Opening and closing delimiters of a block comment: `[\"/*\", \"*/\"]`.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "brackets": {
+          "description": "Pairs of brackets as `[opening, closing]`, one ASCII character each. Typing the opening\none writes both, the bracket next to the cursor is shown with its partner, and a new\nline after the opening one is indented. When unset, `()`, `[]` and `{}`.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
         "extensions": {
           "default": [],
-          "description": "File extensions without the leading dot.",
+          "description": "File extensions without the leading dot, such as `kdl`. Compared ignoring case.",
           "items": {
             "type": "string"
           },
@@ -144,19 +435,64 @@
         },
         "file_names": {
           "default": [],
-          "description": "Exact file names, such as `Justfile`.",
+          "description": "Exact file names, such as `Justfile`. One `*` stands for any run of characters:\n`Dockerfile.*`. Compared ignoring case, and tried before the extensions.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
+        "first_line": {
+          "description": "A regular expression the first line of a file matches when it is of this language,\nfor files that neither their name nor a `#!` line gives away: `^//\\s*kdl-version`.",
+          "type": "string"
+        },
+        "grammar": {
+          "$ref": "#/$defs/GrammarContribution",
+          "description": "The parser of the language."
+        },
+        "indent_after": {
+          "description": "Characters other than the opening brackets after which a new line is indented, such as\nthe `:` of Python. When unset, `:`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "interpreters": {
+          "default": [],
+          "description": "Programs a `#!` line names for files of this language, without directory or version:\n`node` for `#!/usr/bin/env node`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "language_server": {
+          "description": "The `name` of the `[[language_servers]]` entry of this extension that serves the language,\nwhose `language` must be this one: it makes the pair a statement, and a mismatch an error.",
+          "type": "string"
+        },
         "line_comment": {
-          "description": "Overrides the line comment marker.",
+          "description": "Prefix that comments out a line, with the space that follows it: `\"// \"`.",
           "type": "string"
         },
         "name": {
-          "description": "Language name as Vireo shows it.",
+          "description": "Language name as Vireo shows it, and as code fences, injections and `onLanguage:`\nevents name it, ignoring case.",
           "type": "string"
+        },
+        "queries": {
+          "$ref": "#/$defs/QueriesContribution",
+          "description": "The queries of the language, written against its grammar."
+        },
+        "quotes": {
+          "description": "Characters that close themselves when typed, such as `\"`. When unset, `\"`, `'` and `` ` ``.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "word_chars": {
+          "description": "Characters that are part of a word besides letters, digits and `_`, one character each:\nwith `[\"-\"]`, moving by words, deleting a word and double-clicking take\n`requests-per-minute` whole. When unset, none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -252,7 +588,7 @@
         },
         {
           "const": "process",
-          "description": "`process`: Run programs on this computer, in terminals and tasks."
+          "description": "`process`: Run programs on this computer: in terminals, in tasks and as debug adapters."
         },
         {
           "const": "files:write",
@@ -263,6 +599,33 @@
           "description": "`webview`: Show web pages of its own in a tab."
         }
       ]
+    },
+    "QueriesContribution": {
+      "additionalProperties": false,
+      "description": "The tree-sitter queries of a language: files of patterns, each a path relative to the\nextension folder. For a language that already exists, they are added after its own, and where\ntwo patterns match the same text the later wins.",
+      "properties": {
+        "folds": {
+          "description": "What folds: `@fold` marks a node that spans lines, `@fold.comment`, `@fold.imports` and\n`@fold.region` say what the folded lines are, and one-line captures of comments or imports\non consecutive lines fold together. Without this, nodes that span lines fold.",
+          "type": "string"
+        },
+        "highlights": {
+          "description": "Colors. Captures name what the text is: `@keyword`, `@string`, `@comment`, `@function`,\n`@type`, `@constant`, `@number`, `@variable`, `@property`, `@operator`, `@punctuation`,\n`@attribute` and `@tag`, or a more specific name such as `@string.escape`, which the\nthemes color like the class before the dot. `vireo ext check` lists the names no\nclass takes.",
+          "type": "string"
+        },
+        "indents": {
+          "description": "How lines are indented: the lines inside a node captured as `@indent` are one level\ndeeper than the line it starts on, and a node captured as `@outdent`, such as a closing\nbrace, takes its line back to that level. Used for new lines.",
+          "type": "string"
+        },
+        "injections": {
+          "description": "Regions written in another language: `@injection.content` marks the text and\n`@injection.language` the node that names its language, or `(#set! injection.language\n\"name\")` fixes it.",
+          "type": "string"
+        },
+        "outline": {
+          "description": "The items breadcrumbs and the symbol picker list for a file a language server does not\nserve: `@item` marks a whole item (`@item.function`, `@item.class` and the other symbol\nkinds give it an icon) and `@name` its name. Several `@name` captures are joined with\nspaces, and when the pattern also captures `@body` the name is the text from `@name` up\nto `@body`, so a signature or a header names the item. Items nest by where they are in\nthe file.",
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "ServerContribution": {
       "additionalProperties": false,
@@ -645,6 +1008,13 @@
       },
       "type": "array"
     },
+    "debuggers": {
+      "description": "Debug adapters that launch.json can name, and the script hooks that fill their\nconfigurations in. Running an adapter's program needs the `process` permission.",
+      "items": {
+        "$ref": "#/$defs/DebuggerContribution"
+      },
+      "type": "array"
+    },
     "dependencies": {
       "default": [],
       "description": "Ids of extensions this one calls through `vireo.extensions.get`. They start before this\none does and are the only ones it can call.",
@@ -702,7 +1072,7 @@
       "type": "array"
     },
     "languages": {
-      "description": "Contributed language associations.",
+      "description": "Contributed languages: their file rules, editing rules, grammar and queries.",
       "items": {
         "$ref": "#/$defs/LanguageContribution"
       },

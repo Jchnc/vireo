@@ -186,6 +186,46 @@ fn a_request_for_configuration_gets_the_settings_of_its_sections() {
 }
 
 #[test]
+fn settings_are_also_pushed_to_servers_that_wait_to_be_told() {
+    let wiring = Wiring {
+        local: true,
+        options: ServerOptions {
+            settings: Some(json!({"json": {"schemas": []}})),
+            ..ServerOptions::default()
+        },
+        ..Wiring::default()
+    };
+    let harness = start_wired(FakeOptions::new(json!({})), wiring, ignore);
+    let messages = harness.finish();
+    let pushed = messages
+        .iter()
+        .find(|message| message["method"] == "workspace/didChangeConfiguration")
+        .expect("the settings were pushed");
+    assert_eq!(
+        pushed["params"]["settings"],
+        json!({"json": {"schemas": []}})
+    );
+    // Only after the server was told it may start.
+    let order: Vec<&str> = messages
+        .iter()
+        .filter_map(|m| m["method"].as_str())
+        .collect();
+    assert!(
+        order.iter().position(|m| *m == "initialized")
+            < order
+                .iter()
+                .position(|m| *m == "workspace/didChangeConfiguration")
+    );
+    // A server with none is not sent any.
+    let plain = start(json!({}), ignore).finish();
+    assert!(
+        plain
+            .iter()
+            .all(|m| m["method"] != "workspace/didChangeConfiguration")
+    );
+}
+
+#[test]
 fn a_server_without_settings_is_answered_with_nothing_for_each_section() {
     let (answered, answer) = mpsc::channel();
     let harness = start(json!({}), move |message, peer| {

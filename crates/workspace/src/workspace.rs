@@ -45,6 +45,7 @@ mod groups;
 mod history;
 mod hunks;
 mod inlays;
+mod language_sync;
 mod links;
 mod local_history;
 mod lsp;
@@ -94,6 +95,7 @@ mod tab_groups;
 mod tab_list;
 mod tasks;
 mod testing;
+mod tree_outline;
 mod unsaved;
 mod views;
 mod visits;
@@ -1730,6 +1732,8 @@ impl Workspace {
                 branch: self.branch_summary(cx),
                 task: self.task_status(),
                 remote: self.remote_badge(),
+                // With no editor to draw its items beside, the bar still carries the warning.
+                extra: extension_sync::slow_item(cx).into_iter().collect(),
                 ..self.lsp_summary()
             },
             cx,

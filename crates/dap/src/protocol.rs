@@ -800,6 +800,14 @@ pub enum Event {
     StartDebugging(Reverse<StartDebuggingArguments>),
     /// The adapter asks for a program to be run in a terminal, which the editor answers.
     RunInTerminal(Reverse<RunInTerminalArguments>),
+    /// An event Vireo has no use of its own for, which a client that was asked to forward them
+    /// passes on as it came.
+    Custom {
+        /// The name of the event.
+        name: String,
+        /// What it carries.
+        body: Value,
+    },
     /// The adapter process is gone; nothing more comes.
     AdapterExited {
         /// Its exit code, when it ended by itself.

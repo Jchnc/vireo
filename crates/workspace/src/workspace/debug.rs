@@ -4,6 +4,7 @@
 
 mod children;
 mod explorer;
+mod extension;
 mod jvm;
 mod launch;
 mod session;
@@ -250,11 +251,25 @@ impl Workspace {
             window,
             cx,
             |this, root, window, cx| {
-                let items: Vec<QuickItem> = config::TEMPLATES
+                // The starting points of Vireo's own adapters, then those of extensions.
+                let mut templates: Vec<(String, String, String)> = config::TEMPLATES
                     .iter()
-                    .map(|template| QuickItem {
-                        label: template.label.into(),
-                        detail: template.detail.into(),
+                    .map(|template| {
+                        (
+                            template.label.to_owned(),
+                            template.detail.to_owned(),
+                            template.text.to_owned(),
+                        )
+                    })
+                    .collect();
+                templates.extend(config::extension_templates(&crate::extensions::debuggers(
+                    cx,
+                )));
+                let items: Vec<QuickItem> = templates
+                    .iter()
+                    .map(|(label, detail, _)| QuickItem {
+                        label: label.clone().into(),
+                        detail: detail.clone().into(),
                         ..QuickItem::default()
                     })
                     .collect();
@@ -265,8 +280,8 @@ impl Workspace {
                     ..QuickInputOptions::default()
                 };
                 this.show_quick_input(options, window, cx, move |_, _, item, _, window, cx| {
-                    if let Some(template) = item.and_then(|at| config::TEMPLATES.get(at)) {
-                        Self::write_launch_template(&root, template.text, window, cx);
+                    if let Some((_, _, text)) = item.and_then(|at| templates.get(at)) {
+                        Self::write_launch_template(&root, text.clone(), window, cx);
                     }
                 });
             },
@@ -276,11 +291,12 @@ impl Workspace {
     /// Adds the starting point `text` to the launch file of `root` and opens the file.
     fn write_launch_template(
         root: &Path,
-        text: &'static str,
+        text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let path = root.join(crate::tasks::config::DIR).join(config::FILE);
+        let folder = root.to_path_buf();
         let root = root.to_path_buf();
         cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
@@ -291,13 +307,17 @@ impl Workspace {
                     let old =
                         std::fs::read_to_string(&target).map_err(|error| error.to_string())?;
                     let text =
-                        config::fit_template(text, crate::tasks::detect::script_runner(&root));
+                        config::fit_template(&text, crate::tasks::detect::script_runner(&root));
                     let new = config::add_configuration(&old, &text)?;
                     std::fs::write(&target, new).map_err(|error| error.to_string())
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match written {
-                Ok(()) => this.open_path(path, window, cx),
+                Ok(()) => {
+                    // What was written is in the list at once, without waiting for a save.
+                    Self::read_launch_file(folder, cx);
+                    this.open_path(path, window, cx);
+                }
                 Err(reason) => window.push_notification(
                     Toast::error(reason).title("The launch configuration could not be added"),
                     cx,
@@ -513,7 +533,14 @@ impl Workspace {
                 else {
                     return;
                 };
-                let parsed = text.as_deref().map(config::parse).unwrap_or_default();
+                let extension_adapters: Vec<String> = crate::extensions::debuggers(cx)
+                    .into_iter()
+                    .map(|spec| spec.debugger.kind)
+                    .collect();
+                let parsed = text
+                    .as_deref()
+                    .map(|text| config::parse_with(text, &extension_adapters))
+                    .unwrap_or_default();
                 for problem in &parsed.problems {
                     tracing::warn!(problem = %problem.located(), "launch.json");
                 }
@@ -523,6 +550,20 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The debuggers of extensions changed: the launch files are read again, as what they may
+    /// name has changed.
+    pub(super) fn reread_launch_files(&mut self, cx: &mut Context<Self>) {
+        let roots: Vec<PathBuf> = self
+            .debug
+            .launches
+            .iter()
+            .map(|launches| launches.root.clone())
+            .collect();
+        for root in roots {
+            Self::read_launch_file(root, cx);
+        }
     }
 
     /// A file was saved: the launch file of its folder is read again.

@@ -177,6 +177,30 @@ mod tests {
     }
 
     #[test]
+    fn every_example_extension_of_the_repository_is_a_starter() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("extensions");
+        let mut folders: Vec<String> = fs::read_dir(&examples)
+            .expect("the examples folder")
+            .flatten()
+            .filter(|entry| entry.path().join("extension.toml").is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        folders.sort();
+        let mut embedded: Vec<&str> = STARTERS.iter().map(|starter| starter.folder).collect();
+        embedded.sort_unstable();
+        assert_eq!(embedded, folders);
+        assert_eq!(
+            index().listings.len(),
+            folders.len(),
+            "an example's manifest does not parse"
+        );
+    }
+
+    #[test]
     fn a_starter_unpacks_into_an_extension_that_checks() {
         let scratch = tempfile::tempdir().expect("temp dir");
         let dir = unpack("starter:word-count", scratch.path()).expect("unpacks");

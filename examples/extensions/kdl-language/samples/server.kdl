@@ -1,0 +1,44 @@
+/- kdl-version 2
+
+// A service description: nodes, arguments, properties and blocks.
+service "api" {
+    listen "0.0.0.0" port=8080
+    timeout (duration)"30s"
+    workers 4
+
+    tls {
+        certificate "/etc/ssl/api.pem"
+        key "/etc/ssl/api.key"
+        /- client-auth required
+    }
+
+    routes {
+        route "/health" method="GET" {
+            handler "health-check"
+            cache max-age=5
+        }
+        route "/users/:id" method="GET" {
+            handler "get-user"
+            auth required=#true
+        }
+    }
+
+    /*
+      Limits per client.
+      The block comment folds too.
+    */
+    limits {
+        requests-per-minute 600
+        body-size (u64)1_048_576
+        banner """
+            Welcome.
+            Mind the rate limits.
+            """
+    }
+}
+
+output "eDP-1" {
+    mode "2560x1600@165"
+    scale 1.25
+    position x=0 y=0
+}

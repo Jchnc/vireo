@@ -60,9 +60,10 @@ impl Editor {
             .iter()
             .map(|selection| {
                 let range = selection.range();
-                let larger = movement::word_around(&guard, &range)
-                    .or_else(|| around(&guard, range.clone()))
-                    .filter(|larger| larger.start <= range.start && range.end <= larger.end);
+                let larger =
+                    movement::word_around_with(&guard, &range, &self.settings.typing.word_chars)
+                        .or_else(|| around(&guard, range.clone()))
+                        .filter(|larger| larger.start <= range.start && range.end <= larger.end);
                 grew |= larger.is_some();
                 match larger {
                     Some(larger) if selection.is_reversed() => (larger.end, larger.start),

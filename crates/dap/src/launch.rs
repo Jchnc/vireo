@@ -259,6 +259,50 @@ impl LaunchConfig {
         Ok(Value::Object(arguments))
     }
 
+    /// The arguments of the `launch` or `attach` request of an adapter that Vireo has no
+    /// knowledge of: the fields of the entry, as it was written, under their own names, `type`
+    /// being `kind`. Whatever the entry left out is left out.
+    pub fn passthrough_arguments(&self, kind: &str) -> Value {
+        let mut arguments = self.extra.clone();
+        let mut set = |key: &str, value: Value| {
+            arguments.insert(key.to_owned(), value);
+        };
+        set("name", json!(self.name));
+        set("type", json!(kind));
+        set(
+            "request",
+            json!(match self.request {
+                RequestKind::Launch => "launch",
+                RequestKind::Attach => "attach",
+            }),
+        );
+        if let Some(program) = &self.program {
+            set("program", json!(program));
+        }
+        if !self.args.is_empty() {
+            set("args", json!(self.args));
+        }
+        if let Some(cwd) = &self.cwd {
+            set("cwd", json!(cwd));
+        }
+        if !self.env.is_empty() {
+            set("env", json!(self.env));
+        }
+        if self.stop_on_entry {
+            set("stopOnEntry", json!(true));
+        }
+        if let Some(pid) = self.pid {
+            set("pid", json!(pid));
+        }
+        if let Some(host) = &self.host {
+            set("host", json!(host));
+        }
+        if let Some(port) = self.port {
+            set("port", json!(port));
+        }
+        Value::Object(arguments)
+    }
+
     /// The arguments of the `launch` or `attach` request for `adapter`.
     pub fn arguments(&self, adapter: AdapterKind) -> Result<Value, DapError> {
         let missing = |what: &str| {
@@ -368,6 +412,37 @@ mod tests {
 
     fn config(json: &str) -> LaunchConfig {
         serde_json::from_str(json).expect("a configuration")
+    }
+
+    #[test]
+    fn an_adapter_of_an_extension_gets_the_entry_as_it_was_written() {
+        let entry = config(
+            r#"{"name": "Run", "adapter": "dart", "program": "bin/main.dart",
+                "args": ["a"], "toolArgs": ["--enable-asserts"], "request": "attach",
+                "port": 8181}"#,
+        )
+        .resolved(Path::new("/work"));
+
+        let mut arguments = entry.passthrough_arguments("dart");
+        let program = arguments["program"].as_str().expect("a program").to_owned();
+        assert!(Path::new(&program).starts_with("/work") && program.ends_with("main.dart"));
+        arguments["program"] = json!("main.dart");
+        assert_eq!(
+            arguments,
+            json!({
+                "name": "Run",
+                "type": "dart",
+                "request": "attach",
+                "program": "main.dart",
+                "args": ["a"],
+                "cwd": "/work",
+                "toolArgs": ["--enable-asserts"],
+                "port": 8181,
+            })
+        );
+        // What the entry says nothing of is not made up.
+        let bare = config(r#"{"name": "Run", "adapter": "dart"}"#).passthrough_arguments("dart");
+        assert!(bare.get("env").is_none() && bare.get("stopOnEntry").is_none());
     }
 
     #[test]

@@ -215,6 +215,7 @@ mod tests {
             Activation::OnLanguage("Rust".to_owned()),
             Activation::OnView("acme.notes".to_owned()),
             Activation::OnPage("acme.notes.board".to_owned()),
+            Activation::OnDebug("acme".to_owned()),
         ];
         let schema = schema();
         let alternatives = schema["$defs"]["Activation"]["anyOf"]
@@ -229,7 +230,8 @@ mod tests {
                 | Activation::OnCommand(_)
                 | Activation::OnLanguage(_)
                 | Activation::OnView(_)
-                | Activation::OnPage(_) => {}
+                | Activation::OnPage(_)
+                | Activation::OnDebug(_) => {}
             }
             let text = event.to_string();
             let accepted = alternatives.iter().any(|alternative| {

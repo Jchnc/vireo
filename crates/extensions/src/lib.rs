@@ -12,16 +12,19 @@ mod builtin;
 mod check;
 pub mod cli;
 mod contributions;
+mod debuggers;
 mod decoration;
 mod error;
 mod extension;
 mod host;
+mod language;
 mod languages;
 mod manifest;
 mod package;
 mod preferences;
 mod profile;
 mod scaffold;
+mod scaffold_language;
 mod schema;
 mod site;
 mod snapshot;
@@ -38,6 +41,11 @@ pub use contributions::{
     API_VERSION, Condition, KeybindingContribution, MenuContribution, MenuPlace, Permission,
     SettingContribution, SettingKind, StatusItemContribution, When,
 };
+pub use debuggers::{
+    AdapterLaunch, AttributeKind, AttributeRequest, DebugEvent, DebuggerAttribute,
+    DebuggerConfiguration, DebuggerConnection, DebuggerContribution, DebuggerVariant,
+    RESERVED_TYPES,
+};
 pub use decoration::{Decoration, DecorationKind, Tone};
 pub use error::ExtensionError;
 pub use extension::{Extension, load_dir};
@@ -45,6 +53,7 @@ pub use host::{
     CommandContext, DocumentChange, Event, Host, Level, Limits, MAX_TEXT_BYTES, PickItem, Request,
     TextEdit, Token, WebSource,
 };
+pub use language::{GrammarContribution, LanguageContribution, QueriesContribution};
 pub use languages::{
     Cancel, CancelOnDrop, CodeAction, CompletionItem, CompletionList, DiagnosticFix,
     DiagnosticSeverity, Document, DocumentSymbol, ExtensionDiagnostic, Fold, Hint, HintKind,
@@ -52,16 +61,16 @@ pub use languages::{
     Query, Selector, Signature, Snippet, SnippetSet, Span, SymbolKind, parse_snippets,
 };
 pub use manifest::{
-    Activation, CommandContribution, EditorContribution, LanguageContribution, MANIFEST_FILE,
-    Manifest, PageContribution, ServerContribution, SnippetContribution, ThemeContribution,
-    ToolContribution, ViewContribution, ViewLocation,
+    Activation, CommandContribution, EditorContribution, MANIFEST_FILE, Manifest, PageContribution,
+    ServerContribution, SnippetContribution, ThemeContribution, ToolContribution, ViewContribution,
+    ViewLocation,
 };
 pub use package::{
     PACKAGE_EXTENSION, PackageError, Prepared, is_package, pack, package_name, prepare,
     shipped_files, uninstall,
 };
 pub use preferences::{PREFERENCES_FILE, Preferences};
-pub use profile::Profile;
+pub use profile::{Activity, FunctionCost, HISTORY_SECONDS, Holdings, Profile, RecentError};
 pub use scaffold::{ScaffoldError, Scaffolded, Template, id_for, scaffold};
 pub use schema::{SCHEMA_FILE, json_schema};
 pub use site::{ScriptSite, script_site};
