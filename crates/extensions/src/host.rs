@@ -943,6 +943,25 @@ impl Host {
         )
     }
 
+    /// Tells the extension of the page `key` that its tab was closed, which runs the `on_close`
+    /// the script gave. Nothing happens when the script is not running.
+    pub fn page_closed(&self, key: &str) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let Some(owner) = Self::owner_of(&state, base_of(key)) else {
+            return Ok(());
+        };
+        if !state.workers.contains_key(&owner) {
+            return Ok(());
+        }
+        Self::send_or_fail(
+            &mut state,
+            owner,
+            Job::PageClosed {
+                key: key.to_owned(),
+            },
+        )
+    }
+
     /// The extension a view or page belongs to: the one that declares it, or for a page the
     /// script made up, the one whose id it starts with.
     fn owner_of(state: &State, base: &str) -> Option<String> {

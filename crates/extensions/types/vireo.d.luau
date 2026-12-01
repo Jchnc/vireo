@@ -63,7 +63,19 @@ type TextEdit = {
 
 type Tone = "accent" | "info" | "success" | "warning" | "error" | "muted"
 
---- A mark drawn in an editor: give `highlight`, `after`, `icon` or `underline`.
+--- A piece of a row between lines: text, or text that runs a command when clicked.
+type RowPiece = string | {
+	text: string,
+	tone: Tone?,
+	command: string?,
+	args: any?,
+}
+
+--- A row between lines: a text, or pieces written side by side.
+type Row = string | { RowPiece }
+
+--- A mark drawn in an editor: give `highlight`, `after`, `icon`, `underline`, `above` or `below`.
+--- `above` and `below` take a text or a list of at most 32 rows, which sit between lines.
 type Decoration = {
 	line: number?,
 	from: Position?,
@@ -72,6 +84,8 @@ type Decoration = {
 	after: string?,
 	icon: string?,
 	underline: boolean?,
+	above: string | { Row }?,
+	below: string | { Row }?,
 	tone: Tone?,
 }
 
@@ -310,6 +324,10 @@ type CodeProps = {
 	content: string,
 	--- A language Vireo highlights, such as "Rust".
 	language: string?,
+	--- Numbers the lines, from `first_line`.
+	line_numbers: boolean?,
+	--- The number of the first line; giving it numbers the lines.
+	first_line: number?,
 }
 
 --- Give exactly one of `src`, `svg` and `data`.
@@ -323,6 +341,8 @@ type ImageProps = {
 	alt: string?,
 	width: number?,
 	height: number?,
+	--- A click toggles between fitting the room and the image's own size; true unless set to false.
+	zoom: boolean?,
 }
 
 type ChartSeries = {
@@ -476,12 +496,16 @@ type PageOptions = {
 	instance: string?,
 	--- Makes a page the manifest does not declare.
 	render: ((page: Page) -> (Child | { Child } | nil))?,
+	--- Runs when a tab of the page is closed, with the page; the person closing it, or `page:close()`.
+	on_close: ((page: Page) -> ())?,
 }
 
 type WebHandlers = {
 	on_message: ((message: any, panel: Page) -> ())?,
 	--- The document was changed by something other than the script: a revert.
 	on_document: ((panel: Page) -> ())?,
+	--- The tab was closed.
+	on_close: ((panel: Page) -> ())?,
 }
 
 type WebOptions = WebHandlers & {
@@ -1118,7 +1142,7 @@ declare vireo: {
 	--- Pages: tabs of the editor area an extension fills.
 	pages: {
 		--- Says what a page declared in extension.toml shows.
-		register: (id: string, render: (page: Page) -> (Child | { Child } | nil)) -> (),
+		register: (id: string, render: (page: Page) -> (Child | { Child } | nil), options: { on_close: ((page: Page) -> ())? }?) -> (),
 		--- Opens the page in a tab, or brings its tab forward.
 		open: (id: string, options: PageOptions?) -> (),
 	},

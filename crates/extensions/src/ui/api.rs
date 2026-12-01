@@ -83,9 +83,11 @@ pub(crate) fn views_table(lua: &Lua, runtime: &ViewRuntime) -> Result<Table> {
 pub(crate) fn pages_table(lua: &Lua, runtime: &ViewRuntime) -> Result<Table> {
     let register = {
         let runtime = runtime.clone();
-        lua.create_function(move |lua, (id, render): (String, Function)| {
-            runtime.register_page(lua, &id, render)
-        })?
+        lua.create_function(
+            move |lua, (id, render, options): (String, Function, Option<Table>)| {
+                runtime.register_page(lua, &id, render, options.as_ref())
+            },
+        )?
     };
     let open = {
         let runtime = runtime.clone();
