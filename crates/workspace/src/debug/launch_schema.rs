@@ -143,6 +143,19 @@ fn common_properties(adapters: &[Value]) -> Value {
             "type": "string",
             "description": "The adapter's executable, when it is not on the PATH."
         },
+        "mode": {
+            "enum": ["debug", "test", "exec"],
+            "description": "For Go (`delve`): build and debug the package in `program` (the default), debug its tests, or run a program that is built already."
+        },
+        "runtime": {
+            "enum": ["deno"],
+            "description": "For `js-debug`: a runtime other than Node that `program` is run with. Deno runs `deno run --allow-all` unless `runtimeArgs` says otherwise."
+        },
+        "runtimeArgs": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "For `js-debug`: the arguments of the runtime before the program. With no `program`, they say what to run: `[\"--test\", \"test/\"]` debugs Node's test runner."
+        },
         "pid": {
             "type": "integer",
             "description": "The process to attach to."
