@@ -8,6 +8,7 @@ mod browse;
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::PathBuf;
 
 use vireo_ui::form::{FieldSize, IconButton, SearchField};
 use vireo_ui::gpui;
@@ -68,7 +69,7 @@ pub(crate) enum ExtensionsEvent {
     /// Choose a `.vireoext` file to install.
     InstallFile,
     /// Install the `.vireoext` file that was dropped on the list.
-    InstallPackage(std::path::PathBuf),
+    InstallPackage(PathBuf),
     /// Choose a folder to install.
     InstallFolder,
     /// Create an extension from a template.
@@ -134,8 +135,22 @@ pub(crate) struct ExtensionsPanel {
     selected: Option<String>,
     selected_at: Option<usize>,
     scroll: UniformListScrollHandle,
+    /// The icons the registries give their extensions, by id, as they are fetched for the rows
+    /// that are in view.
+    icons: HashMap<String, IconSlot>,
     focus: FocusHandle,
     _typing: Subscription,
+}
+
+/// Where the icon of a listed extension stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IconSlot {
+    /// Being fetched; the row shows the glyph of its kind meanwhile.
+    Pending,
+    /// In the cache, as a file.
+    Ready(PathBuf),
+    /// The registry has none, or it could not be fetched; the row keeps the glyph.
+    Missing,
 }
 
 impl Focusable for ExtensionsPanel {
@@ -203,6 +218,7 @@ impl ExtensionsPanel {
             selected: None,
             selected_at: None,
             scroll: UniformListScrollHandle::new(),
+            icons: HashMap::new(),
             focus: cx.focus_handle(),
             _typing: typing,
         };
@@ -567,10 +583,16 @@ impl ExtensionsPanel {
 
     fn render_row(&self, at: usize, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.rows.get(at)? {
-            Row::Section { title, count } => SectionHeader::new(("extensions-section", at), *title)
-                .count(*count)
-                .open(true)
-                .into_any_element(),
+            Row::Section { title, count } => {
+                let header = SectionHeader::new(("extensions-section", at), *title)
+                    .count(*count)
+                    .open(true);
+                if self.mode == Mode::Browse {
+                    Self::browse_slot(header)
+                } else {
+                    header.into_any_element()
+                }
+            }
             Row::Extension(item) => self.render_extension(at, item, focused, cx),
             Row::UpdateAll(count) => {
                 LinkButton::new("extensions-update-all", format!("Update all ({count})"))
@@ -580,7 +602,7 @@ impl ExtensionsPanel {
                     .into_any_element()
             }
             Row::Listed(entry) => self.render_listed(at, entry, focused, cx),
-            Row::Note(text) => Self::render_note(text),
+            Row::Note(text) => self.render_note(at, text),
         })
     }
 
@@ -624,7 +646,7 @@ fn toggle_icon(enabled: bool) -> IconName {
 }
 
 /// The first line of a message, which is the part a row has room for.
-fn first_line(text: &str) -> &str {
+pub(crate) fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text)
 }
 
@@ -690,6 +712,7 @@ impl Render for ExtensionsPanel {
                     "extensions-rows",
                     self.rows.len(),
                     cx.processor(move |this, range: Range<usize>, _, cx| {
+                        this.fetch_icons(range.clone(), cx);
                         range
                             .filter_map(|at| this.render_row(at, focused, cx))
                             .collect::<Vec<_>>()

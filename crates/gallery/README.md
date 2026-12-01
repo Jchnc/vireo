@@ -137,4 +137,5 @@ Before anything is unpacked, in this order: the version can run here, the digest
 - `trust`: the signed message and `verify`.
 - `install`: `Gallery::prepare` downloads and checks, `Candidate::commit` installs and keeps the replaced version, `Gallery::rollback` swaps them back.
 - `updates`, `search`: which extensions have newer versions, and ranking.
+- `probe`: what a registry offers, for the settings page: whether it can be reached, how many extensions it lists and whose signatures it can check.
 - `publish`, `maintain`, `cli`: `vireo ext keygen`, `publish`, `yank`, `rotate-key` and `registry check`.

@@ -80,7 +80,7 @@ To try it before it is hosted, serve the folder on the loopback address (`python
 
 ## Add the registry in Vireo
 
-In the settings, under Extension Gallery, `gallery.registries` is a list of addresses separated by semicolons:
+In the settings, under Extension Gallery, Registries is a list. Type a link to the `index.json` or a folder in the field under it: while you type, Vireo looks at the address and says whether it can be reached, how many extensions it lists and whose signatures it can check, and Add puts it at the end of the list. Each row says the same about a registry that is in the list, and moves up or down (the registry above wins when two list the same version of an extension) or is removed with the buttons that show under the pointer. The setting keeps the list as one text, `gallery.registries`, addresses separated by semicolons, which can also be edited in the file:
 
 ```json
 { "gallery": { "registries": "https://example.org/extensions/index.json; D:/registries/mine" } }

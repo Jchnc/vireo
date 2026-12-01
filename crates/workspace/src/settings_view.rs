@@ -53,6 +53,7 @@ use crate::settings::extension;
 
 pub(crate) mod controls;
 mod file_state;
+mod registries;
 
 use controls::{
     CONTROL_WIDTH, Fit, RAIL_WIDTH, SettingRow, empty_state, folder_badge, group_card, group_title,
@@ -60,6 +61,7 @@ use controls::{
 };
 pub(crate) use file_state::Target;
 use file_state::{FileState, Notice};
+use registries::{RegistriesEditor, RegistriesEvent};
 use vireo_ui::zoom::{unscale, zoomed};
 
 /// Pause after the last keystroke in a field before it is written.
@@ -445,6 +447,8 @@ pub(crate) struct SettingsView {
     query: Entity<InputState>,
     inputs: HashMap<&'static str, Entity<InputState>>,
     selects: HashMap<&'static str, Entity<SelectState<Vec<Choice>>>>,
+    /// The list that edits the registries of the gallery, which looks at them as it is shown.
+    registries: Entity<RegistriesEditor>,
     /// Why what is typed in a field was not accepted, by key.
     errors: HashMap<&'static str, String>,
     /// Focus handles of the reset buttons' holders, by key.
@@ -534,9 +538,10 @@ impl SettingsView {
                     ));
                     selects.insert(spec.key, select);
                 }
-                Kind::Bool => {}
+                Kind::Bool | Kind::Registries => {}
             }
         }
+        let registries = Self::registries_list(&mut subscriptions, window, cx);
         let poll = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -554,6 +559,7 @@ impl SettingsView {
             query,
             inputs,
             selects,
+            registries,
             errors: HashMap::new(),
             resets,
             write_pending: false,
@@ -565,6 +571,27 @@ impl SettingsView {
         };
         this.reload(window, cx);
         this
+    }
+
+    /// The list that edits the registries of the gallery, whose changes are written to the
+    /// setting.
+    fn registries_list(
+        subscriptions: &mut Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<RegistriesEditor> {
+        let registries = cx.new(|cx| RegistriesEditor::new(window, cx));
+        subscriptions.push(cx.subscribe_in(
+            &registries,
+            window,
+            |this, _, event: &RegistriesEvent, window, cx| {
+                let RegistriesEvent::Changed(text) = event;
+                if let Some(spec) = crate::settings::catalogue::spec("gallery.registries") {
+                    this.commit(spec, &Value::String(text.clone()), true, window, cx);
+                }
+            },
+        ));
+        registries
     }
 
     /// Suggests in the search field the rest of the title of the first setting it lists that
@@ -1235,12 +1262,15 @@ impl SettingsView {
                     .into_iter()
                     .enumerate()
                     .map(|(index, row)| {
+                        // A list wants the whole width, under the words that describe it.
+                        let wide =
+                            matches!(row, Row::Setting(spec) if spec.kind == Kind::Registries);
                         let row = match row {
                             Row::Setting(spec) => self.setting_row(spec, locked, fit, window, cx),
                             Row::Link(link) => Self::link_row(link, &theme, cx),
                         };
                         row.edges(index == 0, index + 1 == count)
-                            .stacked(fit.stacked)
+                            .stacked(fit.stacked || wide)
                             .render(&theme)
                     })
                     .collect();
@@ -1396,6 +1426,16 @@ impl SettingsView {
                         .into_any_element()
                 },
             ),
+            Kind::Registries => {
+                let text = value.as_str().unwrap_or_default().to_owned();
+                self.registries
+                    .update(cx, |registries, cx| registries.set_text(&text, cx));
+                div()
+                    .w_full()
+                    .when(locked, |el| el.opacity(0.5))
+                    .child(self.registries.clone())
+                    .into_any_element()
+            }
             Kind::Enum(_) => self.selects.get(spec.key).map_or_else(
                 || div().into_any_element(),
                 |select| {

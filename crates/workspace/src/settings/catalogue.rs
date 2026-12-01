@@ -138,6 +138,9 @@ pub enum Kind {
         /// Shown in the field while it is empty.
         placeholder: &'static str,
     },
+    /// The addresses of the gallery's registries, kept as one text separated by `;` and edited as a
+    /// list with its own control.
+    Registries,
 }
 
 /// One setting: where it lives in the file and how it is shown.
@@ -1053,10 +1056,8 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Registries",
         title: "Registries",
-        description: "Addresses of registries to browse besides the starters built into Vireo, separated by semicolons. Each is a link to an index.json (https, or http to this computer) or a folder that holds one.",
-        kind: Kind::Text {
-            placeholder: "https://example.org/extensions/index.json",
-        },
+        description: "Where Browse looks for extensions besides the starters built into Vireo: a link to an index.json (https, or http to this computer) or a folder that holds one. When two registries list the same version of an extension, the one above is used. In the file they are one text, separated by semicolons.",
+        kind: Kind::Registries,
     },
     SettingSpec {
         key: "gallery.check_updates",
@@ -1281,7 +1282,9 @@ mod tests {
             let default = default_of(spec.key).expect("has a default");
             match spec.kind {
                 Kind::Bool => assert!(default.is_boolean(), "{}", spec.key),
-                Kind::Text { .. } => assert!(default.is_string(), "{}", spec.key),
+                Kind::Text { .. } | Kind::Registries => {
+                    assert!(default.is_string(), "{}", spec.key);
+                }
                 Kind::Number { min, max, step } => {
                     let number = default.as_f64().expect("a number");
                     assert!((min..=max).contains(&number), "{}", spec.key);
