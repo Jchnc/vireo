@@ -467,18 +467,18 @@ type StatProps = {
 }
 
 --- A file a page edits, as the page last saw it.
-type Document = {
+type PageDocument = {
 	path: string,
 	--- What the document holds now, with what the page set and has not saved.
-	text: (self: Document) -> string,
+	text: (self: PageDocument) -> string,
 	--- Whether that differs from the file.
-	dirty: (self: Document) -> boolean,
+	dirty: (self: PageDocument) -> boolean,
 	--- Changes the document, which marks the tab as unsaved; up to 8 MiB.
-	set_text: (self: Document, text: string) -> (),
+	set_text: (self: PageDocument, text: string) -> (),
 	--- Writes the file.
-	save: (self: Document) -> (),
+	save: (self: PageDocument) -> (),
 	--- Throws the changes away and reads the file again.
-	revert: (self: Document) -> (),
+	revert: (self: PageDocument) -> (),
 }
 
 --- The table a page's render function, and the functions of a web page, receive.
@@ -491,7 +491,7 @@ type Page = View & {
 	--- Sends a message to the web page, which its `vireo.onmessage` hears.
 	post: (self: Page, message: any) -> (),
 	--- The file the page edits, for a page of an editor.
-	document: Document?,
+	document: PageDocument?,
 }
 
 type PageOptions = {
@@ -1027,9 +1027,9 @@ declare vireo: {
 		--- Text, a table, or nil to hide it.
 		set_status: (key: string, status: (string | StatusTable)?) -> (),
 		--- Asks the person to choose; the callback gets the number, or nil when dismissed.
-		pick: (items: { PickItem }, options: { placeholder: string? }, callback: (index: number?) -> ()) -> (),
+		pick: ((items: { PickItem }, callback: (index: number?) -> ()) -> ()) & ((items: { PickItem }, options: { placeholder: string? }, callback: (index: number?) -> ()) -> ()),
 		--- Asks for a line of text; the callback gets it, or nil when dismissed.
-		input: (options: { prompt: string?, placeholder: string?, value: string? }, callback: (text: string?) -> ()) -> (),
+		input: ((callback: (text: string?) -> ()) -> ()) & ((options: { prompt: string?, placeholder: string?, value: string? }, callback: (text: string?) -> ()) -> ()),
 		--- Shows a notice of work that goes on in the status bar.
 		progress: (options: ProgressOptions) -> Progress,
 	},
@@ -1168,7 +1168,7 @@ declare vireo: {
 		register: (id: string, handlers: WebHandlers) -> (),
 		--- Opens a web page the manifest does not declare, or a declared one with other content.
 		open: (options: WebOptions) -> (),
-	}?,
+	},
 	--- Reading and writing JSON.
 	json: {
 		--- The value, or nil and a message when the text is not JSON.
@@ -1187,32 +1187,32 @@ declare vireo: {
 	async: (body: () -> ()) -> (),
 	--- Calls `fn` with the arguments and a callback, and returns what the callback receives.
 	await: (fn: (...any) -> (), ...any) -> ...any,
-	--- Only with the `network` permission; nil otherwise.
+	--- Needs the `network` permission: without it the table does not exist at run time.
 	http: {
-		get: (url: string, options: HttpOptions?, callback: (response: HttpResponse?, err: string?) -> ()) -> (),
-		post: (url: string, body: string, options: HttpOptions?, callback: (response: HttpResponse?, err: string?) -> ()) -> (),
-	}?,
-	--- Only with the `process` permission; nil otherwise.
+		get: ((url: string, callback: (response: HttpResponse?, err: string?) -> ()) -> ()) & ((url: string, options: HttpOptions, callback: (response: HttpResponse?, err: string?) -> ()) -> ()),
+		post: ((url: string, body: string, callback: (response: HttpResponse?, err: string?) -> ()) -> ()) & ((url: string, body: string, options: HttpOptions, callback: (response: HttpResponse?, err: string?) -> ()) -> ()),
+	},
+	--- Needs the `process` permission: without it the table does not exist at run time.
 	process: {
 		--- Starts a program without a shell, in the project folder.
-		run: (command: string, args: { string }, options: ProcessOptions?, callback: (result: ProcessResult?, err: string?) -> ()) -> (),
-	}?,
+		run: ((command: string, args: { string }, callback: (result: ProcessResult?, err: string?) -> ()) -> ()) & ((command: string, args: { string }, options: ProcessOptions, callback: (result: ProcessResult?, err: string?) -> ()) -> ()),
+	},
 	--- Calls `handler` once, after `ms` milliseconds; returns a number to cancel it by.
 	set_timeout: (ms: number, handler: () -> ()) -> number,
 	--- Calls `handler` every `ms` milliseconds, at least 50; returns a number to cancel it by.
 	set_interval: (ms: number, handler: () -> ()) -> number,
 	--- Stops a timer.
 	cancel_timer: (id: number) -> (),
-	--- Only with the `process` permission; nil otherwise.
+	--- Needs the `process` permission: without it the table does not exist at run time.
 	terminals: {
 		--- Starts a terminal in the panel, and returns it.
 		open: (options: TerminalOptions) -> Terminal,
-	}?,
-	--- Only with the `process` permission; nil otherwise.
+	},
+	--- Needs the `process` permission: without it the table does not exist at run time.
 	tasks: {
 		--- Runs a task of the project, or one of the extension's, and tells how it ended.
 		run: (name: string, callback: ((result: TaskResult?, err: string?) -> ())?) -> (),
-	}?,
+	},
 	--- Writes to Vireo's log, prefixed with the extension id.
 	log: (...any) -> (),
 }

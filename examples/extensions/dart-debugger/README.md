@@ -1,6 +1,6 @@
 # Dart Debugger
 
-Debugs Dart programs with `dart debug_adapter`, the debug adapter that comes with the Dart SDK. Vireo has no Dart debugger of its own; this extension adds one in a manifest and sixty lines of Luau, and from then on a Dart session is like any other: breakpoints in the gutter, stepping, variables, the call stack, watches and the debug console.
+Debugs Dart programs with `dart debug_adapter`, the debug adapter that comes with the Dart SDK. Vireo has no Dart debugger of its own; this extension adds one with a manifest and about a hundred lines of Luau, and from then on a Dart session is like any other: breakpoints in the gutter, stepping, variables, the call stack, watches and the debug console.
 
 You need the [Dart SDK](https://dart.dev/get-dart) with `dart` on the `PATH`.
 
