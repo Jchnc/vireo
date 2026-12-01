@@ -314,6 +314,9 @@ jobs:
   publish:
     name: Publish
     needs: [tag, build, linux]
+    # The Windows files are published even when the Linux archive failed to build; the job
+    # summary says it is missing. Linux joins the required set once it is proven.
+    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -327,6 +330,7 @@ jobs:
           name: release
           path: release
       - uses: actions/download-artifact@v4
+        if: ${{ needs.linux.result == 'success' }}
         with:
           name: release-linux
           path: release-linux
@@ -337,9 +341,16 @@ jobs:
 
       # One release, one list of checksums.
       - name: Gather the files
+        env:
+          LINUX: ${{ needs.linux.result }}
         run: |
-          cp release-linux/Vireo-*-linux.tar.gz release/
-          cat release-linux/SHA256SUMS.txt >> release/SHA256SUMS.txt
+          if [ "$LINUX" = success ]; then
+            cp release-linux/Vireo-*-linux.tar.gz release/
+            cat release-linux/SHA256SUMS.txt >> release/SHA256SUMS.txt
+          else
+            echo "::warning::The Linux archive did not build; this release has Windows files only."
+            echo "The Linux archive did not build, so this release has Windows files only." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Create the release
         env:
