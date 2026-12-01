@@ -54,6 +54,7 @@ use crate::settings::extension;
 pub(crate) mod controls;
 mod file_state;
 mod registries;
+mod trusted;
 
 use controls::{
     CONTROL_WIDTH, Fit, RAIL_WIDTH, SettingRow, empty_state, folder_badge, group_card, group_title,
@@ -62,6 +63,7 @@ use controls::{
 pub(crate) use file_state::Target;
 use file_state::{FileState, Notice};
 use registries::{RegistriesEditor, RegistriesEvent};
+use trusted::{TrustedFoldersEditor, TrustedFoldersEvent};
 use vireo_ui::zoom::{unscale, zoomed};
 
 /// Pause after the last keystroke in a field before it is written.
@@ -109,7 +111,7 @@ impl Default for Page {
 }
 
 impl Page {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Section(Section::Editor),
         Self::Section(Section::Files),
         Self::Section(Section::Format),
@@ -123,6 +125,7 @@ impl Page {
         Self::Section(Section::Requests),
         Self::Section(Section::Update),
         Self::Section(Section::Gallery),
+        Self::Section(Section::Security),
         Self::Appearance,
         Self::Keyboard,
         Self::Extensions,
@@ -186,6 +189,7 @@ impl Page {
             Self::Section(Section::Requests) => Lucide::SendHorizontal,
             Self::Section(Section::Update) => Lucide::CloudDownload,
             Self::Section(Section::Gallery) => Lucide::Blocks,
+            Self::Section(Section::Security) => Lucide::ShieldCheck,
             Self::Appearance => Lucide::Palette,
             Self::Keyboard => Lucide::Keyboard,
             Self::Extensions => Lucide::Plug,
@@ -449,6 +453,8 @@ pub(crate) struct SettingsView {
     selects: HashMap<&'static str, Entity<SelectState<Vec<Choice>>>>,
     /// The list that edits the registries of the gallery, which looks at them as it is shown.
     registries: Entity<RegistriesEditor>,
+    /// The list that edits the folders the user trusts.
+    trusted_folders: Entity<TrustedFoldersEditor>,
     /// Why what is typed in a field was not accepted, by key.
     errors: HashMap<&'static str, String>,
     /// Focus handles of the reset buttons' holders, by key.
@@ -538,10 +544,11 @@ impl SettingsView {
                     ));
                     selects.insert(spec.key, select);
                 }
-                Kind::Bool | Kind::Registries => {}
+                Kind::Bool | Kind::Registries | Kind::TrustedFolders => {}
             }
         }
         let registries = Self::registries_list(&mut subscriptions, window, cx);
+        let trusted_folders = Self::trusted_folders_list(&mut subscriptions, window, cx);
         let poll = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -560,6 +567,7 @@ impl SettingsView {
             inputs,
             selects,
             registries,
+            trusted_folders,
             errors: HashMap::new(),
             resets,
             write_pending: false,
@@ -592,6 +600,26 @@ impl SettingsView {
             },
         ));
         registries
+    }
+
+    /// The list that edits the trusted folders, whose changes are written to the setting.
+    fn trusted_folders_list(
+        subscriptions: &mut Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TrustedFoldersEditor> {
+        let folders = cx.new(|_| TrustedFoldersEditor::new());
+        subscriptions.push(cx.subscribe_in(
+            &folders,
+            window,
+            |this, _, event: &TrustedFoldersEvent, window, cx| {
+                let TrustedFoldersEvent::Changed(list) = event;
+                if let Some(spec) = crate::settings::catalogue::spec("security.trusted_folders") {
+                    this.commit(spec, &Value::from(list.clone()), true, window, cx);
+                }
+            },
+        ));
+        folders
     }
 
     /// Suggests in the search field the rest of the title of the first setting it lists that
@@ -1264,7 +1292,7 @@ impl SettingsView {
                     .map(|(index, row)| {
                         // A list wants the whole width, under the words that describe it.
                         let wide =
-                            matches!(row, Row::Setting(spec) if spec.kind == Kind::Registries);
+                            matches!(row, Row::Setting(spec) if matches!(spec.kind, Kind::Registries | Kind::TrustedFolders));
                         let row = match row {
                             Row::Setting(spec) => self.setting_row(spec, locked, fit, window, cx),
                             Row::Link(link) => Self::link_row(link, &theme, cx),
@@ -1434,6 +1462,21 @@ impl SettingsView {
                     .w_full()
                     .when(locked, |el| el.opacity(0.5))
                     .child(self.registries.clone())
+                    .into_any_element()
+            }
+            Kind::TrustedFolders => {
+                let list = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|path| path.as_str().map(str::to_owned))
+                    .collect();
+                self.trusted_folders
+                    .update(cx, |folders, cx| folders.set_list(list, cx));
+                div()
+                    .w_full()
+                    .when(locked, |el| el.opacity(0.5))
+                    .child(self.trusted_folders.clone())
                     .into_any_element()
             }
             Kind::Enum(_) => self.selects.get(spec.key).map_or_else(

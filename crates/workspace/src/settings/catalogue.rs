@@ -32,6 +32,8 @@ pub enum Section {
     Update,
     /// Registries of extensions and their updates.
     Gallery,
+    /// Which folders may run their own code.
+    Security,
 }
 
 impl Section {
@@ -51,6 +53,7 @@ impl Section {
             Self::Requests => "requests",
             Self::Update => "update",
             Self::Gallery => "gallery",
+            Self::Security => "security",
         }
     }
 
@@ -70,6 +73,7 @@ impl Section {
             Self::Requests => "Requests",
             Self::Update => "Updates",
             Self::Gallery => "Extension Gallery",
+            Self::Security => "Security",
         }
     }
 
@@ -91,6 +95,7 @@ impl Section {
             }
             Self::Update => "Which new versions of Vireo it looks for, and where.",
             Self::Gallery => "Where extensions are found, and how they are kept up to date.",
+            Self::Security => "Which folders may run their tasks, tests and tools.",
         }
     }
 }
@@ -141,6 +146,9 @@ pub enum Kind {
     /// The addresses of the gallery's registries, kept as one text separated by `;` and edited as a
     /// list with its own control.
     Registries,
+    /// The folders the user trusts, kept as a list of paths and edited as a list with its own
+    /// control.
+    TrustedFolders,
 }
 
 /// One setting: where it lives in the file and how it is shown.
@@ -1069,6 +1077,24 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "security.workspace_trust",
+        section: Section::Security,
+        scope: Scope::User,
+        group: "Restricted Mode",
+        title: "Restrict Folders Until Trusted",
+        description: "Keep a folder you have not trusted restricted: its tasks, debug launches, tests, project formatters and extensions in development stay off, and everything else works. A bar in the window asks whether to trust it. Turn off to trust every folder.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "security.trusted_folders",
+        section: Section::Security,
+        scope: Scope::User,
+        group: "Trusted Folders",
+        title: "Trusted Folders",
+        description: "The folders you trust to run their own code. A trusted folder covers the folders inside it, so one entry can cover all your projects. Remote folders are listed by their path under the host.",
+        kind: Kind::TrustedFolders,
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         scope: Scope::User,
@@ -1232,6 +1258,7 @@ mod tests {
             Section::Requests,
             Section::Update,
             Section::Gallery,
+            Section::Security,
         ] {
             let listed = groups(section);
             let titles: Vec<_> = listed.iter().map(|group| group.title).collect();
@@ -1285,6 +1312,7 @@ mod tests {
                 Kind::Text { .. } | Kind::Registries => {
                     assert!(default.is_string(), "{}", spec.key);
                 }
+                Kind::TrustedFolders => assert!(default.is_array(), "{}", spec.key),
                 Kind::Number { min, max, step } => {
                     let number = default.as_f64().expect("a number");
                     assert!((min..=max).contains(&number), "{}", spec.key);

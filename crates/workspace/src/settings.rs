@@ -58,6 +58,8 @@ pub struct Settings {
     pub gallery: GallerySettings,
     /// How the HTTP client sends requests.
     pub requests: RequestSettings,
+    /// Which folders may run their own code.
+    pub security: SecuritySettings,
     /// The settings of extensions, an object for each, see [`extension`].
     pub extensions: serde_json::Map<String, serde_json::Value>,
 }
@@ -683,6 +685,26 @@ impl RequestSettings {
     }
 }
 
+/// Which folders may run their own code, see [`crate::trust`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecuritySettings {
+    /// Keep a folder that was not trusted restricted: what would run its code stays off. Off,
+    /// every folder is trusted.
+    pub workspace_trust: bool,
+    /// The folders that were trusted, as absolute paths; each covers the folders inside it.
+    pub trusted_folders: Vec<String>,
+}
+
+impl Default for SecuritySettings {
+    fn default() -> Self {
+        Self {
+            workspace_trust: true,
+            trusted_folders: Vec::new(),
+        }
+    }
+}
+
 /// Looking for newer versions of Vireo.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1073,6 +1095,10 @@ impl Settings {
         crate::file_icons::choose_theme(&self.workbench.icon_theme, cx);
         cx.set_reduce_motion(self.workbench.reduce_motion);
         vireo_ui::show_scrollbars_always(self.workbench.scrollbars == Scrollbars::Always, cx);
+        let trust = crate::trust::Trust::from_settings(&self.security);
+        if cx.try_global::<crate::trust::Trust>() != Some(&trust) {
+            cx.set_global(trust);
+        }
         cx.set_global(self.clone());
     }
 
