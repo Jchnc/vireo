@@ -184,6 +184,8 @@ pub struct Code {
     pub content: String,
     /// The language to highlight in, as Vireo names it.
     pub language: Option<String>,
+    /// The number of the first line, when the lines are numbered.
+    pub first_line: Option<u32>,
 }
 
 /// Where the pixels of an image come from.
@@ -212,6 +214,8 @@ pub struct Image {
     pub width: Option<u16>,
     /// Height in pixels at a zoom of one.
     pub height: Option<u16>,
+    /// Whether a click toggles between fitting the room and the image's own size.
+    pub zoomable: bool,
 }
 
 /// How a chart draws its numbers.

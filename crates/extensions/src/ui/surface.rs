@@ -39,10 +39,12 @@ pub(crate) fn instance_of(key: &str) -> Option<&str> {
 #[derive(Clone, Default)]
 pub(super) struct WebHandlers {
     /// Runs with what the page posted and the panel it came from.
-    pub(super) on_message: Option<Function>,
+    pub(super) message: Option<Function>,
     /// Runs with the panel when the document it shows was changed by something else: a revert,
     /// or the file changing on disk.
-    pub(super) on_document: Option<Function>,
+    pub(super) document: Option<Function>,
+    /// Runs with the panel when its tab is closed.
+    pub(super) close: Option<Function>,
 }
 
 /// What the instances of a page are made from.
@@ -215,10 +217,19 @@ impl ViewRuntime {
     }
 
     /// `vireo.pages.register(id, render)`: what a page declared in the manifest shows.
-    pub(crate) fn register_page(&self, lua: &Lua, id: &str, render: Function) -> Result<()> {
+    pub(crate) fn register_page(
+        &self,
+        lua: &Lua,
+        id: &str,
+        render: Function,
+        options: Option<&Table>,
+    ) -> Result<()> {
         self.check_page(id)?;
         if self.lock().templates.contains_key(id) {
             return Err(Error::runtime(format!("page `{id}` is already registered")));
+        }
+        if let Some(options) = options {
+            self.keep_closer(id, options.get::<Option<Function>>("on_close")?);
         }
         self.set_template(lua, id, Some(render), None)
     }
@@ -230,7 +241,16 @@ impl ViewRuntime {
             return Err(Error::runtime(format!("page `{id}` is already registered")));
         }
         let handlers = web_handlers(handlers)?;
+        self.keep_closer(id, handlers.close.clone());
         self.set_template(lua, id, None, Some(handlers))
+    }
+
+    /// Remembers what runs when a tab of the page `id` closes, when there is one; a page opened
+    /// again without it keeps the one it had.
+    fn keep_closer(&self, id: &str, on_close: Option<Function>) {
+        if let Some(on_close) = on_close {
+            self.lock().closers.insert(id.to_owned(), on_close);
+        }
     }
 
     fn check_page(&self, id: &str) -> Result<()> {
@@ -282,6 +302,9 @@ impl ViewRuntime {
             Some(options) => options.get::<Option<Function>>("render")?,
             None => None,
         };
+        if let Some(options) = options {
+            self.keep_closer(id, options.get::<Option<Function>>("on_close")?);
+        }
         if let Some(render) = render {
             self.set_template(lua, id, Some(render), None)?;
         } else if !self.lock().templates.contains_key(id) {
@@ -324,6 +347,7 @@ impl ViewRuntime {
             }
         };
         let handlers = web_handlers(options)?;
+        self.keep_closer(&id, handlers.close.clone());
         self.set_template(lua, &id, None, Some(handlers))?;
         self.request_open(&id, Some(options), source)
     }
@@ -378,7 +402,7 @@ impl ViewRuntime {
             let Some(slot) = shared.slots.get(key) else {
                 return Ok(());
             };
-            let handler = slot.web.as_ref().and_then(|web| web.on_message.clone());
+            let handler = slot.web.as_ref().and_then(|web| web.message.clone());
             (handler, slot.object.clone())
         };
         match handler {
@@ -405,11 +429,27 @@ impl ViewRuntime {
             .lock()
             .slots
             .get(key)
-            .and_then(|slot| slot.web.as_ref()?.on_document.clone());
+            .and_then(|slot| slot.web.as_ref()?.document.clone());
         match handler {
             Some(handler) => handler.call::<()>(object),
             None => Ok(()),
         }
+    }
+
+    /// The tab of the page `key` was closed: the function that was given as `on_close` runs with
+    /// the page.
+    pub(crate) fn page_closed(&self, key: &str) -> Result<()> {
+        let (handler, object) = {
+            let shared = self.lock();
+            let Some(slot) = shared.slots.get(key) else {
+                return Ok(());
+            };
+            let Some(handler) = shared.closers.get(base_of(key)).cloned() else {
+                return Ok(());
+            };
+            (handler, slot.object.clone())
+        };
+        handler.call::<()>(object)
     }
 
     /// Gives `object` the document of `key`, when it has one it was made without.
@@ -431,8 +471,9 @@ impl ViewRuntime {
 /// The functions of a web page in `table`.
 fn web_handlers(table: &Table) -> Result<WebHandlers> {
     Ok(WebHandlers {
-        on_message: table.get::<Option<Function>>("on_message")?,
-        on_document: table.get::<Option<Function>>("on_document")?,
+        message: table.get::<Option<Function>>("on_message")?,
+        document: table.get::<Option<Function>>("on_document")?,
+        close: table.get::<Option<Function>>("on_close")?,
     })
 }
 

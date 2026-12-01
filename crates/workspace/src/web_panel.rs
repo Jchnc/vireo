@@ -278,7 +278,8 @@ fn place(
     webview.set_layout(&Layout {
         bounds: rect(bounds),
         visible,
-        zoom: 1.0,
+        // The page is drawn at the zoom of the window, as the interface is.
+        zoom: f64::from(vireo_ui::zoom::factor()),
         viewport: None,
         dpi: f64::from(scale),
         holes,

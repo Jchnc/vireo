@@ -5,8 +5,8 @@ use std::sync::Arc;
 use mlua::{Error, Function, Lua, Result, Table, Value};
 
 use super::Env;
-use super::convert::{position_from_lua, position_to_lua};
-use crate::decoration::{Decoration, DecorationKind, Tone};
+use super::convert::{lua_to_json, position_from_lua, position_to_lua};
+use crate::decoration::{Decoration, DecorationKind, Piece, RowsSide, Tone};
 use crate::host::{Request, TextEdit};
 use crate::snapshot::{EditorSnapshot, Position, Selection};
 
@@ -18,6 +18,10 @@ const MAX_DECORATIONS: usize = 20_000;
 
 /// Longest text a decoration draws after a line.
 const MAX_AFTER_CHARS: usize = 200;
+
+/// Most rows one block of a decoration has, and most pieces one row has.
+const MAX_ROWS: usize = 32;
+const MAX_PIECES: usize = 12;
 
 fn active(env: &Env) -> Option<Arc<EditorSnapshot>> {
     env.context.shared.editor()
@@ -292,23 +296,120 @@ fn parse_decorations(list: &Table) -> Result<Arc<[Decoration]>> {
     Ok(found.into())
 }
 
+/// The rows of a block: a text, or a list of rows, each a text or a list of pieces, each a text or
+/// `{ text, tone, command, args }`.
+fn parse_rows(value: &Value) -> Result<Vec<Vec<Piece>>> {
+    let rows = match value {
+        Value::String(_) => vec![value.clone()],
+        Value::Table(list) => list
+            .clone()
+            .sequence_values::<Value>()
+            .collect::<Result<_>>()?,
+        _ => {
+            return Err(Error::runtime(
+                "`above` and `below` take a text or a list of rows",
+            ));
+        }
+    };
+    if rows.is_empty() || rows.len() > MAX_ROWS {
+        return Err(Error::runtime(format!(
+            "a block has from 1 to {MAX_ROWS} rows"
+        )));
+    }
+    rows.iter().map(parse_row).collect()
+}
+
+fn parse_row(row: &Value) -> Result<Vec<Piece>> {
+    let pieces = match row {
+        Value::String(_) => vec![row.clone()],
+        Value::Table(list) => list
+            .clone()
+            .sequence_values::<Value>()
+            .collect::<Result<_>>()?,
+        _ => return Err(Error::runtime("a row is a text or a list of pieces")),
+    };
+    if pieces.len() > MAX_PIECES {
+        return Err(Error::runtime(format!(
+            "a row has at most {MAX_PIECES} pieces"
+        )));
+    }
+    pieces.iter().map(parse_piece).collect()
+}
+
+fn parse_piece(piece: &Value) -> Result<Piece> {
+    let plain = |text: &mlua::LuaString| -> Result<String> {
+        Ok(text
+            .to_str()?
+            .chars()
+            .take(MAX_AFTER_CHARS)
+            .collect::<String>())
+    };
+    match piece {
+        Value::String(text) => Ok(Piece {
+            text: plain(text)?,
+            tone: Tone::Muted,
+            command: None,
+            args: None,
+        }),
+        Value::Table(table) => {
+            let text: mlua::LuaString = table
+                .get("text")
+                .map_err(|_| Error::runtime("a piece needs a `text`"))?;
+            let tone = match table.get::<Option<String>>("tone")? {
+                None => Tone::Muted,
+                Some(name) => Tone::from_name(&name).ok_or_else(|| {
+                    Error::runtime(format!(
+                        "unknown tone `{name}`; expected \"accent\", \"info\", \"success\", \
+                         \"warning\", \"error\" or \"muted\""
+                    ))
+                })?,
+            };
+            let args: Value = table.get("args")?;
+            Ok(Piece {
+                text: plain(&text)?,
+                tone,
+                command: table.get("command")?,
+                args: (!args.is_nil())
+                    .then(|| lua_to_json(&args).map_err(Error::runtime))
+                    .transpose()?,
+            })
+        }
+        _ => Err(Error::runtime("a piece is a text or a table with a `text`")),
+    }
+}
+
 fn parse_decoration(item: &Table) -> Result<Decoration> {
     let after: Option<String> = item.get("after")?;
     let icon: Option<String> = item.get("icon")?;
     let highlight: Option<bool> = item.get("highlight")?;
     let underline: Option<bool> = item.get("underline")?;
+    let above: Value = item.get("above")?;
+    let below: Value = item.get("below")?;
     let kinds = [
         after.is_some(),
         icon.is_some(),
         highlight == Some(true),
         underline == Some(true),
+        !above.is_nil(),
+        !below.is_nil(),
     ];
     if kinds.into_iter().filter(|set| *set).count() != 1 {
         return Err(Error::runtime(
-            "a decoration needs exactly one of `highlight`, `after`, `icon` or `underline`",
+            "a decoration needs exactly one of `highlight`, `after`, `icon`, `underline`, \
+             `above` or `below`",
         ));
     }
-    let kind = if let Some(text) = after {
+    let kind = if !above.is_nil() || !below.is_nil() {
+        let (side, rows) = if above.is_nil() {
+            (RowsSide::Below, &below)
+        } else {
+            (RowsSide::Above, &above)
+        };
+        DecorationKind::Rows {
+            side,
+            rows: parse_rows(rows)?,
+        }
+    } else if let Some(text) = after {
         DecorationKind::After(text.chars().take(MAX_AFTER_CHARS).collect())
     } else if let Some(name) = icon {
         let valid = !name.is_empty()

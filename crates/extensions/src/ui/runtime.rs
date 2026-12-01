@@ -50,6 +50,8 @@ pub(super) struct Shared {
     /// What a page that has an instance for each document or each name is made from, by the
     /// id of the page.
     pub(super) templates: HashMap<String, Template>,
+    /// What runs when a tab of a page closes, by the id of the page.
+    pub(super) closers: HashMap<String, Function>,
     /// The functions of the tools a script set in the headers of its views, by view and then by
     /// the id the interface sends back.
     tools: HashMap<String, HashMap<String, Function>>,

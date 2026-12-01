@@ -578,9 +578,25 @@ fn number_cell(value: &Value) -> Cell {
 }
 
 pub(super) fn code(table: &Table, id: String) -> Result<Code> {
+    let first = match table.get::<Value>("first_line")? {
+        Value::Nil => None,
+        Value::Integer(line) if line >= 1 => u32::try_from(line).ok(),
+        Value::Number(line) if line >= 1.0 && line.fract() == 0.0 && line < 1e9 =>
+        {
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Some(line as u32)
+        }
+        _ => {
+            return Err(Error::runtime(
+                "code `first_line` must be a whole number from 1",
+            ));
+        }
+    };
+    let numbered = flag(table, "line_numbers")?.unwrap_or(first.is_some());
     Ok(Code {
         content: cut(&required(table, "content", "code")?),
         language: opt_text(table, "language")?,
+        first_line: numbered.then(|| first.unwrap_or(1)),
         id,
     })
 }
@@ -622,6 +638,7 @@ pub(super) fn image(table: &Table, id: String) -> Result<Image> {
         alt: opt_text(table, "alt")?.unwrap_or_default(),
         width: side("width")?,
         height: side("height")?,
+        zoomable: flag(table, "zoom")?.unwrap_or(true),
         source,
         id,
     })

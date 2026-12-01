@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 
 use vireo_extensions::{Request, ViewEvent, ViewUpdate, WebSource};
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::WindowExt as _;
+use vireo_ui::gpui::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use vireo_ui::gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EntityId, IntoElement as _, SharedString,
-    Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Subscription, Window, div,
 };
+use vireo_ui::loading::{Spinner, after_delay};
 use vireo_ui::toast::Toast;
+use vireo_ui::zoom::zoomed;
 
 use super::surface_documents::SurfaceDocument;
 use super::{TabKey, Workspace};
@@ -99,6 +101,31 @@ pub(in crate::workspace) struct SurfaceTab {
     redraw: Subscription,
 }
 
+/// What a tab shows while its page is not drawn yet: a quiet note with a spinner, which comes in
+/// only if the wait lasts.
+fn waiting_note(tab: &SurfaceTab, waiting: Waiting, cx: &App) -> AnyElement {
+    let what = match waiting {
+        Waiting::Script => format!(
+            "Waiting for {}\u{2026}",
+            extensions::extension_name_of(&tab.extension, cx)
+        ),
+        Waiting::Document => format!("Opening {}\u{2026}", tab.title),
+    };
+    let note = v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(zoomed(10.0))
+        .child(Spinner::new().size(18.0))
+        .child(
+            div()
+                .text_size(zoomed(12.0))
+                .text_color(cx.theme().muted_foreground)
+                .child(what),
+        );
+    after_delay(note, "surface-waiting").into_any_element()
+}
+
 /// The id the pretend server of an extension's pages is named after.
 fn web_host_key(extension: &str) -> String {
     extension.to_owned()
@@ -140,9 +167,14 @@ impl Workspace {
         self.surface_of(id)
     }
 
-    /// The body of the tab `key`, when it is a page.
-    pub(crate) fn surface_body(&self, key: TabKey) -> Option<AnyElement> {
-        Some(self.surface_for(key)?.body.element())
+    /// The body of the tab `key`, when it is a page. A tab that is not drawn yet says what it
+    /// waits for.
+    pub(crate) fn surface_body(&self, key: TabKey, cx: &App) -> Option<AnyElement> {
+        let tab = self.surface_for(key)?;
+        Some(match tab.waiting {
+            Some(waiting) => waiting_note(tab, waiting, cx),
+            None => tab.body.element(),
+        })
     }
 
     /// What the tab `key` is called and its icon, when it is a page.
@@ -331,6 +363,7 @@ impl Workspace {
         let project = self.active_project(cx).map(|project| project.root.clone());
         if let Some(document) = &document {
             extensions::set_document(&key, Some(document.snapshot()), cx);
+            self.watch_surface_file(&document.path);
         }
         let web = web.or_else(|| {
             let file = extensions::page_decl(page, cx)?.webview.clone()?;
@@ -396,6 +429,9 @@ impl Workspace {
             return id;
         };
         let Contents { document, web, .. } = contents;
+        if let Some(document) = &document {
+            self.watch_surface_file(&document.path);
+        }
         let tab = &mut self.extensions_ui.surfaces[at];
         tab.waiting = None;
         let (key, extension, page) = (tab.key.clone(), tab.extension.clone(), tab.page.clone());
@@ -494,8 +530,13 @@ impl Workspace {
             return;
         };
         let tab = self.extensions_ui.surfaces.remove(at);
-        if tab.document.is_some() {
+        // A tab that never started has nothing for the script to hear of.
+        if tab.waiting.is_none() {
+            extensions::page_closed(&tab.key, cx);
+        }
+        if let Some(document) = &tab.document {
             extensions::set_document(&tab.key, None, cx);
+            self.unwatch_surface_file(&document.path);
         }
         self.remove_tab(TabKey::Page(id));
         self.groups_changed(window, cx);

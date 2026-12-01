@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use vireo_extensions::{DocumentChange, DocumentSnapshot};
 use vireo_fs::Fs;
 use vireo_project::{ChangeKind, PathChange};
+use vireo_ui::confirm::{Kind, Prompt, confirm};
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, AppContext as _, Context, EntityId, Window};
@@ -451,16 +452,46 @@ impl Workspace {
             then(self, window, cx);
             return;
         };
-        let (key, path, text) = (
+        let (key, path, text, saved) = (
             tab.key.clone(),
             document.path.clone(),
             Arc::clone(&document.text),
+            Arc::clone(&document.saved),
         );
-        let writing = self
-            .document_fs(&path)
-            .write(&path, text.as_bytes().to_vec());
+        let fs = self.document_fs(&path);
         cx.spawn_in(window, async move |this, cx| {
-            let written = cx.background_spawn(writing).await;
+            // A file that another program changed since the page read it is not written over
+            // without asking, whether or not anything noticed the change.
+            let name = file_name(&path);
+            let on_disk = cx
+                .background_spawn(fs.read(&path))
+                .await
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            if on_disk.is_some_and(|disk| disk != *saved && disk != *text) {
+                let answer = this.update_in(cx, |_, window, cx| {
+                    confirm(
+                        window,
+                        cx,
+                        Prompt::new(format!("Overwrite {name}?"))
+                            .kind(Kind::Warning)
+                            .message(format!(
+                                "{name} was changed on disk after it was opened here. Saving \
+                                 replaces what is there with your version."
+                            ))
+                            .primary("Overwrite"),
+                    )
+                });
+                let Ok(answer) = answer else {
+                    return;
+                };
+                if !answer.await.accepted() {
+                    return;
+                }
+            }
+            let written = cx
+                .background_spawn(fs.write(&path, text.as_bytes().to_vec()))
+                .await;
             let _ = this.update_in(cx, |this, window, cx| match written {
                 Ok(()) => {
                     if let Some(tab) = this.surface_of_mut(id)
@@ -602,6 +633,14 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+/// The name of the file `path` as people read it.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 #[cfg(test)]

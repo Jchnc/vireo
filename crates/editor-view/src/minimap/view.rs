@@ -117,9 +117,10 @@ impl EditorView {
         self.minimap.tiles.validate(buffer, shape);
         let places: Vec<(usize, usize, usize)> = metrics
             .visible()
-            .map(|cell_row| {
-                let (line, sub) = self.rows.locate(metrics.row_drawn(cell_row));
-                (cell_row, line, sub)
+            .filter_map(|cell_row| {
+                // A row of a block is a gap between the lines.
+                let (line, sub) = self.rows.text_at(metrics.row_drawn(cell_row))?;
+                Some((cell_row, line, sub))
             })
             .collect();
         let mut lines: Vec<usize> = places.iter().map(|(_, line, _)| *line).collect();

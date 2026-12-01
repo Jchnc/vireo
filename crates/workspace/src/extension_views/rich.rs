@@ -13,7 +13,7 @@ use vireo_extensions::{
     Align, Badge, Code, Columns, Field, Form, Image, ImageSource, InlineSpan, Kbd, Markdown, Node,
     Split, SplitSize, Stack, Stat, Tabs, Text, ViewValue,
 };
-use vireo_markdown::{Block, Document};
+use vireo_markdown::Document;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
@@ -30,7 +30,7 @@ use super::draw::{pill, tone_color};
 use super::lines::pane_key;
 use super::view::ExtensionView;
 use crate::extensions::{self, OpenExtensionFile, RunExtensionCommand};
-use crate::markdown_preview::{Ctx, render_block};
+use crate::markdown_preview::{Ctx, render_block, render_code};
 
 /// How far the contents of a form are held to, at a zoom of one.
 const FORM_WIDTH: f32 = 520.0;
@@ -656,17 +656,19 @@ impl ExtensionView {
     }
 
     fn code_block(code: &Code, cx: &mut Context<Self>) -> AnyElement {
-        let block = Block::Code {
-            language: code.language.clone(),
-            code: code.content.clone(),
-            line: 0,
-        };
         let ctx = Ctx::new(cx, None, Rc::new(|_, _, _| {}), Rc::new(|_, _, _| {}));
         div()
             .w_full()
             .px(zoomed(8.0))
             .py(zoomed(3.0))
-            .child(render_block(&block, &ctx, &code.id, cx))
+            .child(render_code(
+                code.language.as_deref(),
+                &code.content,
+                code.first_line,
+                &ctx,
+                &code.id,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -704,13 +706,33 @@ impl ExtensionView {
         let Some(source) = source else {
             return padded(described());
         };
+        // Fitting the room, or at its own size, which scrolls sideways when it is wider.
+        let own_size = image.zoomable && self.zoomed_images.contains(&image.id);
         let drawn = img(source)
-            .max_w_full()
             .rounded(zoomed(4.0))
-            .when_some(image.width, |el, width| el.w(zoomed(f32::from(width))))
-            .when_some(image.height, |el, height| el.h(zoomed(f32::from(height))))
+            .when(!own_size, |el| {
+                el.max_w_full()
+                    .when_some(image.width, |el, width| el.w(zoomed(f32::from(width))))
+                    .when_some(image.height, |el, height| el.h(zoomed(f32::from(height))))
+            })
             .with_fallback(described);
-        padded(drawn.into_any_element())
+        if !image.zoomable {
+            return padded(drawn.into_any_element());
+        }
+        let id = image.id.clone();
+        let toggled = div()
+            .id(SharedString::from(format!("ext-img-{id}")))
+            .w_full()
+            .overflow_x_scroll()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.zoomed_images.remove(&id) {
+                    this.zoomed_images.insert(id.clone());
+                }
+                cx.notify();
+            }))
+            .child(drawn);
+        padded(toggled.into_any_element())
     }
 
     /// The picture made from `bytes` for the image `id`, which is made once for as long as the

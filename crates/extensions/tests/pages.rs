@@ -238,6 +238,41 @@ fn a_web_page_hears_what_the_page_posts_and_posts_back() {
 }
 
 #[test]
+fn a_script_hears_that_the_tab_of_its_page_was_closed() {
+    let rig = rig(
+        MANIFEST,
+        r#"
+        vireo.pages.register("acme.board.main", function(page)
+            return vireo.ui.text("board")
+        end, { on_close = function(page)
+            vireo.window.show_message(`closed {page.instance or "main"}`)
+        end })
+        vireo.webview.register("acme.board.web", {
+            on_close = function(panel) vireo.window.show_message("web closed") end,
+        })
+        "#,
+    );
+    let message =
+        |rig: &Rig| match rig.next(|request| matches!(request, Request::ShowMessage { .. })) {
+            Request::ShowMessage { text, .. } => text,
+            other => panic!("{other:?}"),
+        };
+    // A tab that was never drawn has nothing to close.
+    rig.host.page_closed("acme.board.main").unwrap();
+    rig.host
+        .view_event("acme.board.main#a.json", ViewEvent::Show, 1)
+        .unwrap();
+    assert_eq!(rig.texts("acme.board.main#a.json"), ["board"]);
+    rig.host.page_closed("acme.board.main#a.json").unwrap();
+    assert_eq!(message(&rig), "closed a.json");
+    rig.host
+        .webview_message("acme.board.web", serde_json::json!({}))
+        .unwrap();
+    rig.host.page_closed("acme.board.web").unwrap();
+    assert_eq!(message(&rig), "web closed");
+}
+
+#[test]
 fn without_the_permission_there_is_no_webview() {
     let manifest = MANIFEST
         .replace("permissions = [\"webview\"]\n", "")

@@ -1421,6 +1421,13 @@ pub(crate) fn document_changed(key: &str, cx: &App) {
     }
 }
 
+/// Tells the extension of the page `key` that its tab was closed.
+pub(crate) fn page_closed(key: &str, cx: &App) {
+    if let Some(extensions) = cx.try_global::<Extensions>() {
+        let _ = extensions.host.page_closed(key);
+    }
+}
+
 /// Hands what a web page posted to its extension.
 pub(crate) fn web_message(key: &str, message: Value, cx: &App) {
     if let Some(extensions) = cx.try_global::<Extensions>() {
