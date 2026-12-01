@@ -518,6 +518,7 @@ vireo.on(event, function(e) end)
 | `"change"` | the text changed and typing paused (300 ms) | `{ file, language }` |
 | `"active_editor"` | another editor became the active one, or none is open | `{ file, language }`, `file` may be nil |
 | `"selection"` | the cursor or selection moved (at most every 120 ms) | `{ file, language }` |
+| `"folders"` | a folder was opened, added or removed | `{}`; read `vireo.workspace.folders()` |
 | `"setting"` | a setting changed | `{ key, value }` |
 
 Handlers read the current state with `vireo.editor`; an event is a hint to look, not a copy of what changed.
@@ -664,6 +665,24 @@ vireo.workspace.read_file("Cargo.toml", function(text, err)
 	if text then vireo.window.show_message(#text .. " bytes") end
 end)
 ```
+
+**Where each part runs when the folder is on another machine** (names of `vireo`, as in `vireo.git`). The rule is that what reads or changes the files of the folder goes through its connection, and what is a program of the extension's own, or of this computer, stays here.
+
+| API | SSH connection | SFTP connection (files only) |
+| --- | --- | --- |
+| `read_file`, `find_files`, `open`, events with a `file` | through the connection | the same |
+| `files:write` (`write_file`, `rename`, `delete`), `apply_edit` | through the connection; the preview is the same | the same |
+| `watch` | found by looking at the open files and the shown folders, so later | the same, by polling |
+| `git` | runs `git` on the host, in the folder | `err` says that source control needs a program on the host |
+| `tasks.run` | runs on the host, in the folder | the callback gets `nil` and `err`, `<host> only transfers files, so tasks cannot run there.`; without a callback a notice says it |
+| `terminals.open` | the shell or program runs on the host | a notice says nothing can run there and `on_exit` is called without a code |
+| `process.run` | on this computer, in the first folder that is on it, and where Vireo was started when there is none | the same |
+| `http` | from this computer | the same |
+| language providers, decorations, views, pages | on this computer, on the text Vireo has read | the same |
+| custom editors: a page's `document` | read and saved through the connection | the same |
+| `explorer.decorate`, `vireo.storage` | paths as Vireo names them; stored on this computer for the folder | the same |
+
+Check `err` of `tasks.run` and `git` in an extension that is meant to work there, and say it in your own words: a task that could not start is not a task that failed.
 
 ### Settings
 
@@ -844,7 +863,7 @@ local build = vireo.terminals.open{
 ```lua
 vireo.tasks.run(name, callback)   -- callback(result, err)
 ```
-Runs a task and tells how it ended. `name` is one the extension declares in `[[tasks]]` (as `"Run checks"`, without the extension's name) or the label of any task of the project as the task list shows it (`"cargo: build"`). It runs in the terminal panel with its output read for problems, as when the person runs it. `result` is `{ outcome = "succeeded" | "failed" | "stopped", code = <exit code or nil> }`; `err` says that there is no such task.
+Runs a task and tells how it ended. `name` is one the extension declares in `[[tasks]]` (as `"Run checks"`, without the extension's name) or the label of any task of the project as the task list shows it (`"cargo: build"`). It runs in the terminal panel with its output read for problems, as when the person runs it. `result` is `{ outcome = "succeeded" | "failed" | "stopped", code = <exit code or nil> }`; `err` says why there is no result: that there is no such task, or that the task could not start, as on a folder of a host that only transfers files.
 
 ```lua
 vireo.async(function()
