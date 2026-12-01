@@ -238,7 +238,8 @@ impl Workspace {
             cx,
         );
         if let Some(path) = path {
-            Self::restore_document(id, path, window, cx);
+            let fs = self.document_fs(&path);
+            Self::restore_document(id, fs, path, window, cx);
         }
         id
     }

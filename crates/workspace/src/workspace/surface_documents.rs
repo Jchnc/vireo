@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use vireo_extensions::{DocumentChange, DocumentSnapshot};
+use vireo_fs::Fs;
 use vireo_project::{ChangeKind, PathChange};
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{App, Context, EntityId, Window};
+use vireo_ui::gpui::{App, AppContext as _, Context, EntityId, Window};
 use vireo_ui::toast::Toast;
 
 use super::pages::{Contents, SurfaceTab, surface_key};
@@ -189,21 +190,28 @@ fn same_file(a: &Path, b: &Path) -> bool {
     same_path(&spelled(a), &spelled(b))
 }
 
-/// The text of the file `path`, or what to tell the person when it cannot be given to a page.
-pub(super) fn read_document(path: &Path) -> Result<String, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|error| format!("{}: {error}", path.display()))?
-        .len();
+/// The text of the file `path` on `fs`, or what to tell the person when it cannot be given to a
+/// page.
+pub(super) async fn read_document(fs: Arc<dyn Fs>, path: PathBuf) -> Result<String, String> {
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let size = fs.metadata(&path).await.map_err(|e| failed(&e))?.len;
     if size > MAX_DOCUMENT {
         return Err(format!(
             "{} is too large to open in an extension's editor.",
             path.display()
         ));
     }
-    std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    let bytes = fs.read(&path).await.map_err(|e| failed(&e))?;
+    String::from_utf8(bytes).map_err(|_| failed(&"the file is not UTF-8 text"))
 }
 
 impl Workspace {
+    /// The file system that holds `path`: the host's for a file of a remote folder, which no
+    /// disk of this computer has.
+    pub(super) fn document_fs(&self, path: &Path) -> Arc<dyn Fs> {
+        self.remote_fs(path).unwrap_or_else(vireo_fs::local)
+    }
+
     /// Does what a page asked of the document it edits.
     pub(super) fn change_document(
         &mut self,
@@ -279,23 +287,23 @@ impl Workspace {
         let Some(path) = tab.document.as_ref().map(|document| document.path.clone()) else {
             return;
         };
-        Self::read_into_surface(id, path, true, window, cx);
+        let fs = self.document_fs(&path);
+        Self::read_into_surface(id, fs, path, true, window, cx);
     }
 
-    /// Reads the file `path` off the interface's thread and gives the text to the document of
-    /// the tab `id`: as what the page has when `replacing`, otherwise as what the file holds.
+    /// Reads the file `path` of `fs` off the interface's thread and gives the text to the
+    /// document of the tab `id`: as what the page has when `replacing`, otherwise as what the
+    /// file holds.
     fn read_into_surface(
         id: EntityId,
+        fs: Arc<dyn Fs>,
         path: PathBuf,
         replacing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.spawn_in(window, async move |this, cx| {
-            let read = cx
-                .background_executor()
-                .spawn(async move { read_document(&path) })
-                .await;
+            let read = cx.background_spawn(read_document(fs, path)).await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(text) if replacing => this.reload_surface(id, text.into(), cx),
                 Ok(text) => this.disk_changed(id, &text.into(), window, cx),
@@ -350,7 +358,8 @@ impl Workspace {
             })
             .collect();
         for (id, path) in touched {
-            Self::read_into_surface(id, path, false, window, cx);
+            let fs = self.document_fs(&path);
+            Self::read_into_surface(id, fs, path, false, window, cx);
         }
     }
 
@@ -447,13 +456,11 @@ impl Workspace {
             document.path.clone(),
             Arc::clone(&document.text),
         );
+        let writing = self
+            .document_fs(&path)
+            .write(&path, text.as_bytes().to_vec());
         cx.spawn_in(window, async move |this, cx| {
-            let written = {
-                let (path, text) = (path.clone(), Arc::clone(&text));
-                cx.background_executor()
-                    .spawn(async move { std::fs::write(&path, text.as_bytes()) })
-                    .await
-            };
+            let written = cx.background_spawn(writing).await;
             let _ = this.update_in(cx, |this, window, cx| match written {
                 Ok(()) => {
                     if let Some(tab) = this.surface_of_mut(id)
@@ -512,12 +519,9 @@ impl Workspace {
             self.show_surface_tab(id, window, cx);
             return;
         }
+        let reading = read_document(self.document_fs(&path), path.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let reading = path.clone();
-            let read = cx
-                .background_executor()
-                .spawn(async move { read_document(&reading) })
-                .await;
+            let read = cx.background_spawn(reading).await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(text) => {
                     let title = path
@@ -573,16 +577,13 @@ impl Workspace {
     /// The tab is there at once; a file that cannot be read closes it, and says why.
     pub(super) fn restore_document(
         id: EntityId,
+        fs: Arc<dyn Fs>,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.spawn_in(window, async move |this, cx| {
-            let reading = path.clone();
-            let read = cx
-                .background_executor()
-                .spawn(async move { read_document(&reading) })
-                .await;
+            let read = cx.background_spawn(read_document(fs, path.clone())).await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(text) => {
                     let contents = Contents {
@@ -603,7 +604,95 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
+    use futures::FutureExt as _;
+    use futures::future::{BoxFuture, ready};
+    use vireo_fs::{DirEntry, FileKind, Metadata};
+
     use super::*;
+
+    /// A machine that has one file, which no disk here has.
+    struct Machine {
+        path: PathBuf,
+        bytes: Vec<u8>,
+    }
+
+    fn unsupported<T: Send + 'static>() -> BoxFuture<'static, io::Result<T>> {
+        ready(Err(io::ErrorKind::Unsupported.into())).boxed()
+    }
+
+    impl Fs for Machine {
+        fn read(&self, path: &Path) -> BoxFuture<'static, io::Result<Vec<u8>>> {
+            let found = (path == self.path).then(|| self.bytes.clone());
+            ready(found.ok_or_else(|| io::ErrorKind::NotFound.into())).boxed()
+        }
+
+        fn metadata(&self, path: &Path) -> BoxFuture<'static, io::Result<Metadata>> {
+            let found = (path == self.path).then_some(Metadata {
+                kind: FileKind::File,
+                len: self.bytes.len() as u64,
+                modified: None,
+                readonly: false,
+            });
+            ready(found.ok_or_else(|| io::ErrorKind::NotFound.into())).boxed()
+        }
+
+        fn write(&self, _: &Path, _: Vec<u8>) -> BoxFuture<'static, io::Result<()>> {
+            unsupported()
+        }
+
+        fn read_dir(&self, _: &Path) -> BoxFuture<'static, io::Result<Vec<DirEntry>>> {
+            unsupported()
+        }
+
+        fn create_dir(&self, _: &Path) -> BoxFuture<'static, io::Result<()>> {
+            unsupported()
+        }
+
+        fn remove(&self, _: &Path) -> BoxFuture<'static, io::Result<()>> {
+            unsupported()
+        }
+
+        fn rename(&self, _: &Path, _: &Path) -> BoxFuture<'static, io::Result<()>> {
+            unsupported()
+        }
+
+        fn is_local(&self) -> bool {
+            false
+        }
+    }
+
+    /// What reading `plan.board.json` of a machine that holds `bytes` there gives.
+    fn read_from(bytes: &[u8]) -> Result<String, String> {
+        let path = PathBuf::from(if cfg!(windows) {
+            r"\\vireo-ssh\box\home\plan.board.json"
+        } else {
+            "/vireo-ssh/box/home/plan.board.json"
+        });
+        let machine = Machine {
+            path: path.clone(),
+            bytes: bytes.to_vec(),
+        };
+        futures::executor::block_on(read_document(Arc::new(machine), path))
+    }
+
+    #[test]
+    fn a_document_of_a_remote_folder_is_read_through_its_file_system() {
+        let text = r#"{"cards":[]}"#;
+        assert_eq!(read_from(text.as_bytes()).as_deref(), Ok(text));
+    }
+
+    #[test]
+    fn a_document_that_is_not_text_or_is_too_large_is_refused_with_its_path() {
+        let not_text = read_from(&[0xff, 0xfe, 0x00]).unwrap_err();
+        assert!(
+            not_text.contains("plan.board.json") && not_text.contains("UTF-8"),
+            "{not_text}"
+        );
+        let large = read_from(&vec![b' '; usize::try_from(MAX_DOCUMENT).unwrap() + 1]);
+        assert!(large.unwrap_err().contains("too large"));
+    }
 
     fn text(text: &str) -> Arc<str> {
         text.into()
