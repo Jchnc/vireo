@@ -106,6 +106,23 @@ impl Tab {
     }
 }
 
+/// How wide a pill with `label` is, at a zoom of one.
+fn pill_width(label: &str, window: &Window, cx: &App) -> f32 {
+    let text =
+        vireo_ui::measure::text_width(label, zoomed(PILL_TEXT), FontWeight::NORMAL, window, cx);
+    unscale(text) + PILL_CHROME
+}
+
+/// How wide all the tabs are drawn side by side, at a zoom of one: what the row needs before
+/// anything it carries besides the tabs, such as the chips of the terminal, may take room.
+pub(crate) fn tabs_width(problems: usize, window: &Window, cx: &App) -> f32 {
+    let all = Tab::all(cx);
+    all.iter()
+        .map(|tab| pill_width(&tab.label(problems, cx), window, cx) + GAP)
+        .sum::<f32>()
+        - GAP
+}
+
 /// Which of the tabs, as wide as `widths` says, are drawn in `room` pixels, all in the same
 /// unit. They all are when they fit. Otherwise the one that is showing stays, as do as many of
 /// the others as the room holds besides the button for the rest, the first ones first.
@@ -188,16 +205,7 @@ impl RenderOnce for Header {
         let width = window.use_keyed_state((active.id(), 0_usize), cx, |_, _| f32::INFINITY);
         let view = window.current_view();
         let known = *width.read(cx);
-        let width_of = |label: &str| {
-            let text = vireo_ui::measure::text_width(
-                label,
-                zoomed(PILL_TEXT),
-                FontWeight::NORMAL,
-                window,
-                cx,
-            );
-            unscale(text) + PILL_CHROME
-        };
+        let width_of = |label: &str| pill_width(label, window, cx);
         let all = Tab::all(cx);
         let mut widths: Vec<f32> = all
             .iter()
@@ -220,6 +228,7 @@ impl RenderOnce for Header {
                 } else {
                     tab.label(problems, cx)
                 })
+                .tip(with_shortcut(&tab.label(problems, cx), &*tab.show(), cx))
                 .selected(selected)
                 .on_click(move |_, window, cx| {
                     if !selected {
