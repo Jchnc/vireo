@@ -3,6 +3,8 @@ name = "Session Files"
 version = "1.0.0"
 api = "1"
 description = "The files opened or saved in this session, grouped by language, with a pinned section."
+categories = ["Productivity"]
+keywords = ["recent", "files", "session"]
 main = "init.luau"
 # It has to hear every file that opens, so it starts with Vireo instead of with its view.
 activation = ["onStartup"]

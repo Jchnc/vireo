@@ -1,0 +1,278 @@
+//! What Vireo remembers about the extensions it installed from a registry:
+//! where each came from, who signed it and which version it replaced.
+//!
+//! The record is what makes a signature mean something over time: the key
+//! an extension was first installed with is kept, and an update signed with
+//! another key, or not signed at all, is refused. It is also what rollback
+//! needs to know.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use vireo_extensions::Extension;
+
+use crate::error::{Error, Result, io_error};
+use crate::trust::Trust;
+
+/// File name of the ledger inside the store.
+const LEDGER_FILE: &str = "installed.json";
+
+/// Where the gallery keeps its files: the record of what it installed, the
+/// copies of versions that were replaced, and what it downloaded.
+#[derive(Debug, Clone)]
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    /// A store in `root`; nothing is made until something is written.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// The folder the store is in.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Where fetched indexes, READMEs and icons are cached.
+    pub fn cache_dir(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+
+    /// Where packages are downloaded to and starters are unpacked.
+    pub fn scratch_dir(&self) -> PathBuf {
+        self.root.join("downloads")
+    }
+
+    /// The folder that holds the version of `id` that an update replaced.
+    pub fn previous_dir(&self, id: &str) -> PathBuf {
+        self.root.join("previous").join(id)
+    }
+
+    /// The file the ledger is kept in.
+    fn ledger_path(&self) -> PathBuf {
+        self.root.join(LEDGER_FILE)
+    }
+
+    /// Reads the ledger; a missing or damaged file is an empty ledger.
+    pub fn ledger(&self) -> Ledger {
+        let path = self.ledger_path();
+        match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+                tracing::warn!("{}: {error}", path.display());
+                Ledger::default()
+            }),
+            Err(_) => Ledger::default(),
+        }
+    }
+
+    /// Writes the ledger, replacing the file atomically.
+    pub fn save(&self, ledger: &Ledger) -> Result<()> {
+        let path = self.ledger_path();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(io_error(dir))?;
+        }
+        let text = serde_json::to_string_pretty(ledger).map_err(std::io::Error::other);
+        text.and_then(|text| vireo_fs::write_atomic(&path, text.as_bytes()))
+            .map_err(io_error(&path))
+    }
+
+    /// Forgets what is kept of `id`: its record and the version it replaced.
+    pub fn forget(&self, id: &str) {
+        let mut ledger = self.ledger();
+        if ledger.entries.remove(id).is_some() {
+            let _ = self.save(&ledger);
+        }
+        let _ = fs::remove_dir_all(self.previous_dir(id));
+    }
+}
+
+/// How an extension that came from a registry was vouched for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Vouched {
+    /// Signed by `publisher` with `key`.
+    Verified {
+        /// The publisher's name.
+        publisher: String,
+        /// Their key, in hexadecimal.
+        key: String,
+    },
+    /// Built into Vireo.
+    Bundled,
+    /// Not signed.
+    Unsigned,
+}
+
+impl From<&Trust> for Vouched {
+    fn from(trust: &Trust) -> Self {
+        match trust {
+            Trust::Verified { publisher, key } => Self::Verified {
+                publisher: publisher.clone(),
+                key: key.clone(),
+            },
+            Trust::Bundled => Self::Bundled,
+            Trust::Unsigned => Self::Unsigned,
+        }
+    }
+}
+
+impl From<Vouched> for Trust {
+    fn from(vouched: Vouched) -> Self {
+        match vouched {
+            Vouched::Verified { publisher, key } => Self::Verified { publisher, key },
+            Vouched::Bundled => Self::Bundled,
+            Vouched::Unsigned => Self::Unsigned,
+        }
+    }
+}
+
+/// What is known of one installed extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    /// The version that is installed.
+    pub version: String,
+    /// The registry it came from, as the user wrote its address; empty for
+    /// the starters.
+    pub registry: String,
+    /// How it was vouched for when it was installed.
+    pub vouched: Vouched,
+    /// The version kept in the store that an update replaced, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+}
+
+/// The records of the installed extensions, by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ledger {
+    entries: BTreeMap<String, Record>,
+}
+
+impl Ledger {
+    /// The record of `id`.
+    pub fn get(&self, id: &str) -> Option<&Record> {
+        self.entries.get(id)
+    }
+
+    /// Replaces the record of `id`.
+    pub fn set(&mut self, id: &str, record: Record) {
+        self.entries.insert(id.to_owned(), record);
+    }
+
+    /// Checks that `trust` does not weaken what `id` was installed with: the
+    /// key of a publisher stays the same, and a signed extension does not
+    /// become an unsigned one.
+    pub fn check_continuity(&self, id: &str, trust: &Trust) -> Result<()> {
+        let Some(Record {
+            vouched: Vouched::Verified { publisher, key },
+            ..
+        }) = self.get(id)
+        else {
+            return Ok(());
+        };
+        match trust {
+            Trust::Verified { key: new, .. } if new == key => Ok(()),
+            Trust::Bundled => Ok(()),
+            _ => Err(Error::KeyChanged {
+                publisher: publisher.clone(),
+            }),
+        }
+    }
+}
+
+/// Reads the version an extension folder holds.
+pub(crate) fn version_in(dir: &Path) -> Option<String> {
+    Extension::load(dir)
+        .ok()
+        .map(|extension| extension.manifest.version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verified(key: &str) -> Trust {
+        Trust::Verified {
+            publisher: "Acme".to_owned(),
+            key: key.to_owned(),
+        }
+    }
+
+    fn record(vouched: Vouched) -> Record {
+        Record {
+            version: "1.0.0".to_owned(),
+            registry: "https://example.org/index.json".to_owned(),
+            vouched,
+            previous: None,
+        }
+    }
+
+    #[test]
+    fn the_ledger_survives_a_restart() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::new(dir.path().join("gallery"));
+        assert_eq!(store.ledger(), Ledger::default());
+        let mut ledger = store.ledger();
+        ledger.set("acme.words", record(Vouched::Unsigned));
+        store.save(&ledger).expect("saves");
+        assert_eq!(
+            store.ledger().get("acme.words").expect("kept").version,
+            "1.0.0"
+        );
+        fs::write(dir.path().join("gallery").join(LEDGER_FILE), "{ damaged").expect("writes");
+        assert_eq!(store.ledger(), Ledger::default());
+    }
+
+    #[test]
+    fn forgetting_removes_the_record_and_the_kept_version() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::new(dir.path());
+        let mut ledger = store.ledger();
+        ledger.set("acme.words", record(Vouched::Unsigned));
+        store.save(&ledger).expect("saves");
+        fs::create_dir_all(store.previous_dir("acme.words")).expect("creates");
+        store.forget("acme.words");
+        assert!(store.ledger().get("acme.words").is_none());
+        assert!(!store.previous_dir("acme.words").exists());
+    }
+
+    #[test]
+    fn a_publisher_keeps_their_key() {
+        let mut ledger = Ledger::default();
+        ledger.set(
+            "acme.words",
+            record(Vouched::Verified {
+                publisher: "Acme".to_owned(),
+                key: "aa".to_owned(),
+            }),
+        );
+        assert!(
+            ledger
+                .check_continuity("acme.words", &verified("aa"))
+                .is_ok()
+        );
+        assert!(matches!(
+            ledger.check_continuity("acme.words", &verified("bb")),
+            Err(Error::KeyChanged { .. })
+        ));
+        assert!(matches!(
+            ledger.check_continuity("acme.words", &Trust::Unsigned),
+            Err(Error::KeyChanged { .. })
+        ));
+        // What was never signed, or never installed from a registry, may start to be.
+        ledger.set("acme.plain", record(Vouched::Unsigned));
+        assert!(
+            ledger
+                .check_continuity("acme.plain", &verified("bb"))
+                .is_ok()
+        );
+        assert!(
+            ledger
+                .check_continuity("acme.new", &Trust::Unsigned)
+                .is_ok()
+        );
+    }
+}

@@ -248,6 +248,8 @@ checks the extension and writes `<id>-<version>.vireoext`: a zip with `extension
 
 To install it, open the Extensions view (the blocks icon on the rail) and choose *Install from File…*, or *Install from Folder…* for an unpacked extension. Vireo unpacks it beside the extensions folder, checks it the way `vireo ext check` does and only then moves it into place. Installing an extension with an id that is installed already updates it.
 
+To share it with others, publish it to a registry: `vireo ext keygen` makes a signing key and `vireo ext publish` packs, signs and lists a release in a folder that any web server can host. People then find it in the Browse tab and get its updates. See [Publishing an extension](publishing.md); the `categories`, `keywords`, `homepage` and `repository` keys of the manifest are what the listing is made from.
+
 ## Permissions
 
 An extension names what it needs in `permissions` in its manifest:

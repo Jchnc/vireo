@@ -18,6 +18,9 @@ Commands:
         Validate the manifest and the syntax of every script, with file and line.
   pack [<folder>] [--out <file>]
         Check the extension and build <id>-<version>.vireoext.
+  keygen, publish, registry check
+        Sign and publish releases to a registry of extensions; see
+        `vireo ext publish` and docs/extensions/publishing.md.
 ";
 
 /// Runs `vireo ext <args>` and returns the exit code: 0 on success, 1 when

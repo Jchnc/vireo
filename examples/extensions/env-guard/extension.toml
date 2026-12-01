@@ -3,6 +3,8 @@ name = "Env Guard"
 version = "1.0.0"
 api = "1"
 description = "Lints, completes, formats and explains .env files, and shows what ${VARIABLES} resolve to."
+categories = ["Languages"]
+keywords = ["env", "dotenv", "lint", "format"]
 main = "init.luau"
 activation = ["onLanguage:Dotenv"]
 

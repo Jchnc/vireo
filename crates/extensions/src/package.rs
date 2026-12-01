@@ -215,13 +215,32 @@ impl Prepared {
     /// Moves the extension into the extensions folder, replacing an
     /// installed one with the same id, and returns it as installed.
     pub fn commit(self) -> Result<Extension, PackageError> {
+        self.install(None)
+    }
+
+    /// Like [`Prepared::commit`], and the folder of the extension it
+    /// replaces is moved to `keep` instead of being deleted, taking the place
+    /// of what was there. `keep` has to be on the same disk.
+    pub fn commit_keeping(self, keep: &Path) -> Result<Extension, PackageError> {
+        self.install(Some(keep))
+    }
+
+    fn install(self, keep: Option<&Path>) -> Result<Extension, PackageError> {
         let target = self.replaces.as_ref().map_or_else(
             || self.extensions_dir.join(&self.manifest().id),
             |old| old.dir.clone(),
         );
-        let backup = self.work.join("previous");
+        let backup = keep.map_or_else(|| self.work.join("previous"), Path::to_owned);
         let moved_old = target.exists();
         if moved_old {
+            if keep.is_some() {
+                if let Some(parent) = backup.parent() {
+                    fs::create_dir_all(parent).map_err(io_error(parent))?;
+                }
+                if backup.exists() {
+                    fs::remove_dir_all(&backup).map_err(io_error(&backup))?;
+                }
+            }
             fs::rename(&target, &backup).map_err(io_error(&target))?;
         }
         if let Err(source) = fs::rename(self.work.join("extension"), &target) {

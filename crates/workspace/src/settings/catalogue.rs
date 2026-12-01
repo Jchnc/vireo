@@ -30,6 +30,8 @@ pub enum Section {
     Requests,
     /// Looking for newer versions of Vireo.
     Update,
+    /// Registries of extensions and their updates.
+    Gallery,
 }
 
 impl Section {
@@ -48,6 +50,7 @@ impl Section {
             Self::Search => "search",
             Self::Requests => "requests",
             Self::Update => "update",
+            Self::Gallery => "gallery",
         }
     }
 
@@ -66,6 +69,7 @@ impl Section {
             Self::Search => "Search",
             Self::Requests => "Requests",
             Self::Update => "Updates",
+            Self::Gallery => "Extension Gallery",
         }
     }
 
@@ -86,6 +90,7 @@ impl Section {
                 "How the HTTP client sends requests: time limit, proxy and certificates."
             }
             Self::Update => "Which new versions of Vireo it looks for, and where.",
+            Self::Gallery => "Where extensions are found, and how they are kept up to date.",
         }
     }
 }
@@ -1043,6 +1048,26 @@ pub const CATALOGUE: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "gallery.registries",
+        section: Section::Gallery,
+        scope: Scope::User,
+        group: "Registries",
+        title: "Registries",
+        description: "Addresses of registries to browse besides the starters built into Vireo, separated by semicolons. Each is a link to an index.json (https, or http to this computer) or a folder that holds one.",
+        kind: Kind::Text {
+            placeholder: "https://example.org/extensions/index.json",
+        },
+    },
+    SettingSpec {
+        key: "gallery.check_updates",
+        section: Section::Gallery,
+        scope: Scope::User,
+        group: "Updates",
+        title: "Check for Updates",
+        description: "Look once a day for newer versions of the extensions you installed from a registry, and count them on the Extensions icon. Turn off to look only when you open Browse.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "window.restore_session",
         section: Section::Window,
         scope: Scope::User,
@@ -1205,6 +1230,7 @@ mod tests {
             Section::Search,
             Section::Requests,
             Section::Update,
+            Section::Gallery,
         ] {
             let listed = groups(section);
             let titles: Vec<_> = listed.iter().map(|group| group.title).collect();

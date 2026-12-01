@@ -54,6 +54,8 @@ pub struct Settings {
     pub search: SearchSettings,
     /// Looking for newer versions of Vireo.
     pub update: UpdateSettings,
+    /// Finding and updating extensions in registries.
+    pub gallery: GallerySettings,
     /// How the HTTP client sends requests.
     pub requests: RequestSettings,
     /// The settings of extensions, an object for each, see [`extension`].
@@ -691,6 +693,27 @@ pub struct UpdateSettings {
     /// The address of the feed that lists the releases; empty uses the one
     /// built into Vireo, if it has one.
     pub feed_url: String,
+}
+
+/// Registries of extensions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GallerySettings {
+    /// Addresses of registries to browse besides the starters built into
+    /// Vireo, separated by `;`: a link to an `index.json`, or a folder.
+    pub registries: String,
+    /// Look for newer versions of installed extensions once a day. Nothing is
+    /// fetched until the Extensions view is opened or this is on.
+    pub check_updates: bool,
+}
+
+impl Default for GallerySettings {
+    fn default() -> Self {
+        Self {
+            registries: String::new(),
+            check_updates: true,
+        }
+    }
 }
 
 /// How the workbench around the editors looks.

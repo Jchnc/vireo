@@ -11204,6 +11204,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-gallery"
+version = "0.0.0"
+dependencies = [
+ "schemars",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "ureq",
+ "url",
+ "vireo-extensions",
+ "vireo-fs",
+ "vireo-update",
+]
+
+[[package]]
 name = "vireo-git"
 version = "0.0.0"
 dependencies = [
@@ -11491,6 +11509,7 @@ dependencies = [
  "vireo-extensions",
  "vireo-format",
  "vireo-fs",
+ "vireo-gallery",
  "vireo-git",
  "vireo-jvm",
  "vireo-language",

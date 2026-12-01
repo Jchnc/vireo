@@ -10,6 +10,7 @@
 pub(crate) mod catalog;
 pub(crate) mod details;
 mod develop;
+pub(crate) mod gallery;
 mod language_problems;
 pub(crate) mod system;
 
@@ -290,6 +291,7 @@ pub(crate) fn icon_path(name: &str) -> Option<SharedString> {
 /// Call after the first frame.
 pub fn load_extensions(cx: &mut App) {
     reload(cx).detach();
+    gallery::schedule_checks(cx);
 }
 
 /// Reads the folders again, off the interface thread, and starts over with what they hold: every
@@ -654,8 +656,48 @@ pub(crate) fn page_data(key: &str, cx: &App) -> Option<crate::extension_page::Pa
             .collect(),
         permissions: manifest.map(details::permissions).unwrap_or_default(),
         cost: state.host.profile(&item.id),
+        gallery: item
+            .version
+            .as_deref()
+            .filter(|_| item.origin == Origin::Installed)
+            .and_then(|version| gallery::installed_page(&item.id, version, cx)),
         item,
     })
+}
+
+/// What the page of the extension named by `key` shows: an installed extension by its folder, or
+/// one a registry lists by its id behind [`gallery::PAGE_PREFIX`].
+pub(crate) fn any_page_data(key: &str, cx: &App) -> Option<crate::extension_page::PageData> {
+    match key.strip_prefix(gallery::PAGE_PREFIX) {
+        Some(id) => gallery::page_data(id, cx),
+        None => page_data(key, cx),
+    }
+}
+
+/// The installed extension with this id.
+pub(crate) fn installed_extension(id: &str, cx: &App) -> Option<Extension> {
+    cx.try_global::<Extensions>()?
+        .entries
+        .iter()
+        .filter(|entry| entry.origin == Origin::Installed)
+        .find(|entry| entry.id() == id)
+        .and_then(|entry| entry.extension().cloned())
+}
+
+/// Whether the extension with this id updates itself when a registry has a newer version.
+pub(crate) fn auto_update_enabled(id: &str, cx: &App) -> bool {
+    cx.try_global::<Extensions>()
+        .is_some_and(|state| state.preferences.is_auto_update(id))
+}
+
+/// Has the extension with this id update itself, or not.
+pub(crate) fn set_auto_update(id: &str, on: bool, cx: &mut App) {
+    let Some(state) = state_mut(cx) else {
+        return;
+    };
+    if state.preferences.set_auto_update(id, on) {
+        save_preferences(state.preferences.clone(), cx);
+    }
 }
 
 /// Switches an extension on or off and applies it at once.

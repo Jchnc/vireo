@@ -43,6 +43,19 @@ pub struct Manifest {
     /// Author names.
     #[serde(default)]
     pub authors: Vec<String>,
+    /// What kind of extension it is, for browsing a registry: `Themes`,
+    /// `Languages`, `Tools`... Free text; registries list the ones they have.
+    #[serde(default)]
+    pub categories: Vec<String>,
+    /// Words a search of a registry finds the extension by.
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// Address of the extension's website.
+    #[serde(default)]
+    pub homepage: Option<String>,
+    /// Address of the extension's source code.
+    #[serde(default)]
+    pub repository: Option<String>,
     /// Luau entry script, relative to the extension folder.
     #[serde(default)]
     pub main: Option<String>,

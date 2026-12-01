@@ -3,6 +3,8 @@ name = "Release Helper"
 version = "1.0.0"
 api = "1"
 description = "Bumps the version in every file that has one, runs the checks, and lists what changed since the last tag."
+categories = ["Tools"]
+keywords = ["release", "version", "tag"]
 main = "init.luau"
 # It runs programs (the checks) and changes files (the version), so it asks for both.
 permissions = ["process", "files:write"]
