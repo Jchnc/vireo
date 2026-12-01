@@ -147,6 +147,8 @@ pub(crate) struct ExtensionView {
     pub(super) documents: HashMap<String, (String, Arc<vireo_markdown::Document>)>,
     /// The pictures made from bytes a script gave, by the id of the element.
     pub(super) pictures: HashMap<String, Arc<vireo_ui::gpui::Image>>,
+    /// The images, by id, that were clicked to show at their own size rather than to fit.
+    pub(super) zoomed_images: HashSet<String>,
     /// The id of the extension the view belongs to, which its relative paths start from.
     pub(super) extension: Option<String>,
     /// The folder of the project, which relative links and project images start from.
@@ -208,6 +210,7 @@ impl ExtensionView {
             menu_table: None,
             documents: HashMap::new(),
             pictures: HashMap::new(),
+            zoomed_images: HashSet::new(),
             extension: None,
             project: None,
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
