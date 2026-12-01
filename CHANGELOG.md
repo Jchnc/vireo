@@ -6,6 +6,23 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The tabs of files on a remote host are kept in the session. A window that comes back before the host is connected shows a page in each of them, with the name of the host and a button to connect, and why when the host could not be reached; the file is read into the tab once the connection is up, with the cursors and scroll it had.
+- Tab and Shift+Tab move into the controls of a widget between the lines of an editor, through them and back out.
+
+### Changed
+
+- Release builds keep their symbols in `vireo.pdb`, which is published as `Vireo-<version>-x64-symbols.zip` and, placed beside `vireo.exe`, makes the backtraces in `crash.log` readable. A crash log without it says where to get it.
+- `vireo.process.run` starts programs in the home folder when only folders of other machines are open, and refuses a `cwd` on another machine.
+
+### Fixed
+
+- Widgets follow the size of the editor text, and keys typed in their fields no longer reach the document: Enter, Copy and the like stay in the field.
+- The pill tabs of the bottom panel shrink with an ellipsis and a tip, and the shells of the terminal give way before the tabs do.
+- The terminal shell that comes back with the layout moves to the host when the window opens a folder on one.
+- Terminal output printed just before a shell ends is no longer lost on a busy machine.
+
 ## [0.29.0] - 2026-12-01
 
 The extension platform, and a large set of tools built into the editor.
