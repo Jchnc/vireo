@@ -2042,13 +2042,13 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
             cx.stop_propagation();
         } else if this.accept_suggestion(window, cx)
             || this.step_snippet(true, window, cx)
-            || this.enter_widget(window, cx)
+            || this.enter_widget(true, window, cx)
         {
             cx.stop_propagation();
         }
     }))
     .capture_action(cx.listener(|this, _: &Outdent, window, cx| {
-        if this.step_snippet(false, window, cx) {
+        if this.step_snippet(false, window, cx) || this.enter_widget(false, window, cx) {
             cx.stop_propagation();
         }
     }))

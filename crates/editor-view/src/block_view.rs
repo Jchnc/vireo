@@ -3,7 +3,7 @@
 
 use vireo_ui::gpui::{Bounds, Context, EntityId, Pixels, Point, SharedString, Window};
 
-use crate::blocks::{Block, Owner};
+use crate::blocks::{Block, BlockSide, Owner};
 use crate::view::{EditorEvent, EditorView};
 
 /// A piece of a block that can be clicked: the set it is in, its place in the set and what the
@@ -58,11 +58,17 @@ impl EditorView {
         }
     }
 
-    /// Moves the focus into the first widget on the cursor's line that has controls, when the
-    /// cursor stands at the end of its line with nothing selected, where Tab would only indent:
-    /// the one way into a widget from the keyboard. Whether it did; it leaves the focus where it
-    /// was when no widget on the line takes it.
-    pub(crate) fn enter_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Moves the focus into a widget from the keyboard, the one way in: Tab, when the cursor
+    /// stands at the end of a line that has a widget, with nothing selected, where Tab would only
+    /// indent, goes to the first control of the widget; Shift+Tab, when it stands at the start of
+    /// the line below a widget, or of one with a widget above it, goes to the last control.
+    /// Whether it did; it leaves the focus where it was when the widget has no control to stop at.
+    pub(crate) fn enter_widget(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // A widget has the focus when the cursor is still on its line: the keys are its own.
         if !self.focus_handle.is_focused(window) {
             return false;
@@ -74,31 +80,50 @@ impl EditorView {
         }
         let buffer = self.editor.buffer();
         let point = buffer.offset_to_point(head);
-        let end = vireo_editor_core::Point {
-            row: point.row,
-            column: buffer.line_len(point.row),
+        let edge = if forward {
+            buffer.line_len(point.row)
+        } else {
+            0
         };
-        if head != buffer.point_to_offset(end) {
+        if point.column != edge {
             return false;
         }
         drop(buffer);
-        let widget = self
-            .blocks
-            .on_line(point.row)
-            .find_map(|(_, found)| found.block.focus.clone());
+        let widget = if forward {
+            self.blocks
+                .on_line(point.row)
+                .find_map(|(_, found)| found.block.focus.clone())
+        } else {
+            let above = point.row.checked_sub(1).into_iter().flat_map(|row| {
+                self.blocks
+                    .on_line(row)
+                    .filter(|(side, _)| *side == BlockSide::Below)
+            });
+            self.blocks
+                .on_line(point.row)
+                .filter(|(side, _)| *side == BlockSide::Above)
+                .chain(above)
+                .find_map(|(_, found)| found.block.focus.clone())
+        };
         let Some((focus, end)) = widget else {
             return false;
         };
         let home = window.focused(cx);
-        window.focus(&focus, cx);
-        window.focus_next(cx);
+        if forward {
+            window.focus(&focus, cx);
+            window.focus_next(cx);
+        } else {
+            // The stop after the last control, from where the one before it is the last control.
+            window.focus(&end, cx);
+            window.focus_prev(cx);
+        }
         if focus.contains_focused(window, cx)
             && !focus.is_focused(window)
             && !end.is_focused(window)
         {
             return true;
         }
-        // The widget has nothing to stop at, so Tab is left to do what it does in text.
+        // The widget has nothing to stop at, so the key is left to do what it does in text.
         match home {
             Some(home) => window.focus(&home, cx),
             None => window.focus(&self.focus_handle, cx),
