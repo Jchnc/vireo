@@ -686,7 +686,15 @@ fn the_profile_counts_activation_calls_and_memory() {
     run(&host);
     run(&host);
     collector.wait_messages(2);
-    let profile = host.profile(ID).unwrap();
+    // A call is counted once it returns, which can be just after its message arrived.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let profile = loop {
+        let profile = host.profile(ID).unwrap();
+        if profile.calls >= 2 || std::time::Instant::now() > deadline {
+            break profile;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
     assert_eq!(profile.calls, 2);
     assert!(profile.memory_bytes > 0);
     assert!(profile.max >= profile.mean());
