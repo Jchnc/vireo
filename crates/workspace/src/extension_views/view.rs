@@ -246,7 +246,10 @@ impl ExtensionView {
     ) -> Self {
         let mut view = Self::new(id, cx);
         view.set_surface(Surface::Widget, extension, project);
-        view.widget = Some(super::widget::Widget::new(home));
+        view.widget = Some(super::widget::Widget::new(
+            home,
+            cx.focus_handle().tab_stop(true),
+        ));
         view
     }
 

@@ -1,7 +1,7 @@
 //! What the view does with block rows: takes them from their owners, keeps the text where it
 //! is when they come and go, and turns the pointer over them into hover and clicks.
 
-use vireo_ui::gpui::{Bounds, Context, EntityId, Pixels, Point, SharedString};
+use vireo_ui::gpui::{Bounds, Context, EntityId, Pixels, Point, SharedString, Window};
 
 use crate::blocks::{Block, Owner};
 use crate::view::{EditorEvent, EditorView};
@@ -56,6 +56,54 @@ impl EditorView {
             }
             cx.notify();
         }
+    }
+
+    /// Moves the focus into the first widget on the cursor's line that has controls, when the
+    /// cursor stands at the end of its line with nothing selected, where Tab would only indent:
+    /// the one way into a widget from the keyboard. Whether it did; it leaves the focus where it
+    /// was when no widget on the line takes it.
+    pub(crate) fn enter_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // A widget has the focus when the cursor is still on its line: the keys are its own.
+        if !self.focus_handle.is_focused(window) {
+            return false;
+        }
+        let selections = self.editor.selections();
+        let head = selections.newest().head;
+        if selections.len() != 1 || !selections.newest().is_empty() {
+            return false;
+        }
+        let buffer = self.editor.buffer();
+        let point = buffer.offset_to_point(head);
+        let end = vireo_editor_core::Point {
+            row: point.row,
+            column: buffer.line_len(point.row),
+        };
+        if head != buffer.point_to_offset(end) {
+            return false;
+        }
+        drop(buffer);
+        let widget = self
+            .blocks
+            .on_line(point.row)
+            .find_map(|(_, found)| found.block.focus.clone());
+        let Some((focus, end)) = widget else {
+            return false;
+        };
+        let home = window.focused(cx);
+        window.focus(&focus, cx);
+        window.focus_next(cx);
+        if focus.contains_focused(window, cx)
+            && !focus.is_focused(window)
+            && !end.is_focused(window)
+        {
+            return true;
+        }
+        // The widget has nothing to stop at, so Tab is left to do what it does in text.
+        match home {
+            Some(home) => window.focus(&home, cx),
+            None => window.focus(&self.focus_handle, cx),
+        }
+        false
     }
 
     /// Takes away the blocks of `owner`.

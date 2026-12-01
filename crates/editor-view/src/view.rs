@@ -2040,7 +2040,10 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
         if this.features.menu_open() {
             this.accept_completion(window, cx);
             cx.stop_propagation();
-        } else if this.accept_suggestion(window, cx) || this.step_snippet(true, window, cx) {
+        } else if this.accept_suggestion(window, cx)
+            || this.step_snippet(true, window, cx)
+            || this.enter_widget(window, cx)
+        {
             cx.stop_propagation();
         }
     }))

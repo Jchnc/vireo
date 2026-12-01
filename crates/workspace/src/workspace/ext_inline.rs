@@ -18,7 +18,7 @@ use vireo_extensions::{
 };
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
-    AnyView, AppContext as _, Context, Entity, EntityId, Focusable as _, Task, Window,
+    AnyView, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, Task, Window,
 };
 use vireo_ui::toast::Toast;
 
@@ -86,25 +86,36 @@ fn rows_for(view: &ExtensionView, hint: usize) -> usize {
     }
 }
 
+/// A widget as the editor lays it out: its view, the rows to give it for now and what holds the
+/// focus when something in it does.
+struct Seat {
+    view: AnyView,
+    rows: usize,
+    focus: Option<(FocusHandle, FocusHandle)>,
+}
+
 /// The block rows among `marks`, and what each clickable piece of each block does. `widget`
-/// gives the view of a widget, by its id and the rows its script asked for, and the rows to give
-/// it for now.
+/// gives the seat of a widget, by its id and the rows its script asked for.
 fn rows_of(
     marks: &[Decoration],
-    mut widget: impl FnMut(&str, usize) -> Option<(AnyView, usize)>,
+    mut widget: impl FnMut(&str, usize) -> Option<Seat>,
 ) -> (Vec<Block>, Vec<Vec<Click>>) {
     let mut blocks = Vec::new();
     let mut clicks = Vec::new();
     for mark in marks {
         if let DecorationKind::Widget { side, view, rows } = &mark.kind {
-            if let Some((shown, rows)) = widget(view, *rows) {
-                blocks.push(Block::widget(
+            if let Some(seat) = widget(view, *rows) {
+                let block = Block::widget(
                     clicks.len(),
                     mark.start.line as usize,
                     block_side(*side),
-                    shown,
-                    rows,
-                ));
+                    seat.view,
+                    seat.rows,
+                );
+                blocks.push(match seat.focus {
+                    Some((focus, end)) => block.focusable(focus, end),
+                    None => block,
+                });
                 clicks.push(Vec::new());
             }
             continue;
@@ -488,7 +499,11 @@ impl Workspace {
                 }
             });
             entry.rows = rows_for(entry.view.read(cx), hint);
-            Some((entry.view.clone().into(), entry.rows))
+            Some(Seat {
+                view: entry.view.clone().into(),
+                rows: entry.rows,
+                focus: entry.view.read(cx).widget_focus(),
+            })
         })
     }
 
