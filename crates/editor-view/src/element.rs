@@ -1128,9 +1128,12 @@ impl EditorView {
         if from.row != to.row || buffer.line_len(from.row) > MAX_SHAPED_BYTES {
             return Vec::new();
         }
-        let Some(target) =
-            occurrences::target(&Cow::from(buffer.line(from.row)), from.column..to.column)
-        else {
+        let words = &editor.settings().typing.word_chars;
+        let Some(target) = occurrences::target(
+            &Cow::from(buffer.line(from.row)),
+            from.column..to.column,
+            words,
+        ) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -1139,7 +1142,7 @@ impl EditorView {
                 continue;
             }
             let line = Cow::from(buffer.line(row));
-            for columns in target.find_in(&line) {
+            for columns in target.find_in(&line, words) {
                 if row != from.row || !target.is_selected(&columns) {
                     out.extend(grid.span_boxes(row, shaped_row, columns));
                 }

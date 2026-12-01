@@ -28,6 +28,7 @@ pub use self::completion::{
 };
 use self::completion::{CompletionMenu, Snippet};
 use crate::hover::HoverState;
+use crate::occurrences::is_word_char;
 use crate::rows::Visible;
 use crate::syntax::{Languages, map_forward};
 use crate::view::{EditorEvent, EditorView};
@@ -277,16 +278,12 @@ pub(crate) fn severity_color(severity: Severity, cx: &Context<EditorView>) -> Hs
     .into()
 }
 
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
 /// Whether the `.` that follows `before`, the text of its line, is the point of a number such as
 /// `1.`, `0x1F.` or `1_000.`, and not the access of a member: the word it follows starts with a
 /// digit and is not itself a field after another `.`, as the `0` of `x.0.` is, which has members
 /// of its own.
 fn is_decimal_point(before: &str) -> bool {
-    let rest = before.trim_end_matches(is_word_char);
+    let rest = before.trim_end_matches(|c| is_word_char(c, &[]));
     let word = &before[rest.len()..];
     word.starts_with(|c: char| c.is_ascii_digit()) && !rest.ends_with('.')
 }
@@ -321,23 +318,33 @@ fn left_call(typed: &str) -> bool {
     false
 }
 
-/// Byte range of the word around `offset`, empty when there is none.
-pub(crate) fn word_at(buffer: &Buffer, offset: usize) -> Range<usize> {
+/// Byte range of the word around `offset`, empty when there is none. `words` are the characters
+/// besides letters, digits and `_` that the language counts as part of a word.
+pub(crate) fn word_at(buffer: &Buffer, offset: usize, words: &[char]) -> Range<usize> {
     let rope = buffer.rope();
     let offset = offset.min(rope.len_bytes());
     let char_index = rope.byte_to_char(offset);
     let mut start = char_index;
-    while start > 0 && is_word_char(rope.char(start - 1)) {
+    while start > 0 && is_word_char(rope.char(start - 1), words) {
         start -= 1;
     }
     let mut end = char_index;
-    while end < rope.len_chars() && is_word_char(rope.char(end)) {
+    while end < rope.len_chars() && is_word_char(rope.char(end), words) {
         end += 1;
     }
     rope.char_to_byte(start)..rope.char_to_byte(end)
 }
 
 impl EditorView {
+    /// Byte range of the word around `offset`, as the language of the file counts words.
+    pub(crate) fn word_at(&self, offset: usize) -> Range<usize> {
+        word_at(
+            &self.editor().buffer(),
+            offset,
+            &self.editor().settings().typing.word_chars,
+        )
+    }
+
     // ---- diagnostics ----
 
     /// Replaces the diagnostics a language server reported. Ranges refer
@@ -541,14 +548,14 @@ impl EditorView {
             }
             return;
         }
-        if is_word_char(c) {
+        if is_word_char(c, &self.editor().settings().typing.word_chars) {
             if self.features.menu.is_some() {
                 self.refilter();
                 self.request_resolve(false, cx);
                 return;
             }
             let head = self.editor().selections().newest().head;
-            let word = word_at(&self.editor.buffer(), head);
+            let word = self.word_at(head);
             if word.end - word.start == c.len_utf8() {
                 self.request_completions(None, cx);
             }
@@ -877,9 +884,24 @@ mod tests {
                 text: "self.value_1 + é".to_owned(),
             }])
             .expect("valid");
-        assert_eq!(word_at(&buffer, 7), 5..12);
-        assert_eq!(word_at(&buffer, 12), 5..12);
-        assert_eq!(word_at(&buffer, 13), 13..13);
-        assert_eq!(word_at(&buffer, buffer.len()), 15..17);
+        assert_eq!(word_at(&buffer, 7, &[]), 5..12);
+        assert_eq!(word_at(&buffer, 12, &[]), 5..12);
+        assert_eq!(word_at(&buffer, 13, &[]), 13..13);
+        assert_eq!(word_at(&buffer, buffer.len(), &[]), 15..17);
+    }
+
+    #[test]
+    fn words_include_the_characters_a_language_adds() {
+        let mut buffer = Buffer::default();
+        buffer
+            .edit([Edit {
+                range: 0..0,
+                text: "a { font-size: 1px }".to_owned(),
+            }])
+            .expect("valid");
+        assert_eq!(word_at(&buffer, 6, &[]), 4..8);
+        assert_eq!(word_at(&buffer, 6, &['-']), 4..13);
+        assert!(is_word_char('-', &['-']));
+        assert!(!is_word_char('-', &[]));
     }
 }

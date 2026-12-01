@@ -30,7 +30,6 @@ use self::layout::{Line, Viewport, place_menu, place_panel};
 use self::rank::rank;
 pub use self::resolve::ResolvedCompletion;
 pub(super) use self::snippet::Snippet;
-use super::word_at;
 use crate::view::{EditorEvent, EditorView};
 use vireo_ui::zoom::{self, zoomed};
 
@@ -337,7 +336,7 @@ impl EditorView {
     /// Closes the menu when the cursor left the word being completed.
     pub(crate) fn close_menu_if_left(&mut self) {
         let head = self.editor().selections().newest().head;
-        let word = word_at(&self.editor().buffer(), head);
+        let word = self.word_at(head);
         let left = self.features.menu.as_ref().is_some_and(|menu| {
             head < menu.start
                 || if menu.choose {
@@ -406,7 +405,7 @@ impl EditorView {
         let end = if menu.token {
             head
         } else {
-            word_at(&self.editor().buffer(), head).end.max(head)
+            self.word_at(head).end.max(head)
         };
         self.insert_item(item, start..end, window, cx);
     }
