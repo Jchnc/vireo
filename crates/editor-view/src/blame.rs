@@ -438,7 +438,8 @@ impl EditorView {
                     .anchor(Anchor::TopLeft)
                     .offset(point(px(0.0), zoomed(2.0)))
                     .snap_to_window_with_margin(zoomed(8.0)),
-                crate::popup::card("blame-card", cx)
+                vireo_ui::motion::appear(
+                    crate::popup::card("blame-card", cx)
                             .track_focus(&focus)
                             .w(zoomed(CARD_WIDTH))
                             // The editor no longer sees the pointer over the card, so nothing
@@ -466,6 +467,9 @@ impl EditorView {
                             }))
                             .child(probe)
                             .child(content),
+                    "blame-in",
+                    cx,
+                ),
             )
             .with_priority(1)
             .into_any_element(),

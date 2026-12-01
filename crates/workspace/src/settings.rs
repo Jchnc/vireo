@@ -764,9 +764,9 @@ pub struct WorkbenchSettings {
     /// The name of the icon theme that picks the icons of files and
     /// folders; the default is used when none has this name.
     pub icon_theme: String,
-    /// Hold still instead of animating: switches jump to their new state and
-    /// loading indicators stop moving.
-    pub reduce_motion: bool,
+    /// Hold still instead of animating: `system` follows the operating system, `on` reduces
+    /// motion and `off` allows it.
+    pub reduce_motion: ReduceMotion,
     /// The color that tells the window apart from the others: a hex code such as `#5b8def`,
     /// `auto` to derive one from the repository's remote or the folder's name, or empty for
     /// none. A folder's own settings file sets it, which shares the color with the folder.
@@ -799,7 +799,7 @@ impl Default for WorkbenchSettings {
             scrollbars: Scrollbars::default(),
             file_icons: true,
             icon_theme: IconThemeRegistry::DEFAULT.to_owned(),
-            reduce_motion: false,
+            reduce_motion: ReduceMotion::default(),
             accent_color: String::new(),
             accent_intensity: AccentIntensity::default(),
             open_links: LinkPolicy::default(),
@@ -856,6 +856,55 @@ pub enum TabPosition {
     Top,
     /// A list down the left side of the group.
     Side,
+}
+
+/// Whether the interface holds still instead of animating.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReduceMotion {
+    /// As the operating system's setting for animations says.
+    #[default]
+    System,
+    /// Hold still: switches jump to their new state, loading indicators stop and what
+    /// appears does so at once.
+    On,
+    /// Animate, whatever the system says.
+    Off,
+}
+
+impl ReduceMotion {
+    /// What decides whether the application reduces motion.
+    pub fn preference(self) -> vireo_ui::motion::Preference {
+        match self {
+            Self::System => vireo_ui::motion::Preference::System,
+            Self::On => vireo_ui::motion::Preference::Reduce,
+            Self::Off => vireo_ui::motion::Preference::Allow,
+        }
+    }
+}
+
+/// An earlier version had a switch: `true` reads as `on` and `false` as `off`.
+impl<'de> Deserialize<'de> for ReduceMotion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Word {
+            System,
+            On,
+            Off,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Switch(bool),
+            Word(Word),
+        }
+        Ok(match Written::deserialize(deserializer)? {
+            Written::Switch(true) | Written::Word(Word::On) => Self::On,
+            Written::Switch(false) | Written::Word(Word::Off) => Self::Off,
+            Written::Word(Word::System) => Self::System,
+        })
+    }
 }
 
 /// When the scrollbars of the lists and panels show.
@@ -1093,7 +1142,7 @@ impl Settings {
             vireo_ui::set_font_overrides(overrides, cx);
         }
         crate::file_icons::choose_theme(&self.workbench.icon_theme, cx);
-        cx.set_reduce_motion(self.workbench.reduce_motion);
+        vireo_ui::motion::prefer(self.workbench.reduce_motion.preference(), cx);
         vireo_ui::show_scrollbars_always(self.workbench.scrollbars == Scrollbars::Always, cx);
         let trust = crate::trust::Trust::from_settings(&self.security);
         if cx.try_global::<crate::trust::Trust>() != Some(&trust) {
@@ -1550,12 +1599,52 @@ mod tests {
     }
 
     #[test]
-    fn motion_is_on_unless_reduced() {
-        assert!(!Settings::default().workbench.reduce_motion);
-        let still =
-            Settings::parse(r#"{ "workbench": { "reduce_motion": true } }"#).expect("valid");
-        assert!(still.workbench.reduce_motion);
+    fn motion_follows_the_system_unless_set() {
+        assert_eq!(
+            Settings::default().workbench.reduce_motion,
+            ReduceMotion::System
+        );
+        let read = |text: &str| {
+            Settings::parse(text)
+                .expect("valid")
+                .workbench
+                .reduce_motion
+        };
+        assert_eq!(
+            read(r#"{ "workbench": { "reduce_motion": "on" } }"#),
+            ReduceMotion::On
+        );
+        assert_eq!(
+            read(r#"{ "workbench": { "reduce_motion": "off" } }"#),
+            ReduceMotion::Off
+        );
         assert!(rejected(r#"{ "workbench": { "reduce_motion": "yes" } }"#));
+    }
+
+    #[test]
+    fn the_switch_of_an_earlier_version_still_reads() {
+        let read = |text: &str| {
+            Settings::parse(text)
+                .expect("valid")
+                .workbench
+                .reduce_motion
+        };
+        assert_eq!(
+            read(r#"{ "workbench": { "reduce_motion": true } }"#),
+            ReduceMotion::On
+        );
+        assert_eq!(
+            read(r#"{ "workbench": { "reduce_motion": false } }"#),
+            ReduceMotion::Off
+        );
+    }
+
+    #[test]
+    fn each_choice_of_motion_has_a_preference_of_its_own() {
+        use vireo_ui::motion::Preference;
+        assert_eq!(ReduceMotion::System.preference(), Preference::System);
+        assert_eq!(ReduceMotion::On.preference(), Preference::Reduce);
+        assert_eq!(ReduceMotion::Off.preference(), Preference::Allow);
     }
 
     #[test]

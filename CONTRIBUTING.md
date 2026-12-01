@@ -93,7 +93,11 @@ What is shown while something loads comes from `vireo_ui::loading`. Never write 
 | A list or page whose shape is known | `SkeletonRows` (`Lead::Dot` for commits, `Lead::Icon` for files), or `Skeleton` blocks |
 | A tree folder being listed | `Disclosure::Loading` in its `ListRow` |
 
-All of them hold still when `workbench.reduce_motion` is on; `Switch` does too. Anything else that animates uses GPUI's `AnimationExt` so it follows the setting.
+All of them hold still when motion is reduced (`workbench.reduce_motion`, which follows the operating system by default); `Switch` does too.
+
+### Motion
+
+Everything that moves takes its time and curve from `vireo_ui::motion`, so that the interface moves in one way: `FAST` (120 ms) for a small change, such as a menu, a tip or a popup appearing, and `STANDARD` (180 ms) for a larger one, such as a dialog, a notice or a panel. What arrives eases out (`enter`) and what travels eases in and out (`travel`). A floating surface that appears is wrapped with `motion::appear`, and a piece of the window that is shown or hidden with `motion::fade_in`; both start part way, so that what appears is on screen and takes input from its first frame, and both hold still when motion is reduced. Do not write a duration or a curve in a component, and do not animate what a person is typing into or waiting on: a key or a click is never held back for an animation. Anything else that animates uses GPUI's `AnimationExt`, which follows the setting.
 
 ### Title bar
 

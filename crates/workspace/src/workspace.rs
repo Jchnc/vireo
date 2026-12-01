@@ -1904,9 +1904,9 @@ impl Render for Workspace {
 
         let main = self.render_main(window, cx);
         let (body, _) = panel::body_of(window.viewport_size().height.as_f32());
-        let bottom = self
-            .bottom_view(cx)
-            .map(|view| self.render_panel(view, body, cx));
+        let bottom_view = self.bottom_view(cx);
+        let reveal = self.parts.panel_reveal(bottom_view.is_some());
+        let bottom = bottom_view.map(|view| self.render_panel(view, body, reveal, cx));
         let dragging = self.dragged_edge();
         let fills = self.panel_fills();
 

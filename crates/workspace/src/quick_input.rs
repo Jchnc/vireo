@@ -800,7 +800,7 @@ impl Render for QuickInput {
         let reason = self.render_reason(cx);
         let remember = self.render_remember(cx);
 
-        popover(v_flex(), &theme, Surface::Large)
+        let card = popover(v_flex(), &theme, Surface::Large)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -836,7 +836,8 @@ impl Render for QuickInput {
             .children(list)
             .children(reason)
             .children(remember)
-            .child(vireo_ui::occlusion::occluder(zoomed(8.0)))
+            .child(vireo_ui::occlusion::occluder(zoomed(8.0)));
+        vireo_ui::motion::appear(card, "quick-input-in", cx)
     }
 }
 

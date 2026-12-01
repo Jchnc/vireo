@@ -315,6 +315,8 @@ impl Workspace {
     }
 
     fn poll_user_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The system's setting for animations may have changed since the last look.
+        vireo_ui::motion::follow_system(cx);
         let text = settings_path().and_then(|path| std::fs::read_to_string(path).ok());
         if layers::user_file_changed(text.as_deref(), cx) {
             self.apply_user_settings(text.as_deref(), "Settings reloaded.", window, cx);
@@ -432,9 +434,9 @@ impl Workspace {
         self.sync_search_index(cx);
         self.sync_browser_devices(cx);
         self.apply_requests_settings(cx);
+        self.sync_trust(window, cx);
         let history = local_history::limits(&self.window_settings.local_history);
         for project in &self.projects {
-        self.sync_trust(window, cx);
             project
                 .scm
                 .panel

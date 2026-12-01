@@ -27,9 +27,9 @@ use crate::{
     v_flex,
 };
 
-const NOTIFICATION_TRANSITION_DURATION: Duration = Duration::from_millis(400);
-const NOTIFICATION_EXIT_DURATION: Duration = Duration::from_millis(200);
-const NOTIFICATION_TRANSITION_OFFSET: Pixels = px(96.);
+const NOTIFICATION_TRANSITION_DURATION: Duration = crate::theme::DURATION_NORMAL;
+const NOTIFICATION_EXIT_DURATION: Duration = crate::theme::DURATION_FAST;
+const NOTIFICATION_TRANSITION_OFFSET: Pixels = px(24.);
 const DEFAULT_NOTIFICATION_WIDTH: Pixels = px(382.);
 const NOTIFICATION_ADVANCE_INTERVAL: Duration = Duration::from_millis(50);
 struct DismissRequest;

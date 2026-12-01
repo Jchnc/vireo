@@ -6,6 +6,7 @@ use vireo_ui::gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Styled as _, Window, div,
 };
+use vireo_ui::motion::fade_in;
 use vireo_ui::{Edge, Press, ResizeHandle};
 
 use super::{TITLE_BAR_HEIGHT, Workspace};
@@ -147,9 +148,10 @@ impl Workspace {
         &self,
         view: AnyElement,
         body: f32,
+        reveal: Option<u32>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        div()
+    ) -> AnyElement {
+        let panel = div()
             .relative()
             .when(self.panel.maximized, |panel| panel.flex_1().min_h_0())
             .when(!self.panel.maximized, |panel| {
@@ -164,7 +166,12 @@ impl Workspace {
                     .on_press(
                         cx.listener(|this, press: &Press, _, cx| this.press_panel_edge(*press, cx)),
                     ),
-            )
+            );
+        // Shown again after being hidden, the panel fades in.
+        match reveal {
+            Some(times) => fade_in(panel, ("panel-in", times)).into_any_element(),
+            None => panel.into_any_element(),
+        }
     }
 
     /// The edge being dragged, if any.

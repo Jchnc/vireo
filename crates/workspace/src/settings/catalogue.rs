@@ -843,8 +843,8 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Motion",
         title: "Reduce Motion",
-        description: "Hold still instead of animating: switches jump to their new state, and loading indicators stop moving.",
-        kind: Kind::Bool,
+        description: "Hold still instead of animating: switches jump to their new state, loading indicators stop moving, and menus, tips and dialogs appear at once. System follows the operating system's setting for animations.",
+        kind: Kind::Enum(&[("system", "System"), ("on", "Reduce"), ("off", "Allow")]),
     },
     SettingSpec {
         key: "workbench.accent_color",

@@ -1185,7 +1185,7 @@ impl Render for GoTo {
         };
         let footer = self.render_footer(&query, panel >= FOOTER_ROOM, cx);
 
-        surface
+        let card = surface
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -1216,6 +1216,7 @@ impl Render for GoTo {
             .children(tries)
             .child(div().w_full().p(zoomed(LIST_INSET)).child(body))
             .children(footer)
-            .child(vireo_ui::occlusion::occluder(zoomed(10.0)))
+            .child(vireo_ui::occlusion::occluder(zoomed(10.0)));
+        vireo_ui::motion::appear(card, "go-to-in", cx)
     }
 }
