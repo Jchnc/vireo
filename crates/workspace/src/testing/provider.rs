@@ -115,6 +115,17 @@ pub(crate) fn case_of(runner: &'static str, item: &TestItem, root: &Path) -> Tes
     }
 }
 
+/// The index in `roots` of the folder that holds the file of `item`, which is the first when it
+/// has none, a relative one, or one in no folder.
+pub(crate) fn folder_of(item: &TestItem, roots: &[PathBuf]) -> usize {
+    item.file
+        .as_deref()
+        .map(Path::new)
+        .filter(|file| file.is_absolute())
+        .and_then(|file| roots.iter().position(|root| file.starts_with(root)))
+        .unwrap_or(0)
+}
+
 /// What a result says, as events of the run.
 pub(crate) fn events_of(outcome: &TestOutcome, root: &Path) -> Vec<Event> {
     let status = match outcome.status {
@@ -167,6 +178,26 @@ mod tests {
             file: Some("tests/math.lua".to_owned()),
             line: Some(4),
         }
+    }
+
+    #[test]
+    fn a_test_goes_to_the_folder_that_holds_its_file() {
+        let base = std::env::temp_dir();
+        let roots = [base.join("a"), base.join("b")];
+        let at = |file: Option<String>| {
+            let mut test = item();
+            test.file = file;
+            folder_of(&test, &roots)
+        };
+        let path = |root: usize, name: &str| Some(roots[root].join(name).display().to_string());
+        assert_eq!(at(path(1, "lib.rs")), 1);
+        assert_eq!(at(path(0, "x.rs")), 0);
+        // No file, a relative one or one elsewhere is the first folder's.
+        let elsewhere = Some(base.join("c").join("x.rs").display().to_string());
+        assert_eq!(
+            (at(None), at(Some("src/lib.rs".to_owned())), at(elsewhere)),
+            (0, 0, 0)
+        );
     }
 
     #[test]

@@ -212,6 +212,12 @@ impl Workspace {
                 results,
                 ..
             } => self.provider_results(&provider, run, &results, cx),
+            Request::TestOutput {
+                provider,
+                run,
+                text,
+                ..
+            } => self.provider_output(&provider, run, &text),
             Request::TestJobEnded {
                 provider,
                 job,
