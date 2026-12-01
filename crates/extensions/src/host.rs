@@ -426,6 +426,26 @@ pub enum Request {
         /// Set when the script wants the answer.
         token: Option<Token>,
     },
+    /// The script reads the call stack of the stopped program of the running session. Answer
+    /// with the frames of the thread that stopped, top first, as a list of
+    /// `{ id, name, file, line, column }`, or an error when no session of the extension's
+    /// debuggers is stopped.
+    DebugStack {
+        /// Extension id.
+        extension: String,
+        /// Answered with the frames.
+        token: Token,
+    },
+    /// The script reads the variables of the frame it is looking at in the stopped program of the
+    /// running session. Answer with a list of `{ name, variables = { { name, value, type } } }`,
+    /// one for each scope that is cheap to read, or an error when no session of the extension's
+    /// debuggers is stopped.
+    DebugVariables {
+        /// Extension id.
+        extension: String,
+        /// Answered with the scopes.
+        token: Token,
+    },
     /// The script starts a debugging session with a configuration of one of its debuggers.
     /// Answer with `true` once it started, or an error that says why it did not.
     StartDebugging {

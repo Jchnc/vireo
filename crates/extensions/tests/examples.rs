@@ -629,6 +629,7 @@ fn the_dart_debugger_shows_what_the_session_does_and_talks_to_its_adapter() {
             reason: "breakpoint".to_owned(),
             description: None,
             thread: Some(1),
+            location: None,
         },
     );
     match received

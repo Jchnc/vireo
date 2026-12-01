@@ -5,11 +5,13 @@
 //! where the adapter came from; only the few places that tell the extension what happens ask
 //! which extension the session belongs to.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::future::{Either, select};
 use serde_json::Value;
+use vireo_dap::protocol::{Scopes, ScopesArguments, Variables, VariablesArguments};
 use vireo_dap::{AdapterCommand, Client, Connection, DapError, LaunchConfig};
 use vireo_extensions::{DebuggerConnection, Permission, Token};
 use vireo_ui::gpui::{AppContext as _, Context, Window};
@@ -17,11 +19,45 @@ use vireo_ui::gpui::{AppContext as _, Context, Window};
 use super::launch::{Launch, traffic_log};
 use crate::debug_console::Tone;
 use crate::extensions::{self, DebuggerSpec};
+use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::workspace::Workspace;
 
 /// How long a configuration provider may take to answer. It may ask the person something, so
 /// this is long, and it only keeps a session from waiting for ever.
 const PROVIDER_WAIT: Duration = Duration::from_secs(120);
+
+/// What a script that reads a stopped program is told while there is none.
+const NOT_STOPPED: &str = "No program of this extension's debuggers is stopped.";
+
+/// The scopes of a frame that are cheap to read, with their variables, as a script gets them.
+async fn read_scopes(client: &Client, frame_id: i64) -> Result<Value, String> {
+    let scopes = client
+        .request::<Scopes>(&ScopesArguments { frame_id })
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut out = Vec::new();
+    for scope in scopes.scopes.iter().filter(|scope| !scope.expensive) {
+        let variables = client
+            .request::<Variables>(&VariablesArguments {
+                variables_reference: scope.variables_reference,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        let variables: Vec<Value> = variables
+            .variables
+            .iter()
+            .map(|variable| {
+                serde_json::json!({
+                    "name": variable.name,
+                    "value": variable.value,
+                    "type": variable.type_name,
+                })
+            })
+            .collect();
+        out.push(serde_json::json!({ "name": scope.name, "variables": variables }));
+    }
+    Ok(Value::Array(out))
+}
 
 /// Where the adapter of an extension is.
 #[derive(Debug, PartialEq, Eq)]
@@ -95,6 +131,32 @@ fn debugger_for<'a>(specs: &'a [DebuggerSpec], language: &str) -> Option<&'a Deb
     })
 }
 
+/// The debuggers among `specs` that debug a program in one of `languages`, the names of the
+/// languages of the files of a folder, compared ignoring case, and that have a configuration to
+/// start.
+fn debuggers_for_languages<'a>(
+    specs: &'a [DebuggerSpec],
+    languages: &HashSet<String>,
+) -> Vec<&'a DebuggerSpec> {
+    specs
+        .iter()
+        .filter(|spec| {
+            spec.debugger
+                .languages
+                .iter()
+                .any(|language| languages.contains(&language.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+/// A debugger of an extension that F5 offers when nothing else says what to debug: the debugger,
+/// the folder whose files it debugs and the configuration it starts with.
+pub(super) struct Offer {
+    pub root: PathBuf,
+    pub spec: DebuggerSpec,
+    pub config: LaunchConfig,
+}
+
 /// What starts `spec` when nothing else is chosen: its first configuration that launches a
 /// program, in the folder `root`. A `program` that names a file that is not there is left out,
 /// so that the extension's configuration provider, which knows better, fills it in.
@@ -117,6 +179,95 @@ fn first_launch(spec: &DebuggerSpec, root: &Path) -> Option<LaunchConfig> {
 }
 
 impl Workspace {
+    /// The debuggers of extensions that debug the languages of the files in the folders that
+    /// are open, for what F5 offers when no file is open to say what to debug. Read from the
+    /// lists of files the folders have, which are in memory.
+    pub(super) fn extension_offers(&self, cx: &Context<Self>) -> Vec<Offer> {
+        let specs = extensions::debuggers(cx);
+        if specs.is_empty() {
+            return Vec::new();
+        }
+        let registry = vireo_editor_view::languages(cx);
+        let mut offers: Vec<Offer> = Vec::new();
+        for project in &self.projects {
+            let Some(index) = &project.index else {
+                continue;
+            };
+            // One lookup for each kind of file name, not for each file.
+            let kinds: HashSet<&str> = index
+                .paths()
+                .iter()
+                .map(|path| path.rsplit_once('.').map_or("", |(_, extension)| extension))
+                .collect();
+            let languages: HashSet<String> = kinds
+                .into_iter()
+                .filter(|extension| !extension.is_empty())
+                .filter_map(|extension| {
+                    registry.for_path(Path::new(&format!("file.{extension}")), None)
+                })
+                .map(|language| language.name().to_ascii_lowercase())
+                .collect();
+            for spec in debuggers_for_languages(&specs, &languages) {
+                let known = offers.iter().any(|offer| {
+                    offer.spec.extension == spec.extension
+                        && offer.spec.debugger.kind == spec.debugger.kind
+                });
+                if known {
+                    continue;
+                }
+                if let Some(config) = first_launch(spec, &project.root) {
+                    offers.push(Offer {
+                        root: project.root.clone(),
+                        spec: spec.clone(),
+                        config,
+                    });
+                }
+            }
+        }
+        offers
+    }
+
+    /// Offers the debuggers of extensions that fit the folders, in the quick input, when F5 has
+    /// nothing else to start; the one that is picked starts with its first configuration.
+    pub(super) fn offer_extension_debuggers(
+        &mut self,
+        offers: Vec<Offer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let several = self.has_several_folders();
+        let items: Vec<QuickItem> = offers
+            .iter()
+            .map(|offer| QuickItem {
+                label: format!("Debug with {}", offer.spec.debugger.label).into(),
+                detail: if several {
+                    format!(
+                        "{} \u{b7} {}",
+                        self.folder_label(&offer.root),
+                        offer.spec.name
+                    )
+                } else {
+                    offer.spec.name.clone()
+                }
+                .into(),
+                ..QuickItem::default()
+            })
+            .collect();
+        let options = QuickInputOptions {
+            title: Some("Nothing to debug yet".into()),
+            placeholder: "Pick a debugger for the files of this folder".into(),
+            items,
+            highlighted: Some(0),
+            ..QuickInputOptions::default()
+        };
+        self.show_quick_input(options, window, cx, move |this, _, item, _, window, cx| {
+            if let Some(offer) = item.and_then(|at| offers.into_iter().nth(at)) {
+                let launch = Launch::Config(Box::new(offer.config));
+                this.begin_debug(&launch, &offer.root, window, cx);
+            }
+        });
+    }
+
     /// What F5 starts when no configuration is chosen and none could be: the debugger of an
     /// extension for the language of the file that is open, with its first configuration.
     pub(super) fn extension_fallback(&self, cx: &Context<Self>) -> Option<(PathBuf, Launch)> {
@@ -318,6 +469,60 @@ impl Workspace {
         .detach();
     }
 
+    /// Answers the script that reads the call stack of the stopped program: what was read of
+    /// it already, so no request goes to the adapter.
+    pub(in crate::workspace) fn extension_debug_stack(
+        &mut self,
+        extension: &str,
+        token: &Token,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = self
+            .extension_stack(extension)
+            .map(|(frames, _)| {
+                Value::Array(
+                    frames
+                        .iter()
+                        .map(|frame| {
+                            let mut entry =
+                                serde_json::json!({ "id": frame.id, "name": frame.name });
+                            if let Some(place) = &frame.place {
+                                entry["file"] = place.path.display().to_string().into();
+                                entry["line"] = place.line.into();
+                                entry["column"] = place.column.into();
+                            }
+                            entry
+                        })
+                        .collect(),
+                )
+            })
+            .ok_or_else(|| NOT_STOPPED.to_owned());
+        extensions::answer(token, answer, cx);
+    }
+
+    /// Answers the script that reads the variables of the frame that is looked at: the scopes
+    /// that are cheap to read, each with its variables.
+    pub(in crate::workspace) fn extension_debug_variables(
+        &mut self,
+        extension: &str,
+        token: Token,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = self
+            .extension_stack(extension)
+            .and_then(|(_, frame)| Some((self.extension_client(extension)?, frame?)));
+        let Some((client, frame_id)) = read else {
+            extensions::answer(&token, Err(NOT_STOPPED.to_owned()), cx);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = read_scopes(&client, frame_id).await;
+            let _ = this.update(cx, |_, cx| extensions::answer(&token, answer, cx));
+        })
+        .detach();
+    }
+
     /// Starts the session a script asked for, in the project that is open.
     pub(in crate::workspace) fn extension_start_debugging(
         &mut self,
@@ -408,6 +613,21 @@ mod tests {
         let specs = [dart];
         assert!(debugger_for(&specs, "dart").is_some());
         assert!(debugger_for(&specs, "Rust").is_none());
+    }
+
+    #[test]
+    fn the_debuggers_offered_are_those_for_languages_the_files_are_in() {
+        let dart = spec(
+            json!({ "type": "d", "label": "D", "program": "d", "languages": ["Dart", "Flutter"] }),
+        );
+        let zig = spec(json!({ "type": "z", "label": "Z", "program": "z", "languages": ["Zig"] }));
+        let none = spec(json!({ "type": "n", "label": "N", "program": "n" }));
+        let specs = [dart, zig, none];
+        let present: HashSet<String> = ["rust", "dart"].map(str::to_owned).into();
+        let offered = debuggers_for_languages(&specs, &present);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].debugger.kind, "d");
+        assert!(debuggers_for_languages(&specs, &HashSet::new()).is_empty());
     }
 
     #[test]

@@ -198,6 +198,12 @@ impl Workspace {
                 arguments,
                 token,
             } => self.extension_debug_request(&extension, command, arguments, token, window, cx),
+            Request::DebugStack { extension, token } => {
+                self.extension_debug_stack(&extension, &token, cx);
+            }
+            Request::DebugVariables { extension, token } => {
+                self.extension_debug_variables(&extension, token, window, cx);
+            }
             Request::StartDebugging {
                 extension,
                 config,

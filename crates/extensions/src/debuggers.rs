@@ -192,6 +192,8 @@ pub enum DebugEvent {
         description: Option<String>,
         /// The thread, when the adapter says which.
         thread: Option<i64>,
+        /// Where the thread is, once its stack was read, when the code is a file.
+        location: Option<StopLocation>,
     },
     /// The session is over.
     Terminated,
@@ -202,6 +204,17 @@ pub enum DebugEvent {
         /// What it carries.
         body: Value,
     },
+}
+
+/// Where a stopped program is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopLocation {
+    /// The file.
+    pub file: String,
+    /// The line, counted from 1.
+    pub line: u32,
+    /// The column, counted from 1.
+    pub column: u32,
 }
 
 /// The names of Vireo's own adapters, which an extension's debugger cannot take.

@@ -592,15 +592,19 @@ impl Workspace {
     }
 
     /// The debuggers of extensions changed, and the JSON servers know launch files by what they
-    /// were told when they started: they start again, when there are any.
-    pub(crate) fn json_servers_stale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let running = self
-            .lsp
-            .servers
-            .keys()
-            .any(|key| matches!(key.language.as_str(), "JSON" | "JSONC"));
-        if running {
-            self.lsp_restart(window, cx);
+    /// were told when they started: they are told again, with the settings that match the
+    /// debuggers now. Their documents stay open and no other server is touched.
+    pub(crate) fn json_servers_stale(&mut self, cx: &mut Context<Self>) {
+        let debuggers = crate::extensions::debuggers(cx);
+        for (key, server) in &self.lsp.servers {
+            if !matches!(key.language.as_str(), "JSON" | "JSONC") {
+                continue;
+            }
+            if let Some(settings) =
+                extension_schema::server_settings(&key.language, &key.root, &debuggers)
+            {
+                server.handle.update_settings(&settings);
+            }
         }
     }
 

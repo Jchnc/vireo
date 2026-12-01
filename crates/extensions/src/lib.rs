@@ -45,7 +45,7 @@ pub use contributions::{
 pub use debuggers::{
     AdapterLaunch, AttributeKind, AttributeRequest, DebugEvent, DebuggerAttribute,
     DebuggerConfiguration, DebuggerConnection, DebuggerContribution, DebuggerVariant,
-    RESERVED_TYPES,
+    RESERVED_TYPES, StopLocation,
 };
 pub use decoration::{Decoration, DecorationKind, Tone};
 pub use error::ExtensionError;

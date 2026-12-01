@@ -404,7 +404,7 @@ A debugger that starts a program needs the `process` permission, or the manifest
 
 launch.json is completed and checked by a JSON Schema that Vireo writes from `attributes` and `configurations` of every extension that is switched on, so a new `type` is offered under `adapter` with its label, its attributes are completed with their descriptions and defaults, and a missing `required` one is reported (with the JSON language server installed). The entries of `configurations` are listed by `Debug: Add Launch Configuration` after the ones of Vireo's own. What the entry holds that is not a key of Vireo's own (`program`, `args`, `cwd`, `env`, `stopOnEntry`, `port`, `host`, `pid`) is handed to the adapter in its `launch` or `attach` request as it is written, with `${workspaceFolder}` replaced.
 
-With nothing chosen to run and no entry in launch.json, F5 on a file whose language is one of the debugger's `languages` starts the debugger with its first configuration that launches a program, the way the play buttons of Vireo's own languages debug a file. A `program` of that configuration that names a file that is not there is left out, so the configuration provider below can fill it in. The language is the one Vireo names for the file, or, for a language it does not highlight, the one it knows from the extension of the file (Dart, Swift, Ruby and a few others).
+With nothing chosen to run and no entry in launch.json, F5 on a file whose language is one of the debugger's `languages` starts the debugger with its first configuration that launches a program, the way the play buttons of Vireo's own languages debug a file. A `program` of that configuration that names a file that is not there is left out, so the configuration provider below can fill it in. The language is the one Vireo names for the file, or, for a language it does not highlight, the one it knows from the extension of the file (Dart, Swift, Ruby and a few others). With no file open at all, F5 looks at the files of the folders that are open: when some are in a language of a debugger, it offers the debugger in a list ("Debug with Dart") instead of saying there is nothing to debug, and the one picked starts with its first configuration.
 
 The extension starts when a session of its debugger begins (`onDebug:<type>`). Its script may fill the configuration in first, see [Debugging](#debugging).
 
@@ -967,7 +967,31 @@ end)
 ```lua
 vireo.debug.on(event, function(e) end)
 ```
-Hears about the sessions of the extension's own debuggers; nothing is delivered for the sessions of other adapters. `event` is `"started"` (`e.type`, `e.name`, `e.request` is `"launch"` or `"attach"`), `"stopped"` (`e.reason` as the adapter says it, `e.description`, `e.thread`), `"terminated"` and `"event"`, an event of the adapter that Vireo has no use for itself, such as one of the adapter's own (`e.name`, `e.body`).
+Hears about the sessions of the extension's own debuggers; nothing is delivered for the sessions of other adapters. `event` is `"started"` (`e.type`, `e.name`, `e.request` is `"launch"` or `"attach"`), `"stopped"` (`e.reason` as the adapter says it, `e.description`, `e.thread`, and where the program is: `e.file`, `e.line` and `e.column` counted from 1, left out when the code is not a file; it comes once the stack was read, a moment after the program stopped), `"terminated"` and `"event"`, an event of the adapter that Vireo has no use for itself, such as one of the adapter's own (`e.name`, `e.body`).
+
+```lua
+vireo.debug.stack(function(frames, err) end)
+```
+Reads the call stack of the stopped program: `frames` lists the frames of the thread that stopped, the top one first, each `{ id, name, file, line, column }` (`file`, `line` and `column` are nil for code that is not a file). The callback gets an error while the session is running or is not one of the extension's debuggers. It reads what Vireo has read already, so it costs no request to the adapter.
+
+```lua
+vireo.debug.stack(function(frames)
+	if frames then vireo.window.show_message(frames[1].name .. " at line " .. tostring(frames[1].line)) end
+end)
+```
+
+```lua
+vireo.debug.variables(function(scopes, err) end)
+```
+Reads the variables of the frame the person looks at: `scopes` lists the scopes that are cheap to read, such as the locals, each `{ name, variables = { { name, value, type } } }`; the children of a variable are not read, and a scope the adapter says is expensive is left out. The callback gets an error while the session is running.
+
+```lua
+vireo.debug.variables(function(scopes)
+	for _, scope in scopes or {} do
+		for _, variable in scope.variables do print(scope.name, variable.name, variable.value) end
+	end
+end)
+```
 
 ```lua
 vireo.debug.custom_request(command, arguments, function(body, err) end)

@@ -257,6 +257,13 @@ impl Workspace {
             Some((chosen.root, launches.find(&chosen.name)?))
         });
         let Some((root, launch)) = launch.or_else(|| self.extension_fallback(cx)) else {
+            // Nothing is open to say what to debug: the debuggers of extensions for the files
+            // of the folder are offered, calmly, in the quick input.
+            let offers = self.extension_offers(cx);
+            if !offers.is_empty() {
+                self.offer_extension_debuggers(offers, window, cx);
+                return;
+            }
             self.show_debug_view(window, cx);
             notify(
                 window,
