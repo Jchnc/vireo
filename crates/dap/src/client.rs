@@ -814,6 +814,7 @@ fn read_output<R: Read>(
     program: Option<&(&'static str, events_channel::UnboundedSender<Event>)>,
 ) {
     let mut pending = String::new();
+    let mut first = true;
     let mut chunk = [0_u8; 4096];
     // A character may be cut in two by the end of a chunk.
     let mut cut = Vec::new();
@@ -829,9 +830,14 @@ fn read_output<R: Read>(
         let text = String::from_utf8_lossy(&cut[..valid]).into_owned();
         cut.drain(..valid);
         if let Some((category, events)) = program {
+            let shown = if std::mem::take(&mut first) {
+                without_banner(&text)
+            } else {
+                &text
+            };
             let _ = events.unbounded_send(Event::Output(OutputEvent {
                 category: Some((*category).to_owned()),
-                output: text.clone(),
+                output: shown.to_owned(),
                 source: None,
                 line: None,
             }));
@@ -844,6 +850,18 @@ fn read_output<R: Read>(
     }
     if !pending.is_empty() {
         note_line(&pending, log, tail);
+    }
+}
+
+/// What an adapter that shares its streams with the program says first, about itself: Delve
+/// tells where it listens. It is not what the program prints.
+const ADAPTER_BANNER: &str = "DAP server listening at:";
+
+/// `text`, the first thing an adapter wrote, without the line it announces itself with.
+fn without_banner(text: &str) -> &str {
+    match text.strip_prefix(ADAPTER_BANNER) {
+        Some(rest) => rest.split_once('\n').map_or("", |(_, after)| after),
+        None => text,
     }
 }
 
@@ -1132,5 +1150,15 @@ mod tests {
         assert_eq!(text, "Name: caf\u{e9}\nbye\n");
         let lines: Vec<String> = lock(&tail).iter().cloned().collect();
         assert_eq!(lines, ["Name: caf\u{e9}", "bye"]);
+    }
+
+    #[test]
+    fn the_line_an_adapter_announces_itself_with_is_not_the_programs_output() {
+        assert_eq!(
+            without_banner("DAP server listening at: 127.0.0.1:5000\nstarting\n"),
+            "starting\n"
+        );
+        assert_eq!(without_banner("DAP server listening at: [::]:1\n"), "");
+        assert_eq!(without_banner("starting\n"), "starting\n");
     }
 }

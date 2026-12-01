@@ -26,7 +26,9 @@ use vireo_dap::protocol::{
     ThreadArguments, Threads, Variable, Variables, VariablesArguments,
 };
 use vireo_dap::session::{self, Plan};
-use vireo_dap::{Breakpoint, Breakpoints, Client, Event, Events, LogSink, Reverse};
+use vireo_dap::{
+    AdapterKind, Breakpoint, Breakpoints, Client, Event, Events, LaunchConfig, LogSink, Reverse,
+};
 
 /// How long a session may take before its adapter is killed.
 const LIMIT: Duration = Duration::from_secs(90);
@@ -444,7 +446,7 @@ pub struct Scenario {
 }
 
 /// Every session there is.
-pub const SCENARIOS: [Scenario; 12] = [
+pub const SCENARIOS: [Scenario; 14] = [
     Scenario {
         name: "debugpy-session",
         plan: python_session_plan,
@@ -496,6 +498,16 @@ pub const SCENARIOS: [Scenario; 12] = [
         drive: lldb_dap_session,
     },
     Scenario {
+        name: "delve-session",
+        plan: go_session_plan,
+        drive: go_session,
+    },
+    Scenario {
+        name: "delve-test",
+        plan: go_test_plan,
+        drive: go_test,
+    },
+    Scenario {
         name: "java-session",
         plan: java_demo_plan,
         drive: java_demo,
@@ -507,6 +519,7 @@ pub const SCENARIOS: [Scenario; 12] = [
     },
 ];
 
+const MAIN_GO: &str = include_str!("../fixtures/go/main.go");
 const DEMO_JAVA: &str = include_str!("../fixtures/Demo.java");
 const GREETER_KT: &str = include_str!("../fixtures/Greeter.kt");
 
@@ -698,6 +711,145 @@ fn kotlin_greeter(mut run: Run, work: &Path) {
     run.terminates();
     assert!(run.output.contains("Hello, Kotlin"), "{}", run.output);
     assert!(run.output.contains("total = 8"), "{}", run.output);
+    run.end();
+}
+
+/// The arguments Delve starts the package in `work` with, `mode` being `debug` for the program
+/// and `test` for its tests, which `args` choose among.
+fn go_arguments(work: &Path, mode: &str, args: &[&str]) -> Value {
+    let config = LaunchConfig {
+        name: "demo".to_owned(),
+        program: Some(work.display().to_string()),
+        cwd: Some(work.display().to_string()),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        // The program is built into the folder, where the recording can name it.
+        extra: serde_json::Map::from_iter([
+            ("mode".to_owned(), json!(mode)),
+            ("output".to_owned(), json!(work.join("demo-debug"))),
+        ]),
+        ..LaunchConfig::default()
+    };
+    config
+        .arguments(AdapterKind::Delve)
+        .expect("arguments for Delve")
+}
+
+/// A breakpoint in the loop of `main` that waits for the last round, one on the call of
+/// `Area` (so that stepping in has somewhere to go), and a logpoint in the loop of `Area`.
+fn go_session_plan(work: &Path) -> Plan {
+    let source = work.join("main.go");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(
+        &source,
+        Breakpoint {
+            condition: Some("round == 2".to_owned()),
+            ..Breakpoint::new(line_of(MAIN_GO, "counter += round"))
+        },
+    );
+    breakpoints.set(
+        &source,
+        Breakpoint::new(line_of(MAIN_GO, "area := Area(shape)")),
+    );
+    breakpoints.set(
+        &source,
+        Breakpoint {
+            log_message: Some("corner {i}".to_owned()),
+            ..Breakpoint::new(line_of(MAIN_GO, "total += corner.X"))
+        },
+    );
+    plan("delve", go_arguments(work, "debug", &[]), breakpoints)
+}
+
+/// A Go program: a conditional breakpoint, nested values, expressions, a logpoint, stepping
+/// in and out, and the output the program prints.
+fn go_session(mut run: Run, work: &Path) {
+    let _ = work;
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.name, "main.main");
+    assert_eq!(top.line, line_of(MAIN_GO, "counter += round"));
+    let locals = run.locals(top.id, "locals");
+    assert_eq!(variable(&locals, "round").value, "2");
+    assert_eq!(variable(&locals, "counter").value, "1");
+
+    run.go::<Continue>(thread);
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.line, line_of(MAIN_GO, "area := Area(shape)"));
+    let locals = run.locals(top.id, "locals");
+    let shape = variable(&locals, "shape");
+    assert!(shape.variables_reference > 0, "{shape:?}");
+    let fields = run.children(shape.variables_reference);
+    assert_eq!(variable(&fields, "Name").value, "\"square\"");
+    let corners = run.children(variable(&fields, "Corners").variables_reference);
+    assert_eq!(corners.len(), 4, "{corners:?}");
+    let first = run.children(corners[1].variables_reference);
+    assert_eq!(variable(&first, "X").value, "4");
+    // The three contexts an expression is read in.
+    assert_eq!(run.evaluate(top.id, "len(shape.Corners) + 1", "watch"), "5");
+    assert_eq!(run.evaluate(top.id, "counter * 2", "repl"), "6");
+    assert_eq!(run.evaluate(top.id, "shape.Name", "hover"), "\"square\"");
+    run.set_and_check(top.id, "locals", "counter", "7");
+    run.set_and_check(top.id, "locals", "counter", "3");
+
+    run.step::<StepIn>(thread);
+    let frames = run.frames(thread);
+    assert_eq!(
+        (frames[0].name.as_str(), frames[1].name.as_str()),
+        ("main.Area", "main.main")
+    );
+    // The call stops at the function's first line, and a variable exists once it is declared.
+    run.step::<Next>(thread);
+    run.step::<Next>(thread);
+    assert_eq!(
+        variable(&run.locals(run.top(thread).id, "locals"), "total").value,
+        "0"
+    );
+    run.step::<StepOut>(thread);
+    assert_eq!(run.top(thread).name, "main.main");
+
+    run.go::<Continue>(thread);
+    run.terminates();
+    let printed = run.output.replace("\r\n", "\n");
+    assert!(printed.contains("starting"), "{printed}");
+    assert!(printed.contains("square area 16 counter 3"), "{printed}");
+    assert!(printed.contains("corner 0"), "{printed}");
+    run.end();
+}
+
+/// `TestArea`, run by Delve as `go test` would, with a breakpoint in the function it tests.
+fn go_test_plan(work: &Path) -> Plan {
+    let source = work.join("main.go");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(
+        &source,
+        Breakpoint::new(line_of(MAIN_GO, "return total / 2")),
+    );
+    plan(
+        "delve",
+        go_arguments(work, "test", &["-test.v", "-test.run", "^TestArea$"]),
+        breakpoints,
+    )
+}
+
+/// The test stops in the code it tests, and its own verdict is in the output.
+fn go_test(mut run: Run, work: &Path) {
+    let _ = work;
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let frames = run.frames(thread);
+    assert_eq!(frames[0].name, "demo.Area");
+    assert_eq!(frames[1].name, "demo.TestArea");
+    let locals = run.locals(frames[0].id, "locals");
+    assert_eq!(variable(&locals, "total").value, "8");
+    run.go::<Continue>(thread);
+    run.terminates();
+    let printed = run.output.replace("\r\n", "\n");
+    assert!(printed.contains("--- PASS: TestArea"), "{printed}");
+    assert!(!printed.contains("TestOther"), "{printed}");
+    assert_eq!(run.exited, Some(0));
     run.end();
 }
 
@@ -933,10 +1085,8 @@ fn node_arguments(program: &Path, extra: &Value) -> Value {
         .as_object_mut()
         .expect("an object")
         .extend(extra.as_object().expect("an object").clone());
-    let config: vireo_dap::LaunchConfig = serde_json::from_value(entry).expect("a configuration");
-    config
-        .arguments(vireo_dap::AdapterKind::JsDebug)
-        .expect("arguments")
+    let config: LaunchConfig = serde_json::from_value(entry).expect("a configuration");
+    config.arguments(AdapterKind::JsDebug).expect("arguments")
 }
 
 /// Breakpoints on the line that calls `total`, on its loop under a condition, and a logpoint

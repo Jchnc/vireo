@@ -27,6 +27,9 @@ pub enum AdapterKind {
     /// debug server of its own for each session and says which port it listens on; see
     /// [`crate::java`].
     JavaDebug,
+    /// `Delve`, the Go debugger, which speaks the protocol itself in its `dap` mode: it listens
+    /// on a local port, builds the program or its tests, and runs them.
+    Delve,
 }
 
 /// The argument that makes Vireo's own program an adapter of the Java virtual machine.
@@ -34,13 +37,14 @@ pub const JVM_ADAPTER_FLAG: &str = "--jvm-debug-adapter";
 
 impl AdapterKind {
     /// Every adapter, in the order they are preferred for the languages they share.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::CodeLldb,
         Self::LldbDap,
         Self::DebugPy,
         Self::JsDebug,
         Self::Jvm,
         Self::JavaDebug,
+        Self::Delve,
     ];
 
     /// The name launch configurations call it by.
@@ -52,6 +56,7 @@ impl AdapterKind {
             Self::JsDebug => "js-debug",
             Self::Jvm => "jvm",
             Self::JavaDebug => "java-debug",
+            Self::Delve => "delve",
         }
     }
 
@@ -64,6 +69,7 @@ impl AdapterKind {
             Self::JsDebug => "js-debug",
             Self::Jvm => "Java and Kotlin",
             Self::JavaDebug => "Java Debug plugin",
+            Self::Delve => "Delve",
         }
     }
 
@@ -75,6 +81,7 @@ impl AdapterKind {
             Self::JsDebug => "JavaScript and TypeScript",
             Self::Jvm => "Java and Kotlin",
             Self::JavaDebug => "Java",
+            Self::Delve => "Go",
         }
     }
 
@@ -99,6 +106,9 @@ impl AdapterKind {
                  VIREO_JAVA_DEBUG_PLUGIN. The one that VS Code's Java debugger carries is found \
                  by itself."
             }
+            Self::Delve => {
+                "Install it with `go install github.com/go-delve/delve/cmd/dlv@latest`, which                  puts `dlv` in the bin folder of GOPATH; Vireo looks there and on the PATH."
+            }
         }
     }
 
@@ -111,6 +121,7 @@ impl AdapterKind {
             "js-debug" | "pwa-node" | "node" | "node2" => Some(Self::JsDebug),
             "jvm" | "java" | "kotlin" | "jdk" => Some(Self::Jvm),
             "java-debug" | "jdtls" => Some(Self::JavaDebug),
+            "delve" | "dlv" | "dlv-dap" | "go" => Some(Self::Delve),
             _ => None,
         }
     }
@@ -122,6 +133,7 @@ impl AdapterKind {
             Self::LldbDap => &["lldb-dap", "lldb-vscode"],
             Self::DebugPy => &["python", "python3", "py"],
             Self::JsDebug => &["node"],
+            Self::Delve => &["dlv"],
             Self::Jvm | Self::JavaDebug => &[],
         }
     }
@@ -143,8 +155,12 @@ impl AdapterKind {
             ),
             // The script goes in front of these, where it is known: `Adapter::js_debug`.
             Self::JsDebug => (
-                vec!["{port}".to_owned(), JS_DEBUG_HOST.to_owned()],
+                vec!["{port}".to_owned(), LOOPBACK.to_owned()],
                 Connection::Server,
+            ),
+            Self::Delve => (
+                vec!["dap".to_owned(), format!("--listen={LOOPBACK}:{{port}}")],
+                Connection::Tcp,
             ),
         };
         AdapterCommand {
@@ -157,9 +173,9 @@ impl AdapterKind {
     }
 }
 
-/// Where js-debug listens: an address, because "localhost" may be the IPv6 one, which the client
-/// does not connect to.
-const JS_DEBUG_HOST: &str = "127.0.0.1";
+/// Where js-debug and Delve listen: an address, because "localhost" may be the IPv6 one, which
+/// the client does not connect to.
+const LOOPBACK: &str = "127.0.0.1";
 
 /// The script that is js-debug's server, in the folder it is unpacked to or one that holds it.
 const JS_DEBUG_SCRIPT: &str = "dapDebugServer.js";
@@ -212,6 +228,9 @@ pub fn find(kind: AdapterKind, configured: Option<&Path>) -> Result<Adapter, Dap
         // It runs inside the language server, which the editor asks for it.
         return Err(DapError::NotFound(kind.label().to_owned()));
     }
+    if kind == AdapterKind::Delve && configured.is_none() {
+        return find_delve();
+    }
     if let Some(path) = configured {
         let program =
             which::which(path).map_err(|_| DapError::NotFound(path.display().to_string()))?;
@@ -225,6 +244,38 @@ pub fn find(kind: AdapterKind, configured: Option<&Path>) -> Result<Adapter, Dap
     program
         .map(|program| Adapter::at(kind, program))
         .ok_or_else(|| DapError::NotFound(kind.label().to_owned()))
+}
+
+/// Finds Delve: `dlv` on the `PATH`, or in the folders `go install` puts it in, which are
+/// often not on it.
+fn find_delve() -> Result<Adapter, DapError> {
+    let kind = AdapterKind::Delve;
+    let program = which::which("dlv")
+        .ok()
+        .or_else(|| {
+            delve_places()
+                .into_iter()
+                .map(|folder| folder.join(DELVE_PROGRAM))
+                .find(|program| program.is_file())
+        })
+        .ok_or_else(|| DapError::NotFound(kind.label().to_owned()))?;
+    Ok(Adapter::at(kind, program))
+}
+
+/// The name of Delve's executable.
+const DELVE_PROGRAM: &str = if cfg!(windows) { "dlv.exe" } else { "dlv" };
+
+/// The folders `go install` puts programs in: `GOBIN`, the `bin` of each folder of `GOPATH`,
+/// and the `go/bin` of the home folder, which is where `GOPATH` points by default.
+fn delve_places() -> Vec<PathBuf> {
+    let from = |variable: &str| std::env::var_os(variable);
+    let mut places: Vec<PathBuf> = from("GOBIN").map(PathBuf::from).into_iter().collect();
+    if let Some(paths) = from("GOPATH") {
+        places.extend(std::env::split_paths(&paths).map(|path| path.join("bin")));
+    }
+    let home = from("USERPROFILE").or_else(|| from("HOME"));
+    places.extend(home.map(|home| PathBuf::from(home).join("go/bin")));
+    places
 }
 
 /// Finds js-debug: the server script that `configured` is or holds, or else the one a VS Code
@@ -397,6 +448,22 @@ mod tests {
             Some(extension.join(JS_DEBUG_SCRIPT))
         );
         assert_eq!(js_debug_script(&folder.path().join("none")), None);
+    }
+
+    #[test]
+    fn delve_listens_on_a_port_and_is_named_the_way_go_editors_name_it() {
+        let delve = Adapter::at(AdapterKind::Delve, PathBuf::from("dlv"));
+        assert_eq!(delve.command.args, ["dap", "--listen=127.0.0.1:{port}"]);
+        // The program it runs shares its output streams.
+        assert_eq!(delve.command.connection, Connection::Tcp);
+        for name in ["delve", "dlv", "go"] {
+            assert_eq!(AdapterKind::from_name(name), Some(AdapterKind::Delve));
+        }
+        assert!(
+            AdapterKind::Delve
+                .install_hint()
+                .contains("go install github.com/go-delve/delve/cmd/dlv@latest")
+        );
     }
 
     #[test]

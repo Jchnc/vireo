@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(parsed.problems[1].message, "the name is empty");
         assert_eq!(
             parsed.problems[2].message,
-            "the adapter \"gdb\" is not one of codelldb, lldb-dap, debugpy, js-debug and java"
+            "the adapter \"gdb\" is not one of codelldb, lldb-dap, debugpy, js-debug, java and delve"
         );
         assert_eq!(
             parsed.problems[3].located(),

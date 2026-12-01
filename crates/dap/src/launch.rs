@@ -34,7 +34,7 @@ pub enum RequestKind {
 pub struct LaunchConfig {
     /// What the list of configurations shows.
     pub name: String,
-    /// The adapter to use: `codelldb`, `lldb-dap`, `debugpy`, `js-debug` or `java`; the one that
+    /// The adapter to use: `codelldb`, `lldb-dap`, `debugpy`, `js-debug`, `java` or `delve`; the one that
     /// suits the program when absent.
     #[serde(default, alias = "type")]
     pub adapter: Option<String>,
@@ -88,6 +88,7 @@ impl LaunchConfig {
             "py" => AdapterKind::DebugPy,
             "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => AdapterKind::JsDebug,
             "java" | "kt" | "kts" | "class" | "jar" => AdapterKind::Jvm,
+            "go" => AdapterKind::Delve,
             _ => AdapterKind::CodeLldb,
         }
     }
@@ -129,7 +130,7 @@ impl LaunchConfig {
                 .ok_or_else(|| {
                     DapError::Config(format!(
                         "\"{}\": the adapter \"{name}\" is not one of codelldb, lldb-dap, \
-                         debugpy, js-debug and java.",
+                         debugpy, js-debug, java and delve.",
                         self.name
                     ))
                 });
@@ -259,6 +260,75 @@ impl LaunchConfig {
         Ok(Value::Object(arguments))
     }
 
+    /// The arguments of Delve, which `arguments` has started with the fields the configuration
+    /// has besides. To launch, `program` is a package of the module or a file of it, which Delve
+    /// builds and runs (`mode` `debug`), or the tests of the package (`test`), or a program built
+    /// already (`exec`). To attach, a process of this machine, or a headless Delve at a port.
+    fn delve_arguments(&self, mut arguments: Map<String, Value>) -> Result<Value, DapError> {
+        let missing = |what: &str| {
+            Err(DapError::Config(format!(
+                "\"{}\" has no {what}, which {} needs.",
+                self.name,
+                AdapterKind::Delve.label()
+            )))
+        };
+        let mut set = |key: &str, value: Value| {
+            arguments.insert(key.to_owned(), value);
+        };
+        set("name", json!(self.name));
+        match self.request {
+            RequestKind::Launch => {
+                let Some(program) = &self.program else {
+                    return missing("program");
+                };
+                let mode = self
+                    .extra
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("debug");
+                set("request", json!("launch"));
+                set("mode", json!(mode));
+                set("program", json!(program));
+                set("args", json!(self.args));
+                set("cwd", json!(self.cwd));
+                set("env", json!(self.env));
+                set("stopOnEntry", json!(self.stop_on_entry));
+                if mode != "exec" {
+                    // Delve builds from where it runs, and puts the program there unless it is
+                    // told where: the package's own folder is where the module is found, and the
+                    // temporary folder is where the build belongs.
+                    let program = Path::new(program);
+                    let is_file = program
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("go"));
+                    let dir = program.parent().filter(|_| is_file).unwrap_or(program);
+                    for (key, value) in [
+                        ("dlvCwd", json!(dir)),
+                        ("output", json!(go_build_output(&self.name))),
+                    ] {
+                        if !self.extra.contains_key(key) {
+                            set(key, value);
+                        }
+                    }
+                }
+            }
+            RequestKind::Attach => {
+                set("request", json!("attach"));
+                if let Some(pid) = self.pid {
+                    set("mode", json!("local"));
+                    set("processId", json!(pid));
+                } else if let Some(port) = self.port {
+                    set("mode", json!("remote"));
+                    set("host", json!(self.host.as_deref().unwrap_or("127.0.0.1")));
+                    set("port", json!(port));
+                } else {
+                    return missing("pid or port");
+                }
+            }
+        }
+        Ok(Value::Object(arguments))
+    }
+
     /// The arguments of the `launch` or `attach` request of an adapter that Vireo has no
     /// knowledge of: the fields of the entry, as it was written, under their own names, `type`
     /// being `kind`. Whatever the entry left out is left out.
@@ -316,6 +386,7 @@ impl LaunchConfig {
         match adapter {
             AdapterKind::Jvm => return self.jvm_arguments(arguments),
             AdapterKind::JavaDebug => return self.java_arguments(arguments),
+            AdapterKind::Delve => return self.delve_arguments(arguments),
             _ => {}
         }
         let mut set = |key: &str, value: Value| {
@@ -355,7 +426,7 @@ impl LaunchConfig {
                         set("env", json!(self.env));
                         set("console", json!(self.console()));
                     }
-                    AdapterKind::Jvm | AdapterKind::JavaDebug => {
+                    AdapterKind::Jvm | AdapterKind::JavaDebug | AdapterKind::Delve => {
                         unreachable!("Java is read by its own functions")
                     }
                 }
@@ -397,6 +468,20 @@ impl LaunchConfig {
         }
         Ok(Value::Object(arguments))
     }
+}
+
+/// Where Delve puts the program it builds for the configuration `name`: a file of the temporary
+/// folder that belongs to this process, so that nothing is left in the project and two windows
+/// do not write the same file.
+fn go_build_output(name: &str) -> PathBuf {
+    let name: String = name
+        .chars()
+        .map(|ch| if ch.is_alphanumeric() { ch } else { '-' })
+        .collect();
+    let extension = if cfg!(windows) { ".exe" } else { "" };
+    std::env::temp_dir()
+        .join("vireo-delve")
+        .join(format!("{name}-{}{extension}", std::process::id()))
 }
 
 /// The environment as `NAME=value` texts, which `lldb-dap` reads.
@@ -697,5 +782,69 @@ mod tests {
             Some(vec![AdapterKind::LldbDap])
         );
         assert_eq!(adapters(r#"{"name": "A", "adapter": "gdb"}"#), None);
+        assert_eq!(
+            adapters(r#"{"name": "A", "program": "cmd/app/main.go"}"#),
+            Some(vec![AdapterKind::Delve])
+        );
+    }
+
+    #[test]
+    fn a_go_program_is_built_by_delve_in_its_own_folder_and_out_of_the_project() {
+        let launch = config(
+            r#"{"name": "Serve", "adapter": "delve", "program": "/work/cmd/app",
+                "args": ["-v"], "env": {"A": "1"}, "stopOnEntry": true, "buildFlags": "-race"}"#,
+        );
+
+        let arguments = launch.arguments(AdapterKind::Delve).expect("arguments");
+
+        assert_eq!(arguments["request"], "launch");
+        assert_eq!(arguments["mode"], "debug");
+        assert_eq!(arguments["program"], "/work/cmd/app");
+        assert_eq!(arguments["dlvCwd"], "/work/cmd/app");
+        assert_eq!(arguments["args"], json!(["-v"]));
+        assert_eq!(arguments["env"], json!({"A": "1"}));
+        assert_eq!(arguments["stopOnEntry"], true);
+        assert_eq!(arguments["buildFlags"], "-race");
+        let output = arguments["output"].as_str().expect("an output");
+        assert!(output.contains("vireo-delve"), "{output}");
+        // A file is built from the folder it is in, and the entry may say where the program goes.
+        let file = config(
+            r#"{"name": "A", "adapter": "delve", "program": "/work/main.go", "output": "/o/app"}"#,
+        );
+        let arguments = file.arguments(AdapterKind::Delve).expect("arguments");
+        assert_eq!(arguments["dlvCwd"], "/work");
+        assert_eq!(arguments["output"], "/o/app");
+        // A program that is built already is run as it is.
+        let built =
+            config(r#"{"name": "A", "adapter": "delve", "mode": "exec", "program": "/work/app"}"#);
+        let arguments = built.arguments(AdapterKind::Delve).expect("arguments");
+        assert_eq!(arguments["mode"], "exec");
+        assert!(arguments.get("output").is_none() && arguments.get("dlvCwd").is_none());
+        assert!(
+            config(r#"{"name": "A", "adapter": "delve"}"#)
+                .arguments(AdapterKind::Delve)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn delve_attaches_to_a_process_or_to_a_headless_server() {
+        let by_pid = config(r#"{"name": "A", "adapter": "dlv", "request": "attach", "pid": 7}"#)
+            .arguments(AdapterKind::Delve)
+            .expect("arguments");
+        assert_eq!(by_pid["mode"], "local");
+        assert_eq!(by_pid["processId"], 7);
+        let by_port =
+            config(r#"{"name": "A", "adapter": "dlv", "request": "attach", "port": 2345}"#)
+                .arguments(AdapterKind::Delve)
+                .expect("arguments");
+        assert_eq!(by_port["mode"], "remote");
+        assert_eq!(by_port["host"], "127.0.0.1");
+        assert_eq!(by_port["port"], 2345);
+        assert!(
+            config(r#"{"name": "A", "adapter": "dlv", "request": "attach"}"#)
+                .arguments(AdapterKind::Delve)
+                .is_err()
+        );
     }
 }

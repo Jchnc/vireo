@@ -8,7 +8,7 @@
 //! The folder the sample programs are in is `${WORK}` in the recordings, and the folders of the
 //! person who recorded them are `C:\Users\dev`. Module lists, the sources an adapter loaded,
 //! telemetry and sockets were left out. What the program wrote to the streams it shares with
-//! `CodeLLDB` stands as the output events Vireo makes of it.
+//! `CodeLLDB` and Delve stands as the output events Vireo makes of it.
 //!
 //! A session that has children has a recording for each: `<name>.child<n>.jsonl` is the `n`th
 //! connection the adapter was asked to open, which the replay opens when the client asks. Each
