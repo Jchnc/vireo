@@ -18,33 +18,14 @@ use crate::themes::Themes;
 const STARTUP_TIME_FLAG: &str = "--startup-time";
 /// Starts a Vireo of its own even when one is already running.
 const NEW_INSTANCE_FLAG: &str = "--new-instance";
+/// Prints the version and quits; `-V` is the short form.
+const VERSION_FLAG: &str = "--version";
 
 fn main() -> Result<()> {
     let started = Instant::now();
 
-    // Cargo tasks run this program once more, to show cargo's output and
-    // keep its problems apart; it has no window.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if let Some(code) = vireo_workspace::run_cargo_task(&args) {
-        std::process::exit(code);
-    }
-    // The debugger of Java and Kotlin runs this program again, as an adapter that talks over
-    // its standard streams; it has no window.
-    if let Some(code) = vireo_workspace::run_jvm_adapter(&args) {
-        std::process::exit(code);
-    }
-    // A Java or Kotlin program that no build tool runs by itself is built and run by this
-    // program once more, on the terminal of its task; it has no window.
-    if let Some(code) = vireo_workspace::run_jvm_program(&args) {
-        std::process::exit(code);
-    }
-    // `vireo ext` creates, checks and packages extensions and prints its answer; it has no window.
-    if let Some(code) = vireo_workspace::run_extensions_cli(&args) {
-        std::process::exit(code);
-    }
-    // An update that swaps the files of a portable copy runs this program
-    // once more, from another place, once the copy has quit; it has no window.
-    if let Some(code) = vireo_update::run_helper(&args) {
+    if let Some(code) = run_without_window(&args) {
         std::process::exit(code);
     }
 
@@ -204,6 +185,36 @@ fn serve_launches(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
     .detach();
 }
 
+/// Runs the ways this program is started that have no window: it says its version, shows the
+/// output of a cargo task, runs as the adapter that debugs Java and Kotlin or as the program a
+/// task of theirs runs, answers `vireo ext`, or, from another place once a portable copy has
+/// quit, swaps the files of an update. The code it exits with, or `None` for any other start.
+fn run_without_window(args: &[OsString]) -> Option<i32> {
+    print_version(args)
+        .or_else(|| vireo_workspace::run_cargo_task(args))
+        .or_else(|| vireo_workspace::run_jvm_adapter(args))
+        .or_else(|| vireo_workspace::run_jvm_program(args))
+        .or_else(|| vireo_workspace::run_extensions_cli(args))
+        .or_else(|| vireo_update::run_helper(args))
+}
+
+/// Says the version when that is all the program was started for; the code it exits with, or
+/// `None` for any other start.
+fn print_version(args: &[OsString]) -> Option<i32> {
+    if !asks_for_version(args) {
+        return None;
+    }
+    // A release build has no console of its own to print to.
+    vireo_platform::console::attach_parent();
+    println!("Vireo {}", vireo_update::VERSION);
+    Some(0)
+}
+
+/// Whether the program was started only to say its version.
+fn asks_for_version(args: &[OsString]) -> bool {
+    matches!(args, [only] if only == VERSION_FLAG || only == "-V")
+}
+
 struct Args {
     print_startup_only: bool,
     new_instance: bool,
@@ -271,4 +282,22 @@ fn init_tracing() {
         _ => Level::INFO,
     };
     tracing_subscriber::fmt().with_max_level(level).init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_version_is_asked_for_alone() {
+        assert!(asks_for_version(&args(&["--version"])));
+        assert!(asks_for_version(&args(&["-V"])));
+        assert!(!asks_for_version(&args(&[])));
+        assert!(!asks_for_version(&args(&["--version", "notes.md"])));
+        assert!(!asks_for_version(&args(&["ext", "--version"])));
+    }
 }

@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in Vireo does not work as documented.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Vireo version
+      description: Run `vireo --version`, or choose Help, About Vireo. For a build from source, give the commit.
+      placeholder: Vireo 0.29.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows version and display scale
+      placeholder: Windows 11 24H2, 150% scale
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps that shows it. Say which folder, file type, language server or extension is involved, and whether the folder is local or remote.
+      placeholder: |
+        1. Open a folder containing ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Crash log, Problems panel or screenshot
+      description: After a crash, `crash.log` in the configuration directory (`%APPDATA%\Vireo`) has the message and backtrace. It holds times, versions and paths only. Remove anything you do not want to share.
+      render: text

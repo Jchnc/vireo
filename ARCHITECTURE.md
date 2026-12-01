@@ -2,7 +2,7 @@
 
 Vireo is a Cargo workspace of small crates arranged in four layers. Dependencies point downward only: a crate may depend on crates in its own layer or below, never above.
 
-Crates live in `crates/` and are named `vireo-<name>`. `app` is the only binary. `xtask` holds maintenance and packaging tasks (`cargo xtask clean`, `bench`, `dist`, `icon`, `keygen`).
+Crates live in `crates/` and are named `vireo-<name>`. `app` is the only binary. `xtask` holds maintenance and packaging tasks (`cargo xtask clean`, `bench`, `dist`, `changelog`, `icon`, `keygen`).
 
 ## Layers
 

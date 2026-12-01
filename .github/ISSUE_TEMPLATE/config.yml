@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/Jchnc/vireo/security/advisories/new
+    about: Update signing, the extension sandbox and permissions, remote credentials. Do not open a public issue for these; see SECURITY.md.
+  - name: Read the user guide
+    url: https://github.com/Jchnc/vireo/blob/main/docs/user-guide.md
+    about: Settings, shortcuts and every feature are described there.

@@ -1,0 +1,29 @@
+name: Feature request
+description: Something Vireo should do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task or the friction, before the solution. What do you do today instead?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Vireo to do?
+      description: How it should look or behave. A sketch or a pointer to a tool that does it well helps.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Could an extension do it?
+      description: Extensions are written in Luau and can add languages, views, commands and debuggers. See docs/extensions.
+      options:
+        - It needs a change in Vireo itself
+        - Probably, but the extension API lacks something
+        - I have not looked
+    validations:
+      required: true

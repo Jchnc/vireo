@@ -1,3 +1,4 @@
+mod changelog;
 mod dist;
 mod icon;
 mod keys;
@@ -12,7 +13,7 @@ use anyhow::{Context, Result, bail};
 
 const TARGET_WARN_BYTES: u64 = 10 * GIB;
 const GIB: u64 = 1 << 30;
-const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean            reclaim disk space (stale build artifacts, git objects)\n  bench [crate]    run the benchmarks and timing reports, of one crate if named\n  dist [options]   build the Windows release: portable zip, installer, update feed\n                   (--version V, --sign-key FILE, --notes FILE, --skip-installer)\n  icon             draw crates/app/resources/vireo.ico from the SVG files beside it\n  keygen DIR       make the key pair that signs updates, in a folder outside the repository";
+const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean            reclaim disk space (stale build artifacts, git objects)\n  bench [crate]    run the benchmarks and timing reports, of one crate if named\n  dist [options]   build the Windows release: portable zip, installer, update feed\n                   (--version V, --sign-key FILE, --notes FILE, --notes-url URL,\n                   --assets-url URL, --skip-installer)\n  changelog V      print the CHANGELOG.md section of version V, the notes of its release\n  icon             draw crates/app/resources/vireo.ico from the SVG files beside it\n  keygen DIR       make the key pair that signs updates, in a folder outside the repository";
 
 /// What `cargo xtask bench` runs: Criterion benchmarks, and the ignored
 /// timing tests of code that cannot be benchmarked from outside its crate.
@@ -90,6 +91,7 @@ fn run() -> Result<()> {
     let root = workspace_root();
     match command.as_deref() {
         Some("bench") => return bench(&root, args.next().as_deref()),
+        Some("changelog") => return changelog::run(&root, args.next()),
         Some("icon") => return icon::run(&root),
         Some("keygen") => return keys::run(&root, args.next().map(PathBuf::from)),
         _ => {}

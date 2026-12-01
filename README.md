@@ -8,7 +8,8 @@
 
 GPU-rendered, extensible in Luau, and as comfortable on a remote host as on your own disk.
 
-[![Release](https://img.shields.io/github/v/tag/Jchnc/vireo?sort=semver&style=flat-square&label=release&color=3d6fe0)](https://github.com/Jchnc/vireo/tags)
+[![CI](https://img.shields.io/github/actions/workflow/status/Jchnc/vireo/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Jchnc/vireo/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Jchnc/vireo?sort=semver&style=flat-square&label=release&color=3d6fe0)](https://github.com/Jchnc/vireo/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-3d6fe0?style=flat-square)](#license)
 [![Rust](https://img.shields.io/badge/rust-1.99-3d6fe0?style=flat-square&logo=rust&logoColor=white)](rust-toolchain.toml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-3d6fe0?style=flat-square)](#requirements)
@@ -28,6 +29,8 @@ Vireo is a desktop editor built from scratch on [GPUI](https://www.gpui.rs). The
 | Source Control panel with 4,000 changes | 2.9 ms per frame |
 | Debug console receiving 40,000 lines per second | 3.8 ms median frame |
 | Idle window | 0.3 to 0.7% of one core |
+
+**Download** the installer or the portable zip from [Releases](https://github.com/Jchnc/vireo/releases/latest), or [build it yourself](#getting-started).
 
 > [!NOTE]
 > Vireo is in active development ahead of 1.0. Windows 10 and 11 are supported today; the core is platform-independent, and macOS and Linux are next.
@@ -105,7 +108,8 @@ This builds a portable zip and, when [Inno Setup 6](https://jrsoftware.org/isdl.
 | [Extensions](docs/extensions/README.md) | Quick start, guide, cookbook and publishing |
 | [Extension API reference](crates/extensions/README.md) | Every manifest key and function, with examples |
 | [Architecture](ARCHITECTURE.md) | Crate layout, design principles and performance budgets |
-| [Contributing](CONTRIBUTING.md) | Setup, commit conventions and code standards |
+| [Contributing](CONTRIBUTING.md) | Setup, commit conventions, code standards and how a release is made |
+| [Changelog](CHANGELOG.md) | What changed in each version |
 
 ## Repository layout
 
