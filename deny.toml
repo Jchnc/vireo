@@ -31,6 +31,11 @@ version = 2
 # Transitive crates are outside our control; vulnerabilities still fail.
 unmaintained = "workspace"
 yanked = "deny"
+ignore = [
+    # gpui and resvg read fonts through ttf-parser as well, so dropping it from the scratchpad
+    # alone would not remove it; it has no known vulnerability. Revisit when gpui moves on.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; still used by gpui and resvg" },
+]
 
 [bans]
 multiple-versions = "warn"
