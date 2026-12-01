@@ -67,12 +67,7 @@ impl EditorView {
             .map(|text| rows_below(text, self.editor().settings().tab_width))
             .unwrap_or_default();
         let mut changed = self.inlays.set_ghost(&self.editor.buffer(), head, text);
-        let below = (!rows.is_empty()).then_some(Block {
-            id: 0,
-            line,
-            side: BlockSide::Below,
-            rows,
-        });
+        let below = (!rows.is_empty()).then(|| Block::text(0, line, BlockSide::Below, rows));
         changed |= self.put_blocks(Owner::Ghost, version, below.into_iter().collect());
         if changed {
             cx.notify();

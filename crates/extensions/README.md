@@ -586,7 +586,7 @@ vireo.decorations.set(path_or_nil, items)   -- nil: the active file
 vireo.decorations.clear(path_or_nil)        -- nil: every file
 ```
 
-Each item has one of six kinds and an optional `tone`:
+Each item has one of seven kinds and an optional `tone`:
 
 | Item | Draws |
 | --- | --- |
@@ -596,6 +596,7 @@ Each item has one of six kinds and an optional `tone`:
 | `{ from = pos, to = pos, underline = true }` | a wavy line under the characters, on one line |
 | `{ line = 3, above = rows }` | rows of text between line 2 and line 3 |
 | `{ line = 3, below = rows }` | rows of text between line 3 and line 4 |
+| `{ line = 3, below = element }` | a widget between line 3 and line 4, see [Widgets between lines](#widgets-between-lines) |
 
 `tone` is `"accent"` (the default), `"info"`, `"success"`, `"warning"`, `"error"` or `"muted"` (the default of `after`); the theme chooses the colors. At most 20 000 items per call.
 
@@ -619,6 +620,60 @@ vireo.decorations.set(nil, {
 	} },
 	{ line = 40, below = "this branch is never taken" },
 })
+```
+
+#### Widgets between lines
+
+A widget puts a view between the lines of a document: anything `vireo.ui` can build, such as the result of a test with a button to run it again, a picture under the path it shows, a chart of the numbers below it or a thread of comments with a field to reply in. Give `above` or `below` an element, or a function that returns one, in place of rows of text:
+
+```lua
+local ui = vireo.ui
+
+vireo.decorations.set(nil, {
+	{ line = 12, key = "result", below = ui.stack{
+		horizontal = true, gap = 8,
+		ui.badge{ label = "3 passed", tone = "success" },
+		ui.text("in 0.4 s"),
+		ui.button{ label = "Run again", icon = "rotate-cw", kind = "ghost", on_click = function()
+			vireo.commands.run("acme.run-test")
+		end },
+	} },
+})
+```
+
+An element is drawn at once and is what the widget shows until the script sets another. A function is called with the `view` table of [Views](#views) when the widget first comes on screen, and again after everything that could change it (what the person did in it, `view:refresh()`); it is never called for a widget that is out of sight, so a hundred of them cost a hundred small tables and nothing else.
+
+| Field | Is for |
+| --- | --- |
+| `key` | a name for the widget, so that it stays the same one while its line moves; by default its line and side. Two widgets of a file need different keys |
+| `height` | how many rows to keep for it until it has been drawn, from 1 to 60; by default Vireo guesses from what it holds |
+
+Setting decorations replaces the widgets of the file as well: a widget whose key is set again keeps its fields, its focus and its place; one that is not set again is gone.
+
+Widgets behave as the text around them does. They take the rows they need, which the editor measures when they come on screen, they are lined up with the code of their line and are at most 760 pixels wide, and they scroll, fold away with their line, wrap again when the window is resized and grow with the zoom. A click goes to the widget and not to the text behind it; the wheel scrolls the editor. A field takes the keyboard when it is clicked, and Escape in it gives the keyboard back to the editor. The context menu of a widget copies what it says.
+
+Keep them small: a few lines of text, badges, buttons, a table of a few rows, an image or a spark chart. A file has at most 1 000 widgets.
+
+```lua
+-- A thread of comments under a line, with a field to answer in.
+local function thread(line, comments)
+	local replies = {}
+	for _, comment in ipairs(comments) do
+		table.insert(replies, ui.text("**" .. comment.author .. "** " .. comment.text))
+	end
+	return {
+		line = line, key = "thread-" .. line, below = function(view)
+			return ui.stack{
+				gap = 4,
+				ui.stack(replies),
+				ui.input{ placeholder = "Reply", on_submit = function(text)
+					table.insert(comments, { author = "you", text = text })
+					view:refresh()
+				end },
+			}
+		end,
+	}
+end
 ```
 
 ### Window
@@ -2050,6 +2105,7 @@ Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file.
 | Timers | 256 per extension, none shorter than 50 ms when repeating, none longer than a day |
 | One `apply_edit` | 1 000 files, 50 000 changes |
 | Marks on files | 50 000 per call |
+| Widgets between lines | 1 000 per file |
 | A slow call | 200 ms: calls that take this long are counted, and three within a minute put a warning in the status bar |
 
 The first two can be changed with `Host::with_limits`. When the time budget runs out the VM raises an error that `pcall` cannot swallow for long: every later check fails too. A native call that never returns to the VM, such as a pathological `string.find`, is not interrupted. Hitting the memory limit raises an out-of-memory error and the heap is collected afterwards. Either way the host sends `Request::ScriptError` and the extension handles the next job normally.

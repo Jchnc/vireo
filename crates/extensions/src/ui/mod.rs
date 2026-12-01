@@ -14,6 +14,7 @@ mod elements;
 mod runtime;
 mod surface;
 mod tree;
+mod widgets;
 
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ pub use tree::{
     MAX_NODES, MenuEntry, Node, Progress, Row, Section, Select, SelectOption, Text, Toggle,
     ToolAction, ViewTool, ViewTree, count_nodes,
 };
+pub(crate) use widgets::{MAX_WIDGETS, WidgetSource};
 
 /// What the interface tells an extension about one of its views.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -844,11 +844,8 @@ mod tests {
     }
 
     fn set_blocks(blocks: &mut Blocks, buffer: &Buffer, rows: &[(usize, usize, usize)]) {
-        let block = |id, line, side, count: usize| Block {
-            id,
-            line,
-            side,
-            rows: vec![BlockRow::default(); count],
+        let block = |id, line, side, count: usize| {
+            Block::text(id, line, side, vec![BlockRow::default(); count])
         };
         let mut list = Vec::new();
         for (id, &(line, above, below)) in rows.iter().enumerate() {

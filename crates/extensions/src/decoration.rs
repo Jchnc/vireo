@@ -76,6 +76,15 @@ pub enum DecorationKind {
         /// The rows, top to bottom.
         rows: Vec<Vec<Piece>>,
     },
+    /// A view of the extension between lines, drawn like the views it contributes.
+    Widget {
+        /// Above the line or below it.
+        side: RowsSide,
+        /// The id of the view, which its updates and events name.
+        view: String,
+        /// The rows it takes until it has been drawn; none leaves it to the interface.
+        rows: usize,
+    },
 }
 
 /// One mark in a document.

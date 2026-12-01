@@ -329,6 +329,29 @@ Edit a query with the folder loaded for development and the open file is colored
 
 To debug another language, change the program, the arguments and the attributes: the Luau is for what a configuration cannot say by itself.
 
+### Widgets between the lines
+
+`examples/extensions/inline-previews` puts views in the text itself: the picture a Markdown, HTML or CSS line names under that line, a swatch for each color on the line of the cursor, and a chart of every column of numbers under the header of a CSV file. A widget is a decoration whose `above` or `below` is an element of `vireo.ui` instead of rows of text, so it can hold anything a view can: images, charts, tables, buttons and fields. Read it in this order:
+
+1. `picture_items` finds the picture of a line and builds `{ line = n, key = "picture-n", height = 6, below = ui.stack{ ... } }`. `key` keeps a widget the same one while its line moves, and `height` keeps rows for it until it is drawn, so the text under it does not jump.
+2. `publish` sets the decorations of the file. Setting replaces the widgets of the file: those whose key comes back keep their place, the others are gone.
+3. The handlers do the work and nothing else: `change` (once typing pauses), `active_editor` and `setting` read the file again; `selection` only moves the swatches, from what was worked out before.
+4. When a widget has to change by itself, give `below` a function instead of an element. It is called when the widget first comes on screen and after what the person does in it, never while it is out of sight, and `view:refresh()` asks for another call:
+
+```lua
+{ line = 12, key = "thread", below = function(view)
+	return ui.stack{
+		ui.text("**ada** Why not a `while` here?"),
+		ui.input{ placeholder = "Reply", on_submit = function(text)
+			add_reply(12, text)
+			view:refresh()
+		end },
+	}
+end }
+```
+
+A field in a widget takes the keyboard when it is clicked, and Escape gives it back to the editor. [Widgets between lines](../../crates/extensions/README.md#widgets-between-lines) lists what widgets do with folding, wrapping, zoom and scrolling.
+
 ## Examples
 
-[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), an extension that edits files, runs tasks and reads git to prepare a release (`release-helper`), a board that opens `*.board.json` files as a page with drag and drop (`kanban`), a dashboard page (`project-pulse`), a language tool for `.env` files with a dozen providers (`env-guard`), a debugger for Dart that wraps the adapter of the Dart SDK (`dart-debugger`), a language Vireo does not ship, from a grammar built to WebAssembly (`kdl-language`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
+[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), an extension that edits files, runs tasks and reads git to prepare a release (`release-helper`), a board that opens `*.board.json` files as a page with drag and drop (`kanban`), a dashboard page (`project-pulse`), pictures, color swatches and charts between the lines of the text (`inline-previews`), a language tool for `.env` files with a dozen providers (`env-guard`), a debugger for Dart that wraps the adapter of the Dart SDK (`dart-debugger`), a language Vireo does not ship, from a grammar built to WebAssembly (`kdl-language`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
