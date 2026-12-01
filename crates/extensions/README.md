@@ -640,7 +640,7 @@ An element is drawn at once and is what the widget shows until the script sets a
 
 Setting decorations replaces the widgets of the file as well: a widget whose key is set again keeps its fields, its focus and its place; one that is not set again is gone.
 
-Widgets behave as the text around them does. They take the rows they need, which the editor measures when they come on screen, they are lined up with the code of their line and are at most 760 pixels wide, and they scroll, fold away with their line, wrap again when the window is resized and grow with the zoom. A click goes to the widget and not to the text behind it; the wheel scrolls the editor. A field takes the keyboard when it is clicked, and Escape in it gives the keyboard back to the editor. The context menu of a widget copies what it says.
+Widgets behave as the text around them does. They take the rows they need, which the editor measures when they come on screen, they are lined up with the code of their line and are at most 760 pixels wide, and they scroll, fold away with their line, wrap again when the window is resized and grow with the text of the editor, whether it is zoomed with the window (Ctrl+= and Ctrl+-) or with Ctrl and the wheel. A click goes to the widget and not to the text behind it; the wheel scrolls the editor. A field takes the keyboard when it is clicked, and Escape in it gives the keyboard back to the editor. Tab at the end of a line that has a widget moves into its first control; Tab and Shift+Tab then go through the controls, and past the last one, or before the first, back to the editor. What is typed in a field is the field's: Ctrl+C copies its text and Enter submits it, and neither touches the document. The context menu of a widget copies what it says.
 
 Keep them small: a few lines of text, badges, buttons, a table of a few rows, an image or a spark chart. A file has at most 1 000 widgets.
 
@@ -744,7 +744,7 @@ end)
 | `git` | runs `git` on the host, in the folder | `err` says that source control needs a program on the host |
 | `tasks.run` | runs on the host, in the folder | the callback gets `nil` and `err`, `<host> only transfers files, so tasks cannot run there.`; without a callback a notice says it |
 | `terminals.open` | the shell or program runs on the host | a notice says nothing can run there and `on_exit` is called without a code |
-| `process.run` | on this computer, in the first folder that is on it, and where Vireo was started when there is none | the same |
+| `process.run` | on this computer, in the first folder that is on it, and in the home folder when there is none; a `cwd` on the host is an error | the same |
 | `http` | from this computer | the same |
 | language providers, decorations, views, pages | on this computer, on the text Vireo has read | the same |
 | custom editors: a page's `document` | read and saved through the connection | the same |
@@ -832,7 +832,7 @@ end)
 ```luau signature
 vireo.process.run(command, args, options?, callback)
 ```
-Starts a program, without a shell, in the project folder (the first folder that is on this computer). `options` is `{ cwd, stdin, timeout }`. The callback gets `{ code, stdout, stderr }` (output cut at 8 MiB each) or `nil, err` when it could not start or outlived the timeout, in which case it is killed.
+Starts a program, without a shell, on this computer, in the first open folder that is on it. With only folders of other machines open there is none, and the program starts in the person's home folder, not wherever Vireo was started. `options` is `{ cwd, stdin, timeout }`: a relative `cwd` is taken from that same folder, and one inside a folder of another machine is an error, since the program does not run there. The callback gets `{ code, stdout, stderr }` (output cut at 8 MiB each) or `nil, err` when it could not start or outlived the timeout, in which case it is killed.
 
 ```luau
 vireo.process.run("git", { "rev-parse", "--short", "HEAD" }, function(result)

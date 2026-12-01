@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -169,24 +169,31 @@ pub(super) fn process_table(lua: &Lua, env: &Env) -> Result<Table> {
                     .sequence_values::<String>()
                     .collect::<Result<Vec<_>>>()?;
                 let timeout = timeout_of(options.as_ref())?;
-                // Programs run on this computer, so a folder on another machine is no place
-                // to start one in.
-                let folders: Vec<PathBuf> = env
-                    .context
-                    .shared
-                    .folder_list()
-                    .into_iter()
-                    .filter(|folder| folder.fs.is_local())
-                    .map(|folder| folder.root)
-                    .collect();
-                let (cwd, stdin) = match &options {
+                let (wanted, stdin) = match &options {
                     Some(options) => (
-                        options.get::<Option<String>>("cwd")?.map(PathBuf::from),
+                        options.get::<Option<String>>("cwd")?,
                         options.get::<Option<String>>("stdin")?,
                     ),
                     None => (None, None),
                 };
-                let cwd = cwd.or_else(|| folders.first().cloned());
+                let (local, remote): (Vec<_>, Vec<_>) = env
+                    .context
+                    .shared
+                    .folder_list()
+                    .into_iter()
+                    .partition(|folder| folder.fs.is_local());
+                let roots = |folders: Vec<crate::snapshot::Folder>| {
+                    folders.into_iter().map(|folder| folder.root).collect::<Vec<_>>()
+                };
+                let cwd = program_dir(
+                    wanted.as_deref(),
+                    &Roots {
+                        local: roots(local),
+                        remote: roots(remote),
+                        home: std::env::home_dir(),
+                    },
+                )
+                .map_err(Error::runtime)?;
                 run_blocking(&env, lua, callback, "process", move || {
                     execute(&command, &args, cwd, stdin, timeout)
                 })
@@ -197,6 +204,44 @@ pub(super) fn process_table(lua: &Lua, env: &Env) -> Result<Table> {
     table.set("run", run)?;
     table.set_readonly(true);
     Ok(table)
+}
+
+/// The folders programs may start in, and what stands in for them when there are none.
+struct Roots {
+    /// The open folders on this computer.
+    local: Vec<PathBuf>,
+    /// The open folders on other machines, which a program cannot start in.
+    remote: Vec<PathBuf>,
+    /// The home folder of the person.
+    home: Option<PathBuf>,
+}
+
+/// The folder a program the script starts runs in. Programs run on this computer, so that is a
+/// folder of this computer: the `cwd` the script asked for, which is taken from the first folder
+/// on this computer when it is relative; else that first folder. With no folder on this computer
+/// open, which is so when only folders of other machines are, the home folder of the person, and
+/// not wherever Vireo happens to have been started. A `cwd` inside a folder of another machine
+/// is an error that says so, not a program started in a place that is not there.
+fn program_dir(
+    wanted: Option<&str>,
+    roots: &Roots,
+) -> std::result::Result<Option<PathBuf>, String> {
+    let base = roots.local.first().or(roots.home.as_ref());
+    let Some(wanted) = wanted else {
+        return Ok(base.cloned());
+    };
+    let wanted = Path::new(wanted);
+    if let Some(host) = roots.remote.iter().find(|root| wanted.starts_with(root)) {
+        return Err(format!(
+            "`cwd` is in {}, a folder on another machine, and programs run on this computer; \
+             leave `cwd` out to run in the first folder of this computer",
+            host.display()
+        ));
+    }
+    Ok(Some(match base {
+        Some(base) if wanted.is_relative() => base.join(wanted),
+        _ => wanted.to_path_buf(),
+    }))
 }
 
 /// Runs a program without a shell and collects its output; it is killed when
@@ -267,4 +312,72 @@ fn execute(
         "stdout": out.join().unwrap_or_default(),
         "stderr": err.join().unwrap_or_default(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roots(local: &[&str], remote: &[&str]) -> Roots {
+        Roots {
+            local: local.iter().map(PathBuf::from).collect(),
+            remote: remote.iter().map(PathBuf::from).collect(),
+            home: Some(PathBuf::from("/home/ada")),
+        }
+    }
+
+    #[test]
+    fn a_program_starts_in_the_first_folder_of_this_computer() {
+        let roots = roots(&["/work/a", "/work/b"], &["//ssh/box/srv"]);
+        assert_eq!(
+            program_dir(None, &roots),
+            Ok(Some(PathBuf::from("/work/a")))
+        );
+    }
+
+    #[test]
+    fn with_only_folders_of_other_machines_a_program_starts_at_home() {
+        let roots = roots(&[], &["//ssh/box/srv"]);
+        assert_eq!(
+            program_dir(None, &roots),
+            Ok(Some(PathBuf::from("/home/ada")))
+        );
+        let without_home = Roots {
+            home: None,
+            ..roots
+        };
+        assert_eq!(program_dir(None, &without_home), Ok(None));
+    }
+
+    #[test]
+    fn a_relative_cwd_is_taken_from_the_first_folder_of_this_computer() {
+        let roots = roots(&["/work/a"], &[]);
+        assert_eq!(
+            program_dir(Some("tools"), &roots),
+            Ok(Some(PathBuf::from("/work/a").join("tools")))
+        );
+        let remote_only = self::roots(&[], &["//ssh/box/srv"]);
+        assert_eq!(
+            program_dir(Some("tools"), &remote_only),
+            Ok(Some(PathBuf::from("/home/ada").join("tools")))
+        );
+    }
+
+    #[test]
+    fn an_absolute_cwd_is_kept() {
+        let roots = roots(&["/work/a"], &[]);
+        let wanted = std::env::temp_dir();
+        assert_eq!(
+            program_dir(wanted.to_str(), &roots),
+            Ok(Some(wanted.clone()))
+        );
+    }
+
+    #[test]
+    fn a_cwd_on_another_machine_is_an_error_that_says_so() {
+        let roots = roots(&["/work/a"], &["//ssh/box/srv"]);
+        let error = program_dir(Some("//ssh/box/srv/app"), &roots).unwrap_err();
+        assert!(error.contains("another machine"), "{error}");
+        assert!(error.contains("//ssh/box/srv"), "{error}");
+    }
 }
