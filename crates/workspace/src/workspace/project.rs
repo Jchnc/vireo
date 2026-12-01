@@ -198,11 +198,18 @@ impl Workspace {
     }
 
     /// Tells the terminal panel where the sessions it starts run: on the host of the folder
-    /// they start in, when it is on one.
+    /// they start in, when it is on one. A panel that was only put back with the layout of the
+    /// window, and so has the shell of this computer nobody asked for, gets one on the host.
     pub(super) fn sync_terminal_hosts(&mut self, cx: &mut Context<Self>) {
         let hosts = self.project_hosts();
+        let root = self.active_root(cx);
         if let Some((terminal, _)) = &self.terminal {
-            terminal.update(cx, |panel, _| panel.set_hosts(hosts));
+            terminal.update(cx, |panel, cx| {
+                panel.set_hosts(hosts);
+                if let Some(root) = root {
+                    panel.follow_folder(root, cx);
+                }
+            });
         }
     }
 
