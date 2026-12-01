@@ -23,6 +23,7 @@ use vireo_ui::zoom::zoomed;
 use super::Workspace;
 use crate::actions::{KeepRestricted, ManageTrust, ShowRestrictions, TrustFolder};
 use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::settings::layers;
 use crate::trust::{self, Limit};
 
 /// Height of the bar that asks, at the default zoom.
@@ -260,6 +261,15 @@ impl Workspace {
     /// Takes in a change of what is trusted: what was held back for want of trust is done, and
     /// a folder that is trusted no longer has an answer to remember.
     pub(super) fn sync_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What a folder's settings file may set depends on whether the folder is trusted; the
+        // reload comes back here with the layers up to date.
+        if self.settings_folders.iter().any(|root| {
+            let trusted = trust::standing(cx, root).is_trusted();
+            layers::folder_standing_changed(root, trusted, cx)
+        }) {
+            self.reload_folder_settings(false, window, cx);
+            return;
+        }
         let restricted = self.restricted_folders(cx);
         self.restricted
             .kept

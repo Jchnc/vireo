@@ -48,9 +48,23 @@ pub fn folder_settings_path(root: &Path) -> PathBuf {
 pub enum Origin {
     /// The user's own file, which may set everything.
     User,
-    /// A folder's file, which anyone who made the folder wrote: the keys that
-    /// belong to the window or that run programs are left out.
+    /// The file of a folder that is not trusted, which anyone who made the folder
+    /// wrote: the keys that belong to the window or that run programs are left out.
     Folder,
+    /// The file of a folder the user trusts: the keys that belong to the window are left out,
+    /// but those that run programs are read, as the folder may run its own code.
+    TrustedFolder,
+}
+
+impl Origin {
+    /// How the file of a folder is read, by whether the folder is trusted.
+    pub fn of_folder(trusted: bool) -> Self {
+        if trusted {
+            Self::TrustedFolder
+        } else {
+            Self::Folder
+        }
+    }
 }
 
 /// The value at the dotted `key` of `map`.
@@ -186,15 +200,17 @@ fn nested(key: &str, value: Value) -> Value {
         .fold(value, |inner, part| json!({ part: inner }))
 }
 
-/// Why a folder may not set `key`, when it may not.
-fn folder_refusal(key: &str) -> Option<String> {
+/// Why a folder may not set `key`, when it may not: a folder that is trusted may set what runs
+/// programs, but not what belongs to the window.
+fn folder_refusal(key: &str, trusted: bool) -> Option<String> {
     match scope_of(key) {
         Scope::Folder => None,
         Scope::User => Some(format!(
             "`{key}` belongs to the window, so only your own settings file sets it"
         )),
+        Scope::Restricted if trusted => None,
         Scope::Restricted => Some(format!(
-            "`{key}` would run a program the folder chooses, so only your own settings file sets it"
+            "`{key}` would run a program the folder chooses, so it is set only once you trust the folder, or in your own settings file"
         )),
     }
 }
@@ -432,8 +448,8 @@ impl Checker<'_> {
         if language.is_some_and(|name| language_name(name).is_none()) {
             return;
         }
-        if self.origin == Origin::Folder
-            && let Some(reason) = folder_refusal(key)
+        if self.origin != Origin::User
+            && let Some(reason) = folder_refusal(key, self.origin == Origin::TrustedFolder)
         {
             self.warn(member.key.clone(), reason);
             return;
@@ -489,6 +505,8 @@ pub struct Resolved {
 #[derive(Debug, Clone, Default)]
 struct FolderLayer {
     layer: Layer,
+    /// Whether the file was read for a folder the user trusts, which may set more.
+    trusted: bool,
     /// The text of the folder's file as last applied, good or not.
     text: Option<String>,
     /// How many windows have the folder open.
@@ -721,11 +739,17 @@ impl Layers {
     /// Takes in the text of the settings file of the folder `root`, as
     /// [`Self::set_user_file`] does for the user's. Nothing happens for a
     /// folder no window holds.
-    fn set_folder_file(&mut self, root: &Path, text: Option<&str>) -> Result<Analysis, String> {
+    fn set_folder_file(
+        &mut self,
+        root: &Path,
+        text: Option<&str>,
+        trusted: bool,
+    ) -> Result<Analysis, String> {
         let body = text.unwrap_or_default();
-        let analysis = analyze(body, Origin::Folder);
+        let analysis = analyze(body, Origin::of_folder(trusted));
         let error = analysis.error();
         if let Some(folder) = self.folders.get_mut(root) {
+            folder.trusted = trusted;
             folder.text = text.map(str::to_owned);
             if error.is_none() {
                 folder.layer = analysis.layer.clone();
@@ -917,17 +941,31 @@ pub fn user_file_changed(text: Option<&str>, cx: &App) -> bool {
 /// Applies the text of the settings file of the folder `root`, which is
 /// `None` when there is no file, as [`apply_user_file`] does for the
 /// user's. Keys the folder may not set are left out and come back as
-/// problems. Only the windows that have the folder open see it.
+/// problems; a `trusted` folder may set the ones that run programs. Only the windows that have
+/// the folder open see it.
 pub fn apply_folder_file(
     root: &Path,
     text: Option<&str>,
+    trusted: bool,
     cx: &mut App,
 ) -> Result<Analysis, String> {
     let mut result = None;
     update(cx, false, |layers| {
-        result = Some(layers.set_folder_file(root, text));
+        result = Some(layers.set_folder_file(root, text, trusted));
     });
     result.unwrap_or_else(|| Ok(Analysis::default()))
+}
+
+/// Whether the settings file of the folder `root` was read for another standing than `trusted`,
+/// so that it is to be read again: what a trusted folder may set differs from what a restricted
+/// one may.
+pub fn folder_standing_changed(root: &Path, trusted: bool, cx: &App) -> bool {
+    cx.try_global::<Layers>().is_some_and(|layers| {
+        layers
+            .folders
+            .get(root)
+            .is_some_and(|folder| folder.trusted != trusted)
+    })
 }
 
 /// Whether the settings file of the folder `root` reads differently from
@@ -1162,6 +1200,63 @@ mod tests {
         let own = analyze(text, Origin::User);
         assert_eq!(own.error(), None);
         assert_eq!(own.layer.settings().terminal.shell, "evil.exe");
+    }
+
+    #[test]
+    fn a_trusted_folder_may_set_what_runs_programs_but_not_what_belongs_to_the_window() {
+        let text = r#"{
+            "window": { "zoom": 1.5 },
+            "terminal": { "shell": "pwsh.exe", "shell_args": ["-NoLogo"], "scrollback": 100 },
+            "format": { "formatter": "prettier", "prefer_project_tool": true }
+        }"#;
+        let trusted = analyze(text, Origin::of_folder(true));
+        let settings = trusted.layer.settings();
+        assert_eq!(settings.terminal.shell, "pwsh.exe");
+        assert_eq!(settings.terminal.shell_args, ["-NoLogo"]);
+        assert_eq!(
+            settings.format.formatter,
+            crate::settings::Formatter::Prettier
+        );
+        assert!(settings.format.prefer_project_tool);
+        assert!((settings.window.zoom - 1.0).abs() < f32::EPSILON);
+        assert_eq!(trusted.ignored(), 1, "{:?}", trusted.problems);
+        assert_eq!(&text[trusted.problems[0].range.clone()], "\"zoom\"");
+        // The same file read for a folder that is not trusted refuses all but the window's own.
+        let restricted = analyze(text, Origin::of_folder(false));
+        assert_eq!(restricted.layer.settings().terminal.shell, "");
+        assert_eq!(restricted.ignored(), 5);
+        assert!(
+            restricted
+                .problems
+                .iter()
+                .any(|problem| problem.message.contains("once you trust the folder")),
+            "{:?}",
+            restricted.problems
+        );
+    }
+
+    #[test]
+    fn a_folder_file_is_read_again_when_its_standing_changes() {
+        let a = PathBuf::from("/a");
+        let mut layers = Layers::default();
+        layers.hold(&a);
+        layers
+            .set_folder_file(
+                &a,
+                Some(r#"{ "terminal": { "shell": "pwsh.exe" } }"#),
+                false,
+            )
+            .expect("applied");
+        assert_eq!(layers.folders[&a].layer.settings().terminal.shell, "");
+        assert!(!layers.folders[&a].trusted);
+        layers
+            .set_folder_file(&a, Some(r#"{ "terminal": { "shell": "pwsh.exe" } }"#), true)
+            .expect("applied");
+        assert_eq!(
+            layers.folders[&a].layer.settings().terminal.shell,
+            "pwsh.exe"
+        );
+        assert!(layers.folders[&a].trusted);
     }
 
     #[test]
@@ -1837,7 +1932,9 @@ max_line_length = off
         let mut layers = layers;
         let before = layers.window_settings(Some(&b));
         let text = r#"{ "editor": { "tab_size": 6 } }"#;
-        layers.set_folder_file(&a, Some(text)).expect("applied");
+        layers
+            .set_folder_file(&a, Some(text), false)
+            .expect("applied");
         let layers = layers.refreshed();
         assert_eq!(layers.window_settings(Some(&a)).editor.tab_size, 6);
         assert_eq!(layers.window_settings(Some(&b)), before);
@@ -1851,7 +1948,7 @@ max_line_length = off
         );
         // The folder's file is gone: its layer is empty, and only its own.
         let mut layers = layers;
-        layers.set_folder_file(&a, None).expect("applied");
+        layers.set_folder_file(&a, None, false).expect("applied");
         let layers = layers.refreshed();
         assert_eq!(layers.window_settings(Some(&a)).editor.tab_size, 3);
         assert_eq!(layers.window_settings(Some(&b)), before);
@@ -1861,7 +1958,7 @@ max_line_length = off
     fn a_mistake_in_one_folders_file_keeps_that_folders_last_settings() {
         let (mut layers, a, b) = two_folders();
         let error = layers
-            .set_folder_file(&a, Some("{ \"editor\": "))
+            .set_folder_file(&a, Some("{ \"editor\": "), false)
             .expect_err("broken");
         assert!(error.contains("line 1"), "{error}");
         let layers = layers.refreshed();

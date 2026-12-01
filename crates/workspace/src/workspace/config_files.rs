@@ -55,8 +55,9 @@ impl Workspace {
         if settings_path().as_deref() == Some(path) {
             return Some(layers::analyze(text, Origin::User).problems);
         }
-        if self.folder_with_settings_file(path).is_some() {
-            return Some(layers::analyze(text, Origin::Folder).problems);
+        if let Some(root) = self.folder_with_settings_file(path) {
+            let trusted = crate::trust::standing(cx, root).is_trusted();
+            return Some(layers::analyze(text, Origin::of_folder(trusted)).problems);
         }
         if keybindings::is_keybindings_file(path) {
             let names = keymap::Names(cx.all_action_names().iter().copied().collect());

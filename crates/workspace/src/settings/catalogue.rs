@@ -109,8 +109,8 @@ pub enum Scope {
     /// Belongs to the window or the whole application, such as its zoom and
     /// menu bar, so only the user's file sets it.
     User,
-    /// Could make Vireo run a program a folder names, so a folder may not
-    /// set it until folders can be marked as trusted.
+    /// Could make Vireo run a program a folder names, so only a folder the user
+    /// trusts may set it.
     Restricted,
 }
 
