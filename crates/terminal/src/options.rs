@@ -1,5 +1,5 @@
 use std::env;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, unix, test))]
 use std::ffi::OsStr;
 #[cfg(any(windows, test))]
 use std::fs;
@@ -179,7 +179,14 @@ fn pick_windows_shell(search_path: &OsStr, comspec: Option<&OsStr>) -> (PathBuf,
 
 #[cfg(not(windows))]
 fn default_shell() -> (PathBuf, Vec<String>) {
-    let shell = env::var_os("SHELL")
+    pick_unix_shell(env::var_os("SHELL").as_deref())
+}
+
+/// The shell of the login environment's `SHELL`, or `/bin/sh` when there is none, which a
+/// desktop launcher without a login shell above it may well not have.
+#[cfg(any(not(windows), test))]
+fn pick_unix_shell(shell_variable: Option<&OsStr>) -> (PathBuf, Vec<String>) {
+    let shell = shell_variable
         .filter(|value| !value.is_empty())
         .map_or_else(|| PathBuf::from("/bin/sh"), PathBuf::from);
     // A GUI app does not inherit a login environment on macOS, so the shell
@@ -258,6 +265,30 @@ mod tests {
 
         let (shell, _) = pick_windows_shell(&join(&[empty.path()]), None);
         assert_eq!(shell, PathBuf::from("cmd.exe"));
+    }
+
+    #[test]
+    fn unix_starts_the_shell_of_the_login_environment_or_sh() {
+        let (shell, args) = pick_unix_shell(Some(OsStr::new("/usr/bin/fish")));
+        assert_eq!(shell, PathBuf::from("/usr/bin/fish"));
+        // Only macOS starts a login shell, since a launcher there has no login environment.
+        assert_eq!(args.is_empty(), !cfg!(target_os = "macos"));
+        for missing in [None, Some(OsStr::new(""))] {
+            assert_eq!(pick_unix_shell(missing).0, PathBuf::from("/bin/sh"));
+        }
+    }
+
+    #[test]
+    fn the_shells_of_linux_are_all_posix_for_quoting() {
+        for shell in [
+            "/bin/bash",
+            "/usr/bin/zsh",
+            "/usr/bin/fish",
+            "/bin/dash",
+            "/bin/sh",
+        ] {
+            assert_eq!(ShellKind::of(Path::new(shell)), ShellKind::Posix);
+        }
     }
 
     #[cfg(windows)]
