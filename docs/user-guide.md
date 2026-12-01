@@ -1,25 +1,6 @@
-# Vireo
+# Vireo user guide
 
-Vireo is a fast, light desktop IDE written in Rust on top of GPUI. It targets Windows first, with macOS and Linux to follow. Remote work over SFTP is a first-class feature, and the editor is extensible through TOML manifests and Luau scripts.
-
-## Status
-
-Early development, Phase 10: a folder-based editor with syntax highlighting, language servers, remote folders over SSH, a live Markdown preview, an integrated terminal, git status and extensions. Open a local folder or one on a remote host, browse it in a file tree colored by git status, jump to any file with quick open, search and replace across local folders, and edit files in tabs with multiple cursors, IME input and changed lines marked in the gutter. Twenty-eight languages and kinds of file are highlighted with tree-sitter, project files such as `.env`, `.gitignore`, `Dockerfile` and `Makefile` among them, installed language servers provide errors, completion, hover and go to definition, and extensions add themes, languages (with a tree-sitter grammar built to WebAssembly), language servers and Luau commands.
-
-## Requirements
-
-- The Rust toolchain pinned in `rust-toolchain.toml` (installed automatically by `rustup`).
-- Windows: the MSVC build tools (Visual Studio Build Tools with the C++ workload).
-
-## Build, run, test
-
-```sh
-cargo build --workspace
-cargo run -p vireo-app
-cargo run --release -p vireo-app -- path/to/file.txt
-cargo run --release -p vireo-app -- path/to/folder
-cargo test --workspace
-```
+Everything Vireo does, by area: keys, editing, the terminal and git, tasks, testing, debugging, remote folders, workspaces, settings, extensions, themes, installation and updates. For building from source, see the [README](../README.md).
 
 ## Keyboard shortcuts
 
@@ -547,12 +528,12 @@ Vireo also reads `.editorconfig` files, from the folder of a file upward to one 
 
 An extension is a folder with an `extension.toml` manifest and, when it needs logic, Luau scripts, in the user extension directory (`%APPDATA%\Vireo\extensions` on Windows, `~/Library/Application Support/Vireo/extensions` on macOS, `~/.config/vireo/extensions` on Linux). It can add commands, key bindings, menu items, status bar items, settings, views, pages, themes, languages, language tools, tasks, tests and debuggers. Each extension runs in a sandbox on a thread of its own and starts only when something it listens for happens, so a slow or broken one cannot freeze the editor and an idle one costs nothing. Vireo's extension API is its own: it does not run VS Code extensions or import its themes. "Extensions: Open Extensions Folder" and "Extensions: Reload Extensions" are in the command palette.
 
-- **[Extensions](docs/extensions/README.md)**: what an extension can do, and a five-minute quick start.
-- **[Guide](docs/extensions/guide.md)**: manifest, activation, permissions, performance and the development loop.
-- **[Cookbook](docs/extensions/cookbook.md)** and **[What you can build](docs/extensions/what-you-can-build.md)**: nine extensions from basic to advanced, and ideas to start from.
-- **[Reference](crates/extensions/README.md)** and **[Extension API 1](docs/extensions/api-1.md)**: every manifest key and function, with an example for each.
-- **[Publishing](docs/extensions/publishing.md)**: sign and host a registry.
-- **[examples/extensions](examples/extensions)**: twelve complete extensions.
+- **[Extensions](extensions/README.md)**: what an extension can do, and a five-minute quick start.
+- **[Guide](extensions/guide.md)**: manifest, activation, permissions, performance and the development loop.
+- **[Cookbook](extensions/cookbook.md)** and **[What you can build](extensions/what-you-can-build.md)**: nine extensions from basic to advanced, and ideas to start from.
+- **[Reference](../crates/extensions/README.md)** and **[Extension API 1](extensions/api-1.md)**: every manifest key and function, with an example for each.
+- **[Publishing](extensions/publishing.md)**: sign and host a registry.
+- **[examples/extensions](../examples/extensions)**: twelve complete extensions.
 
 ### Managing extensions
 
@@ -697,27 +678,3 @@ The signature is Ed25519, over a short text that names the version, the platform
 3. Upload the files of `dist` and `feed.json` to the place the feed address points at.
 
 No private key is ever committed; the tests make their own keys in memory and the packaging tests use temporary folders. Nothing in `cargo xtask dist` publishes or uploads anything.
-
-## Disk maintenance
-
-Build artifacts grow quickly. Reclaim space with:
-
-```sh
-cargo xtask clean
-```
-
-## Documentation
-
-- [ARCHITECTURE.md](ARCHITECTURE.md): workspace layout, principles and performance budgets.
-- [CONTRIBUTING.md](CONTRIBUTING.md): commit conventions, code rules and dependency policy.
-
-## License
-
-Licensed under either of
-
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
-
-at your option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

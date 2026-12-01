@@ -33,6 +33,7 @@ fn documents() -> Vec<PathBuf> {
     let root = repository();
     let mut found = vec![
         root.join("README.md"),
+        root.join("docs/user-guide.md"),
         root.join("ARCHITECTURE.md"),
         root.join("crates/extensions/README.md"),
         root.join("crates/gallery/README.md"),
