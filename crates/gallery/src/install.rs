@@ -430,6 +430,7 @@ pub(crate) mod tests {
                 base_url: None,
                 min_vireo: None,
                 notes: None,
+                icon: None,
             })
             .expect("publishes");
         }

@@ -29,6 +29,9 @@ const PACKAGES_DIR: &str = "packages";
 /// Folder of a registry that holds the READMEs.
 const READMES_DIR: &str = "readmes";
 
+/// Folder of a registry that holds the icons.
+const ICONS_DIR: &str = "icons";
+
 /// What to publish and where.
 pub struct PublishOptions {
     /// The extension's folder.
@@ -47,6 +50,8 @@ pub struct PublishOptions {
     pub min_vireo: Option<String>,
     /// What changed in this release, in a sentence or two.
     pub notes: Option<String>,
+    /// A PNG or SVG file that is copied into the registry as the extension's icon.
+    pub icon: Option<PathBuf>,
 }
 
 /// What was published.
@@ -126,6 +131,7 @@ pub fn publish(options: &PublishOptions) -> Result<Published> {
     };
     let readme =
         copy_readme(options, &extension.dir, &manifest.id)?.map(|file| link(READMES_DIR, &file));
+    let icon = copy_icon(options, &manifest.id)?.map(|file| link(ICONS_DIR, &file));
 
     let at = if let Some(at) = at {
         at
@@ -137,7 +143,7 @@ pub fn publish(options: &PublishOptions) -> Result<Published> {
         &mut index.extensions[at],
         options,
         manifest,
-        readme,
+        (readme, icon),
         release,
     );
     index.extensions.sort_by(|a, b| a.id.cmp(&b.id));
@@ -238,7 +244,7 @@ fn describe(
     listing: &mut Listing,
     options: &PublishOptions,
     manifest: &Manifest,
-    readme: Option<String>,
+    (readme, icon): (Option<String>, Option<String>),
     release: Release,
 ) {
     listing.name.clone_from(&manifest.name);
@@ -255,6 +261,9 @@ fn describe(
     }
     if readme.is_some() {
         listing.readme = readme;
+    }
+    if icon.is_some() {
+        listing.icon = icon;
     }
     listing
         .versions
@@ -299,6 +308,25 @@ fn write_index(path: &Path, index: &IndexFile) -> Result<()> {
         .map_err(io_error(path))?;
     text.push('\n');
     vireo_fs::write_atomic(path, text.as_bytes()).map_err(io_error(path))
+}
+
+/// Copies the icon into the registry; the file name it has there, if an icon was given.
+fn copy_icon(options: &PublishOptions, id: &str) -> Result<Option<String>> {
+    let Some(source) = &options.icon else {
+        return Ok(None);
+    };
+    let extension = source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|extension| matches!(extension.as_str(), "png" | "svg"))
+        .ok_or_else(|| Error::Publish("the icon has to be a .png or .svg file".to_owned()))?;
+    let folder = options.registry.join(ICONS_DIR);
+    fs::create_dir_all(&folder).map_err(io_error(&folder))?;
+    let file = format!("{id}.{extension}");
+    let target = folder.join(&file);
+    fs::copy(source, &target).map_err(io_error(&target))?;
+    Ok(Some(file))
 }
 
 /// Copies the extension's README into the registry; the file name it has
@@ -400,6 +428,7 @@ mod tests {
             base_url: None,
             min_vireo: None,
             notes: None,
+            icon: None,
         })
         .expect_err("refused");
         assert!(error.to_string().contains("never changes"), "{error}");
@@ -420,6 +449,7 @@ mod tests {
             base_url: None,
             min_vireo: None,
             notes: None,
+            icon: None,
         };
         let error = publish(&options(None)).expect_err("refused");
         assert!(error.to_string().contains("Sign it with --key"), "{error}");
@@ -441,6 +471,7 @@ mod tests {
             base_url: Some("https://example.org/registry/".to_owned()),
             min_vireo: Some("0.30.0".to_owned()),
             notes: Some("First.".to_owned()),
+            icon: None,
         })
         .expect("publishes");
         let release = &fixture.listing().versions[0];
@@ -451,6 +482,37 @@ mod tests {
         assert_eq!(release.min_vireo.as_deref(), Some("0.30.0"));
         assert_eq!(release.notes.as_deref(), Some("First."));
         assert!(release.signature.is_none());
+    }
+
+    #[test]
+    fn an_icon_is_copied_into_the_registry_and_linked() {
+        let fixture = Fixture::new();
+        let source = fixture.root.path().join("source");
+        crate::install::tests::extension(&source, "1.0.0", "");
+        let icon = fixture.root.path().join("logo.PNG");
+        fs::write(&icon, b"png").expect("writes");
+        let options = |icon: &Path| PublishOptions {
+            folder: source.clone(),
+            registry: fixture.registry.clone(),
+            key: None,
+            publisher: Some("Acme".to_owned()),
+            base_url: None,
+            min_vireo: None,
+            notes: None,
+            icon: Some(icon.to_owned()),
+        };
+        publish(&options(&icon)).expect("publishes");
+        let listing = fixture.listing();
+        assert_eq!(listing.icon.as_deref(), Some("icons/acme.words.png"));
+        assert!(
+            fixture
+                .registry
+                .join("icons")
+                .join("acme.words.png")
+                .is_file()
+        );
+        let error = publish(&options(&fixture.root.path().join("logo.gif"))).expect_err("refused");
+        assert!(error.to_string().contains(".png or .svg"), "{error}");
     }
 
     #[test]
@@ -466,6 +528,7 @@ mod tests {
             base_url: None,
             min_vireo: None,
             notes: None,
+            icon: None,
         })
         .expect_err("refused");
         assert!(error.to_string().contains("--publisher"), "{error}");

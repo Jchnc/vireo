@@ -18,7 +18,10 @@ pub enum Error {
     #[error("the registry's index is not valid: {0}")]
     Index(String),
     /// What was downloaded is not what the index describes.
-    #[error("the download does not match the registry's digest, so it was not installed")]
+    #[error(
+        "the downloaded file is not the one the registry lists: its SHA-256 digest differs, so it \
+         may have been changed on the way. Nothing was installed."
+    )]
     Digest {
         /// What the index says.
         expected: String,
@@ -26,7 +29,10 @@ pub enum Error {
         actual: String,
     },
     /// The package is signed, and the signature is not the publisher's.
-    #[error("the signature does not match the publisher's key, so the package was not installed")]
+    #[error(
+        "the signature does not match the publisher's key, so the package may not come from them. \
+         Nothing was installed."
+    )]
     Signature,
     /// The package is signed, but the index has no key to check it with.
     #[error(

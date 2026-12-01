@@ -26,7 +26,7 @@ Commands:
         Make a signing key for publishing and write it to <file>. Keep the file
         private; the public key it prints goes in the registry's index.
   publish [<folder>] --registry <folder> [--key <file>] [--publisher <name>]
-          [--base-url <url>] [--min-vireo <version>] [--notes <text>]
+          [--base-url <url>] [--min-vireo <version>] [--notes <text>] [--icon <png|svg>]
         Check and pack the extension, sign the package with the key and add it
         to the registry's index, creating the registry if the folder has none.
   registry check <folder-or-address>
@@ -194,6 +194,7 @@ fn publish_command(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome 
             "--base-url",
             "--min-vireo",
             "--notes",
+            "--icon",
         ],
     )?;
     let folder = match parsed.positional.as_slice() {
@@ -216,6 +217,7 @@ fn publish_command(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome 
         base_url: parsed.option("--base-url").map(str::to_owned),
         min_vireo: parsed.option("--min-vireo").map(str::to_owned),
         notes: parsed.option("--notes").map(str::to_owned),
+        icon: parsed.option("--icon").map(|file| cwd.join(file)),
     };
     match publish(&options) {
         Ok(published) => {
