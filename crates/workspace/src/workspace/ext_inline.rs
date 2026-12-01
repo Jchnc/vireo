@@ -212,7 +212,7 @@ impl Workspace {
             self.ext_inline.lens_tasks.remove(&id);
             if self.ext_inline.clicks.remove(&id).is_some() {
                 let version = editor.read(cx).editor().buffer().version();
-                editor.update(cx, |view, cx| view.set_code_lenses(version, Vec::new(), cx));
+                editor.update(cx, |view, cx| view.set_code_lenses(version, &[], cx));
             }
             return;
         }
@@ -235,7 +235,7 @@ impl Workspace {
                 let (lenses, clicks) = lens_entries(collected.into_answers(cx));
                 this.ext_inline.lens_tasks.remove(&editor.entity_id());
                 this.ext_inline.clicks.insert(editor.entity_id(), clicks);
-                editor.update(cx, |view, cx| view.set_code_lenses(version, lenses, cx));
+                editor.update(cx, |view, cx| view.set_code_lenses(version, &lenses, cx));
             });
         });
         self.ext_inline.lens_tasks.insert(id, task);

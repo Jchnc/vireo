@@ -225,13 +225,21 @@ mod tests {
     use vireo_editor_core::Buffer;
 
     use super::*;
+    use crate::blocks::Blocks;
     use crate::inlays::Inlays;
     use crate::rows::HiddenLines;
 
     fn map(text: &str, columns: Option<usize>, hidden: &HiddenLines) -> RowMap {
         let buffer = Buffer::new(text);
         let mut map = RowMap::default();
-        map.update(&buffer, columns, 4, &Inlays::default(), hidden);
+        map.update(
+            &buffer,
+            columns,
+            4,
+            &Inlays::default(),
+            hidden,
+            &Blocks::default(),
+        );
         map
     }
 

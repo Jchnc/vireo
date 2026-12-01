@@ -1,20 +1,22 @@
-//! Code lenses: clickable text after the line of a declaration, such as the number of places
+//! Code lenses: clickable text above the line of a declaration, such as the number of places
 //! that use it or a button that runs it.
 //!
-//! The view draws what it is given and reports the click; what the lenses say and what a click
-//! does belongs to the window around it. Lenses follow the text through edits and stay on their
-//! lines until they are set again.
+//! A lens is a block row above its line, so it is drawn small and muted in a row of its own,
+//! lined up with the code, and the text below it does not move when it appears. The view draws
+//! what it is given and reports the click; what the lenses say and what a click does belongs to
+//! the window around it. Lenses follow the text through edits and stay on their lines until they
+//! are set again.
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use vireo_ui::gpui::Context;
 
-use vireo_ui::gpui::{Bounds, Context, Pixels, Point};
-
-use crate::runs::map_line;
-use crate::view::{EditorEvent, EditorView};
+use crate::blocks::{Block, BlockRow, BlockSegment, BlockSide, BlockTone, Owner};
+use crate::view::EditorView;
 
 /// The most lenses one line shows; the rest is cut.
 const MAX_PER_LINE: usize = 6;
+
+/// What stands between two lenses.
+const SEPARATOR: &str = "  \u{b7}  ";
 
 /// What a line says in lenses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,146 +27,96 @@ pub struct CodeLens {
     pub titles: Vec<String>,
 }
 
-/// What the view keeps about lenses.
-#[derive(Default)]
-pub(crate) struct Lenses {
-    /// Sorted by line, at the text of buffer `version`.
-    set: Arc<[CodeLens]>,
-    version: u64,
-    /// The lens the pointer is over: the entry of the set and the title in it.
-    pub hovered: Option<(usize, usize)>,
-    /// Where each lens was drawn last frame.
-    pub hits: Vec<(Bounds<Pixels>, (usize, usize))>,
-    /// The lines that have lenses now, which other text after a line leaves alone.
-    pub lines: HashSet<usize>,
-}
-
-impl Lenses {
-    /// The lenses with the lines they are on now: each entry's index in the set, and its line.
-    /// Lenses on lines an edit rewrote are left out.
-    pub(crate) fn placed(&self, changes: &[vireo_editor_core::TextChange]) -> Vec<(usize, usize)> {
-        self.set
-            .iter()
-            .enumerate()
-            .filter_map(|(index, lens)| Some((index, map_line(lens.line, changes)?)))
-            .collect()
+/// The block row above the line of `lens`, which reports its `id` and the position of the title
+/// that was clicked; `None` when no title says anything.
+fn block_of(id: usize, lens: &CodeLens) -> Option<Block> {
+    let mut segments = Vec::new();
+    for (item, title) in lens.titles.iter().enumerate().take(MAX_PER_LINE) {
+        let title = title.trim();
+        if title.is_empty() {
+            continue;
+        }
+        if !segments.is_empty() {
+            segments.push(BlockSegment::text(SEPARATOR, BlockTone::Faint));
+        }
+        segments.push(BlockSegment::link(title.to_owned(), item));
     }
-
-    /// What entry `index` says.
-    pub(crate) fn titles(&self, index: usize) -> &[String] {
-        self.set.get(index).map_or(&[], |lens| &lens.titles)
-    }
+    (!segments.is_empty()).then(|| Block {
+        id,
+        line: lens.line,
+        side: BlockSide::Above,
+        rows: vec![BlockRow {
+            segments,
+            indented: true,
+        }],
+    })
 }
 
 impl EditorView {
     /// Shows `lenses`, given for buffer `version`, in place of what was shown.
-    pub fn set_code_lenses(
-        &mut self,
-        version: u64,
-        mut lenses: Vec<CodeLens>,
-        cx: &mut Context<Self>,
-    ) {
-        for lens in &mut lenses {
-            lens.titles.retain(|title| !title.trim().is_empty());
-            lens.titles.truncate(MAX_PER_LINE);
-        }
-        lenses.retain(|lens| !lens.titles.is_empty());
-        lenses.sort_by_key(|lens| lens.line);
-        if *self.lens.set == lenses[..] && self.lens.version == version {
-            return;
-        }
-        self.lens.set = lenses.into();
-        self.lens.version = version;
-        self.lens.hovered = None;
-        cx.notify();
-    }
-
-    /// The lenses and the lines they are on in the text as it is now.
-    pub(crate) fn placed_lenses(&self) -> Vec<(usize, usize)> {
-        if self.lens.set.is_empty() {
-            return Vec::new();
-        }
-        let changes = self
-            .editor
-            .buffer()
-            .changes_since(self.lens.version)
-            .unwrap_or_default();
-        self.lens.placed(&changes)
-    }
-
-    /// The lens at `position`: its entry and its title.
-    pub(crate) fn lens_hit(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
-        self.lens
-            .hits
+    pub fn set_code_lenses(&mut self, version: u64, lenses: &[CodeLens], cx: &mut Context<Self>) {
+        let mut blocks: Vec<Block> = lenses
             .iter()
-            .find(|(bounds, _)| bounds.contains(&position))
-            .map(|(_, lens)| *lens)
-    }
-
-    /// Remembers which lens the pointer is over, which is drawn lit.
-    pub(crate) fn track_lens_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let over = self.lens_hit(position);
-        if over != self.lens.hovered {
-            self.lens.hovered = over;
+            .enumerate()
+            .filter_map(|(id, lens)| block_of(id, lens))
+            .collect();
+        blocks.sort_by_key(|block| block.line);
+        if self.put_blocks(Owner::Lens, version, blocks) {
             cx.notify();
         }
-    }
-
-    /// A click on a lens: the window is told which.
-    pub(crate) fn click_lens(&mut self, (entry, item): (usize, usize), cx: &mut Context<Self>) {
-        self.dismiss_popups(cx);
-        cx.emit(EditorEvent::CodeLensClicked { entry, item });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use vireo_editor_core::{Buffer, Edit};
-
     use super::*;
 
-    fn lens(line: usize) -> CodeLens {
+    fn lens(line: usize, titles: &[&str]) -> CodeLens {
         CodeLens {
             line,
-            titles: vec!["2 uses".to_owned()],
+            titles: titles.iter().map(|title| (*title).to_owned()).collect(),
         }
     }
 
     #[test]
-    fn lenses_follow_the_lines_through_edits() {
-        let mut buffer = Buffer::new("a\nb\nc\n");
-        let version = buffer.version();
-        let lenses = Lenses {
-            set: vec![lens(1), lens(2)].into(),
-            version,
-            ..Lenses::default()
-        };
-        buffer
-            .edit(vec![Edit {
-                range: 0..0,
-                text: "new\n".to_owned(),
-            }])
-            .expect("an edit that fits");
-        let changes = buffer.changes_since(version).expect("history");
-        assert_eq!(lenses.placed(&changes), [(0, 2), (1, 3)]);
+    fn titles_are_links_with_a_dot_between_them() {
+        let block = block_of(3, &lens(7, &["2 uses", "Run"])).expect("a block");
+        assert_eq!((block.id, block.line, block.side), (3, 7, BlockSide::Above));
+        let row = &block.rows[0];
+        assert!(row.indented);
+        let shown: Vec<(&str, Option<usize>)> = row
+            .segments
+            .iter()
+            .map(|segment| (segment.text.as_ref(), segment.action))
+            .collect();
+        assert_eq!(
+            shown,
+            [("2 uses", Some(0)), (SEPARATOR, None), ("Run", Some(1))]
+        );
     }
 
     #[test]
-    fn a_lens_on_a_rewritten_line_is_left_out() {
-        let mut buffer = Buffer::new("a\nb\nc\n");
-        let version = buffer.version();
-        let lenses = Lenses {
-            set: vec![lens(1)].into(),
-            version,
-            ..Lenses::default()
-        };
-        buffer
-            .edit(vec![Edit {
-                range: 0..3,
-                text: "x".to_owned(),
-            }])
-            .expect("an edit that fits");
-        let changes = buffer.changes_since(version).expect("history");
-        assert_eq!(lenses.placed(&changes), []);
+    fn a_blank_title_keeps_the_place_of_the_others() {
+        let block = block_of(0, &lens(0, &["", "Run", "  "])).expect("a block");
+        let actions: Vec<Option<usize>> = block.rows[0]
+            .segments
+            .iter()
+            .map(|segment| segment.action)
+            .collect();
+        assert_eq!(actions, [Some(1)]);
+        assert!(block_of(0, &lens(0, &["", " "])).is_none());
+    }
+
+    #[test]
+    fn a_line_shows_no_more_than_six_titles() {
+        let titles: Vec<String> = (0..10).map(|n| format!("t{n}")).collect();
+        let lens = CodeLens { line: 0, titles };
+        let block = block_of(0, &lens).expect("a block");
+        let links = block.rows[0]
+            .segments
+            .iter()
+            .filter(|segment| segment.action.is_some())
+            .count();
+        assert_eq!(links, MAX_PER_LINE);
     }
 }

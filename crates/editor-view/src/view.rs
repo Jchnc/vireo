@@ -165,6 +165,16 @@ pub enum EditorEvent {
     /// The user asked for a suggestion of text to write at the cursor, with a key; answer with
     /// [`EditorView::set_inline_suggestion`].
     InlineSuggestionRequested,
+    /// A piece of a block with an action was clicked: the block `block` of the rows `owner` gave
+    /// with [`EditorView::set_blocks`], and the action of the piece.
+    BlockClicked {
+        /// Who gave the rows.
+        owner: SharedString,
+        /// The `id` of the block.
+        block: usize,
+        /// The action of the piece.
+        action: usize,
+    },
     /// A code lens was clicked: the `item`th title of the `entry`th lens of the last
     /// [`EditorView::set_code_lenses`].
     CodeLensClicked {
@@ -423,8 +433,10 @@ pub struct EditorView {
     pub(crate) menu_extra: Option<MenuExtra>,
     /// Marks other parts of the program draw on lines.
     pub(crate) adorned: crate::adornments::Adorned,
-    /// The code lenses after lines.
-    pub(crate) lens: crate::lens::Lenses,
+    /// Rows between lines that hold something other than text, such as code lenses.
+    pub(crate) blocks: crate::blocks::Blocks,
+    /// The pointer over the pieces of those rows.
+    pub(crate) block_ui: crate::block_view::BlockUi,
     /// Where the keyboard is opening the menu, for the build that follows.
     pub(crate) menu_origin: Option<Point<Pixels>>,
     pub(crate) find: Option<crate::find::FindBar>,
@@ -526,7 +538,8 @@ impl EditorView {
             menu_source: None,
             menu_extra: None,
             adorned: crate::adornments::Adorned::default(),
-            lens: crate::lens::Lenses::default(),
+            blocks: crate::blocks::Blocks::default(),
+            block_ui: crate::block_view::BlockUi::default(),
             menu_origin: None,
             find: None,
             frame_highlights: Vec::new(),
@@ -550,8 +563,8 @@ impl EditorView {
             return 0.0;
         };
         let rows = self.scroll_top / layout.line_height;
-        let (line, row) = self.rows.locate(floor_index(rows));
-        let span = self.rows.rows_of(line).max(1);
+        let (line, row) = self.rows.locate_slot(floor_index(rows));
+        let span = self.rows.slot_rows(line).max(1);
         count_f32(line) + (count_f32(row) + rows.fract()) / count_f32(span)
     }
 
@@ -575,8 +588,8 @@ impl EditorView {
         };
         let index = floor_index(line);
         let fraction = line - count_f32(index);
-        let row =
-            count_f32(self.rows.start_of(index)) + fraction * count_f32(self.rows.rows_of(index));
+        let row = count_f32(self.rows.slot_start(index))
+            + fraction * count_f32(self.rows.slot_rows(index));
         row * layout.line_height
     }
 
@@ -589,6 +602,7 @@ impl EditorView {
             tab_width,
             &self.inlays,
             self.folds.hidden(),
+            &self.blocks,
         );
     }
 
@@ -1310,8 +1324,8 @@ impl EditorView {
             self.run_conflict_link(index, action, window, cx);
             return;
         }
-        if let Some(lens) = self.lens_hit(event.position) {
-            self.click_lens(lens, cx);
+        if let Some(hit) = self.block_hit(event.position) {
+            self.click_block(hit, cx);
             return;
         }
         if let Some(index) = self.change_hit(event.position) {
@@ -1476,7 +1490,7 @@ impl EditorView {
                 self.track_lightbulb_hover(event.position, cx);
                 self.track_breakpoint_hover(event.position, cx);
                 self.track_conflict_hover(event.position, cx);
-                self.track_lens_hover(event.position, cx);
+                self.track_block_hover(event.position, cx);
                 self.blame_pointer(event.position, window, cx);
                 if hover.is_none() && !over && event.pressed_button.is_none() {
                     self.hover_moved(event.position, window, cx);

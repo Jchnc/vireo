@@ -636,7 +636,9 @@ impl Workspace {
             EditorEvent::SignatureHelpRequested { offset } => {
                 self.lsp_signature_help(editor, offset, window, cx);
             }
-            EditorEvent::InlineSuggestionRequested | EditorEvent::CodeLensClicked { .. } => {}
+            EditorEvent::InlineSuggestionRequested
+            | EditorEvent::CodeLensClicked { .. }
+            | EditorEvent::BlockClicked { .. } => {}
             EditorEvent::BlameRequested => self.load_blame(editor, cx),
             EditorEvent::CommitDetailsRequested { id } => {
                 Self::load_commit_details(editor, id, cx);
