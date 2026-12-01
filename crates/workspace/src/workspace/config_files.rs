@@ -69,7 +69,11 @@ impl Workspace {
             .folder_with_project_file(path, launch_file::FILE)
             .is_some()
         {
-            return Some(launch_file::parse(text).problems);
+            let adapters: Vec<String> = crate::extensions::debuggers(cx)
+                .into_iter()
+                .map(|spec| spec.debugger.kind)
+                .collect();
+            return Some(launch_file::parse_with(text, &adapters).problems);
         }
         let folder = snippets::snippets_dir()?;
         snippets::is_snippet_file(path, &folder).then(|| snippets::problems_in(text))

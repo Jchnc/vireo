@@ -95,6 +95,11 @@ impl Timers {
         Ok(())
     }
 
+    /// How many timers are set.
+    pub(crate) fn count(&self) -> usize {
+        self.lock().live.len()
+    }
+
     /// Stops timer `id`; one that fired and waits for the script is dropped there.
     fn cancel(&self, id: u64) {
         self.lock().live.remove(&id);

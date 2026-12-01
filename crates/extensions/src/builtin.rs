@@ -128,6 +128,10 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     command("vireo.debug.step-out", "Debug: Step Out"),
     command("vireo.debug.toggle-breakpoint", "Debug: Toggle Breakpoint"),
     command("vireo.testing.run-all", "Testing: Run All Tests"),
+    command(
+        "vireo.extensions.show-running",
+        "Extensions: Show Running Extensions",
+    ),
     command("vireo.bookmarks.toggle", "Bookmarks: Toggle Bookmark"),
     command("vireo.bookmarks.next", "Bookmarks: Next Bookmark"),
     command("vireo.bookmarks.previous", "Bookmarks: Previous Bookmark"),

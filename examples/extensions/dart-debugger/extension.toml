@@ -1,0 +1,95 @@
+id = "vireo.dart-debugger"
+name = "Dart Debugger"
+version = "1.0.0"
+api = "1"
+description = "Debug Dart programs with the debug adapter that comes with the Dart SDK."
+main = "init.luau"
+# The adapter is a program, `dart debug_adapter`, so the extension asks to start programs.
+# It reads folders above the one that is open to find the package a program belongs to.
+permissions = ["process", "files:outside-project"]
+
+[[commands]]
+id = "vireo.dart-debugger.debug-file"
+title = "Debug This File"
+
+[[commands]]
+id = "vireo.dart-debugger.vm-info"
+title = "Show VM Info"
+
+# Debugging with `"adapter": "dart"` in .vireo/launch.json starts the extension and this adapter.
+[[debuggers]]
+type = "dart"
+label = "Dart"
+languages = ["Dart"]
+program = "dart"
+args = ["debug_adapter"]
+env = { DART_SUPPRESS_ANALYTICS = "true" }
+
+[[debuggers.attributes]]
+name = "program"
+description = "The Dart file to run. Left out, the file that is open is run."
+request = "launch"
+
+[[debuggers.attributes]]
+name = "args"
+type = "array"
+description = "Arguments for the program."
+request = "launch"
+
+[[debuggers.attributes]]
+name = "toolArgs"
+type = "array"
+description = "Arguments for the `dart` tool, before the program, such as `--enable-asserts`."
+request = "launch"
+
+[[debuggers.attributes]]
+name = "vmAdditionalArgs"
+type = "array"
+description = "Arguments for the Dart VM that runs the program."
+request = "launch"
+
+[[debuggers.attributes]]
+name = "debugExternalPackageLibraries"
+type = "boolean"
+description = "Whether stepping goes into the code of packages that are not the project's own."
+default = false
+
+[[debuggers.attributes]]
+name = "debugSdkLibraries"
+type = "boolean"
+description = "Whether stepping goes into the code of the Dart SDK."
+default = false
+
+[[debuggers.attributes]]
+name = "evaluateGettersInDebugViews"
+type = "boolean"
+description = "Whether the values of getters are shown with the variables, which runs their code."
+default = false
+
+[[debuggers.attributes]]
+name = "enableAsyncStackTraces"
+type = "boolean"
+description = "Whether the call stack follows `await` back to what called the function."
+default = true
+
+[[debuggers.attributes]]
+name = "vmServiceUri"
+description = "The address of the VM service of a running program, as it prints it when started with `--enable-vm-service`."
+required = true
+request = "attach"
+
+[[debuggers.configurations]]
+label = "Dart: launch a program"
+description = "Runs a Dart file and stops at its breakpoints."
+[debuggers.configurations.body]
+name = "Debug Dart program"
+program = "${workspaceFolder}/bin/main.dart"
+args = []
+
+[[debuggers.configurations]]
+label = "Dart: attach to a program"
+description = "Joins a program that was started with --enable-vm-service."
+[debuggers.configurations.body]
+name = "Attach to Dart"
+request = "attach"
+vmServiceUri = "http://127.0.0.1:8181/"

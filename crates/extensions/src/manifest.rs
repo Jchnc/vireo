@@ -12,6 +12,7 @@ use crate::contributions::{
     API_VERSION, KeybindingContribution, MenuContribution, Permission, SettingContribution,
     StatusItemContribution, check_keystrokes,
 };
+use crate::debuggers::{DebuggerContribution, RESERVED_TYPES};
 use crate::error::ExtensionError;
 use crate::language::LanguageContribution;
 
@@ -91,6 +92,10 @@ pub struct Manifest {
     /// Sources of tests for the Testing view that the script may register.
     #[serde(default)]
     pub test_providers: Vec<TestProviderContribution>,
+    /// Debug adapters that launch.json can name, and the script hooks that fill their
+    /// configurations in. Running an adapter's program needs the `process` permission.
+    #[serde(default)]
+    pub debuggers: Vec<DebuggerContribution>,
     /// Ids of extensions this one calls through `vireo.extensions.get`. They start before this
     /// one does and are the only ones it can call.
     #[serde(default)]
@@ -277,6 +282,8 @@ pub enum Activation {
     OnTests,
     /// When the page with this id is opened for the first time.
     OnPage(String),
+    /// When a debugging session of this type starts: the `type` of a declared debugger.
+    OnDebug(String),
 }
 
 impl TryFrom<String> for Activation {
@@ -294,9 +301,11 @@ impl TryFrom<String> for Activation {
                 }
                 Some(("onView", id)) if !id.is_empty() => Ok(Self::OnView(id.to_owned())),
                 Some(("onPage", id)) if !id.is_empty() => Ok(Self::OnPage(id.to_owned())),
+                Some(("onDebug", kind)) if !kind.is_empty() => Ok(Self::OnDebug(kind.to_owned())),
                 _ => Err(format!(
                     "unknown activation event `{other}`; expected `onStartup`, `onSave`, \
-                     `onCommand:<id>`, `onLanguage:<name>`, `onView:<id>` or `onPage:<id>`"
+                     `onCommand:<id>`, `onLanguage:<name>`, `onView:<id>`, `onPage:<id>` or \
+                     `onDebug:<type>`"
                 )),
             },
         }
@@ -343,6 +352,11 @@ impl JsonSchema for Activation {
                     "type": "string",
                     "pattern": "^onPage:.+$",
                     "description": "`onPage:<id>`: When the page with this id is opened for the first time."
+                },
+                {
+                    "type": "string",
+                    "pattern": "^onDebug:.+$",
+                    "description": "`onDebug:<type>`: When a debugging session of this debugger type starts."
                 }
             ]
         })
@@ -359,6 +373,7 @@ impl fmt::Display for Activation {
             Self::OnLanguage(name) => write!(f, "onLanguage:{name}"),
             Self::OnView(id) => write!(f, "onView:{id}"),
             Self::OnPage(id) => write!(f, "onPage:{id}"),
+            Self::OnDebug(kind) => write!(f, "onDebug:{kind}"),
         }
     }
 }
@@ -473,6 +488,7 @@ impl Manifest {
         self.validate_pages(&fail)?;
         self.validate_contributions(&fail)?;
         self.validate_automation(&fail)?;
+        self.validate_debuggers(&fail)?;
         self.validate_activation(&fail)
     }
 
@@ -617,6 +633,20 @@ impl Manifest {
                     format!("dependency `{dependency}` is listed twice"),
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Debuggers: names that are free and unique, a way to reach each adapter, and
+    /// configurations that name their own debugger.
+    fn validate_debuggers(
+        &mut self,
+        fail: &impl Fn(&str, String) -> ExtensionError,
+    ) -> Result<(), ExtensionError> {
+        let permitted = self.has_permission(Permission::Process);
+        let mut kinds = HashSet::new();
+        for debugger in &mut self.debuggers {
+            check_debugger(debugger, permitted, &mut kinds, fail)?;
         }
         Ok(())
     }
@@ -849,6 +879,14 @@ impl Manifest {
                     format!("activation `{event}` refers to a page that is not declared"),
                 ));
             }
+            if let Activation::OnDebug(kind) = event
+                && !self.debuggers.iter().any(|debugger| &debugger.kind == kind)
+            {
+                return Err(fail(
+                    kind,
+                    format!("activation `{event}` refers to a debugger that is not declared"),
+                ));
+            }
         }
         if self.activation.is_empty() {
             self.activation = self
@@ -866,10 +904,142 @@ impl Manifest {
                         .map(|page| Activation::OnPage(page.id.clone())),
                 )
                 .chain((!self.test_providers.is_empty()).then_some(Activation::OnTests))
+                .chain(
+                    self.debuggers
+                        .iter()
+                        .map(|debugger| Activation::OnDebug(debugger.kind.clone())),
+                )
                 .collect();
         }
         Ok(())
     }
+}
+
+/// Checks one debugger: a free name, a way to reach the adapter, attributes that are unique and
+/// configurations that name their own debugger, which they get when they say nothing.
+fn check_debugger(
+    debugger: &mut DebuggerContribution,
+    permitted: bool,
+    kinds: &mut HashSet<String>,
+    fail: &impl Fn(&str, String) -> ExtensionError,
+) -> Result<(), ExtensionError> {
+    let kind = debugger.kind.clone();
+    let valid = !kind.is_empty()
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !valid {
+        return Err(fail(
+            &kind,
+            format!("debugger type `{kind}` is invalid: use lowercase letters, digits and `-`"),
+        ));
+    }
+    if RESERVED_TYPES.contains(&kind.as_str()) {
+        return Err(fail(
+            &kind,
+            format!("`{kind}` is the name of an adapter of Vireo's own; pick another"),
+        ));
+    }
+    if !kinds.insert(kind.clone()) {
+        return Err(fail(&kind, format!("debugger `{kind}` is declared twice")));
+    }
+    if debugger.label.trim().is_empty() {
+        return Err(fail(
+            &kind,
+            format!("debugger `{kind}` needs a non-empty `label`"),
+        ));
+    }
+    let variants = [&debugger.windows, &debugger.linux, &debugger.macos];
+    let programs = std::iter::once(debugger.program.as_ref()).chain(
+        variants
+            .into_iter()
+            .map(|v| v.as_ref().and_then(|v| v.program.as_ref())),
+    );
+    for program in programs.flatten() {
+        check_relative(program, "debugger program").map_err(|message| fail(program, message))?;
+    }
+    if let Some(address) = &debugger.address
+        && address
+            .rsplit_once(':')
+            .is_none_or(|(host, port)| host.is_empty() || port.parse::<u16>().is_err())
+    {
+        return Err(fail(
+            address,
+            format!("`address` of debugger `{kind}` must be `host:port`"),
+        ));
+    }
+    if !debugger.runs_a_program() && debugger.address.is_none() {
+        return Err(fail(
+            &kind,
+            format!("debugger `{kind}` needs a `program` to start or an `address` to reach"),
+        ));
+    }
+    if debugger.runs_a_program() && !permitted {
+        return Err(fail(
+            &kind,
+            format!(
+                "debugger `{kind}` runs a program, so the extension must list the `process` \
+                 permission"
+            ),
+        ));
+    }
+    check_debugger_contents(debugger, fail)
+}
+
+/// The attributes of a debugger are named and told apart, and its configurations name it.
+fn check_debugger_contents(
+    debugger: &mut DebuggerContribution,
+    fail: &impl Fn(&str, String) -> ExtensionError,
+) -> Result<(), ExtensionError> {
+    let kind = debugger.kind.clone();
+    let mut declared = HashSet::new();
+    for attribute in &debugger.attributes {
+        if attribute.name.trim().is_empty() || attribute.description.trim().is_empty() {
+            return Err(fail(
+                &kind,
+                format!("an attribute of `{kind}` needs a `name` and a `description`"),
+            ));
+        }
+        if !declared.insert(attribute.name.as_str()) {
+            return Err(fail(
+                &attribute.name,
+                format!(
+                    "attribute `{}` of `{kind}` is declared twice",
+                    attribute.name
+                ),
+            ));
+        }
+    }
+    for configuration in &mut debugger.configurations {
+        let label = configuration.label.clone();
+        if label.trim().is_empty() {
+            return Err(fail(
+                &kind,
+                format!("a configuration of `{kind}` needs a non-empty `label`"),
+            ));
+        }
+        let body = &mut configuration.body;
+        if body.get("name").and_then(|name| name.as_str()).is_none() {
+            return Err(fail(
+                &label,
+                format!("configuration `{label}` needs a `name` in its body"),
+            ));
+        }
+        let named = body.get("adapter").or_else(|| body.get("type"));
+        match named.and_then(|value| value.as_str()) {
+            None => {
+                body.insert("adapter".to_owned(), kind.clone().into());
+            }
+            Some(found) if found == kind => {}
+            Some(found) => {
+                return Err(fail(
+                    &label,
+                    format!("configuration `{label}` has the `type` `{found}`, not `{kind}`"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Accepts the supported major version, written `1` or `1.2`.

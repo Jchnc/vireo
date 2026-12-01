@@ -81,9 +81,16 @@ problem_matcher = "auto"       # rustc, cargo, tsc, eslint, gcc, python, generic
 id = "acme.word-count.suite"   # must start with the extension id and a dot
 name = "Word count tests"      # what its tests are grouped under
 debug = false                  # true when the provider handles requests to debug
+
+[[debuggers]]                  # a debug adapter; see Debuggers
+type = "wordy"                 # what launch.json names it by
+label = "Wordy"                # shown to people
+languages = ["Markdown"]       # the languages it debugs
+program = "adapter/wordy-dap"  # started from the extension folder, or found on the PATH; needs "process"
+args = ["--stdio"]
 ```
 
-`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs) and `webview` (show web pages of its own in a tab). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
+`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs), `files:write` (change files in the open folders) and `webview` (show web pages of its own in a tab). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
 
 Unknown keys are errors. Errors name the file and, when it can be found, the line. Paths use `/`, are relative and may not leave the extension folder (symlinks included).
 
@@ -100,6 +107,7 @@ Unknown keys are errors. Errors name the file and, when it can be found, the lin
 | `onView:<id>` | the view is shown for the first time |
 | `onPage:<id>` | the page is opened for the first time, including a file opened in an editor that shows it |
 | `onTests` | the Testing view first lists tests; the default for an extension with `[[test_providers]]` |
+| `onDebug:<type>` | a debugging session of that debugger type starts; the default for each `[[debuggers]]` |
 
 What the manifest declares below is known without running the script, so key bindings, menus and status bar items exist before the extension starts. Running one starts it.
 
@@ -216,6 +224,7 @@ when = "editor"
 | `vireo.debug.step-out` | Debug: Step Out |
 | `vireo.debug.toggle-breakpoint` | Debug: Toggle Breakpoint |
 | `vireo.testing.run-all` | Testing: Run All Tests |
+| `vireo.extensions.show-running` | Extensions: Show Running Extensions |
 | `vireo.bookmarks.toggle` | Bookmarks: Toggle Bookmark |
 | `vireo.bookmarks.next` | Bookmarks: Next Bookmark |
 | `vireo.bookmarks.previous` | Bookmarks: Previous Bookmark |
@@ -348,6 +357,49 @@ A query that does not compile leaves what it drives off and nothing else: the la
 
 A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension name>: <name>` beside the tasks found in the project, and runs it in a terminal of the panel with its output read for problems, exactly as the project's own tasks in `.vireo/tasks.json` do (see its template for what `cwd`, `group`, `default` and `problem_matcher` mean). `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. A task runs programs, so the extension must list the `process` permission or its manifest is refused. It needs no script: the task is there before the extension ever runs, and `vireo.tasks.run` starts it from one.
 
+### Debuggers
+
+A `[[debuggers]]` entry adds a debug adapter, a program that speaks the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/). Launch configurations name it by its `type` as the `adapter` of an entry of `.vireo/launch.json`, and from there it is debugged like any adapter of Vireo's own: breakpoints, stepping, variables, the call stack, the debug console and the Run and Debug list work the same, and none of them knows that the adapter came from an extension.
+
+```toml
+[[debuggers]]
+type = "dart"                       # lowercase letters, digits and "-"; not one of Vireo's own adapters
+label = "Dart"                      # shown to people
+languages = ["Dart"]                # the languages whose programs it debugs
+program = "dart"                    # an executable: a path inside the extension folder, or a name on the PATH
+args = ["debug_adapter"]            # {port} is the port to listen on, ${extensionFolder} this folder
+connection = "stdio"                # "stdio" (the default), "tcp" or "server"
+# address = "127.0.0.1:4711"        # an adapter that runs already: nothing is started
+env = { DART_SUPPRESS_ANALYTICS = "true" }
+
+[debuggers.windows]                 # optional: what differs on "windows", "linux" or "macos"
+program = "bin/dart.exe"            # replaces the program; `args` replaces the arguments; `env` adds
+
+[[debuggers.attributes]]            # what launch.json takes besides name, type, request, program, args, cwd, env
+name = "toolArgs"
+type = "array"                      # "string" (the default), "number", "boolean", "array" or "object"
+description = "Arguments for the `dart` tool."
+default = []                        # optional; completion inserts it
+required = false                    # optional
+choices = []                        # optional: the values a string may have
+request = "launch"                  # optional: "launch" or "attach"; both when left out
+
+[[debuggers.configurations]]        # what "Add Launch Configuration" offers, and launch.json completes
+label = "Dart: launch a program"
+description = "Runs a Dart file and stops at its breakpoints."
+[debuggers.configurations.body]     # the entry as launch.json writes it; `adapter` is filled in
+name = "Debug Dart program"
+program = "${workspaceFolder}/bin/main.dart"
+```
+
+A debugger that starts a program needs the `process` permission, or the manifest is refused. `address` reaches an adapter that runs already and needs no permission. With `connection = "stdio"` the adapter is spoken to over its standard input and output; with `"tcp"` Vireo picks a free port, writes it where `{port}` stands in the arguments and connects once the adapter listens, and what the process prints is taken for what the program prints; `"server"` is `"tcp"` for an adapter that reports the program's output itself, so what the process prints is its own and goes to the log.
+
+launch.json is completed and checked by a JSON Schema that Vireo writes from `attributes` and `configurations` of every extension that is switched on, so a new `type` is offered under `adapter` with its label, its attributes are completed with their descriptions and defaults, and a missing `required` one is reported (with the JSON language server installed). The entries of `configurations` are listed by `Debug: Add Launch Configuration` after the ones of Vireo's own. What the entry holds that is not a key of Vireo's own (`program`, `args`, `cwd`, `env`, `stopOnEntry`, `port`, `host`, `pid`) is handed to the adapter in its `launch` or `attach` request as it is written, with `${workspaceFolder}` replaced.
+
+With nothing chosen to run and no entry in launch.json, F5 on a file whose language is one of the debugger's `languages` starts the debugger with its first configuration that launches a program, the way the play buttons of Vireo's own languages debug a file. A `program` of that configuration that names a file that is not there is left out, so the configuration provider below can fill it in. The language is the one Vireo names for the file, or, for a language it does not highlight, the one it knows from the extension of the file (Dart, Swift, Ruby and a few others).
+
+The extension starts when a session of its debugger begins (`onDebug:<type>`). Its script may fill the configuration in first, see [Debugging](#debugging).
+
 ### Permissions
 
 `permissions` lists what the extension asks to be allowed to do. The API behind a permission does not exist without it: `vireo.http` is `nil` unless `"network"` is listed.
@@ -356,7 +408,7 @@ A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension n
 | --- | --- |
 | `network` | `vireo.http`: requests to servers on the network |
 | `files:outside-project` | `vireo.workspace` reading, and with `files:write` changing, files outside the open folders |
-| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]` |
+| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]`; `[[debuggers]]` that start an adapter |
 | `files:write` | `vireo.workspace.write_file`, `create_dir`, `rename`, `delete` and `apply_edit`: changing files in the open folders |
 | `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed |
 
@@ -404,6 +456,10 @@ The interface tells the host what scripts may read, and answers their questions:
 | `cancel_progress(id, notice)` | the person cancelled a progress notice |
 | `test_request(provider, TestRequest)` | asks a test provider to list its tests, run some or stop a run; it answers with `TestsListed`, `TestResults` and `TestJobEnded` |
 | `profile(id)`, `profiles()` | what a running extension has cost: activation time, calls, total and longest call time, memory |
+| `activity(id)`, `activities()` | everything the monitor of running extensions shows: that cost, what started the extension, what it holds, its last minute, the calls that were slow and its latest errors |
+| `begin_capture(id)`, `end_capture(id)` | counts the calls of a running extension by the function that was entered (a command, an event handler, a provider, a view) and returns them, the costliest first |
+| `resolve_debug_config(type, config)` | lets the script of the extension that declares a debugger fill in a configuration before its session starts; resolves to the configuration, or to nothing when the script gave the session up |
+| `debug_event(id, DebugEvent)` | tells the extension what happened in a session of one of its debuggers |
 
 Views arrive as `Request::ViewUpdate`: an `Arc<ViewTree>` (the same `Arc` while nothing changed) or the message of a failure. `Request::ViewBadge` sets or clears the count on a view's icon.
 
@@ -877,6 +933,42 @@ vireo.testing.register("acme.lua-tests.suite", {
 	end,
 })
 ```
+
+### Debugging
+
+A script takes part in debugging with the debuggers its own manifest declares, see [Debuggers](#debuggers). The adapter does the debugging; the script fills configurations in, listens and may talk to the adapter.
+
+```lua
+vireo.debug.register_config_provider(type, function(config, ctx) end)
+```
+Fills in a configuration of the debugger `type` just before its session starts, so a configuration can leave out what only the situation knows, such as the file to run. `config` is the entry of launch.json as a table (`${workspaceFolder}` is replaced already); `ctx.type` is the debugger and `ctx.folder` the project. The function runs as `vireo.async` runs a function, so it may wait for a pick or a program with `vireo.await`. Change the table, or return another one; return `false` to give the session up, as when a pick was dismissed. A function that ends in an error shows its message instead of starting the session. Only one provider is registered for a type.
+
+```lua
+vireo.debug.register_config_provider("dart", function(config, ctx)
+	if config.program then return end
+	local file = vireo.editor.path()
+	if not file or not file:match("%.dart$") then
+		vireo.window.show_message("Open a Dart file to debug.", "warning")
+		return false
+	end
+	config.program = file
+end)
+```
+
+```lua
+vireo.debug.on(event, function(e) end)
+```
+Hears about the sessions of the extension's own debuggers; nothing is delivered for the sessions of other adapters. `event` is `"started"` (`e.type`, `e.name`, `e.request` is `"launch"` or `"attach"`), `"stopped"` (`e.reason` as the adapter says it, `e.description`, `e.thread`), `"terminated"` and `"event"`, an event of the adapter that Vireo has no use for itself, such as one of the adapter's own (`e.name`, `e.body`).
+
+```lua
+vireo.debug.custom_request(command, arguments, function(body, err) end)
+```
+Sends the adapter of the running session a request that is not part of Vireo's own use of the protocol and calls back with its answer. The session must be one of the extension's debuggers; otherwise the callback gets an error. `arguments` may be left out.
+
+```lua
+vireo.debug.start({ type = "dart", name = "Debug this file", program = vireo.editor.path() }, function(ok, err) end)
+```
+Starts a session with a configuration of one of the extension's debuggers, as the Run and Debug list would. The callback is told once the session started or why it did not.
 
 ### Calls between extensions
 
@@ -1904,7 +1996,16 @@ Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file.
 | Timers | 256 per extension, none shorter than 50 ms when repeating, none longer than a day |
 | One `apply_edit` | 1 000 files, 50 000 changes |
 | Marks on files | 50 000 per call |
+| A slow call | 200 ms: calls that take this long are counted, and three within a minute put a warning in the status bar |
 
 The first two can be changed with `Host::with_limits`. When the time budget runs out the VM raises an error that `pcall` cannot swallow for long: every later check fails too. A native call that never returns to the VM, such as a pathological `string.find`, is not interrupted. Hitting the memory limit raises an out-of-memory error and the heap is collected afterwards. Either way the host sends `Request::ScriptError` and the extension handles the next job normally.
 
 Waiting costs nothing: a script that has finished its handler is asleep until the next job, and the work behind `read_file`, `find_files`, `http` and `process` happens on other threads.
+
+## Running extensions
+
+`Extensions: Show Running Extensions`, and the button in the header of the Extensions view, open a page that lists every extension and what it does while it runs: how it stands (running, waiting for what starts it, switched off or failed), what started it and how long that took, how many times its script was entered, the time that took in all and the longest, the memory of its VM, what it holds on to (language providers, views, pages, web pages, timers, terminals, file watches) and the last minute of its call time as a small chart, one bar for each second. The columns can be sorted. A row opens to the errors the extension raised lately and to a profile: "Profile for 10 s" counts the calls of that extension by function for ten seconds (a command, an event handler, a provider of one kind, a view) and tells how many there were and how long each took. Restart, Disable and Open details are on the row. The page reads counters that each extension's own thread keeps once a second and draws only what changed; opening it starts nothing.
+
+A call that takes 200 ms or more is slow. It is not stopped, only counted, and the call limit of 2 s stays what ends a script that runs away. When three calls of one extension are slow within a minute Vireo puts a quiet warning in the status bar, `<extension> is slow`, which opens the monitor; looking at the page takes it away until the extension is slow again. `Limits::slow_call` and `Limits::slow_limit` set both numbers. `Request::SlowExtension` carries the warning to the interface, once for each time it starts.
+
+Slow calls run on the extension's own thread, so they never freeze the editor, but a language provider that answers late loses its answer, and a command that spins keeps the extension from its other work. The usual causes are work on the whole document in a handler of `change`, a loop that reads files one by one where `vireo.workspace.find_files` and a single read would do, and a provider that builds what it could cache.

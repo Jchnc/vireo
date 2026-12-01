@@ -87,6 +87,20 @@ fn bound_groups(manifest: &Manifest) -> Vec<Group> {
             .map(|provider| provider.name.clone())
             .collect(),
     );
+    add(
+        "Debuggers",
+        manifest
+            .debuggers
+            .iter()
+            .map(|debugger| {
+                if debugger.languages.is_empty() {
+                    debugger.label.clone()
+                } else {
+                    format!("{} ({})", debugger.label, debugger.languages.join(", "))
+                }
+            })
+            .collect(),
+    );
     add("Depends on", manifest.dependencies.clone());
     groups
 }
@@ -429,6 +443,34 @@ title = "Goal"
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_debugger_is_listed_with_the_languages_it_debugs() {
+        let manifest = manifest(
+            r#"id = "acme.x"
+name = "X"
+version = "1.0.0"
+permissions = ["process"]
+
+[[debuggers]]
+type = "dart"
+label = "Dart"
+languages = ["Dart"]
+program = "dart"
+
+[[debuggers]]
+type = "any"
+label = "Anything"
+address = "127.0.0.1:9000"
+"#,
+        );
+        let groups = contributions(&manifest);
+        let group = groups
+            .iter()
+            .find(|group| group.title == "Debuggers")
+            .expect("a group");
+        assert_eq!(group.lines, ["Dart (Dart)", "Anything"]);
     }
 
     #[test]

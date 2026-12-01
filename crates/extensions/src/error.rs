@@ -59,6 +59,9 @@ pub enum ExtensionError {
     /// No registered extension declares the test provider.
     #[error("unknown test provider `{0}`")]
     UnknownProvider(String),
+    /// No registered extension declares the debugger.
+    #[error("unknown debugger `{0}`")]
+    UnknownDebugger(String),
     /// The extension's Luau VM or thread could not be started.
     #[error("extension `{extension}`: {message}")]
     Start {

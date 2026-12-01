@@ -355,6 +355,7 @@ impl LanguageServer {
             settings,
         } = options;
         let (process, stderr) = process.unzip();
+        let pushed = settings.clone();
         let handler = EventHandler {
             on_event: Box::new(on_event),
             process: process.clone(),
@@ -375,7 +376,7 @@ impl LanguageServer {
         let for_thread = Arc::clone(&core);
         std::thread::Builder::new()
             .name(format!("lsp-{name}-handshake"))
-            .spawn(move || finish_handshake(&for_thread, answer))
+            .spawn(move || finish_handshake(&for_thread, answer, pushed.as_ref()))
             .map_err(|error| LspError::Spawn(error.to_string()))?;
         Ok(Self {
             name: name.to_owned(),
@@ -888,7 +889,13 @@ impl Drop for LanguageServer {
     }
 }
 
-fn finish_handshake(core: &Core, answer: impl Future<Output = Result<Value, LspError>>) {
+/// Ends the handshake: tells the server it may start and, when there are settings, what they are,
+/// as the servers that wait to be told rather than ask for them (the JSON server is one) need.
+fn finish_handshake(
+    core: &Core,
+    answer: impl Future<Output = Result<Value, LspError>>,
+    settings: Option<&Value>,
+) {
     match futures::executor::block_on(answer) {
         Ok(result) => {
             let capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
@@ -897,6 +904,12 @@ fn finish_handshake(core: &Core, answer: impl Future<Output = Result<Value, LspE
                 ServerCapabilities::default()
             });
             core.transport.notify("initialized", json!({}));
+            if let Some(settings) = settings {
+                core.transport.notify(
+                    "workspace/didChangeConfiguration",
+                    json!({"settings": settings}),
+                );
+            }
             core.open(Negotiated::new(capabilities));
         }
         Err(error) => {

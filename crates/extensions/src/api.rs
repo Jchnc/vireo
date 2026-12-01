@@ -8,6 +8,7 @@
 mod access;
 mod callbacks;
 mod convert;
+mod debug;
 mod editor;
 mod explorer;
 mod extensions;
@@ -35,6 +36,10 @@ use serde_json::Value as Json;
 
 pub(crate) use self::callbacks::{Env, listener, take_callback};
 pub(crate) use self::convert::{json_to_lua, lua_to_json};
+pub(crate) use self::debug::{
+    ConfigJob, Resolution, event_name as debug_event_name, event_table as debug_event_table,
+    resolve as resolve_debug_config,
+};
 pub(crate) use self::extensions::{Call, serve as serve_call};
 pub(crate) use self::files::{Watch, kind_name};
 pub(crate) use self::languages::{ProvideJob, provide};
@@ -43,6 +48,7 @@ pub(crate) use self::timers::Timers;
 use crate::contributions::Permission;
 use crate::host::{EventKind, Interest, Request, RequestSink, Token};
 use crate::manifest::Manifest;
+use crate::profile::Profiler;
 use crate::snapshot::Shared;
 use crate::ui::{self, ViewRuntime};
 use crate::worker::{Job, WorkerSpec};
@@ -126,6 +132,8 @@ pub(crate) struct ApiContext {
     pub sink: RequestSink,
     pub manifest: Manifest,
     pub shared: Arc<Shared>,
+    /// What the monitor keeps of the extension.
+    pub profiler: Arc<Profiler>,
     /// The queue of the thread the VM runs on, which answers go through.
     pub jobs: Sender<Job>,
     next_question: AtomicU64,
@@ -145,6 +153,7 @@ impl ApiContext {
             sink: Arc::clone(&spec.sink),
             manifest: manifest.clone(),
             shared: Arc::clone(&spec.shared),
+            profiler: Arc::clone(&spec.profiler),
             jobs: spec.jobs.clone(),
             next_question: AtomicU64::new(1),
         }
@@ -191,6 +200,10 @@ pub(crate) struct Registry {
     pub exports: Table,
     /// Test provider id → the provider's table of functions.
     pub providers: Table,
+    /// Debugger type → the function that fills in its configurations.
+    pub debug_providers: Table,
+    /// Debug event name → list of handlers.
+    pub debug_handlers: Table,
     /// `vireo.call`, which runs a function as `vireo.async` does and says how it ended.
     pub runner: Function,
     /// What keeps the clock for `vireo.set_timeout` and `vireo.set_interval`.
@@ -256,6 +269,8 @@ pub(crate) fn install(
         watches: Arc::default(),
         exports: lua.create_table()?,
         providers: lua.create_table()?,
+        debug_providers: lua.create_table()?,
+        debug_handlers: debug::handler_tables(lua)?,
         runner,
         timers: Arc::new(Timers::new(context.jobs.clone())),
         language_providers: lua.create_table()?,
@@ -293,6 +308,7 @@ pub(crate) fn install(
     vireo.set("explorer", explorer::explorer_table(lua, &env)?)?;
     vireo.set("git", git::git_table(lua, &env)?)?;
     vireo.set("testing", testing::testing_table(lua, &env, &registry)?)?;
+    vireo.set("debug", debug::debug_table(lua, &env, &registry)?)?;
     vireo.set(
         "extensions",
         extensions::extensions_table(lua, &env, &registry)?,
