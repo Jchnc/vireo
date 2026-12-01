@@ -18,6 +18,9 @@ pub struct Preferences {
     disabled: BTreeSet<String>,
     /// Folders loaded in place and reloaded when a file in them is saved.
     develop: Vec<PathBuf>,
+    /// Ids of the extensions that update themselves when a registry has a newer
+    /// version that asks for nothing more than the installed one.
+    auto_update: BTreeSet<String>,
 }
 
 impl Preferences {
@@ -61,6 +64,20 @@ impl Preferences {
         }
     }
 
+    /// Whether the extension with this id updates itself.
+    pub fn is_auto_update(&self, id: &str) -> bool {
+        self.auto_update.contains(id)
+    }
+
+    /// Has the extension update itself, or not; whether that changed anything.
+    pub fn set_auto_update(&mut self, id: &str, on: bool) -> bool {
+        if on {
+            self.auto_update.insert(id.to_owned())
+        } else {
+            self.auto_update.remove(id)
+        }
+    }
+
     /// The folders under development, in the order they were added.
     pub fn develop_folders(&self) -> &[PathBuf] {
         &self.develop
@@ -97,6 +114,17 @@ mod tests {
         assert!(preferences.set_enabled("acme.words", true));
         assert!(preferences.is_enabled("acme.words"));
         assert!(!preferences.set_enabled("acme.words", true));
+    }
+
+    #[test]
+    fn extensions_update_themselves_only_when_asked() {
+        let mut preferences = Preferences::default();
+        assert!(!preferences.is_auto_update("acme.words"));
+        assert!(preferences.set_auto_update("acme.words", true));
+        assert!(!preferences.set_auto_update("acme.words", true));
+        assert!(preferences.is_auto_update("acme.words"));
+        assert!(preferences.set_auto_update("acme.words", false));
+        assert!(!preferences.is_auto_update("acme.words"));
     }
 
     #[test]
