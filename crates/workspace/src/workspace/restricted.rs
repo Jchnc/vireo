@@ -31,7 +31,8 @@ const BAR_HEIGHT: f32 = 36.0;
 /// What a window keeps of Restricted Mode.
 #[derive(Default)]
 pub(super) struct Restricted {
-    /// The folders whose bar was answered with Keep Restricted, until the window closes.
+    /// The folders whose bar was answered with Keep Restricted in this window, whether or not the
+    /// answer could be written to the settings; the settings keep it for the next time.
     kept: HashSet<PathBuf>,
     /// The folders where the tests were not listed because the folder is restricted, which are
     /// listed when it is trusted.
@@ -80,7 +81,7 @@ impl Workspace {
         let pending: Vec<PathBuf> = self
             .restricted_folders(cx)
             .into_iter()
-            .filter(|root| !self.restricted.kept.contains(root))
+            .filter(|root| !self.restricted.kept.contains(root) && !trust::is_kept(cx, root))
             .collect();
         if pending.is_empty() {
             return None;
@@ -190,14 +191,27 @@ impl Workspace {
     }
 
     /// Hides the bar for the restricted folders, which stay restricted; the status bar still says
-    /// so, and Manage Trust still trusts them.
+    /// so, and Manage Trust still trusts them. The answer is kept in the settings, so the bar does
+    /// not come back the next time the folder opens; Settings → Security forgets it.
     pub(super) fn keep_restricted(
         &mut self,
         _: &KeepRestricted,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.restricted.kept.extend(self.restricted_folders(cx));
+        let folders = self.restricted_folders(cx);
+        self.restricted.kept.extend(folders.iter().cloned());
+        let list = folders
+            .iter()
+            .fold(trust::kept_folders(cx), |list, folder| {
+                trust::keeping(&list, folder)
+            });
+        Self::save_setting(
+            "security.kept_restricted",
+            &serde_json::Value::from(list),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -213,6 +227,17 @@ impl Workspace {
             .fold(trust::trusted_folders(cx), |list, folder| {
                 trust::trusting(&list, folder)
             });
+        // A folder that is trusted has no answer to remember.
+        let kept = trust::kept_folders(cx);
+        let pruned = trust::pruned(&kept, &list);
+        if pruned != kept {
+            Self::save_setting(
+                "security.kept_restricted",
+                &serde_json::Value::from(pruned),
+                window,
+                cx,
+            );
+        }
         self.save_trusted_folders(list, window, cx);
     }
 

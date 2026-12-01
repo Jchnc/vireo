@@ -146,9 +146,17 @@ pub enum Kind {
     /// The addresses of the gallery's registries, kept as one text separated by `;` and edited as a
     /// list with its own control.
     Registries,
-    /// The folders the user trusts, kept as a list of paths and edited as a list with its own
-    /// control.
-    TrustedFolders,
+    /// A list of folders, kept as a list of paths and edited as a list with its own control.
+    Folders(FolderList),
+}
+
+/// Which folders a [`Kind::Folders`] setting lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderList {
+    /// The folders the user trusts.
+    Trusted,
+    /// The folders the user chose to keep restricted.
+    KeptRestricted,
 }
 
 /// One setting: where it lives in the file and how it is shown.
@@ -1092,7 +1100,16 @@ pub const CATALOGUE: &[SettingSpec] = &[
         group: "Trusted Folders",
         title: "Trusted Folders",
         description: "The folders you trust to run their own code. A trusted folder covers the folders inside it, so one entry can cover all your projects. Remote folders are listed by their path under the host.",
-        kind: Kind::TrustedFolders,
+        kind: Kind::Folders(FolderList::Trusted),
+    },
+    SettingSpec {
+        key: "security.kept_restricted",
+        section: Section::Security,
+        scope: Scope::User,
+        group: "Trusted Folders",
+        title: "Kept Restricted",
+        description: "The folders you answered Keep Restricted for. Vireo does not ask about them again; the Restricted chip in the status bar is the way to trust one. Remove a folder to be asked again the next time it opens.",
+        kind: Kind::Folders(FolderList::KeptRestricted),
     },
     SettingSpec {
         key: "window.restore_session",
@@ -1312,7 +1329,7 @@ mod tests {
                 Kind::Text { .. } | Kind::Registries => {
                     assert!(default.is_string(), "{}", spec.key);
                 }
-                Kind::TrustedFolders => assert!(default.is_array(), "{}", spec.key),
+                Kind::Folders(_) => assert!(default.is_array(), "{}", spec.key),
                 Kind::Number { min, max, step } => {
                     let number = default.as_f64().expect("a number");
                     assert!((min..=max).contains(&number), "{}", spec.key);

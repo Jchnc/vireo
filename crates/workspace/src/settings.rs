@@ -694,6 +694,9 @@ pub struct SecuritySettings {
     pub workspace_trust: bool,
     /// The folders that were trusted, as absolute paths; each covers the folders inside it.
     pub trusted_folders: Vec<String>,
+    /// The folders whose bar was answered with Keep Restricted, which stay restricted and are not
+    /// asked about again.
+    pub kept_restricted: Vec<String>,
 }
 
 impl Default for SecuritySettings {
@@ -701,6 +704,7 @@ impl Default for SecuritySettings {
         Self {
             workspace_trust: true,
             trusted_folders: Vec::new(),
+            kept_restricted: Vec::new(),
         }
     }
 }
