@@ -11,17 +11,65 @@ use serde_json::json;
 use vireo_dap::{AdapterKind, LaunchConfig};
 use vireo_editor_view::{Runnable, RunnableKind};
 
+use super::go as debug_go;
 use super::jvm::{Jvm, Target};
 use super::launch::{Cargo, Launch};
 use crate::debug::cargo_build::Build;
 use crate::tasks::runnable::{JsRunner, Select, Setup, task_for};
-use crate::testing::js;
 use crate::testing::model::TestCase;
 use crate::testing::runner::{self, Debugger, Selection, TestRunner};
+use crate::testing::{go, js};
 
-/// What debugs `cases`, which are all of one tool and project, as `runner` runs them: `whole`
-/// when they are the tests of units that are run whole, and `everything` when they are all of
-/// the tool's tests. `root` is the folder the tests were listed for.
+/// One debug session of a run of tests, and which of the explorer's tests it runs.
+pub(in crate::workspace) struct TestSession {
+    pub launch: Launch,
+    /// The positions of its tests in the explorer's suite.
+    pub indices: Vec<usize>,
+}
+
+/// What debugs `cases`, which are all of one tool and project, and sit at `indices` of the
+/// explorer's suite: a session for each executable that runs some of them, such as the library
+/// and the integration tests of a Rust crate, in the order of the first test of each.
+pub(in crate::workspace) fn sessions_for_cases(
+    runner: &dyn TestRunner,
+    root: &Path,
+    tests: (&[TestCase], &[usize]),
+    whole: bool,
+    everything: bool,
+) -> Result<Vec<TestSession>, String> {
+    let (cases, indices) = tests;
+    let Some(debugger) = runner.debugger() else {
+        return Err(format!("{} tests cannot be debugged.", runner.label()));
+    };
+    if !Debugger::follows(cases) {
+        return Err("Debug the tests of one tool and project at a time.".to_owned());
+    }
+    let mut groups: Vec<(Vec<TestCase>, Vec<usize>)> = Vec::new();
+    for (case, index) in cases.iter().zip(indices) {
+        match groups
+            .iter_mut()
+            .find(|(group, _)| debugger.shares_session(&group[0], case))
+        {
+            Some((group, positions)) => {
+                group.push(case.clone());
+                positions.push(*index);
+            }
+            None => groups.push((vec![case.clone()], vec![*index])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(group, indices)| {
+            launch_for_cases(runner, root, &group, whole, everything)
+                .map(|launch| TestSession { launch, indices })
+        })
+        .collect()
+}
+
+/// What debugs `cases`, which are all of one tool and project and are run by one session, as
+/// `runner` runs them: `whole` when they are the tests of units that are run whole, and
+/// `everything` when they are all of the tool's tests. `root` is the folder the tests were
+/// listed for.
 pub(in crate::workspace) fn launch_for_cases(
     runner: &dyn TestRunner,
     root: &Path,
@@ -32,10 +80,16 @@ pub(in crate::workspace) fn launch_for_cases(
     let Some(debugger) = runner.debugger() else {
         return Err(format!("{} tests cannot be debugged.", runner.label()));
     };
-    if !debugger.follows(cases) {
-        return Err("Debug the tests of one test executable at a time.".to_owned());
+    if !Debugger::follows(cases) {
+        return Err("Debug the tests of one tool and project at a time.".to_owned());
     }
     let first = &cases[0];
+    if !cases
+        .iter()
+        .all(|case| debugger.shares_session(first, case))
+    {
+        return Err("These tests are not run by one debug session.".to_owned());
+    }
     let dir = if first.project.is_empty() {
         root.to_path_buf()
     } else {
@@ -60,13 +114,79 @@ pub(in crate::workspace) fn launch_for_cases(
             target: Target::Tests { task, dir },
         }))),
         Debugger::Cargo => cargo(name, first, &task.args, &dir, root),
+        Debugger::Delve => Ok(delve(name, cases, whole, &dir)),
         Debugger::PythonModule(module) => Ok(python(name, module, &task.args, &dir)),
+        tool => javascript_tests(tool, name, &task.args, &dir),
+    }
+}
+
+/// The tests of a tool that runs on a JavaScript runtime, which js-debug follows, run as the
+/// tool's command `args` say, in the folder `dir`.
+fn javascript_tests(
+    debugger: Debugger,
+    name: String,
+    args: &[String],
+    dir: &Path,
+) -> Result<Launch, String> {
+    match debugger {
         Debugger::NodePackage {
             package,
             bin,
             in_process,
-        } => node(name, (package, bin, in_process), &task.args, &dir),
+        } => node(name, (package, bin, in_process), args, dir),
+        Debugger::NodeTest => Ok(node_test(name, args, dir)),
+        Debugger::Deno => Ok(deno_test(name, args, dir)),
+        _ => Err("These tests are not run by a JavaScript runtime.".to_owned()),
     }
+}
+
+/// `node --test` with the files and the name filter that the explorer's command has, under
+/// js-debug. The tests print what the spec reporter of Node does, which is what the debug
+/// console shows, and the reports the explorer reads from files are not written. Node starts a
+/// process for each file, which js-debug follows as it does the workers of other tools.
+fn node_test(name: String, command: &[String], dir: &Path) -> Launch {
+    let mut args = vec!["--test".to_owned(), "--test-reporter=spec".to_owned()];
+    args.extend(
+        command
+            .iter()
+            .filter(|arg| *arg != "--test" && !arg.starts_with("--test-reporter"))
+            .cloned(),
+    );
+    runtime_launch(name, &args, dir, None)
+}
+
+/// `deno test` with the files and the name filter that the explorer's command has, under js-debug
+/// through the inspector of Deno, and with the permissions a debugger cannot be asked for.
+fn deno_test(name: String, command: &[String], dir: &Path) -> Launch {
+    let mut args = vec!["test".to_owned(), "--allow-all".to_owned()];
+    args.extend(
+        command
+            .iter()
+            .skip_while(|arg| *arg == "test")
+            .filter(|arg| !arg.starts_with("--junit-path"))
+            .cloned(),
+    );
+    runtime_launch(name, &args, dir, Some("deno"))
+}
+
+/// A launch of js-debug that runs the runtime with `args` and no program of its own: the runtime
+/// is Node, or the `runtime` that is named.
+fn runtime_launch(name: String, args: &[String], dir: &Path, runtime: Option<&str>) -> Launch {
+    let mut config = LaunchConfig {
+        name,
+        adapter: Some(AdapterKind::JsDebug.id().to_owned()),
+        cwd: Some(dir.display().to_string()),
+        ..LaunchConfig::default()
+    };
+    config.extra.insert("runtimeArgs".to_owned(), json!(args));
+    if let Some(runtime) = runtime {
+        config.extra.insert("runtime".to_owned(), json!(runtime));
+    }
+    // The tools report on the streams of the process.
+    config
+        .extra
+        .insert("outputCapture".to_owned(), json!("std"));
+    Launch::Config(Box::new(config))
 }
 
 /// The test executable of the crate `first` is in, which is built and started by the debugger,
@@ -99,6 +219,18 @@ fn cargo(
         args,
         dir: (dir != root).then(|| dir.to_path_buf()),
     })))
+}
+
+/// The tests of one Go package, which Delve builds and runs in the package's folder: all of them
+/// when `whole`, or those the explorer names, as the exact names `go test -run` is told.
+fn delve(name: String, cases: &[TestCase], whole: bool, dir: &Path) -> Launch {
+    let folder = go::package_folder(dir, &cases[0].unit);
+    let names: Vec<&str> = cases
+        .iter()
+        .filter_map(|case| case.filter.rsplit_once("::").map(|(_, name)| name))
+        .collect();
+    let pattern = (!whole && !names.is_empty()).then(|| debug_go::exact(&names));
+    Launch::Config(Box::new(debug_go::tests(name, &folder, pattern.as_deref())))
 }
 
 /// `python -m <module>` with the explorer's arguments, under debugpy.
@@ -179,26 +311,25 @@ pub(super) fn javascript(runnable: &Runnable, setup: &Setup, name: &str) -> Resu
         Some(JsRunner::Vitest) => "vitest",
         Some(JsRunner::Jest) => "jest",
         Some(JsRunner::Mocha) => "mocha",
-        _ => return Err("Only Vitest, Jest and Mocha tests are debugged.".to_owned()),
+        Some(JsRunner::Playwright) => "playwright",
+        Some(JsRunner::NodeTest) => "node",
+        _ => {
+            return Err(
+                "Only Vitest, Jest, Mocha, Playwright and node --test tests are debugged."
+                    .to_owned(),
+            );
+        }
     };
-    let Some(Debugger::NodePackage {
-        package,
-        bin,
-        in_process,
-    }) = runner::by_id(id).and_then(TestRunner::debugger)
-    else {
+    let Some(debugger) = runner::by_id(id).and_then(TestRunner::debugger) else {
         return Err(format!("{id} tests cannot be debugged."));
     };
-    // The command is `npx <tool> ...`: the arguments are those of the tool.
+    // The command of a tool of the project is `npx <tool> ...`: the arguments are those of the
+    // tool. The one of Node's own runner is `node --test ...`.
     let task = task_for(runnable, setup, name)?;
-    let args: Vec<String> = task.args.iter().skip(1).cloned().collect();
+    let skipped = usize::from(task.command == "npx");
+    let args: Vec<String> = task.args.iter().skip(skipped).cloned().collect();
     let what = runnable.path.join("::");
-    node(
-        format!("{what} ({name})"),
-        (package, bin, in_process),
-        &args,
-        cwd,
-    )
+    javascript_tests(debugger, format!("{what} ({name})"), &args, cwd)
 }
 
 #[cfg(test)]
@@ -323,21 +454,113 @@ mod tests {
         assert_eq!(cargo.dir, Some(PathBuf::from("/p/tools/demo")));
     }
 
+    fn sessions(runner: &str, root: &Path, cases: &[TestCase]) -> Vec<(Launch, Vec<usize>)> {
+        let runner = runner::by_id(runner).expect("a runner");
+        let indices: Vec<usize> = (0..cases.len()).collect();
+        sessions_for_cases(runner, root, (cases, &indices), false, false)
+            .expect("sessions")
+            .into_iter()
+            .map(|session| (session.launch, session.indices))
+            .collect()
+    }
+
     #[test]
-    fn the_tests_of_two_executables_are_not_one_session() {
+    fn the_tests_of_two_executables_are_two_sessions_in_the_order_of_their_first_tests() {
         let cases = [
-            case("cargo", "demo", "src/lib.rs", "a"),
+            case("cargo", "demo", "src/lib.rs", "util::a"),
             case("cargo", "demo", "tests/api.rs", "b"),
+            case("cargo", "demo", "src/lib.rs", "util::c"),
         ];
 
+        // One session cannot run both, and says so.
         let error = launch("cargo", Path::new("/p"), &cases)
             .err()
             .expect("an error");
+        assert!(error.contains("one debug session"), "{error}");
+        let sessions = sessions("cargo", Path::new("/p"), &cases);
 
-        assert!(error.contains("one test executable"), "{error}");
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].1, [0, 2]);
+        assert_eq!(sessions[1].1, [1]);
+        let crates: Vec<(Select, Vec<String>)> = sessions
+            .iter()
+            .map(|(launch, _)| match launch {
+                Launch::Cargo(cargo) => (cargo.build.select.clone(), cargo.args.clone()),
+                _ => panic!("a cargo launch"),
+            })
+            .collect();
+        assert_eq!(crates[0].0, Select::Crate("src/lib.rs".to_owned()));
+        assert_eq!(
+            crates[0].1,
+            ["--exact", "util::a", "util::c", "--nocapture"]
+        );
+        assert_eq!(crates[1].0, Select::Crate("tests/api.rs".to_owned()));
+        assert_eq!(crates[1].1, ["--exact", "b", "--nocapture"]);
+        // The tests of two projects are not a run.
+        let mut elsewhere = cases[..2].to_vec();
+        elsewhere[1].project = "tools/demo".to_owned();
+        let runner = runner::by_id("cargo").expect("a runner");
+        assert!(
+            sessions_for_cases(runner, Path::new("/p"), (&elsewhere, &[0, 1]), false, false)
+                .is_err()
+        );
         // The tests of a tool no adapter follows have no session at all.
-        let go = [case("go", "demo", "a_test.go", "TestA")];
-        assert!(launch("go", Path::new("/p"), &go).is_err());
+        let dotnet = [case("dotnet", "demo", "ATests.cs", "ATests.Adds")];
+        assert!(launch("dotnet", Path::new("/p"), &dotnet).is_err());
+    }
+
+    #[test]
+    fn go_tests_run_by_delve_in_the_folder_of_their_package_with_their_exact_names() {
+        let cases = [
+            case(
+                "go",
+                "example.com/demo/math",
+                "math_test.go",
+                "example.com/demo/math::TestAdd",
+            ),
+            case(
+                "go",
+                "example.com/demo/math",
+                "math_test.go",
+                "example.com/demo/math::TestSub",
+            ),
+        ];
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("go.mod"), "module example.com/demo\n").expect("go.mod");
+
+        let config = config(launch("go", folder.path(), &cases));
+
+        assert_eq!(config.adapter.as_deref(), Some("delve"));
+        assert_eq!(config.extra["mode"], "test");
+        assert_eq!(config.name, "Debug 2 tests");
+        assert_eq!(
+            Path::new(config.program.as_deref().unwrap_or_default()),
+            folder.path().join("math")
+        );
+        assert_eq!(config.args[2..], ["-test.run", "^(TestAdd|TestSub)$"]);
+        // The tests of two packages are two sessions, one for each folder.
+        let mut two = cases.to_vec();
+        two[1].unit = "example.com/demo/other".to_owned();
+        let sessions = sessions("go", folder.path(), &two);
+        assert_eq!(sessions.len(), 2);
+        let programs: Vec<String> = sessions
+            .iter()
+            .map(|(launch, _)| match launch {
+                Launch::Config(config) => config.program.clone().unwrap_or_default(),
+                _ => panic!("a configuration"),
+            })
+            .collect();
+        assert!(
+            programs[0].ends_with("math") && programs[1].ends_with("other"),
+            "{programs:?}"
+        );
+        // A whole package runs every test of it.
+        let runner = runner::by_id("go").expect("a runner");
+        let Ok(Launch::Config(all)) = launch_for_cases(runner, folder.path(), &cases, true, false)
+        else {
+            panic!("a configuration");
+        };
+        assert_eq!(all.args, ["-test.v", "-test.timeout=0"]);
     }
 
     #[test]
@@ -386,6 +609,84 @@ mod tests {
         .err()
         .expect("an error");
         assert!(error.contains("jest is not installed"), "{error}");
+    }
+
+    #[test]
+    fn node_runs_its_tests_with_the_spec_reporter_and_not_the_reports_the_explorer_reads() {
+        let cases = [case(
+            "node",
+            "pkg",
+            "test/math.test.js",
+            "test/math.test.js > adds",
+        )];
+
+        let config = config(launch("node", Path::new("/p"), &cases));
+
+        assert_eq!(config.adapter.as_deref(), Some("js-debug"));
+        assert!(config.program.is_none());
+        assert_eq!(config.cwd.as_deref(), Some("/p"));
+        let args = config.extra["runtimeArgs"].as_array().expect("arguments");
+        let args: Vec<&str> = args.iter().filter_map(|arg| arg.as_str()).collect();
+        assert_eq!(&args[..2], ["--test", "--test-reporter=spec"]);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("junit") || arg.contains("destination"))
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg.starts_with("--test-name-pattern="))
+        );
+    }
+
+    #[test]
+    fn deno_runs_its_tests_with_every_permission_through_its_inspector() {
+        let cases = [case("deno", "math_test.ts", "math_test.ts", "adds")];
+
+        let config = config(launch("deno", Path::new("/p"), &cases));
+
+        assert_eq!(config.adapter.as_deref(), Some("js-debug"));
+        assert_eq!(config.extra["runtime"], "deno");
+        let args = config.extra["runtimeArgs"].as_array().expect("arguments");
+        let args: Vec<&str> = args.iter().filter_map(|arg| arg.as_str()).collect();
+        assert_eq!(&args[..2], ["test", "--allow-all"]);
+        assert!(!args.iter().any(|arg| arg.starts_with("--junit-path")));
+        assert_eq!(args[args.len() - 1], "math_test.ts");
+        // Vireo adds the inspector's flag and the port when it starts the session.
+        assert!(args.contains(&"--filter"));
+    }
+
+    #[test]
+    fn playwright_runs_one_worker_without_a_timeout_and_with_the_list_reporter() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let package = dir.path().join("node_modules/@playwright/test");
+        std::fs::create_dir_all(&package).expect("folders");
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"bin": {"playwright": "cli.js"}}"#,
+        )
+        .expect("a package");
+        std::fs::write(package.join("cli.js"), "").expect("the script");
+        let cases = [case(
+            "playwright",
+            "e2e/a.spec.ts",
+            "e2e/a.spec.ts",
+            "e2e/a.spec.ts:4",
+        )];
+
+        let config = config(launch("playwright", dir.path(), &cases));
+
+        assert!(
+            config
+                .program
+                .as_deref()
+                .is_some_and(|program| program.replace('\\', "/").ends_with("test/cli.js"))
+        );
+        assert_eq!(config.args[0], "test");
+        assert_eq!(
+            config.args[config.args.len() - 3..],
+            ["--workers=1", "--timeout=0", "--reporter=list"]
+        );
     }
 
     #[test]

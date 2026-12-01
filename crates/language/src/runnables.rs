@@ -79,11 +79,12 @@ pub(crate) fn find(language: &str, root: ts::Node<'_>, rope: &Rope) -> Vec<Runna
 
 /// Whether the programs and tests of `language` are followed by one of Vireo's debug adapters,
 /// so that the run buttons of its items have a Debug command: Rust (LLDB), Python (debugpy),
-/// JavaScript and TypeScript (js-debug), and Java and Kotlin (the debugger of the Java machine).
+/// JavaScript and TypeScript (js-debug), Go (Delve), and Java and Kotlin (the debugger of the Java
+/// machine).
 pub fn is_debuggable(language: &str) -> bool {
     matches!(
         language,
-        "Rust" | "Python" | "JavaScript" | "TypeScript" | "TSX" | "Java" | "Kotlin"
+        "Rust" | "Python" | "JavaScript" | "TypeScript" | "TSX" | "Go" | "Java" | "Kotlin"
     )
 }
 
@@ -126,10 +127,10 @@ mod tests {
 
     #[test]
     fn the_languages_a_debug_adapter_follows_are_told() {
-        for language in ["Rust", "Python", "TypeScript", "Java", "Kotlin"] {
+        for language in ["Rust", "Python", "TypeScript", "Go", "Java", "Kotlin"] {
             assert!(is_debuggable(language), "{language}");
         }
-        for language in ["Go", "C#", "PHP", "Ruby", "HTTP", "Swift"] {
+        for language in ["C#", "PHP", "Ruby", "HTTP", "Swift"] {
             assert!(!is_debuggable(language), "{language}");
         }
     }

@@ -49,7 +49,7 @@ pub(super) struct Testing {
     last_key: Option<String>,
     /// The folder whose tests the run that is going on, or the last one, is
     /// for.
-    running_in: Option<PathBuf>,
+    pub(super) running_in: Option<PathBuf>,
     /// A run button that waits for the tests to be listed.
     pub(super) waiting: Option<super::tasks::Waiting>,
     /// The run a provider of an extension is doing, if one is.
@@ -406,7 +406,7 @@ impl Workspace {
         let Some(panel) = self.test_panel_of(root) else {
             return;
         };
-        let (cases, whole, everything) = {
+        let (cases, indices, whole, everything) = {
             let read = panel.read(cx);
             let indices = read.cases_of(request);
             let batches = runner::batches(read.suite(), &indices);
@@ -432,9 +432,9 @@ impl Workspace {
                 .iter()
                 .map(|index| read.suite().cases()[*index].clone())
                 .collect();
-            (cases, batch.whole, batch.everything)
+            (cases, batch.cases.clone(), batch.whole, batch.everything)
         };
-        self.debug_listed_tests(root, &cases, whole, everything, window, cx);
+        self.debug_listed_tests(root, (&cases, &indices), whole, everything, window, cx);
     }
 
     /// Runs the cases at `indices` of the suite of the folder `root`.

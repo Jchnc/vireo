@@ -18,6 +18,7 @@ use vireo_ui::gpui::{AppContext as _, Context, Window};
 use vireo_ui::toast::Toast;
 
 use super::explorer;
+use super::go;
 use super::jvm::{self, Jvm};
 use crate::actions::{RestartDebugging, StartDebugging, StopDebugging};
 use crate::debug::cargo_build::{Build, Executable};
@@ -40,6 +41,8 @@ pub(in crate::workspace) enum Launch {
     Cargo(Box<Cargo>),
     /// A Java or Kotlin program, built first, or tests that a build tool runs.
     Jvm(Box<Jvm>),
+    /// A Go program of the folder, which Delve builds itself.
+    Go(Box<LaunchConfig>),
 }
 
 /// A Rust program or tests, and how to build and run them.
@@ -58,7 +61,7 @@ pub(in crate::workspace) struct Cargo {
 impl Launch {
     pub(in crate::workspace) fn name(&self) -> String {
         match self {
-            Self::Config(config) => config.name.clone(),
+            Self::Config(config) | Self::Go(config) => config.name.clone(),
             Self::Cargo(cargo) => cargo.name.clone(),
             Self::Jvm(jvm) => jvm.name.clone(),
         }
@@ -70,6 +73,7 @@ impl Launch {
             Self::Config(_) => "launch.json",
             Self::Cargo(_) => "cargo",
             Self::Jvm(_) => "java",
+            Self::Go(_) => "go",
         }
     }
 }
@@ -92,6 +96,7 @@ pub(in crate::workspace) struct Pending {
 pub(in crate::workspace) fn programs_of(root: &Path) -> Vec<Launch> {
     let mut programs = cargo_programs(root);
     programs.extend(jvm::programs_of(root));
+    programs.extend(go::programs_of(root));
     programs
 }
 
@@ -173,7 +178,7 @@ pub(in crate::workspace) fn launch_for(
         }
         Setup::Python { file: script } => Ok(explorer::python_test(runnable, script, &name, root)),
         Setup::JavaScript { .. } => explorer::javascript(runnable, setup, &name),
-        Setup::Go { .. } => Err("There is no debugger for Go.".to_owned()),
+        Setup::Go { cwd, package } => Ok(go_item(runnable, &name, cwd, package)),
         Setup::Java { file: source, .. } if runnable.kind == RunnableKind::Main => {
             Ok(Jvm::program(name, root.join(source)))
         }
@@ -183,6 +188,26 @@ pub(in crate::workspace) fn launch_for(
                 .to_owned(),
         ),
     }
+}
+
+/// What debugs the program or the test that a run button of a Go file stands for: Delve builds the
+/// package of the file, which `package` names (`.` or `./sub/dir`) from the module's folder `cwd`.
+fn go_item(runnable: &Runnable, name: &str, cwd: &Path, package: &str) -> Launch {
+    let relative = if package == "." {
+        ""
+    } else {
+        package.strip_prefix("./").unwrap_or(package)
+    };
+    let folder = cwd.join(relative);
+    let what = runnable.path.join("::");
+    let config = match runnable.kind {
+        RunnableKind::Test => {
+            let pattern = go::exact(&[what.as_str()]);
+            go::tests(format!("{what} ({name})"), &folder, Some(&pattern))
+        }
+        _ => go::program(name.to_owned(), &folder),
+    };
+    Launch::Config(Box::new(config))
 }
 
 /// Whether `wanted`, as a launch file names the task of its folder to run first, is `task`:
@@ -330,7 +355,7 @@ impl Workspace {
                 self.debug.pending = Some(pending);
                 self.begin_jvm(jvm, root, id, window, cx);
             }
-            Launch::Config(config) => {
+            Launch::Config(config) | Launch::Go(config) => {
                 self.debug.pending = Some(pending);
                 if let Some(wanted) = &config.pre_launch_task {
                     self.run_pre_launch_task(wanted, root, id, window, cx);
@@ -420,7 +445,9 @@ impl Workspace {
                 Some(plan) => self.jvm_build_next(id, &jvm, plan, window, cx),
                 None => self.debug_failed(id, "The build did not say what to run.", window, cx),
             },
-            Launch::Config(config) => self.connect_adapter(config.resolved(&root), id, window, cx),
+            Launch::Config(config) | Launch::Go(config) => {
+                self.connect_adapter(config.resolved(&root), id, window, cx);
+            }
             Launch::Cargo(cargo) => {
                 let at = cargo.dir.clone().unwrap_or_else(|| root.clone());
                 cx.spawn_in(window, async move |this, cx| {
@@ -430,6 +457,7 @@ impl Workspace {
                         .await;
                     let _ = this.update_in(cx, |this, window, cx| match found {
                         Ok(program) => {
+                            this.debug_test_executable(&program.path);
                             let config = cargo_config(&cargo, &program, &root);
                             this.connect_adapter(config, id, window, cx);
                         }
@@ -909,11 +937,59 @@ mod tests {
         let file = Path::new("/p/src/lib.rs");
 
         assert!(launch_for(&main, &rust(Select::Lib), file, Path::new("/p")).is_err());
-        let go = Setup::Go {
+    }
+
+    #[test]
+    fn a_go_program_and_a_go_test_are_built_and_run_by_delve_in_their_package() {
+        let setup = Setup::Go {
+            cwd: PathBuf::from("/p"),
+            package: "./internal/math".to_owned(),
+        };
+        let file = Path::new("/p/internal/math/math.go");
+        let config = |launch: Result<Launch, String>| match launch {
+            Ok(Launch::Config(config)) => *config,
+            _ => panic!("a configuration"),
+        };
+
+        let main = config(launch_for(
+            &runnable(RunnableKind::Main, &["main"]),
+            &setup,
+            file,
+            Path::new("/p"),
+        ));
+        let test = config(launch_for(
+            &runnable(RunnableKind::Test, &["TestAdd"]),
+            &setup,
+            file,
+            Path::new("/p"),
+        ));
+
+        assert_eq!(main.adapter.as_deref(), Some("delve"));
+        assert_eq!(main.name, "math.go");
+        assert_eq!(
+            Path::new(main.program.as_deref().unwrap_or_default()),
+            Path::new("/p/internal/math")
+        );
+        assert_eq!(main.args, Vec::<String>::new());
+        assert_eq!(test.extra["mode"], "test");
+        assert_eq!(test.name, "TestAdd (math.go)");
+        assert_eq!(test.args[2..], ["-test.run", "^(TestAdd)$"]);
+        assert_eq!(test.program, main.program);
+        // The module's own folder holds the package of its root.
+        let root = Setup::Go {
             cwd: PathBuf::from("/p"),
             package: ".".to_owned(),
         };
-        assert!(launch_for(&main, &go, file, Path::new("/p")).is_err());
+        let launch = launch_for(
+            &runnable(RunnableKind::Main, &["main"]),
+            &root,
+            Path::new("/p/main.go"),
+            Path::new("/p"),
+        );
+        assert_eq!(
+            Path::new(config(launch).program.as_deref().unwrap_or_default()),
+            Path::new("/p")
+        );
     }
 
     #[test]
@@ -1062,9 +1138,14 @@ mod tests {
         // not followed.
         let missing = launch_for(&test, &setup(Some(JsRunner::Vitest)), file, root);
         assert!(matches!(missing, Err(message) if message.contains("vitest is not installed")));
-        for runner in [Some(JsRunner::Bun), Some(JsRunner::Playwright), None] {
+        // Bun's inspector speaks another protocol than js-debug does.
+        for runner in [Some(JsRunner::Bun), None] {
             assert!(launch_for(&test, &setup(runner), file, root).is_err());
         }
+        let missing = launch_for(&test, &setup(Some(JsRunner::Playwright)), file, root);
+        assert!(
+            matches!(missing, Err(message) if message.contains("@playwright/test is not installed"))
+        );
         // A program is a script that the adapter starts.
         let main = runnable(RunnableKind::Main, &["main"]);
         let Ok(Launch::Config(config)) = launch_for(&main, &setup(None), file, root) else {
@@ -1075,6 +1156,39 @@ mod tests {
             config
                 .program
                 .is_some_and(|program| program.ends_with("math.test.ts"))
+        );
+    }
+
+    #[test]
+    fn a_test_of_nodes_own_runner_is_run_by_node_under_js_debug_with_no_program() {
+        let setup = Setup::JavaScript {
+            runner: Some(JsRunner::NodeTest),
+            cwd: PathBuf::from("/p"),
+            file: "src/math.test.js".to_owned(),
+        };
+        let test = runnable(RunnableKind::Test, &["math", "adds"]);
+
+        let launch = launch_for(
+            &test,
+            &setup,
+            Path::new("/p/src/math.test.js"),
+            Path::new("/p"),
+        );
+
+        let Ok(Launch::Config(config)) = launch else {
+            panic!("a configuration");
+        };
+        assert_eq!(config.adapter.as_deref(), Some("js-debug"));
+        assert!(config.program.is_none());
+        assert_eq!(config.name, "math::adds (math.test.js)");
+        assert_eq!(
+            config.extra["runtimeArgs"],
+            serde_json::json!([
+                "--test",
+                "--test-reporter=spec",
+                "--test-name-pattern=^math adds$",
+                "src/math.test.js"
+            ])
         );
     }
 

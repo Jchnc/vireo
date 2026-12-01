@@ -11,6 +11,8 @@
 //!   (`jdt-language-server-*.tar.gz`) is unpacked to, and the jar of the java-debug plugin
 //!   (`com.microsoft.java.debug.plugin`), which run with the `java` of the `PATH`; the session
 //!   starts as the editor does, through the language server.
+//! - `VIREO_TEST_DELVE`: the `dlv` executable, when it is neither on the `PATH` nor in the `bin`
+//!   folder of `GOPATH`; `go` has to be on the `PATH`, as Delve builds the programs it debugs.
 //! - `VIREO_TEST_JSDEBUG`: js-debug's `dapDebugServer.js`, or the folder of a js-debug-dap
 //!   release that holds it; Node has to be on the `PATH`.
 //! - `VIREO_TEST_RECORD`: a folder that receives the transcript of each session as
@@ -49,6 +51,10 @@ const DEMO: &str = include_str!("fixtures/demo.rs");
 const APP_JS: &str = include_str!("fixtures/app.js");
 const SPIN_JS: &str = include_str!("fixtures/spin.js");
 const APP_TS: &str = include_str!("fixtures/app.ts");
+const MAIN_GO: &str = include_str!("fixtures/go/main.go");
+const MAIN_TEST_GO: &str = include_str!("fixtures/go/main_test.go");
+const RUNTIME_APP: &str = include_str!("fixtures/runtime-app.ts");
+const MATH_TEST_JS: &str = include_str!("fixtures/math.test.js");
 const MAIN_JAVA: &str = include_str!("fixtures/Main.java");
 
 /// What a recording keeps of the traffic, and how it keeps the machine out of it: the folder
@@ -204,7 +210,9 @@ impl Recording {
             fs::write(file, "").expect("an empty transcript");
         }
         let (scrub, order) = (self.scrub.clone(), self.order.clone());
-        let shares_streams = self.name.starts_with("codelldb");
+        let shares_streams = ["codelldb", "delve"]
+            .iter()
+            .any(|adapter| self.name.starts_with(adapter));
         let lines = Arc::new(Mutex::new(String::new()));
         Arc::new(move |direction, text| {
             let Some(file) = &file else {
@@ -213,7 +221,7 @@ impl Recording {
             let (from, message) = match direction {
                 Direction::Sent => ("sent", serde_json::from_str::<Value>(text).ok()),
                 Direction::Received => ("received", serde_json::from_str::<Value>(text).ok()),
-                // What the program prints on the streams it shares with `CodeLLDB`, which
+                // What the program prints on the streams it shares with `CodeLLDB` and Delve, which
                 // Vireo reads as output.
                 Direction::AdapterError if shares_streams => (
                     "received",
@@ -281,6 +289,15 @@ fn lldb_dap() -> Option<AdapterCommand> {
     })
 }
 
+/// Delve, when `go` is there to build the programs it runs.
+fn delve() -> Option<AdapterCommand> {
+    which::which("go").ok()?;
+    let configured = std::env::var_os("VIREO_TEST_DELVE").map(PathBuf::from);
+    adapter::find(AdapterKind::Delve, configured.as_deref())
+        .ok()
+        .map(|found| found.command)
+}
+
 fn js_debug() -> Option<AdapterCommand> {
     let script = PathBuf::from(std::env::var_os("VIREO_TEST_JSDEBUG")?);
     adapter::find(AdapterKind::JsDebug, Some(&script))
@@ -301,6 +318,11 @@ fn workspace(with_rust: bool) -> tempfile::TempDir {
     fs::write(folder.path().join("app.js"), APP_JS).expect("app.js");
     fs::write(folder.path().join("spin.js"), SPIN_JS).expect("spin.js");
     fs::write(folder.path().join("app.ts"), APP_TS).expect("app.ts");
+    fs::write(folder.path().join("go.mod"), "module demo\n\ngo 1.21\n").expect("go.mod");
+    fs::write(folder.path().join("runtime-app.ts"), RUNTIME_APP).expect("runtime-app.ts");
+    fs::write(folder.path().join("math.test.js"), MATH_TEST_JS).expect("math.test.js");
+    fs::write(folder.path().join("main.go"), MAIN_GO).expect("main.go");
+    fs::write(folder.path().join("main_test.go"), MAIN_TEST_GO).expect("main_test.go");
     if with_rust {
         let source = folder.path().join("main.rs");
         fs::write(&source, DEMO).expect("main.rs");
@@ -432,9 +454,25 @@ fn node_sessions_with_js_debug() {
 }
 
 #[test]
+#[ignore = "needs js-debug, Node and Deno"]
+fn deno_session_with_js_debug() {
+    if which::which("deno").is_err() {
+        eprintln!("skipped: deno is not on the PATH");
+        return;
+    }
+    run_scenarios("deno", js_debug());
+}
+
+#[test]
 #[ignore = "needs CodeLLDB"]
 fn rust_session_with_codelldb() {
     run_scenarios("codelldb", codelldb());
+}
+
+#[test]
+#[ignore = "needs Delve and Go"]
+fn go_sessions_with_delve() {
+    run_scenarios("delve", delve());
 }
 
 #[test]

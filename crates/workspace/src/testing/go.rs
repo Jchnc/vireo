@@ -17,7 +17,7 @@ use regex::Regex;
 use super::exec::{Options, capture_with};
 use super::locate::Finder;
 use super::model::{Event, Failure, Group, GroupKind, Place, Status, TestCase};
-use super::runner::{self, Error, OutputParser, Selection, TestRunner};
+use super::runner::{self, Debugger, Error, OutputParser, Selection, TestRunner};
 use super::walk;
 use crate::tasks::{Task, ansi};
 
@@ -109,6 +109,10 @@ impl TestRunner for GoTest {
             ..Verbose::default()
         })
     }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::Delve)
+    }
 }
 
 /// A package `go test -list` printed, with its tests.
@@ -147,6 +151,11 @@ fn module_path(dir: &Path) -> Option<String> {
     text.lines()
         .find_map(|line| line.trim().strip_prefix("module "))
         .map(|name| name.trim().trim_matches('"').to_owned())
+}
+
+/// The folder of the Go package `package`, which a test of the project at `root` is of.
+pub(crate) fn package_folder(root: &Path, package: &str) -> PathBuf {
+    package_dir(root, module_path(root).as_deref(), package)
 }
 
 /// The folder of the package `package` of the module `module` in `root`:

@@ -33,13 +33,13 @@ pub(crate) const FILE: &str = "launch.json";
 /// What a new file holds: the format, and an entry to start from.
 pub(crate) const TEMPLATE: &str = "\
 // Launch configurations of this project. \"Run and Debug\" lists them, and F5 starts the one
-// that is chosen. A Rust project needs none: the play buttons beside `main` and the tests
-// have a Debug command that builds and launches them.
+// that is chosen. A Rust or Go project needs none: the play buttons beside `main` and the
+// tests have a Debug command that builds and launches them.
 //
 // Each configuration has:
 //   name           what the list shows; required, and different for each configuration
-//   adapter        codelldb, lldb-dap, debugpy, js-debug or java (Java and Kotlin); chosen by the
-//                  program when left out
+//   adapter        codelldb, lldb-dap, debugpy, js-debug, java (Java and Kotlin) or delve (Go);
+//                  chosen by the program when left out
 //   program        the executable, or the script of Python, Node and TypeScript; required to
 //                  launch (Java and Kotlin name their class with mainClass, or the file it is in here;
 //                  the build tool of the project builds it and says where its libraries are)
@@ -52,11 +52,13 @@ pub(crate) const TEMPLATE: &str = "\
 //                  console; integratedTerminal runs it in the terminal, to be typed to
 //   adapterPath    the adapter's executable, when it is not on the PATH; for js-debug its
 //                  src/dapDebugServer.js (the copy that VS Code carries is found by itself)
+//   runtime        deno, for a program that Deno runs (\"program\" is the script, and
+//                  \"runtimeArgs\" replaces \"run --allow-all\"); Bun cannot be debugged
 // Anything else is handed to the adapter as it is, such as \"runtimeArgs\" and \"outFiles\".
 // To attach, use \"request\": \"attach\" with \"pid\" (LLDB, js-debug) or, for a Python program
 // that runs `python -m debugpy --listen`, \"adapter\": \"debugpy\" with \"port\" (and \"host\"),
 // or for a Node program started with `node --inspect`, \"adapter\": \"js-debug\" with \"port\".
-// \"Add Launch Configuration\" adds a starting point for Rust, Python, Node, TypeScript, Java or
+// \"Add Launch Configuration\" adds a starting point for Rust, Go, Python, Node, TypeScript, Java or
 // Kotlin.
 // ${workspaceFolder} stands for the project's folder.
 {
@@ -82,7 +84,7 @@ pub(crate) struct Template {
 }
 
 /// The starting points, for the languages that can be debugged.
-pub(crate) const TEMPLATES: [Template; 11] = [
+pub(crate) const TEMPLATES: [Template; 16] = [
     Template {
         label: "Node: launch a program",
         detail: "Runs a script with Node, and debugs it",
@@ -156,6 +158,27 @@ pub(crate) const TEMPLATES: [Template; 11] = [
 }"#,
     },
     Template {
+        label: "Deno: run a program",
+        detail: "Runs a script with deno run, with every permission, and debugs it",
+        text: r#"{
+    "name": "Debug Deno program",
+    "adapter": "js-debug",
+    "runtime": "deno",
+    "program": "${workspaceFolder}/main.ts",
+    "cwd": "${workspaceFolder}"
+}"#,
+    },
+    Template {
+        label: "Node: run the tests of node --test",
+        detail: "Runs Node's own test runner on the files, and follows each test process",
+        text: r#"{
+    "name": "Debug node --test",
+    "adapter": "js-debug",
+    "runtimeArgs": ["--test", "test/"],
+    "cwd": "${workspaceFolder}"
+}"#,
+    },
+    Template {
         label: "Java or Kotlin: launch a program",
         detail: "Builds the project, then runs the class of a file that has a main function",
         text: r#"{
@@ -183,6 +206,38 @@ pub(crate) const TEMPLATES: [Template; 11] = [
     "adapter": "java",
     "request": "attach",
     "port": 5005
+}"#,
+    },
+    Template {
+        label: "Go: launch a package",
+        detail: "Builds the package in the folder with Delve, and debugs it",
+        text: r#"{
+    "name": "Debug Go program",
+    "adapter": "delve",
+    "program": "${workspaceFolder}",
+    "args": []
+}"#,
+    },
+    Template {
+        label: "Go: debug the tests of a package",
+        detail: "Runs go test under Delve; -test.run chooses the tests",
+        text: r#"{
+    "name": "Debug Go tests",
+    "adapter": "delve",
+    "mode": "test",
+    "program": "${workspaceFolder}",
+    "cwd": "${workspaceFolder}",
+    "args": ["-test.v", "-test.timeout=0"]
+}"#,
+    },
+    Template {
+        label: "Go: attach to a process",
+        detail: "Joins a running Go program by its process id, or a dlv --headless server by its port",
+        text: r#"{
+    "name": "Attach to Go",
+    "adapter": "delve",
+    "request": "attach",
+    "pid": 0
 }"#,
     },
     Template {
@@ -528,7 +583,7 @@ mod tests {
         assert_eq!(parsed.problems[1].message, "the name is empty");
         assert_eq!(
             parsed.problems[2].message,
-            "the adapter \"gdb\" is not one of codelldb, lldb-dap, debugpy, js-debug and java"
+            "the adapter \"gdb\" is not one of codelldb, lldb-dap, debugpy, js-debug, java and delve"
         );
         assert_eq!(
             parsed.problems[3].located(),

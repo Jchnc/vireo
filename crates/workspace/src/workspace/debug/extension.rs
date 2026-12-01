@@ -17,6 +17,7 @@ use vireo_extensions::{DebuggerConnection, Permission, Token};
 use vireo_ui::gpui::{AppContext as _, Context, Window};
 
 use super::launch::{Launch, traffic_log};
+use crate::debug::model::FrameInfo;
 use crate::debug_console::Tone;
 use crate::extensions::{self, DebuggerSpec};
 use crate::quick_input::{QuickInputOptions, QuickItem};
@@ -28,6 +29,25 @@ const PROVIDER_WAIT: Duration = Duration::from_secs(120);
 
 /// What a script that reads a stopped program is told while there is none.
 const NOT_STOPPED: &str = "No program of this extension's debuggers is stopped.";
+
+/// The frames of the stopped thread, top first, as a script gets them: each is
+/// `{ id, name, file, line, column }`, the last three when it is in a file.
+fn stack_answer(frames: &[FrameInfo]) -> Value {
+    Value::Array(
+        frames
+            .iter()
+            .map(|frame| {
+                let mut entry = serde_json::json!({ "id": frame.id, "name": frame.name });
+                if let Some(place) = &frame.place {
+                    entry["file"] = place.path.display().to_string().into();
+                    entry["line"] = place.line.into();
+                    entry["column"] = place.column.into();
+                }
+                entry
+            })
+            .collect(),
+    )
+}
 
 /// The scopes of a frame that are cheap to read, with their variables, as a script gets them.
 async fn read_scopes(client: &Client, frame_id: i64) -> Result<Value, String> {
@@ -479,23 +499,7 @@ impl Workspace {
     ) {
         let answer = self
             .extension_stack(extension)
-            .map(|(frames, _)| {
-                Value::Array(
-                    frames
-                        .iter()
-                        .map(|frame| {
-                            let mut entry =
-                                serde_json::json!({ "id": frame.id, "name": frame.name });
-                            if let Some(place) = &frame.place {
-                                entry["file"] = place.path.display().to_string().into();
-                                entry["line"] = place.line.into();
-                                entry["column"] = place.column.into();
-                            }
-                            entry
-                        })
-                        .collect(),
-                )
-            })
+            .map(|(frames, _)| stack_answer(&frames))
             .ok_or_else(|| NOT_STOPPED.to_owned());
         extensions::answer(token, answer, cx);
     }
@@ -569,12 +573,17 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::io::BufReader;
+    use std::net::{TcpListener, TcpStream};
     use std::path::Path;
+    use std::sync::mpsc;
 
     use serde_json::json;
-    use vireo_extensions::DebuggerContribution;
+    use vireo_extensions::{DebugEvent, DebuggerContribution, Host, Request, load_dir};
+    use vireo_lsp::{Frame, encode_frame, read_frame};
 
     use super::*;
+    use crate::debug::model::Place;
 
     fn spec(debugger: Value) -> DebuggerSpec {
         DebuggerSpec {
@@ -668,5 +677,171 @@ mod tests {
         let spec = spec(json!({ "type": "a", "label": "Alpha", "program": "alpha" }));
         let message = failure_message(&spec, &DapError::NotFound("alpha".to_owned()));
         assert!(message.contains("Alpha needs `alpha`") && message.contains("PATH"));
+    }
+
+    /// An adapter that answers the questions of a script that reads a stopped program: the
+    /// scopes of a frame, one that is cheap to read and one that is not, and the variables of
+    /// the first.
+    fn fake_adapter(stream: TcpStream) {
+        let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+        let mut writer = stream;
+        let mut seq = 0;
+        while let Ok(Frame::Message(body)) = read_frame(&mut reader) {
+            let request: Value = serde_json::from_slice(&body).expect("a request");
+            let answer = match request["command"].as_str() {
+                Some("scopes") => json!({"scopes": [
+                    {"name": "Locals", "variablesReference": 1, "expensive": false},
+                    {"name": "Globals", "variablesReference": 2, "expensive": true},
+                ]}),
+                Some("variables") => json!({"variables": [
+                    {"name": "total", "value": "6", "type": "int", "variablesReference": 0},
+                    {"name": "label", "value": "\"sum\"", "variablesReference": 0},
+                ]}),
+                _ => json!({}),
+            };
+            seq += 1;
+            let response = json!({
+                "seq": seq, "type": "response", "request_seq": request["seq"],
+                "command": request["command"], "success": true, "body": answer,
+            });
+            if std::io::Write::write_all(&mut writer, &encode_frame(&response)).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// An extension whose script reads the stack and then the variables whenever the program
+    /// stops, and says what it was told.
+    const READER: &str = r#"
+vireo.debug.register_config_provider("dbg", function() end)
+vireo.debug.on("stopped", function()
+	vireo.debug.stack(function(frames, err)
+		if err then
+			vireo.window.show_message("stack failed: " .. err)
+			return
+		end
+		local names = {}
+		for _, frame in frames do
+			table.insert(names, `{frame.name} {frame.file or "-"}:{frame.line or 0}`)
+		end
+		vireo.window.show_message("stack: " .. table.concat(names, " | "))
+		vireo.debug.variables(function(scopes, err2)
+			if err2 then
+				vireo.window.show_message("variables failed: " .. err2)
+				return
+			end
+			local seen = {}
+			for _, scope in scopes do
+				for _, variable in scope.variables do
+					table.insert(seen, `{scope.name}.{variable.name}={variable.value}:{variable.type or "?"}`)
+				end
+			end
+			vireo.window.show_message("variables: " .. table.concat(seen, " "))
+		end)
+	end)
+end)
+"#;
+
+    #[test]
+    fn a_script_reads_the_stack_and_the_variables_of_a_stopped_program_from_its_adapter() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("the client");
+            fake_adapter(stream);
+        });
+        let (client, _events) =
+            Client::connect_tcp("127.0.0.1", port, None).expect("the adapter answers");
+
+        let folder = tempfile::tempdir().expect("a folder");
+        let dir = folder.path().join("reader");
+        std::fs::create_dir_all(&dir).expect("a folder");
+        std::fs::write(
+            dir.join("extension.toml"),
+            "id = \"acme.dbg\"\nname = \"Dbg\"\nversion = \"1.0.0\"\nmain = \"init.luau\"\n\n\
+             [[debuggers]]\ntype = \"dbg\"\nlabel = \"Dbg\"\naddress = \"127.0.0.1:1\"\n",
+        )
+        .expect("a manifest");
+        std::fs::write(dir.join("init.luau"), READER).expect("a script");
+        let (extensions, errors) = load_dir(folder.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        let (sender, received) = mpsc::channel();
+        let host = Host::new(move |request| {
+            let _ = sender.send(request);
+        });
+        host.register(&extensions);
+        // The extension runs once something asks it to.
+        let started = host
+            .resolve_debug_config("dbg", json!({"name": "Run", "type": "dbg"}))
+            .expect("a debugger of the extension");
+        let _ = futures::executor::block_on(started);
+
+        let frames = [
+            FrameInfo {
+                id: 7,
+                name: "total".to_owned(),
+                place: Some(Place {
+                    path: PathBuf::from("/work/app.go"),
+                    line: 12,
+                    column: 3,
+                }),
+                subtle: false,
+            },
+            FrameInfo {
+                id: 8,
+                name: "main".to_owned(),
+                place: None,
+                subtle: true,
+            },
+        ];
+        // The window answers what the script asks, as `extension_debug_stack` and
+        // `extension_debug_variables` do while a program of the extension is stopped, or says
+        // that none is.
+        let say = |stopped: bool| {
+            host.debug_event(
+                "acme.dbg",
+                DebugEvent::Stopped {
+                    reason: "breakpoint".to_owned(),
+                    description: None,
+                    thread: Some(1),
+                    location: None,
+                },
+            );
+            let mut said = Vec::new();
+            while said.len() < if stopped { 2 } else { 1 } {
+                match received
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("a request")
+                {
+                    Request::DebugStack { token, .. } => {
+                        let answer = stopped
+                            .then(|| stack_answer(&frames))
+                            .ok_or_else(|| NOT_STOPPED.to_owned());
+                        host.answer(&token, answer);
+                    }
+                    Request::DebugVariables { token, .. } => {
+                        let answer =
+                            futures::executor::block_on(read_scopes(&client, frames[0].id));
+                        host.answer(&token, answer);
+                    }
+                    Request::ShowMessage { text, .. } => said.push(text),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            said
+        };
+
+        let said = say(true);
+
+        assert_eq!(said[0], "stack: total /work/app.go:12 | main -:0");
+        // Only the scopes that are cheap to read, each with its variables as the adapter gave
+        // them, a variable without a type having none.
+        assert_eq!(
+            said[1],
+            "variables: Locals.total=6:int Locals.label=\"sum\":?"
+        );
+        // With no program stopped the script is told so, and asks for nothing else.
+        let said = say(false);
+        assert_eq!(said, [format!("stack failed: {NOT_STOPPED}")], "{said:?}");
     }
 }

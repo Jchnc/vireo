@@ -17,7 +17,7 @@ use super::exec::{Options, capture_with};
 use super::js::{self, Package};
 use super::model::{Event, Failure, Group, GroupKind, Location, Place, Status, TestCase};
 use super::report::{self, FileReport};
-use super::runner::{self, Error, OutputParser, Selection, TestRunner};
+use super::runner::{self, Debugger, Error, OutputParser, Selection, TestRunner};
 use super::walk;
 use crate::tasks::{Task, ansi};
 
@@ -94,6 +94,17 @@ impl TestRunner for Playwright {
         task.env
             .push((OUTPUT.to_owned(), report.to_string_lossy().into_owned()));
         task
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::NodePackage {
+            package: "@playwright/test",
+            bin: "playwright",
+            // One worker runs the tests, which the debugger follows into its process, and a
+            // test is not timed out while it waits at a breakpoint. The explorer's JSON
+            // report is not wanted: the list shows what the terminal of the debugger does.
+            in_process: &["--workers=1", "--timeout=0", "--reporter=list"],
+        })
     }
 
     fn parser(&self, dir: &Path) -> Box<dyn OutputParser> {

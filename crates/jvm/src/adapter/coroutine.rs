@@ -14,7 +14,12 @@
 //!   left the method, and a breakpoint set at that point would be too late;
 //! - when the method is left because it is done, and it had been suspended on the way, so that
 //!   what it returns to is the library's code that goes on with the coroutine that called it, the
-//!   same wait is made for that coroutine.
+//!   same wait is made for that coroutine;
+//! - when it is done and no coroutine of the program goes on with it, as with the work that
+//!   `launch` starts, which the scope only waits for, the step goes on to the next code of the
+//!   program that the thread runs, which is what the library does next on its behalf: the
+//!   coroutine that waited for it, or the end of the program. A step out of the frames of the
+//!   library would run past the code that goes on.
 //!
 //! Where a coroutine goes on, the step goes into its code, and does not end on the lines the
 //! program has no statement on: the one where the state machine dispatches, which is before the
@@ -204,8 +209,19 @@ impl Adapter {
         } else if self.returns_to_machinery(thread) {
             match self.caller_of(thread, coroutine) {
                 Some(caller) => self.wait_for(caller),
-                None => self.end_watch(),
+                None => self.step_to_next_code(thread),
             }
+        }
+    }
+
+    /// Replaces the step, which would leave the frames of the library that called the coroutine
+    /// and end where they return to, with a step into whatever code of the program the thread
+    /// runs next.
+    fn step_to_next_code(&mut self, thread: ObjectId) {
+        self.end_watch();
+        self.clear_step();
+        if let Ok(request) = self.request_step(thread, Step::Into) {
+            self.step_request = Some(request);
         }
     }
 

@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use super::js::{self, Package};
 use super::model::{Event, TestCase};
 use super::report::{self, FileReport};
-use super::runner::{self, Error, OutputParser, Selection, TestRunner};
+use super::runner::{self, Debugger, Error, OutputParser, Selection, TestRunner};
 use super::walk;
 use crate::tasks::Task;
 
@@ -64,6 +64,10 @@ impl TestRunner for NodeTest {
 
     fn parser(&self, dir: &Path) -> Box<dyn OutputParser> {
         FileReport::at_the_end(dir, report::path(dir, ID, "report.xml"), events)
+    }
+
+    fn debugger(&self) -> Option<Debugger> {
+        Some(Debugger::NodeTest)
     }
 }
 

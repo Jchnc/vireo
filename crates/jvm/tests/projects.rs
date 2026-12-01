@@ -957,3 +957,61 @@ fn a_step_out_of_a_suspend_lambda_that_ends_in_the_library_stops_in_the_code_tha
         session.output
     );
 }
+
+#[test]
+#[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
+fn a_step_out_of_a_plain_launch_goes_back_to_the_coroutine_that_waits_for_it() {
+    let (Some(jdk), Some(_), Some(library)) =
+        (jdk(), kotlin(), std::env::var_os("VIREO_TEST_COROUTINES"))
+    else {
+        eprintln!("skipped: no JDK, VIREO_TEST_KOTLIN or VIREO_TEST_COROUTINES");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let root = long_name(folder.path());
+    copy(&fixtures("coroutines-launch"), &root);
+    std::fs::create_dir_all(root.join("lib")).expect("lib");
+    std::fs::copy(&library, root.join("lib/coroutines.jar")).expect("the library");
+    let main = root.join("src/demo/Main.kt");
+    let (_plan, ready) = prepared(&main, &root, &jdk, &|_| None);
+    let text = std::fs::read_to_string(&main).expect("the source");
+
+    let (mut session, thread) = debug(
+        &ready.main_class,
+        &ready.class_path,
+        &main,
+        &[line_of(&text, "println(\"child says")],
+        &root,
+    );
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "greeting"), "\"hello\"");
+
+    // Out of the work that `launch` started, which no coroutine of the program goes on with: the
+    // stop is in the coroutine that waited for it, which the library goes on with, and not past
+    // the code that runs on the way, at the end of the program.
+    let (name, at, thread) = step_on_thread(&mut session, thread, "stepOut");
+    assert_eq!(
+        (name.as_str(), at),
+        (
+            "MainKt.main (lambda)",
+            i64::try_from(line_of(&text, "println(\"child is done")).expect("a line")
+        )
+    );
+
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": main}, "breakpoints": []}),
+    );
+    session.request("continue", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("child says hello"),
+        "{}",
+        session.output
+    );
+    assert!(
+        session.output.contains("child is done"),
+        "{}",
+        session.output
+    );
+}

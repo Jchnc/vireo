@@ -156,7 +156,8 @@ impl TestPanel {
             .first()
             .and_then(|case| runner::by_id(case.runner))
             .and_then(runner::TestRunner::debugger)
-            .is_some_and(|how| how.follows(chosen))
+            .is_some()
+            && runner::Debugger::follows(chosen)
     }
 
     /// A test: its status as the icon, its time at the end.

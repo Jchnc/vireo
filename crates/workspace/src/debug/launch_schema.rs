@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 use crate::extensions::DebuggerSpec;
 
 /// The adapters of Vireo's own, which `adapter` names, with what each debugs.
-const BUILT_IN: [(&str, &str); 5] = [
+const BUILT_IN: [(&str, &str); 6] = [
     ("codelldb", "CodeLLDB: Rust, C and C++"),
     ("lldb-dap", "LLDB DAP: Rust, C and C++"),
     ("debugpy", "debugpy: Python"),
     ("js-debug", "js-debug: JavaScript and TypeScript"),
     ("java", "Java and Kotlin"),
+    ("delve", "Delve: Go"),
 ];
 
 /// The schema of the launch file, for the adapters of Vireo and those of `debuggers`.
@@ -141,6 +142,19 @@ fn common_properties(adapters: &[Value]) -> Value {
         "adapterPath": {
             "type": "string",
             "description": "The adapter's executable, when it is not on the PATH."
+        },
+        "mode": {
+            "enum": ["debug", "test", "exec"],
+            "description": "For Go (`delve`): build and debug the package in `program` (the default), debug its tests, or run a program that is built already."
+        },
+        "runtime": {
+            "enum": ["deno"],
+            "description": "For `js-debug`: a runtime other than Node that `program` is run with. Deno runs `deno run --allow-all` unless `runtimeArgs` says otherwise."
+        },
+        "runtimeArgs": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "For `js-debug`: the arguments of the runtime before the program. With no `program`, they say what to run: `[\"--test\", \"test/\"]` debugs Node's test runner."
         },
         "pid": {
             "type": "integer",
