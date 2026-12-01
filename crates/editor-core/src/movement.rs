@@ -15,12 +15,14 @@ enum CharClass {
     Newline,
 }
 
-fn classify(c: char) -> CharClass {
+/// The class of `c`; `extra` are characters that count as part of a word besides letters, digits
+/// and `_`, such as the `-` of an identifier in a configuration language.
+fn classify(c: char, extra: &[char]) -> CharClass {
     if c == '\n' {
         CharClass::Newline
     } else if c.is_whitespace() {
         CharClass::Whitespace
-    } else if c.is_alphanumeric() || c == '_' {
+    } else if c.is_alphanumeric() || c == '_' || extra.contains(&c) {
         CharClass::Word
     } else {
         CharClass::Punctuation
@@ -77,10 +79,15 @@ pub fn next_grapheme(rope: &Rope, offset: usize) -> usize {
 /// break is a stop of its own: whitespace before it stops at the line start,
 /// and at a line start the motion crosses to the end of the previous line.
 pub fn prev_word_start(rope: &Rope, offset: usize) -> usize {
+    prev_word_start_with(rope, offset, &[])
+}
+
+/// [`prev_word_start`] with `extra` as characters that belong to words.
+pub fn prev_word_start_with(rope: &Rope, offset: usize, extra: &[char]) -> usize {
     let class_before = |pos: usize| {
         pos.checked_sub(1)
             .and_then(|p| rope.get_char(p))
-            .map(classify)
+            .map(|c| classify(c, extra))
     };
     let mut pos = rope.byte_to_char(offset);
     let mut skipped = false;
@@ -106,7 +113,12 @@ pub fn prev_word_start(rope: &Rope, offset: usize) -> usize {
 
 /// End of the next word; the mirror of [`prev_word_start`].
 pub fn next_word_end(rope: &Rope, offset: usize) -> usize {
-    let class_after = |pos: usize| rope.get_char(pos).map(classify);
+    next_word_end_with(rope, offset, &[])
+}
+
+/// [`next_word_end`] with `extra` as characters that belong to words.
+pub fn next_word_end_with(rope: &Rope, offset: usize, extra: &[char]) -> usize {
+    let class_after = |pos: usize| rope.get_char(pos).map(|c| classify(c, extra));
     let mut pos = rope.byte_to_char(offset);
     let mut skipped = false;
     while class_after(pos) == Some(CharClass::Whitespace) {
@@ -129,13 +141,19 @@ pub fn next_word_end(rope: &Rope, offset: usize) -> usize {
     rope.char_to_byte(pos)
 }
 
-/// The run of same-class characters around `offset`; empty on an empty line.
+#[cfg(test)]
+pub(crate) fn word_range(rope: &Rope, offset: usize) -> Range<usize> {
+    word_range_with(rope, offset, &[])
+}
+
+/// The run of same-class characters around `offset`; empty on an empty line. `extra` are
+/// characters that belong to words besides letters, digits and `_`.
 ///
 /// At a line end the run before the cursor is used, so double-clicking just
 /// past a word selects it.
-pub(crate) fn word_range(rope: &Rope, offset: usize) -> Range<usize> {
+pub(crate) fn word_range_with(rope: &Rope, offset: usize, extra: &[char]) -> Range<usize> {
     let pos = rope.byte_to_char(offset);
-    let class_at = |p: usize| rope.get_char(p).map(classify);
+    let class_at = |p: usize| rope.get_char(p).map(|c| classify(c, extra));
     let class = match (class_at(pos), pos.checked_sub(1).and_then(class_at)) {
         (Some(c), _) | (_, Some(c)) if c != CharClass::Newline => c,
         _ => return offset..offset,
@@ -151,23 +169,28 @@ pub(crate) fn word_range(rope: &Rope, offset: usize) -> Range<usize> {
     rope.char_to_byte(start)..rope.char_to_byte(end)
 }
 
-/// The word at `offset`, or the one it is just past the end of.
-pub(crate) fn word_at(rope: &Rope, offset: usize) -> Option<Range<usize>> {
+/// The word at `offset`, or the one it is just past the end of. `extra` are characters that
+/// belong to words besides letters, digits and `_`.
+pub(crate) fn word_at_with(rope: &Rope, offset: usize, extra: &[char]) -> Option<Range<usize>> {
     let is_word = |word: &Range<usize>| {
         rope.get_char(rope.byte_to_char(word.start))
-            .is_some_and(|c| classify(c) == CharClass::Word)
+            .is_some_and(|c| classify(c, extra) == CharClass::Word)
     };
-    let word = word_range(rope, offset);
+    let word = word_range_with(rope, offset, extra);
     if is_word(&word) {
         return Some(word);
     }
-    let before = word_range(rope, prev_grapheme(rope, offset));
+    let before = word_range_with(rope, prev_grapheme(rope, offset), extra);
     (offset > 0 && is_word(&before)).then_some(before)
 }
 
 /// The word `range` lies in, when it does not cover all of it already.
-pub(crate) fn word_around(rope: &Rope, range: &Range<usize>) -> Option<Range<usize>> {
-    word_at(rope, range.start)
+pub(crate) fn word_around_with(
+    rope: &Rope,
+    range: &Range<usize>,
+    extra: &[char],
+) -> Option<Range<usize>> {
+    word_at_with(rope, range.start, extra)
         .filter(|word| range.end <= word.end && word != range)
         .filter(|word| word.start <= range.start)
 }

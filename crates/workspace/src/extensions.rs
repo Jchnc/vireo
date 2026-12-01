@@ -10,6 +10,8 @@
 pub(crate) mod catalog;
 pub(crate) mod details;
 mod develop;
+pub(crate) mod gallery;
+mod language_problems;
 pub(crate) mod system;
 
 use std::collections::{HashMap, HashSet};
@@ -29,6 +31,7 @@ use vireo_extensions::{
     builtin_command, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
+use vireo_language::Contribution;
 use vireo_ui::gpui;
 use vireo_ui::gpui::{Action, App, AppContext as _, AssetSource as _, Global, SharedString, Task};
 use vireo_ui::menu::{Menu, MenuItem};
@@ -183,6 +186,8 @@ impl Global for Extensions {}
 struct Contributed {
     theme_dirs: Vec<PathBuf>,
     icon_themes: Vec<PathBuf>,
+    /// Whether the language registry holds languages of extensions, to take out again.
+    languages: bool,
 }
 
 /// An extension as the interface lists it.
@@ -286,6 +291,7 @@ pub(crate) fn icon_path(name: &str) -> Option<SharedString> {
 /// Call after the first frame.
 pub fn load_extensions(cx: &mut App) {
     reload(cx).detach();
+    gallery::schedule_checks(cx);
 }
 
 /// Reads the folders again, off the interface thread, and starts over with what they hold: every
@@ -356,6 +362,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
         problems: HashMap::new(),
         slow: HashMap::new(),
     });
+    language_problems::watch(cx);
     apply(true, cx);
     // Every script started over, so every view is drawn anew.
     announce(
@@ -385,7 +392,7 @@ fn apply(reread: bool, cx: &mut App) {
         let debuggers_before = debuggers_of(&state.list);
         (list, std::mem::take(&mut state.servers), debuggers_before)
     };
-    contribute(&list, &mut contributed, reread, cx);
+    let languages_changed = contribute(&list, &mut contributed, reread, cx);
     // What extensions add to windows goes with them: key bindings, the settings page, status bar
     // items and menu entries are rebuilt from the extensions that are switched on.
     let bindings = list
@@ -432,6 +439,7 @@ fn apply(reread: bool, cx: &mut App) {
     let changes = Changes {
         servers: state.servers != servers_before,
         settings: settings_changed,
+        languages: languages_changed,
         debuggers: debuggers_before != debuggers_now,
         ..Changes::default()
     };
@@ -466,8 +474,13 @@ fn debuggers_of(list: &[Extension]) -> Vec<DebuggerContribution> {
 }
 
 /// Puts what the extensions of `list` contribute to the registries, and takes out what extensions
-/// that are gone contributed.
-fn contribute(list: &[Extension], contributed: &mut Contributed, reread: bool, cx: &mut App) {
+/// that are gone contributed. Returns whether the languages may have changed.
+fn contribute(
+    list: &[Extension],
+    contributed: &mut Contributed,
+    reread: bool,
+    cx: &mut App,
+) -> bool {
     // Themes live in the extensions' own folders.
     let mut theme_dirs: Vec<PathBuf> = list
         .iter()
@@ -497,18 +510,25 @@ fn contribute(list: &[Extension], contributed: &mut Contributed, reread: bool, c
         contributed.theme_dirs = theme_dirs;
     }
 
-    let languages = vireo_editor_view::languages(cx);
-    languages.clear_associations();
-    for extension in list {
-        for language in &extension.manifest.languages {
-            if !languages.associate(&language.name, &language.extensions, &language.file_names) {
-                tracing::warn!(
-                    extension = %extension.manifest.id,
-                    "unknown language {:?} in a file association",
-                    language.name
-                );
-            }
-        }
+    // Languages go through the registry that Vireo's own do. Nothing is read or compiled here:
+    // grammars and queries load the first time a file of the language is parsed.
+    let languages: Vec<Contribution> = list
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .manifest
+                .languages
+                .iter()
+                .map(|language| Contribution {
+                    owner: extension.manifest.id.clone(),
+                    spec: language.spec(&extension.dir),
+                })
+        })
+        .collect();
+    let language_change = !languages.is_empty() || contributed.languages;
+    if language_change {
+        contributed.languages = !languages.is_empty();
+        vireo_editor_view::languages(cx).set_contributions(languages);
     }
 
     // After the associations, which the icons of languages follow: asking
@@ -533,6 +553,7 @@ fn contribute(list: &[Extension], contributed: &mut Contributed, reread: bool, c
         });
     }
     contributed.icon_themes = icon_themes;
+    language_change
 }
 
 /// What changed besides the list of extensions, for the windows to follow.
@@ -548,6 +569,8 @@ pub(crate) struct Changes {
     pub servers: bool,
     /// The settings extensions declare.
     pub settings: bool,
+    /// The languages extensions contribute.
+    pub languages: bool,
     /// The debuggers extensions declare, which launch files are checked by.
     pub debuggers: bool,
     /// Every script started over, as when the folders are read again.
@@ -633,8 +656,48 @@ pub(crate) fn page_data(key: &str, cx: &App) -> Option<crate::extension_page::Pa
             .collect(),
         permissions: manifest.map(details::permissions).unwrap_or_default(),
         cost: state.host.profile(&item.id),
+        gallery: item
+            .version
+            .as_deref()
+            .filter(|_| item.origin == Origin::Installed)
+            .and_then(|version| gallery::installed_page(&item.id, version, cx)),
         item,
     })
+}
+
+/// What the page of the extension named by `key` shows: an installed extension by its folder, or
+/// one a registry lists by its id behind [`gallery::PAGE_PREFIX`].
+pub(crate) fn any_page_data(key: &str, cx: &App) -> Option<crate::extension_page::PageData> {
+    match key.strip_prefix(gallery::PAGE_PREFIX) {
+        Some(id) => gallery::page_data(id, cx),
+        None => page_data(key, cx),
+    }
+}
+
+/// The installed extension with this id.
+pub(crate) fn installed_extension(id: &str, cx: &App) -> Option<Extension> {
+    cx.try_global::<Extensions>()?
+        .entries
+        .iter()
+        .filter(|entry| entry.origin == Origin::Installed)
+        .find(|entry| entry.id() == id)
+        .and_then(|entry| entry.extension().cloned())
+}
+
+/// Whether the extension with this id updates itself when a registry has a newer version.
+pub(crate) fn auto_update_enabled(id: &str, cx: &App) -> bool {
+    cx.try_global::<Extensions>()
+        .is_some_and(|state| state.preferences.is_auto_update(id))
+}
+
+/// Has the extension with this id update itself, or not.
+pub(crate) fn set_auto_update(id: &str, on: bool, cx: &mut App) {
+    let Some(state) = state_mut(cx) else {
+        return;
+    };
+    if state.preferences.set_auto_update(id, on) {
+        save_preferences(state.preferences.clone(), cx);
+    }
 }
 
 /// Switches an extension on or off and applies it at once.

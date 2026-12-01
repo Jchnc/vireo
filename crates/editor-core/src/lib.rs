@@ -32,6 +32,7 @@ pub use movement::{
     next_grapheme, next_word_end, offset_at_display_column, prev_grapheme, prev_word_start,
     smart_home,
 };
+pub use pairs::Typing;
 pub use search::{FindError, FindQuery, Finder, Replacer};
 pub use selection::{Motion, Selection, Selections};
 pub use snippet::{Clock, Expansion, Snippet, TabStop, Variables, expand_snippet, is_variable};

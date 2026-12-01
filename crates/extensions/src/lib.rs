@@ -18,12 +18,14 @@ mod error;
 mod extension;
 mod hints;
 mod host;
+mod language;
 mod languages;
 mod manifest;
 mod package;
 mod preferences;
 mod profile;
 mod scaffold;
+mod scaffold_language;
 mod schema;
 mod site;
 mod snapshot;
@@ -52,6 +54,7 @@ pub use host::{
     CommandContext, DocumentChange, Event, Host, Level, Limits, MAX_TEXT_BYTES, PickItem, Request,
     TextEdit, Token, WebSource,
 };
+pub use language::{GrammarContribution, LanguageContribution, QueriesContribution};
 pub use languages::{
     Cancel, CancelOnDrop, CodeAction, CompletionItem, CompletionList, DiagnosticFix,
     DiagnosticSeverity, Document, DocumentSymbol, ExtensionDiagnostic, Fold, Hint, HintKind,
@@ -59,9 +62,9 @@ pub use languages::{
     Query, Selector, Signature, Snippet, SnippetSet, Span, SymbolKind, parse_snippets,
 };
 pub use manifest::{
-    Activation, CommandContribution, EditorContribution, LanguageContribution, MANIFEST_FILE,
-    Manifest, PageContribution, ServerContribution, SnippetContribution, ThemeContribution,
-    ToolContribution, ViewContribution, ViewLocation,
+    Activation, CommandContribution, EditorContribution, MANIFEST_FILE, Manifest, PageContribution,
+    ServerContribution, SnippetContribution, ThemeContribution, ToolContribution, ViewContribution,
+    ViewLocation,
 };
 pub use package::{
     PACKAGE_EXTENSION, PackageError, Prepared, is_package, pack, package_name, prepare,

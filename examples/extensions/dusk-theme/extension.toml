@@ -3,6 +3,8 @@ name = "Dusk Theme"
 version = "1.0.0"
 api = "1"
 description = "A warmer dark theme built on Vireo Dark."
+categories = ["Themes"]
+keywords = ["dark", "theme", "warm"]
 
 [[themes]]
 path = "themes/dusk.toml"

@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use vireo_extensions::{
-    Manifest, MenuPlace, ProviderKind, SettingKind, ViewLocation, builtin_command,
+    LanguageContribution, Manifest, MenuPlace, ProviderKind, SettingKind, ViewLocation,
+    builtin_command,
 };
 
 /// A kind of thing an extension adds, with one line for each.
@@ -168,21 +169,8 @@ pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
             .collect(),
     );
     add(
-        "File associations",
-        manifest
-            .languages
-            .iter()
-            .map(|language| {
-                let names = language
-                    .extensions
-                    .iter()
-                    .map(|extension| format!(".{extension}"))
-                    .chain(language.file_names.iter().cloned())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{}: {names}", language.name)
-            })
-            .collect(),
+        "Languages",
+        manifest.languages.iter().map(language_summary).collect(),
     );
     add(
         "Language servers",
@@ -201,6 +189,38 @@ pub(crate) fn contributions(manifest: &Manifest) -> Vec<Group> {
             .collect(),
     );
     groups
+}
+
+/// A language in a line: its name, the files it takes and what it brings besides.
+fn language_summary(language: &LanguageContribution) -> String {
+    let files = language
+        .extensions
+        .iter()
+        .map(|extension| format!(".{extension}"))
+        .chain(language.file_names.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let queries = language.queries.as_ref();
+    let brings: Vec<&str> = [
+        (language.grammar.is_some(), "grammar"),
+        (queries.is_some_and(|q| q.highlights.is_some()), "colors"),
+        (
+            queries.is_some_and(|q| q.injections.is_some()),
+            "injections",
+        ),
+        (queries.is_some_and(|q| q.folds.is_some()), "folds"),
+        (queries.is_some_and(|q| q.indents.is_some()), "indents"),
+        (queries.is_some_and(|q| q.outline.is_some()), "outline"),
+    ]
+    .into_iter()
+    .filter_map(|(has, name)| has.then_some(name))
+    .collect();
+    match (files.is_empty(), brings.is_empty()) {
+        (true, true) => language.name.clone(),
+        (false, true) => format!("{}: {files}", language.name),
+        (true, false) => format!("{}: {}", language.name, brings.join(", ")),
+        (false, false) => format!("{}: {files}; {}", language.name, brings.join(", ")),
+    }
 }
 
 /// What a running extension provides for editing, one line for each kind and what it is for:
@@ -418,7 +438,7 @@ title = "Goal"
                     lines: vec!["Goal (number)".to_owned()]
                 },
                 Group {
-                    title: "File associations",
+                    title: "Languages",
                     lines: vec!["Rust: .rsx, Rustfile".to_owned()]
                 },
             ]

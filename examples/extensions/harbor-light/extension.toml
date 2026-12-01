@@ -2,6 +2,8 @@ id = "vireo.harbor-light"
 name = "Harbor Light"
 version = "1.0.0"
 description = "A calm light theme with a deep teal accent."
+categories = ["Themes"]
+keywords = ["light", "theme", "teal"]
 
 [[themes]]
 path = "themes/harbor.toml"

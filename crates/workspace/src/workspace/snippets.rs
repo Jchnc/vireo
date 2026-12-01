@@ -405,7 +405,7 @@ impl Workspace {
         let current = self
             .active_editor()
             .and_then(|editor| editor.read(cx).language().map(|l| l.name().to_owned()));
-        let mut names: Vec<String> = languages(cx).names().map(str::to_owned).collect();
+        let mut names = languages(cx).names();
         names.sort_by_key(|name| name.to_lowercase());
         names.retain(|name| Some(name) != current.as_ref());
         // A file for any language, the language being edited, then the rest.

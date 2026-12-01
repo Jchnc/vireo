@@ -3,6 +3,8 @@ name = "Dart Debugger"
 version = "1.0.0"
 api = "1"
 description = "Debug Dart programs with the debug adapter that comes with the Dart SDK."
+categories = ["Tools"]
+keywords = ["dart", "debugger", "debug"]
 main = "init.luau"
 # The adapter is a program, `dart debug_adapter`, so the extension asks to start programs.
 # It reads folders above the one that is open to find the package a program belongs to.

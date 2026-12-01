@@ -12,12 +12,15 @@ const USAGE: &str = "\
 Usage: vireo ext <command>
 
 Commands:
-  new <name> [--template command|theme|view|page] [--dir <folder>]
+  new <name> [--template command|theme|view|page|language] [--dir <folder>]
         Create an extension in a new folder (default: the current folder).
   check [<folder>]
         Validate the manifest and the syntax of every script, with file and line.
   pack [<folder>] [--out <file>]
         Check the extension and build <id>-<version>.vireoext.
+  keygen, publish, registry check
+        Sign and publish releases to a registry of extensions; see
+        `vireo ext publish` and docs/extensions/publishing.md.
 ";
 
 /// Runs `vireo ext <args>` and returns the exit code: 0 on success, 1 when

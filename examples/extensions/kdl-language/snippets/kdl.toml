@@ -1,0 +1,35 @@
+[[snippet]]
+name = "Node with a block"
+prefix = "node"
+description = "A node that holds other nodes"
+body = ["${1:name} {", "    $0", "}"]
+
+[[snippet]]
+name = "Node with an argument"
+prefix = "arg"
+description = "A node with one argument"
+body = "${1:name} \"${2:value}\""
+
+[[snippet]]
+name = "Property"
+prefix = "prop"
+description = "A node with a property"
+body = "${1:name} ${2:key}=${3:value}"
+
+[[snippet]]
+name = "Typed value"
+prefix = "typed"
+description = "A value with a type annotation"
+body = "${1:name} (${2|u8,u16,u32,u64,i8,i16,i32,i64,f32,f64,date-time,uuid,url|})${3:value}"
+
+[[snippet]]
+name = "Commented-out node"
+prefix = "slash"
+description = "A node the parser skips"
+body = "/- ${1:name} ${2:value}"
+
+[[snippet]]
+name = "Version marker"
+prefix = "version"
+description = "Declares the KDL version of the document"
+body = "/- kdl-version ${1|2,1|}"

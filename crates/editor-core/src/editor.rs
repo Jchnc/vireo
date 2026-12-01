@@ -11,10 +11,10 @@ use crate::column::{BoxCorner, ColumnBox};
 use crate::io::{self, LoadError, SaveError};
 use crate::line_ending::LineEnding;
 use crate::movement::{
-    self, display_column, line_end, line_start, move_down, move_up, next_grapheme, next_word_end,
-    prev_grapheme, prev_word_start,
+    self, display_column, line_end, line_start, move_down, move_up, next_grapheme,
+    next_word_end_with, prev_grapheme, prev_word_start_with,
 };
-use crate::pairs;
+use crate::pairs::{self, Typing};
 use crate::reindent::{IndentStyle, Landing, reindent};
 use crate::search::{self, FindError, FindQuery};
 use crate::selection::{Motion, Selection, Selections};
@@ -40,6 +40,9 @@ pub struct EditorSettings {
     /// Move pasted code to the indentation of the cursor, as [`Editor::paste_indented`] does;
     /// the view chooses between that and [`Editor::paste`] by it.
     pub smart_paste: bool,
+    /// Which characters pair up and indent the line after them, which the language of the
+    /// document decides.
+    pub typing: Typing,
 }
 
 impl Default for EditorSettings {
@@ -49,6 +52,7 @@ impl Default for EditorSettings {
             insert_spaces: true,
             auto_close: true,
             smart_paste: true,
+            typing: Typing::default(),
         }
     }
 }
@@ -406,8 +410,9 @@ impl Editor {
             self.insert(text);
             return;
         };
+        let typing = &self.settings.typing;
         let pairing =
-            pairs::bracket_close(c).is_some() || pairs::is_closing_bracket(c) || pairs::is_quote(c);
+            typing.bracket_close(c).is_some() || typing.is_closing_bracket(c) || typing.is_quote(c);
         if !self.settings.auto_close || !pairing {
             self.insert(text);
             return;
@@ -417,9 +422,9 @@ impl Editor {
         let steps: Vec<Typed> = self
             .selections
             .iter()
-            .map(|s| classify_typed(rope, s, c))
+            .map(|s| classify_typed(typing, rope, s, c))
             .collect();
-        let close = pairs::bracket_close(c).unwrap_or(c);
+        let close = typing.bracket_close(c).unwrap_or(c);
         let edits = self
             .selections
             .iter()
@@ -539,9 +544,19 @@ impl Editor {
     /// Between a bracket and its closer, the closer moves to its own line at
     /// the original indent and the cursor goes on the indented line between.
     pub fn newline(&mut self) {
+        self.newline_with(|_| None);
+    }
+
+    /// [`Editor::newline`], with `column` to say how far a new line is indented:
+    /// it is given the offset the line breaks at and answers the column the new
+    /// line starts at, or `None` to indent it as [`Editor::newline`] does. The
+    /// answer is not used where a bracket and its closer enclose the cursor,
+    /// which always get the three lines.
+    pub fn newline_with(&mut self, column: impl Fn(usize) -> Option<usize>) {
         let guard = self.shared.rope();
         let rope = &*guard;
         let unit = self.indent_unit();
+        let style = self.indent_style();
         let mut edits: Vec<Edit> = Vec::with_capacity(self.selections.len());
         // Where each cursor lands inside its inserted text.
         let mut cursors: Vec<usize> = Vec::with_capacity(self.selections.len());
@@ -555,21 +570,28 @@ impl Editor {
             let mut end = range.end.max(start);
             let indent = &before[..leading_indent_len(&before)];
             let mut text = format!("\n{indent}");
-            if let Some(opener) = trimmed.chars().next_back()
-                && matches!(opener, '{' | '(' | '[' | ':')
-            {
+            let opener = trimmed
+                .chars()
+                .next_back()
+                .filter(|c| self.settings.typing.indents_after(*c));
+            let rest = rope.byte_slice(end..line_end(rope, end)).to_string();
+            let blanks = leading_indent_len(&rest);
+            let pair = opener
+                .and_then(|opener| self.settings.typing.bracket_close(opener))
+                .is_some_and(|close| rest[blanks..].starts_with(close));
+            let asked = column(start);
+            if opener.is_some() && (pair || asked.is_none()) {
                 text.push_str(&unit);
                 let cursor = text.len();
-                let rest = rope.byte_slice(end..line_end(rope, end)).to_string();
-                let blanks = leading_indent_len(&rest);
-                if pairs::bracket_close(opener)
-                    .is_some_and(|close| rest[blanks..].starts_with(close))
-                {
+                if pair {
                     end += blanks;
                     text.push('\n');
                     text.push_str(indent);
                 }
                 cursors.push(cursor);
+            } else if let Some(column) = asked {
+                text = format!("\n{}", style.render(column));
+                cursors.push(text.len());
             } else {
                 cursors.push(text.len());
             }
@@ -601,11 +623,12 @@ impl Editor {
         let tab_width = self.settings.tab_width.max(1);
         let spaces = self.settings.insert_spaces;
         let auto_close = self.settings.auto_close;
+        let typing = self.settings.typing.clone();
         self.delete_by(|rope, s| {
             if !s.is_empty() || s.head == 0 {
                 return s.range();
             }
-            if auto_close && let Some(pair) = pairs::empty_pair_around(rope, s.head) {
+            if auto_close && let Some(pair) = pairs::empty_pair_around(&typing, rope, s.head) {
                 return pair;
             }
             let column = s.head - line_start(rope, s.head);
@@ -635,9 +658,10 @@ impl Editor {
 
     /// Deletes the selection, or back to the previous word start.
     pub fn delete_word_left(&mut self) {
+        let words = self.settings.typing.word_chars.clone();
         self.delete_by(|rope, s| {
             if s.is_empty() {
-                prev_word_start(rope, s.head)..s.head
+                prev_word_start_with(rope, s.head, &words)..s.head
             } else {
                 s.range()
             }
@@ -646,9 +670,10 @@ impl Editor {
 
     /// Deletes the selection, or forward to the next word end.
     pub fn delete_word_right(&mut self) {
+        let words = self.settings.typing.word_chars.clone();
         self.delete_by(|rope, s| {
             if s.is_empty() {
-                s.head..next_word_end(rope, s.head)
+                s.head..next_word_end_with(rope, s.head, &words)
             } else {
                 s.range()
             }
@@ -723,8 +748,13 @@ impl Editor {
     /// Applies `motion` to every cursor, extending the selections when `extend`.
     pub fn move_cursors(&mut self, motion: Motion, extend: bool) {
         self.shared.buffer_mut().break_undo_group();
-        self.selections
-            .move_cursors(&self.shared.rope(), motion, extend, self.settings.tab_width);
+        self.selections.move_cursors_with(
+            &self.shared.rope(),
+            motion,
+            extend,
+            self.settings.tab_width,
+            &self.settings.typing.word_chars,
+        );
     }
 
     /// Moves every cursor with `step`, given the text, a head and its goal
@@ -784,7 +814,11 @@ impl Editor {
     pub fn select_word_at(&mut self, offset: usize) {
         self.shared.buffer_mut().break_undo_group();
         let offset = self.floor_boundary(offset);
-        self.selections.select_word_at(&self.shared.rope(), offset);
+        self.selections.select_word_at_with(
+            &self.shared.rope(),
+            offset,
+            &self.settings.typing.word_chars,
+        );
     }
 
     /// Selects line `row` including its line break.
@@ -861,7 +895,8 @@ impl Editor {
         let rope = &*guard;
         let newest = *self.selections.newest();
         if newest.is_empty() {
-            let word = movement::word_range(rope, newest.head);
+            let word =
+                movement::word_range_with(rope, newest.head, &self.settings.typing.word_chars);
             if !word.is_empty() {
                 drop(guard);
                 self.replace_newest(Selection::new(word.start, word.end));
@@ -1412,7 +1447,7 @@ impl Editor {
     /// Strings and comments are not understood, and each direction is
     /// searched for at most 100 000 characters.
     pub fn matching_bracket(&self, offset: usize) -> Option<(usize, usize)> {
-        pairs::matching_bracket(&self.shared.rope(), offset)
+        pairs::matching_bracket(&self.settings.typing, &self.shared.rope(), offset)
     }
 
     /// Moves every cursor that is next to a bracket across to its partner,
@@ -1423,8 +1458,9 @@ impl Editor {
         self.shared.buffer_mut().break_undo_group();
         let guard = self.shared.rope();
         let rope = &*guard;
+        let typing = &self.settings.typing;
         self.selections.map(|s| {
-            match pairs::matching_bracket(rope, s.head) {
+            match pairs::matching_bracket(typing, rope, s.head) {
                 // Brackets are one byte, so `+ 1` steps over the partner.
                 Some((bracket, partner)) if bracket < s.head => Selection::cursor(partner + 1),
                 Some((_, partner)) => Selection::cursor(partner),
@@ -1760,25 +1796,25 @@ enum Typed {
     Wrap,
 }
 
-fn classify_typed(rope: &Rope, selection: &Selection, c: char) -> Typed {
-    let opening = pairs::bracket_close(c).is_some() || pairs::is_quote(c);
+fn classify_typed(typing: &Typing, rope: &Rope, selection: &Selection, c: char) -> Typed {
+    let opening = typing.bracket_close(c).is_some() || typing.is_quote(c);
     if !selection.is_empty() {
         return if opening { Typed::Wrap } else { Typed::Insert };
     }
     let next = pairs::char_after(rope, selection.head);
-    if next == Some(c) && pairs::bracket_close(c).is_none() {
+    if next == Some(c) && typing.bracket_close(c).is_none() {
         return Typed::StepOver;
     }
     if !opening {
         return Typed::Insert;
     }
     let open_site = next.is_none_or(|n| {
-        n.is_whitespace() || pairs::is_closing_bracket(n) || pairs::is_quote(n) || ",;:".contains(n)
+        n.is_whitespace() || typing.is_closing_bracket(n) || typing.is_quote(n) || ",;:".contains(n)
     });
     if !open_site {
         return Typed::Insert;
     }
-    if pairs::is_quote(c) {
+    if typing.is_quote(c) {
         let prev = pairs::char_before(rope, selection.head);
         // `don't`, `"""`, and lifetimes in `&'a` and `<'a>`, none of which open a string.
         let word = prev.is_some_and(|p| p.is_alphanumeric() || p == c);
@@ -3471,6 +3507,107 @@ ef"
         assert_eq!(typed("|a\n|", "("), "(|a\n(|)");
         assert_eq!(typed("(|)\n|", ")"), "()|\n)|");
         assert_eq!(typed("{a} {b}", "("), "({a}) ({b})");
+    }
+
+    fn with_typing(marked: &str, typing: Typing) -> Editor {
+        let mut e = editor(marked);
+        e.settings_mut().typing = typing;
+        e
+    }
+
+    #[test]
+    fn a_language_chooses_what_pairs_up() {
+        let typing = Typing {
+            brackets: vec![('[', ']')],
+            quotes: vec!['$'],
+            indent_after: vec!['='],
+            ..Typing::default()
+        };
+        let text = |e: &Editor| e.buffer().rope().to_string();
+
+        let mut e = with_typing("|", typing.clone());
+        e.type_text("[");
+        assert_eq!(text(&e), "[]");
+        e.type_text("$");
+        assert_eq!(text(&e), "[$$]");
+        // What the language does not pair is typed as it is.
+        let mut e = with_typing("|", typing.clone());
+        e.type_text("(");
+        e.type_text("\"");
+        assert_eq!(text(&e), "(\"");
+
+        let mut e = with_typing("[|]", typing.clone());
+        e.backspace();
+        assert_eq!(text(&e), "");
+
+        let mut e = with_typing("a =|", typing.clone());
+        e.newline();
+        assert_eq!(text(&e), "a =\n    ");
+        let mut e = with_typing("a (|", typing);
+        e.newline();
+        assert_eq!(text(&e), "a (\n");
+    }
+
+    #[test]
+    fn a_language_adds_characters_to_words() {
+        let dashed = || Typing {
+            word_chars: vec!['-'],
+            ..Typing::default()
+        };
+        let mut e = with_typing("a re|quests-per-minute b", dashed());
+        e.select_word_at(5);
+        assert_eq!(e.selections().newest().range(), 2..21);
+        // The default stops at the dash.
+        let mut plain = editor("a re|quests-per-minute b");
+        plain.select_word_at(5);
+        assert_eq!(plain.selections().newest().range(), 2..10);
+
+        let mut e = with_typing("|requests-per-minute b", dashed());
+        e.move_cursors(Motion::WordRight, false);
+        assert_eq!(e.selections().newest().head, 19);
+        e.move_cursors(Motion::WordLeft, false);
+        assert_eq!(e.selections().newest().head, 0);
+
+        let mut e = with_typing("requests-per-minute|", dashed());
+        e.delete_word_left();
+        assert_eq!(e.buffer().rope().to_string(), "");
+    }
+
+    #[test]
+    fn a_given_column_indents_the_new_line() {
+        let text = |e: &Editor| e.buffer().rope().to_string();
+        let mut e = editor("do|");
+        e.newline_with(|_| Some(6));
+        assert_eq!(text(&e), "do\n      ");
+        assert_eq!(e.selections().newest().head, 9);
+        // Tab indentation fills the columns with tabs, as for any new line.
+        let mut e = editor("do|");
+        e.settings_mut().insert_spaces = false;
+        e.newline_with(|_| Some(8));
+        assert_eq!(text(&e), "do\n\t\t");
+        // The offset the line breaks at is the one after the blanks that are trimmed.
+        let mut e = editor("do   |");
+        e.newline_with(|offset| {
+            assert_eq!(offset, 2);
+            None
+        });
+        assert_eq!(text(&e), "do\n");
+        // A bracket pair around the cursor keeps its three lines.
+        let mut e = editor("a «|»");
+        e.newline_with(|_| Some(20));
+        assert_eq!(text(&e), "a {\n    \n}");
+    }
+
+    #[test]
+    fn brackets_match_by_the_languages_pairs() {
+        let typing = Typing {
+            brackets: vec![('[', ']')],
+            ..Typing::default()
+        };
+        let e = with_typing("[a (b) ]", typing);
+        assert_eq!(e.matching_bracket(1), Some((0, 7)));
+        assert_eq!(e.matching_bracket(4), None);
+        assert_eq!(editor("(a)").matching_bracket(1), Some((0, 2)));
     }
 
     #[test]

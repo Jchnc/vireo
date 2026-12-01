@@ -52,10 +52,10 @@ fn assert_has(found: &[(String, Highlight)], text: &str, highlight: Highlight) {
 #[test]
 fn every_query_compiles() {
     let registry = LanguageRegistry::new();
-    let mut names: Vec<&str> = registry.names().collect();
-    names.push("markdown_inline");
+    let mut names = registry.names();
+    names.push("markdown_inline".to_owned());
     assert!(names.len() >= 16);
-    for name in names {
+    for name in &names {
         language(name)
             .warm_up()
             .unwrap_or_else(|error| panic!("{name}: {error}"));

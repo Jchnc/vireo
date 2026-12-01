@@ -22,11 +22,16 @@ use super::Workspace;
 use super::ext_language::{Answer, GRACE, Round, offset_at, providers_for};
 use super::lsp::lsp_range_to_offsets;
 use super::symbols::offered;
+use super::tree_outline;
 use crate::breadcrumbs::{Entry, Outline};
 use crate::quick_input::{QuickInputOptions, QuickItem};
 
 /// How long edits must pause before the symbols are asked for again.
 const SETTLE: Duration = Duration::from_millis(300);
+
+/// How long to wait for the syntax tree of a file that is just opened, and how many times.
+const TREE_WAIT: Duration = Duration::from_millis(100);
+const TREE_TRIES: usize = 50;
 
 /// The symbols of one file as the server last listed them.
 struct Cached {
@@ -158,18 +163,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = self.doc_id(editor);
-        // Only files a language server has been told about, or a provider of an extension
-        // lists symbols of, have symbols.
-        if !self.window_settings.editor.breadcrumbs
-            || (self.document_server(editor).is_none()
-                && providers_for(ProviderKind::Symbols, editor, cx).is_empty())
-        {
+        // The symbols come from a language server the file has been told about or a provider of an
+        // extension, or else from the outline query of the file's language.
+        let served = self.document_server(editor).is_some()
+            || !providers_for(ProviderKind::Symbols, editor, cx).is_empty();
+        let from_tree = !served
+            && editor
+                .read(cx)
+                .language()
+                .is_some_and(|language| language.has_outline());
+        if !self.window_settings.editor.breadcrumbs || !(served || from_tree) {
             self.outlines.forget(id);
             return;
         }
         let editor = editor.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
+            if from_tree {
+                // The tree of a file that was just opened is on its way.
+                for _ in 0..TREE_TRIES {
+                    let found = this.update(cx, |this, cx| this.cache_tree_outline(&editor, cx));
+                    if found.unwrap_or(true) {
+                        return;
+                    }
+                    cx.background_executor().timer(TREE_WAIT).await;
+                }
+                return;
+            }
             let Ok(Some(request)) =
                 this.update_in(cx, |this, _, cx| this.request_outline(&editor, cx))
             else {
@@ -205,6 +225,23 @@ impl Workspace {
             });
         });
         self.outlines.pending.insert(id, task);
+    }
+
+    /// Takes the items of the outline query of `editor`'s language as its symbols, if its tree is
+    /// there; whether it was.
+    fn cache_tree_outline(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) -> bool {
+        let view = editor.read(cx);
+        let Some((items, rope)) = view.outline_items() else {
+            return false;
+        };
+        let symbols = tree_outline::symbols(&items, &rope, view.path());
+        let id = self.doc_id(editor);
+        self.outlines.pending.remove(&id);
+        self.outlines
+            .cached
+            .insert(id, cache(symbols, PositionEncoding::Utf8, &rope));
+        cx.notify();
+        true
     }
 
     /// Asks for the symbols of every open file again, as when a language

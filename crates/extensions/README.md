@@ -13,6 +13,10 @@ version = "1.0.0"              # required; major.minor.patch with an optional -p
 api = "1"                      # the extension API it is written for; "1" when left out
 description = "..."            # optional
 authors = ["..."]              # optional
+categories = ["Tools"]         # optional: how a registry files it, such as "Themes" or "Languages"
+keywords = ["count", "text"]   # optional: words a search of a registry finds it by
+homepage = "https://..."       # optional
+repository = "https://..."     # optional
 main = "init.luau"             # optional entry script, inside the extension folder
 activation = ["onStartup", "onCommand:acme.word-count.count", "onLanguage:Rust", "onSave"]
 permissions = ["network", "files:outside-project", "process", "files:write", "webview"]   # optional, see Permissions
@@ -24,11 +28,12 @@ path = "themes/dusk.toml"
 [[icon_themes]]                # path to an icon theme for files and folders, relative, must exist, .json
 path = "icons/dusk.json"
 
-[[languages]]                  # file associations for languages Vireo already highlights
-name = "Rust"
-extensions = ["rsx"]           # without the dot
+[[languages]]                  # a language: a new one, or more for one that exists, see Languages
+name = "KDL"                   # required; a name that exists extends that language
+extensions = ["kdl"]           # without the dot
 file_names = []                # exact names such as "Justfile"
-line_comment = "//"            # optional override
+line_comment = "// "           # also: aliases, interpreters, first_line, block_comment, brackets, quotes,
+                               # indent_after, word_chars, language_server, [languages.grammar], [languages.queries]
 
 [[snippets]]                   # a file of snippets for one language, see Language features
 language = "Markdown"
@@ -288,6 +293,74 @@ tools = [                      # optional buttons in the header, up to 8
 
 A view with `location = "sidebar"` is drawn in the sidebar, with a button on the view rail that people can move and put away like Vireo's own. One with `location = "panel"` is a tab of the bottom panel, after Problems, Terminal and Debug Console: it has no icon, its badge is the count after its title, and when the panel is too narrow for every tab it goes behind the chevron with the others. The panel remembers which tab it showed. Either way the script registers what the view shows with `vireo.views.register`, see [Views](#views), and the extension starts the first time the view is shown. The palette lists `View: Show <title>` for each view, which shows it and moves the focus into it. The `tools` are the small icon buttons of the view's header, beside its title; each runs a command, one of the extension's or one of Vireo's, see [Header tools and badges](#header-tools-and-badges).
 
+### Languages
+
+A `[[languages]]` entry adds a language or adds to one that exists. Everything in it is optional except the `name`, and a language needs no script: it is there before the extension ever runs.
+
+```toml
+[[languages]]
+name = "KDL"                   # the name; one that exists (or its alias) is extended, any other is new
+aliases = ["kdl2"]             # other names, such as the word after a Markdown code fence
+extensions = ["kdl"]           # without the dot
+file_names = ["niri.cfg"]      # exact names, one `*` stands for any run of characters: "Dockerfile.*"
+interpreters = []              # programs a #! line names: "node" for #!/usr/bin/env node
+first_line = '^/-\s*kdl-version'   # a regular expression for the first line of the file
+line_comment = "// "           # as the Toggle Comment command writes it
+block_comment = ["/*", "*/"]
+brackets = [["{", "}"], ["(", ")"]]   # pairs that close as you type, show their partner and indent after the opener
+quotes = ["\""]                # characters that close themselves
+indent_after = [":"]           # characters besides the openers after which Enter indents
+word_chars = ["-"]              # characters that are part of a word besides letters, digits and `_`
+language_server = "kdl-ls"     # the name of the [[language_servers]] entry of this extension that serves the language
+
+[languages.grammar]            # the parser, built to WebAssembly
+wasm = "grammar/kdl.wasm"      # relative to the extension folder
+symbol = "kdl"                 # only for a module that holds several grammars
+
+[languages.queries]            # tree-sitter queries, relative to the extension folder
+highlights = "queries/highlights.scm"
+injections = "queries/injections.scm"
+folds = "queries/folds.scm"
+indents = "queries/indents.scm"
+outline = "queries/outline.scm"
+```
+
+**Which language a file is.** The file name is tried first, then the extension, the program of a `#!` line, and last `first_line`. Everything an extension adds is tried before what Vireo has, so an extension can claim `.h` for another language. Names are compared ignoring case.
+
+**Grammar.** The grammar is a tree-sitter grammar built to a WebAssembly module, so nothing is compiled on the machine of whoever installs the extension. Build one in the folder of the grammar with the tree-sitter CLI (`tree-sitter build --wasm -o kdl.wasm`, which fetches its own toolchain) and keep it with the extension; build it with a CLI of the version Vireo reads, and `vireo ext check` says when it is not. The module is read and compiled the first time a file of the language is parsed, off the thread that draws, and once however many files use it. A WebAssembly grammar parses more slowly than a built-in one (1.3 to 1.9 times as long for a whole file, 1.1 to 3.5 times for the reparse after a keystroke, which stays under 3 ms for a file of 100 KB) and takes 5 to 65 ms to compile, the more the bigger the grammar; a language no one opens costs nothing. A language with no `grammar` is only named: its files get the language in the status bar, the comment markers and the language server, but no colors.
+
+**Extending a language Vireo has.** With the name of one that exists, `[[languages]]` adds its extensions, file names and queries to the ones it has, and sets what it states: the comment markers and the typing rules replace the language's. Queries are added after the existing patterns, and where two patterns match the same text the later one wins, so an extension can recolor a built-in language by adding patterns:
+
+```toml
+[[languages]]
+name = "Rust"
+
+[languages.queries]
+highlights = "queries/rust-extra.scm"   # for example: (macro_invocation macro: (identifier) @attribute)
+```
+
+No grammar is needed: the language's own is used. Several extensions may extend one language; they are added in the order the extensions are listed.
+
+**Queries** are tree-sitter queries ([syntax](https://tree-sitter.github.io/tree-sitter/using-parsers/queries/index.html)) in `.scm` files, written against the nodes of the grammar. What a capture is named decides what it does:
+
+| Query | Captures | Used for |
+| --- | --- | --- |
+| `highlights` | a class of the theme: `@keyword`, `@string`, `@comment`, `@function`, `@type`, `@constant`, `@number`, `@variable`, `@property`, `@operator`, `@punctuation`, `@attribute`, `@tag`. A name with more parts (`@string.escape`, `@function.builtin`) is colored like the longest start of it that is listed; `@none` and `@embedded` clear the color of what is around | colors |
+| `injections` | `@injection.content` is the text of another language and `@injection.language` the node whose text names it; `(#set! injection.language "name")` fixes it | colors of regions written in another language, such as the code in a Markdown fence |
+| `folds` | `@fold` is a node that spans lines; `@fold.comment`, `@fold.imports` and `@fold.region` say what the folded lines are. One-line captures of comments or imports on consecutive lines fold together | the fold arrows and the fold commands; without the query, nodes that span lines fold |
+| `indents` | `@indent` is a node whose inner lines are one level deeper than the line it starts on; `@outdent` is a node, such as a closing brace, that takes its line back to that level | the indentation of the new line when Enter is pressed |
+| `outline` | `@item` is a whole item and `@item.<kind>` gives it an icon (`module`, `namespace`, `package`, `file`, `class`, `struct`, `enum`, `enum-member`, `interface`, `function`, `method`, `constructor`, `property`, `field`, `variable`, `constant`, `string`, `number`, `boolean`, `array`, `object`, `key`, `null`, `event`, `operator`, `type-parameter`); `@name` is its name, and several are joined with spaces; with `@body`, the name is the text from `@name` up to the start of `@body`, which makes a signature or a header the name | the breadcrumbs and `@` in Go To, for a file no language server serves; items nest by where they are in the file |
+
+A query that does not compile leaves what it drives off and nothing else: the language keeps its grammar and its other queries. A folder under development is checked after each save and each mistake is marked at its file and line in the Problems panel; `vireo ext check` prints them the same way, and also names the captures nothing reads. For an installed extension, the first file of the language that needs a grammar or a query that does not load shows one notice that names the extension, the file and the line, and the extension's row and page list it as a failure until it is loaded again.
+
+There is no `locals` query. A language server or a provider of the script (`vireo.languages.register_*`, see [Language features](#language-features)) answers what depends on scope, and `highlights` colors by the shape of the syntax. Nor is there a `formatter` key: a formatter is a provider, `vireo.languages.register_formatter("KDL", provider)` in the script, with the name of the language as its selector, and `activation = ["onLanguage:KDL"]` starts the script when a file of the language is opened. Snippets are a `[[snippets]]` entry with the name of the language.
+
+A language a person picks for a document (the status bar, or "Editor: Change Language Mode…") stays for it when extensions are loaded again, as long as the language exists; plain text, picked by hand, stays plain text.
+
+**Typing.** `brackets` are pairs of ASCII characters: typing the opening one writes both, a backspace between an empty pair deletes both, the bracket beside the cursor is shown with its partner, and Enter after the opener indents. `quotes` close themselves unless they follow a word character. `word_chars` adds characters to what a word is, for moving and deleting by words, double-clicking, selecting the next occurrence, growing a selection and changing the case of a word: with `["-"]`, `requests-per-minute` is one word. A key left out keeps Vireo's default for it, so `brackets = [["<", ">"]]` alone changes the brackets and nothing else.
+
+`examples/extensions/kdl-language` is a complete language pack for a language Vireo does not have.
+
 ### Tasks
 
 A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension name>: <name>` beside the tasks found in the project, and runs it in a terminal of the panel with its output read for problems, exactly as the project's own tasks in `.vireo/tasks.json` do (see its template for what `cwd`, `group`, `default` and `problem_matcher` mean). `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. A task runs programs, so the extension must list the `process` permission or its manifest is refused. It needs no script: the task is there before the extension ever runs, and `vireo.tasks.run` starts it from one.
@@ -354,12 +427,12 @@ A script that uses what a permission it did not declare fails, as any script tha
 ## Command line
 
 ```sh
-vireo ext new <name> [--template command|theme|view|page] [--dir <folder>]
+vireo ext new <name> [--template command|theme|view|page|language] [--dir <folder>]
 vireo ext check [<folder>]
 vireo ext pack [<folder>] [--out <file>]
 ```
 
-`new` writes an extension: its manifest, a script or theme, a README, `vireo.d.luau`, the Luau types of the API below, and `extension.schema.json`, the JSON Schema of the manifest, which the manifest names on its first line (`#:schema ./extension.schema.json`) so that editors complete, document and check it. Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. The schema is generated from the manifest types (`vireo_extensions::json_schema`), and a unit test fails when the committed `extension.schema.json` is stale. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
+`new` writes an extension: its manifest, a script, a theme or a language, a README, `vireo.d.luau`, the Luau types of the API below, and `extension.schema.json`, the JSON Schema of the manifest, which the manifest names on its first line (`#:schema ./extension.schema.json`) so that editors complete, document and check it. Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. The schema is generated from the manifest types (`vireo_extensions::json_schema`), and a unit test fails when the committed `extension.schema.json` is stale. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared, and for each language it loads the grammar and compiles every query, so that a module that is not a tree-sitter grammar, a node a query names that the grammar lacks and a capture nothing reads are reported at their file and line. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
 
 `types/vireo.d.luau` follows the API below one member per line; a unit test fails when the two list different functions.
 

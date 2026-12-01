@@ -20,6 +20,7 @@ vireo-explain = { path = "crates/explain" }
 vireo-extensions = { path = "crates/extensions" }
 vireo-format = { path = "crates/format" }
 vireo-fs = { path = "crates/fs" }
+vireo-gallery = { path = "crates/gallery" }
 vireo-git = { path = "crates/git" }
 vireo-jvm = { path = "crates/jvm" }
 vireo-language = { path = "crates/language" }
@@ -114,7 +115,7 @@ biome_languages = { version = "=0.7.3", features = ["lang_js", "lang_css", "lang
 biome_markdown_formatter = "=0.7.3"
 biome_markdown_parser = "=0.7.3"
 biome_rowan = "=0.7.3"
-tree-sitter = "0.27.2"
+tree-sitter = { version = "0.27.2", features = ["wasm"] }
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"
 tree-sitter-cpp = "0.23.4"
@@ -159,6 +160,39 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Grammars built to WebAssembly are compiled by Cranelift when a file of their language is
+# opened. Unoptimized, that takes minutes for a few kilobytes, which would stall every test
+# that loads one; optimized, it takes tens of milliseconds.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 2
+
+[profile.dev.package.cranelift-control]
+opt-level = 2
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+
+[profile.dev.package.wasmparser]
+opt-level = 2
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 2
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+
+[profile.dev.package.wasmtime]
+opt-level = 2
 
 [profile.release]
 lto = "thin"
@@ -209,6 +243,38 @@ opt-level = "s"
 [profile.release.package.biome_formatter]
 opt-level = "s"
 
+# The WebAssembly runtime is only run for a grammar built to WebAssembly: compiling one is
+# a few milliseconds either way, and the runtime takes 3 MB less when it is built for size.
+[profile.release.package.cranelift-codegen]
+opt-level = "s"
+
+[profile.release.package.cranelift-frontend]
+opt-level = "s"
+
+[profile.release.package.cranelift-entity]
+opt-level = "s"
+
+[profile.release.package.cranelift-bforest]
+opt-level = "s"
+
+[profile.release.package.cranelift-control]
+opt-level = "s"
+
+[profile.release.package.regalloc2]
+opt-level = "s"
+
+[profile.release.package.wasmparser]
+opt-level = "s"
+
+[profile.release.package.wasmtime-environ]
+opt-level = "s"
+
+[profile.release.package.wasmtime-internal-cranelift]
+opt-level = "s"
+
+[profile.release.package.wasmtime]
+opt-level = "s"
+
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
@@ -223,6 +289,9 @@ strip = "none"
 # The Luau grammar reads what its release takes for errors: `typeof` in a type, function
 # attributes, `read` and `write` fields, defaults of generics and `const` locals.
 #
+# The WebAssembly runtime behind tree-sitter's `wasm` feature runs `cmake` in its build script
+# only to copy its C headers; the copy does that itself, so building needs no CMake.
+#
 # The toast stack clips the toasts behind the front one to its height, so
 # that a taller one does not poke out below the collapsed stack.
 #
@@ -235,3 +304,4 @@ tree-sitter-luau = { path = "vendor/tree-sitter-luau" }
 gpui-base = { path = "vendor/gpui-base" }
 gpui-component = { path = "vendor/gpui-component" }
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
+wasmtime-c-api-impl = { path = "vendor/wasmtime-c-api-impl" }

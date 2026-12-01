@@ -138,6 +138,9 @@ impl Workspace {
             self.forget_found_tasks();
             self.refresh_ext_features(window, cx);
         }
+        if changes.languages {
+            self.refresh_languages(window, cx);
+        }
         self.refresh_providers(cx);
         // Scripts that start now read which folders are open without waiting for an event.
         self.publish_to_extensions(cx);
@@ -159,18 +162,7 @@ impl Workspace {
             self.mark_extension_problems(&before, cx);
             self.schedule_problems_refresh(cx);
         }
-        let pages: Vec<(Entity<ExtensionPage>, String)> = self
-            .extensions_ui
-            .pages
-            .iter()
-            .map(|tab| (tab.view.clone(), tab.view.read(cx).key().to_owned()))
-            .collect();
-        for (view, key) in pages {
-            match extensions::page_data(&key, cx) {
-                Some(data) => view.update(cx, |page, cx| page.set_data(data, cx)),
-                None => self.close_extension_page(view.entity_id(), window, cx),
-            }
-        }
+        self.refresh_extension_pages(window, cx);
         if changes.servers {
             self.extension_servers_loaded(window, cx);
         } else if changes.debuggers {
@@ -178,6 +170,31 @@ impl Workspace {
         }
         if changes.debuggers {
             self.reread_launch_files(cx);
+        }
+    }
+
+    /// Shows every open page as its extension is now; a page whose extension is gone is closed.
+    pub(super) fn refresh_extension_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pages: Vec<(Entity<ExtensionPage>, String)> = self
+            .extensions_ui
+            .pages
+            .iter()
+            .map(|tab| (tab.view.clone(), tab.view.read(cx).key().to_owned()))
+            .collect();
+        for (view, key) in pages {
+            // A page of an extension a registry lists gives way to its page as installed.
+            let installed = key
+                .strip_prefix(extensions::gallery::PAGE_PREFIX)
+                .and_then(|id| extensions::gallery::installed_key(id, cx));
+            if let Some(installed) = installed {
+                self.close_extension_page(view.entity_id(), window, cx);
+                self.open_extension_page(&installed, window, cx);
+                continue;
+            }
+            match extensions::any_page_data(&key, cx) {
+                Some(data) => view.update(cx, |page, cx| page.set_data(data, cx)),
+                None => self.close_extension_page(view.entity_id(), window, cx),
+            }
         }
     }
 
@@ -214,6 +231,14 @@ impl Workspace {
             ExtensionsEvent::ShowRunning => self.open_extension_monitor(window, cx),
             ExtensionsEvent::ReloadAll => Self::reload_all_extensions(window, cx),
             ExtensionsEvent::OpenExtensionsFolder => Self::show_extensions_folder(window, cx),
+            ExtensionsEvent::BrowseOpened => {
+                extensions::gallery::refresh(false, cx).detach();
+            }
+            ExtensionsEvent::OpenListed(id) => self.open_listed_page(id, window, cx),
+            ExtensionsEvent::Install(id) => Self::install_listed(id, window, cx),
+            ExtensionsEvent::Update(id) => Self::update_listed(id, window, cx),
+            ExtensionsEvent::UpdateAll => Self::update_all(window, cx),
+            ExtensionsEvent::CheckUpdates => Self::check_extension_updates(window, cx),
         }
     }
 
@@ -226,6 +251,26 @@ impl Workspace {
             PageEvent::OpenFolder(key) => Action::OpenFolder(key.clone()),
             PageEvent::OpenFile(path) => {
                 self.open_path(path.clone(), window, cx);
+                return;
+            }
+            PageEvent::Install(id) => {
+                Self::install_listed(id, window, cx);
+                return;
+            }
+            PageEvent::Update(id) => {
+                Self::update_listed(id, window, cx);
+                return;
+            }
+            PageEvent::Rollback(id) => {
+                Self::confirm_rollback(id, window, cx);
+                return;
+            }
+            PageEvent::ToggleAutoUpdate(id) => {
+                Self::toggle_auto_update(id, cx);
+                return;
+            }
+            PageEvent::Cancel(id) => {
+                Self::cancel_install(id, cx);
                 return;
             }
         };
@@ -269,7 +314,12 @@ impl Workspace {
 
     /// Shows the page of the extension, opening it behind the other tabs of the focused group
     /// when it is not open.
-    fn open_extension_page(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_extension_page(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let existing = self
             .extensions_ui
             .pages
@@ -279,7 +329,7 @@ impl Workspace {
         let id = if let Some(id) = existing {
             id
         } else {
-            let Some(data) = extensions::page_data(key, cx) else {
+            let Some(data) = extensions::any_page_data(key, cx) else {
                 return;
             };
             let view = cx.new(|cx| ExtensionPage::new(data, cx));
@@ -650,6 +700,7 @@ impl Workspace {
             let _ = this.update_in(cx, |_, window, cx| match removed {
                 Ok(()) => {
                     extensions::remove(&key, cx);
+                    extensions::gallery::forget(&item.id, cx);
                     window.push_notification(
                         Toast::info(format!("Uninstalled {}.", item.name)).fading(),
                         cx,
