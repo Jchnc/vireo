@@ -94,7 +94,18 @@ fn theme_css(cx: &App) -> String {
          --vireo-radius:6px}}\
          :where(html){{background:var(--vireo-background);color:var(--vireo-text);\
          font:13px/1.45 var(--vireo-font)}}\
-         :where(code,pre,kbd){{font-family:var(--vireo-mono-font)}}",
+         :where(code,pre,kbd){{font-family:var(--vireo-mono-font)}}\
+         :where(a){{color:var(--vireo-accent)}}\
+         ::selection{{background:var(--vireo-selection)}}\
+         :where(button,input,select,textarea){{font:inherit;color:inherit;\
+         border:1px solid var(--vireo-border);border-radius:var(--vireo-radius);\
+         background:var(--vireo-surface);padding:4px 10px;outline:none}}\
+         :where(button){{cursor:pointer}}\
+         :where(button:hover){{background:var(--vireo-hover)}}\
+         :where(button:active){{background:var(--vireo-active)}}\
+         :where(button:disabled,input:disabled){{color:var(--vireo-text-disabled);cursor:default}}\
+         :where(input,select,textarea):focus{{border-color:var(--vireo-border-focused)}}\
+         :where(button):focus-visible{{border-color:var(--vireo-border-focused)}}",
         colors.background,
         colors.surface,
         colors.elevated_surface,

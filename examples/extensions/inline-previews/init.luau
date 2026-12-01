@@ -260,7 +260,7 @@ local function csv_items(text: string): { Item }
 						horizontal = true,
 						gap = 8,
 						children = {
-							ui.text{ content = `**{column.name}**` },
+							ui.text{ ui.span{ column.name, bold = true } },
 							ui.badge{ label = `{figure(low)} to {figure(high)}`, tone = "muted" },
 						},
 					},
