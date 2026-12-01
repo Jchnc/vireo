@@ -20,6 +20,10 @@ fn main() {
         config
             .define("TREE_SITTER_FEATURE_WASM", "")
             .define("static_assert(...)", "")
+            // The WebAssembly runtime is linked in as a static library: without this, wasm.h
+            // declares its functions `dllimport` on Windows, and the linker warns (LNK4217)
+            // for each one that it found defined in the program itself.
+            .define("LIBWASM_STATIC", None)
             .include(env::var("DEP_WASMTIME_C_API_INCLUDE").unwrap());
     }
 

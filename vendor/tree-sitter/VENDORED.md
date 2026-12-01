@@ -1,6 +1,10 @@
 # Vendored: tree-sitter 0.27.2
 
-Unmodified apart from `src/query.c`, where the analysis of a query's patterns is bounded.
+Unmodified apart from `src/query.c`, where the analysis of a query's patterns is bounded, and
+`binding_rust/build.rs`, which defines `LIBWASM_STATIC` for the C code that calls the WebAssembly
+runtime. The runtime is linked into the program as a static library, and without the define its
+header declares the functions `dllimport` on Windows, which the linker warns about (LNK4217) for
+each of the 48 functions it finds defined in the program itself.
 
 `ts_query_new` analyses every pattern against the grammar's parse table, to find the steps
 that can fail and the patterns that cannot match at all. For a grammar that lets a node have
