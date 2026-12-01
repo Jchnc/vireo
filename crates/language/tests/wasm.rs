@@ -10,8 +10,8 @@ use std::{
 
 use ropey::Rope;
 use vireo_language::{
-    Contribution, Grammar, Highlight, Language, LanguageRegistry, LanguageSpec, OutlineKind,
-    Queries, QueryKind, Source, Syntax, check,
+    Contribution, Grammar, Highlight, Language, LanguageRegistry, LanguageSpec, LoadProblem,
+    OutlineKind, ProblemKind, Queries, QueryKind, Source, Syntax, check,
 };
 
 fn pack() -> PathBuf {
@@ -245,4 +245,69 @@ fn a_broken_grammar_file_leaves_the_language_uncolored() {
         )
         .is_none()
     );
+}
+
+/// What the sink of problems was told, by every test of this file.
+static TOLD: Mutex<Vec<LoadProblem>> = Mutex::new(Vec::new());
+
+fn told_about(language: &str) -> Vec<LoadProblem> {
+    vireo_language::set_problem_sink(|problem| {
+        TOLD.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(problem);
+    });
+    TOLD.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|problem| problem.language == language)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_grammar_that_does_not_load_is_told_with_its_file() {
+    // The sink is set before the language is used, as the application does at start.
+    told_about("");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let broken = dir.path().join("no-grammar.wasm");
+    std::fs::write(&broken, b"nothing like a module").expect("write");
+    let mut spec = kdl_spec();
+    spec.name = Cow::Borrowed("Vireotest Told Grammar");
+    spec.grammar = Some(Grammar::Wasm {
+        path: broken.clone(),
+        symbol: None,
+    });
+    spec.queries = Queries::default();
+    registered(spec).warm_up().expect_err("does not load");
+    let told = told_about("Vireotest Told Grammar");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].kind, ProblemKind::Grammar);
+    assert_eq!(told[0].file, broken);
+    assert!(told[0].message.contains("not a WebAssembly"));
+}
+
+#[test]
+fn a_query_that_does_not_compile_is_told_with_its_line() {
+    told_about("");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let query = dir.path().join("highlights.scm");
+    std::fs::write(&query, "(node) @tag\n(no_such_node) @keyword\n").expect("write");
+    let mut spec = kdl_spec();
+    spec.name = Cow::Borrowed("Vireotest Told Query");
+    spec.queries = Queries::default();
+    spec.queries.highlights.push(Source::File(query.clone()));
+    registered(spec).warm_up().expect_err("does not compile");
+    let told = told_about("Vireotest Told Query");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].kind, ProblemKind::Query(QueryKind::Highlights));
+    assert_eq!(told[0].file, query);
+    assert_eq!(told[0].line, Some(2));
+}
+
+#[test]
+fn bundled_languages_tell_nothing() {
+    told_about("");
+    let rust = LanguageRegistry::new().by_name("rust").expect("bundled");
+    assert!(rust.warm_up().is_ok());
+    assert_eq!(told_about("Rust"), []);
 }

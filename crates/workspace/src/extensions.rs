@@ -10,6 +10,7 @@
 pub(crate) mod catalog;
 pub(crate) mod details;
 mod develop;
+mod language_problems;
 pub(crate) mod system;
 
 use std::collections::{HashMap, HashSet};
@@ -359,6 +360,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
         problems: HashMap::new(),
         slow: HashMap::new(),
     });
+    language_problems::watch(cx);
     apply(true, cx);
     // Every script started over, so every view is drawn anew.
     announce(

@@ -12,6 +12,7 @@ use thiserror::Error;
 use vireo_editor_core::Typing;
 
 use crate::{
+    problems,
     query::{
         self, Compile, FoldQuery, HighlightQuery, IndentQuery, InjectionQuery, OutlineQuery,
         QueryCompileError,
@@ -210,9 +211,10 @@ impl Language {
                     reason: "the language has no grammar".to_owned(),
                 }),
             };
-            loaded.inspect_err(
-                |error| tracing::error!(language = %self.spec.name, %error, "grammar does not load"),
-            )
+            loaded.inspect_err(|error| {
+                tracing::error!(language = %self.spec.name, %error, "grammar does not load");
+                problems::grammar_failed(&self.spec.name, error);
+            })
         })
     }
 
@@ -272,6 +274,7 @@ impl Language {
             };
             compile(grammar, &self.spec.name, sources).inspect_err(|error| {
                 tracing::error!(%error, "query does not compile; what it drives stays off");
+                problems::query_failed(error);
             })
         })
         .as_ref()

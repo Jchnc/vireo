@@ -2,7 +2,9 @@
 //! remove some.
 
 use vireo_editor_view::EditorView;
+use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{Context, Window};
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 
@@ -25,5 +27,18 @@ impl Workspace {
             self.refresh_outlines(window, cx);
             cx.notify();
         }
+    }
+}
+
+impl Workspace {
+    /// Tells that a language of an extension could not be loaded. It is not an error of the
+    /// editor, so the notice is a warning that stays until it is closed, with the place.
+    pub(crate) fn show_language_problem(
+        title: String,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.push_notification(Toast::warning(message).title(title), cx);
     }
 }
