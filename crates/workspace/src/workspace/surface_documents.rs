@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use vireo_extensions::{DocumentChange, DocumentSnapshot};
 use vireo_project::{ChangeKind, PathChange};
+use vireo_ui::confirm::{Kind, Prompt, confirm};
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, Context, EntityId, Window};
@@ -442,12 +443,40 @@ impl Workspace {
             then(self, window, cx);
             return;
         };
-        let (key, path, text) = (
+        let (key, path, text, saved) = (
             tab.key.clone(),
             document.path.clone(),
             Arc::clone(&document.text),
+            Arc::clone(&document.saved),
         );
         cx.spawn_in(window, async move |this, cx| {
+            // A file that another program changed since the page read it is not written over
+            // without asking, whether or not anything noticed the change.
+            let (reading, name) = (path.clone(), file_name(&path));
+            let on_disk = cx
+                .background_executor()
+                .spawn(async move { std::fs::read_to_string(&reading).ok() })
+                .await;
+            if on_disk.is_some_and(|disk| disk != *saved && disk != *text) {
+                let answer = this.update_in(cx, |_, window, cx| {
+                    confirm(
+                        window,
+                        cx,
+                        Prompt::new(format!("Overwrite {name}?"))
+                            .kind(Kind::Warning)
+                            .message(format!(
+                                "{name} was changed on disk after it was opened here. Saving                                  replaces what is there with your version."
+                            ))
+                            .primary("Overwrite"),
+                    )
+                });
+                let Ok(answer) = answer else {
+                    return;
+                };
+                if !answer.await.accepted() {
+                    return;
+                }
+            }
             let written = {
                 let (path, text) = (path.clone(), Arc::clone(&text));
                 cx.background_executor()
@@ -599,6 +628,14 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+/// The name of the file `path` as people read it.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 #[cfg(test)]

@@ -86,6 +86,7 @@ mod snippets;
 mod stash;
 mod state;
 mod surface_documents;
+mod surface_watch;
 mod symbols;
 mod sync;
 mod tab_drag;
