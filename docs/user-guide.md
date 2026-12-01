@@ -375,9 +375,38 @@ File: Save Workspace As… keeps the folders in a `<name>.vireo-workspace` file,
 
 Everything that looked at one folder looks at each: Ctrl+P lists the files of all of them, with the name of the folder before the directory; the search panel groups its results by folder and reads the include and exclude globs relative to each folder (Find in Folder searches only its own); Source Control has a section for each folder, with its own branch card, commit message and changes; tasks are found in every folder and the task picker names the folder of each (the build and test keys prefer the folder of the file being edited); the Test Explorer lists the tests of each folder in a section of its own, and one run goes on at a time; New Terminal opens in the folder of the file being edited or asks which; a language server runs for each language in each folder, rooted at it; and the commands that name no file (git, the Commits tab, Run Task) act on the folder of the file being edited. `.vireo/settings.json` and `.editorconfig` are read for every folder, and a file takes the settings of the innermost folder around it; the window's own settings (the terminal, search and git ones) come from the first folder.
 
+## Trusted folders
+
+A folder can hold things that run: tasks, the programs a launch configuration starts, test runners, the Prettier or Biome installed in `node_modules`. Opening it must not start any of that, so Vireo keeps a folder **restricted** until you say you know it. Restricted is not locked: the folder opens, shows, searches, edits, compares and commits as always, and you can open a terminal in it and type what you like. Only what Vireo would start by itself on the folder's word is off:
+
+| What | While the folder is restricted |
+| --- | --- |
+| Tasks | Not started, from the list, the run buttons or the keys. The task list shows them faded with the reason. |
+| Debugging | No session starts, and neither do the tasks a launch configuration runs first. |
+| Tests | Not listed with the project's runners and not run; the Test Explorer says so. |
+| Project tools | The Prettier and Biome of `node_modules` are not run; Vireo's own formatters format the file. |
+| Extensions in development | A folder under development inside the restricted folder does not load. |
+
+Wherever one of them is off, the reason is written where you would have pressed it: a faded list item says "Restricted mode: trust this folder to run its tasks", and a button that starts something says the same in a notice with a Trust Folder button.
+
+When a restricted folder opens, a slim bar under the title bar says so, with three choices: **Trust Folder** remembers the folder and switches everything on at once, **Keep Restricted** hides the bar for this window, and **What's limited?** opens the list above. A restricted window shows Restricted in the status bar until it is trusted; click it to manage trust. Remote folders follow the same rules, by their path under the host, and a window with several folders asks about the ones that are not trusted and runs the project code of the others.
+
+Trust is remembered by folder and covers the folders inside it, so trusting `D:\work` trusts every project in it. Workspace: Manage Trust… in the command palette lists the open folders that are restricted, with a choice to trust the folder or the folder around it (not the top of a drive or your home folder, which hold everything), and every folder you trust, each with Stop trusting. Workspace: Trust This Folder trusts the open folders at once. The same list is on the Security page of the settings editor, with a button to add a folder and one to remove each. It is kept in your `settings.json`:
+
+```json
+{
+  "security": {
+    "workspace_trust": true,
+    "trusted_folders": ["D:/work", "D:/other/app"]
+  }
+}
+```
+
+`workspace_trust` set to `false` trusts every folder and never asks. Both keys are the user's own: a folder's settings file cannot trust itself.
+
 ## Settings
 
-Preferences: Settings (Ctrl+,) opens the settings editor in a tab: a list of sections (Editor, Files, Formatting, Terminal, Tasks, Git, Window, Workbench, Local History, Search, Appearance for the color theme, Keyboard for the shortcuts, Import & Export for profiles) beside a row for every setting, with a search box that filters all of them by name, description or key. Each row has a switch, a number field, a dropdown or a text field, and a bar at its left edge when the value differs from the default; hover a row to reset it. Changes are written to `settings.json` at once (text and number fields after a short pause) and applied without a message; only values that differ from the defaults are written, and other keys in the file are kept. The tab waits and says so when the file has a mistake or has unsaved changes in an editor tab, and it follows the file when it changes on disk.
+Preferences: Settings (Ctrl+,) opens the settings editor in a tab: a list of sections (Editor, Files, Formatting, Terminal, Tasks, Git, Window, Workbench, Local History, Search, Security, Appearance for the color theme, Keyboard for the shortcuts, Import & Export for profiles) beside a row for every setting, with a search box that filters all of them by name, description or key. Each row has a switch, a number field, a dropdown or a text field, and a bar at its left edge when the value differs from the default; hover a row to reset it. Changes are written to `settings.json` at once (text and number fields after a short pause) and applied without a message; only values that differ from the defaults are written, and other keys in the file are kept. The tab waits and says so when the file has a mistake or has unsaved changes in an editor tab, and it follows the file when it changes on disk.
 
 Preferences: Export Settings… saves a profile: one `.vireo-profile` file (JSON) with `settings.json`, your key bindings, your snippets, the color theme and file icon theme, the list of installed extensions (ids and versions only) and, if you tick it, the window layout. A dialog chooses what goes in. Preferences: Import Settings… reads a profile, checks it (a file that is not a profile, or is from a newer Vireo, is refused with the reason; keys Vireo does not know are listed and left out) and shows what taking each part would change, as added, changed and removed settings grouped by section, key bindings, snippet files and theme choices. Merge keeps what the profile does not mention; Replace makes the chosen parts exactly as the profile has them. Before anything is written the configuration is copied to `backups/<date>T<time>` in the configuration directory (the last 20 are kept), the result applies without a restart, and the notice that reports it has an Undo button that puts the copy back. Extensions are only listed: the dialog names those of the profile that are not installed here. Preferences: Reset Settings to Default… works the same way, for the parts you choose. All three are also on the Import & Export page of the settings editor and in the File > Preferences menu.
 
@@ -475,7 +504,8 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "file_icons": true,
     "icon_theme": "Vireo",
     "accent_color": "",
-    "accent_intensity": "subtle"
+    "accent_intensity": "subtle",
+    "reduce_motion": "system"
   },
   "local_history": {
     "enabled": true,
@@ -494,6 +524,8 @@ An empty font family and a font size or line height of 0 keep the theme's. `auto
 
 In `terminal`, a `font_size` of 0 uses the editor's. An empty `shell` starts PowerShell 7 or else Windows PowerShell on Windows and `$SHELL` elsewhere; set it to a program name or path, such as `bash` or `C:\Program Files\Git\bin\bash.exe`, with its arguments in `shell_args` (empty keeps the default shell's own). `scrollback` is the number of lines kept above the screen, at most 100000. `copy_on_select` copies text to the clipboard as soon as it is selected. `cursor_style` is `block`, `bar` or `underline`; programs that ask for another shape get it. Saving the file applies the font size and cursor style to open terminals; the shell, its arguments and the scrollback apply to terminals started afterwards.
 
+In `workbench`, `reduce_motion` is `system` (the default: follow the operating system's setting for animations, which on Windows is Accessibility > Visual effects > Animation effects), `on` or `off`. With motion reduced, switches jump to their new state, loading indicators stop moving, and menus, tips, dialogs and notices appear without fading or sliding. Everything that moves in Vireo takes one of two lengths, 120 ms for a small change such as a menu appearing and 180 ms for a larger one such as a dialog or a notice, and nothing waits for it: a menu takes keys and clicks from its first frame. A `true` or `false` written by an earlier version still reads as `on` and `off`.
+
 In `tasks`, `auto_detect` set to `false` lists only the tasks of `.vireo/tasks.json` and `clear_terminal` set to `true` empties a task's terminal before it runs again.
 
 In `git`, `autofetch` set to `false` stops Vireo from fetching the open folder's remote every three minutes, and `inline_blame` set to `false` hides the blame after the cursor's line.
@@ -506,7 +538,7 @@ In `search`, `index` set to `false` turns off the in-memory index that makes sea
 
 ### Settings of a folder and of a language
 
-A folder can carry settings of its own in `.vireo/settings.json`, with the same keys as `settings.json`; they override the user's for that folder and are read again whenever either file changes. Preferences: Open Folder Settings (JSON) opens it, starting it when there is none. Settings that belong to the window or the application (`window`, `workbench`, the theme) are only set in the user's file, and so are `terminal.shell` and `terminal.shell_args`: a folder that could choose them could run any program when its terminal opens, and Vireo has no trusted folders to ask about yet. Such keys in a folder's file are ignored and marked with a squiggle in the editor, as are keys that are not settings. A folder's file that is not valid JSON is reported with its line and column, and the last good settings stay in effect. Every window has the settings of its own folder: two windows on different folders keep theirs apart, and a change to one folder's file reaches only the windows that have it open, while the user's file reaches all of them.
+A folder can carry settings of its own in `.vireo/settings.json`, with the same keys as `settings.json`; they override the user's for that folder and are read again whenever either file changes. Preferences: Open Folder Settings (JSON) opens it, starting it when there is none. Settings that belong to the window or the application (`window`, `workbench`, the theme) are only set in the user's file, and so are `terminal.shell` and `terminal.shell_args`: a folder that could choose them could run any program when its terminal opens. Such keys in a folder's file are ignored and marked with a squiggle in the editor, as are keys that are not settings. A folder's file that is not valid JSON is reported with its line and column, and the last good settings stay in effect. Every window has the settings of its own folder: two windows on different folders keep theirs apart, and a change to one folder's file reaches only the windows that have it open, while the user's file reaches all of them.
 
 In the settings tab, a switch at the top chooses between the user's file (User) and the open folder's (Folder). In Folder only the settings a folder may set are listed, a change is written to `.vireo/settings.json` (made when there is none), and a setting the folder sets carries a Folder badge and a button that sets it back to the user's value. In User, the badge shows that the folder overrides the row and leads to the folder's value.
 
@@ -622,7 +654,7 @@ An icon is the name of an entry of `icons`, or else the name of a Lucide icon th
 
 The installer is made with [Inno Setup 6](https://jrsoftware.org/isdl.php) from `packaging/windows/vireo.iss`. Without Inno Setup installed `cargo xtask dist` says so and makes the zip only (`--skip-installer` does the same on purpose). Besides it the command needs the Windows SDK (the build script compiles the icon and version information with `rc.exe`, and `mt.exe` gives the program its manifest) and `cargo install cargo-about` (for `THIRD-PARTY-LICENSES.html`, from `about.toml` and `about.hbs`).
 
-The program carries the icon of `crates/app/resources/vireo.ico`, drawn from the two SVG files beside it by `cargo xtask icon`; version information; and a manifest that makes it per-monitor DPI aware (version 2), long path aware and UTF-8, and declares Windows 10 and 11 support. The release build is a window application, so double-clicking it opens no console. `--version 1.2.3` (or `VIREO_VERSION`) sets the version that the program, the version resource and the file names carry; it defaults to the version of the workspace.
+The program carries the icon of `crates/app/resources/vireo.ico`, drawn from the two SVG files beside it by `cargo xtask icon`; version information; and a manifest that makes it per-monitor DPI aware (version 2), long path aware and UTF-8, and declares Windows 10 and 11 support. The release build is a window application, so double-clicking it opens no console. `--version 1.2.3` (or `VIREO_VERSION`) sets the version that the program, the version resource and the file names carry; it defaults to the version of the workspace. `vireo --version` prints it. The repository builds its releases on GitHub when a tag is pushed (see [Releasing](../CONTRIBUTING.md#releasing)).
 
 ### Updates
 
@@ -667,7 +699,7 @@ The feed is one JSON file; the files it lists may be beside it, since a link wit
 }
 ```
 
-`kind` is `installer` or `portable`. `cargo xtask dist --sign-key <file> [--notes <file>]` writes this file for the release it built; keep the older releases' entries when you publish a new one.
+`kind` is `installer` or `portable`. `cargo xtask dist --sign-key <file> [--notes <file>] [--notes-url <https link>] [--assets-url <https folder>]` writes this file for the release it built: `--notes` is the Markdown shown with the update, `--notes-url` the page that the Release Notes button opens, and `--assets-url` the folder the files are linked in (without it they are linked by name, beside the feed). Keep the older releases' entries when you publish a new one by hand; a feed that always lists the latest release only needs that one.
 
 #### Signing
 
@@ -675,6 +707,6 @@ The signature is Ed25519, over a short text that names the version, the platform
 
 1. `cargo xtask keygen <folder>` writes `vireo-update.key` (the private key; keep it secret and backed up) and `vireo-update.pub` into a folder outside the repository (it refuses a folder inside it) and prints the public key.
 2. Set the public key while building: `$env:VIREO_UPDATE_PUBLIC_KEY = "<64 hexadecimal digits>"`, and optionally `$env:VIREO_UPDATE_FEED_URL = "https://…/feed.json"`, then `cargo xtask dist --sign-key <path to vireo-update.key>`. Both variables are read when the program is compiled, so a change rebuilds it.
-3. Upload the files of `dist` and `feed.json` to the place the feed address points at.
+3. Upload the files of `dist` and `feed.json` to the place the feed address points at. `cargo xtask dist` refuses a signing key whose public half is not the one in `VIREO_UPDATE_PUBLIC_KEY`, before it builds anything.
 
 No private key is ever committed; the tests make their own keys in memory and the packaging tests use temporary folders. Nothing in `cargo xtask dist` publishes or uploads anything.

@@ -2,7 +2,7 @@
 //! build and list them, when they found none, when they could not, and when
 //! the filter keeps none.
 
-use vireo_ui::form::{FieldSize, IconButton};
+use vireo_ui::form::{Button, ButtonKind, FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use vireo_ui::gpui::{
@@ -13,6 +13,8 @@ use vireo_ui::loading::Spinner;
 use vireo_ui::sidebar::{EmptyState, INSET, ROW_INSET};
 
 use super::{Load, TestEvent, TestPanel};
+use crate::actions::TrustFolder;
+use crate::trust::Limit;
 use vireo_ui::zoom::{crisp, zoomed};
 
 impl TestPanel {
@@ -20,6 +22,9 @@ impl TestPanel {
     /// quiet line, since there is nothing to sum up or filter; when only the filter keeps
     /// none, a card, or in a section among several folders a line.
     pub(super) fn state(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.restricted {
+            return Some(self.restricted_state(cx));
+        }
         if self.is_compact() || self.is_vacant() {
             return self.quiet_state(cx);
         }
@@ -28,6 +33,37 @@ impl TestPanel {
                 .hint("Change the filter to see more of them.")
                 .into_any_element()
         })
+    }
+
+    /// What stands for the tests of a folder that is restricted: that they are off, why, and the
+    /// button that trusts the folder.
+    fn restricted_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        if self.is_compact() {
+            return v_flex()
+                .child(quiet_line(
+                    quiet_icon(IconName::ShieldAlert, theme.warning),
+                    "Tests are off",
+                    theme.foreground,
+                    None,
+                ))
+                .child(quiet_note(
+                    Limit::Tests.reason().to_owned(),
+                    theme.muted_foreground,
+                ))
+                .into_any_element();
+        }
+        EmptyState::new(IconName::ShieldAlert, "Tests are off")
+            .hint(Limit::Tests.reason())
+            .action(
+                Button::new("tests-trust", "Trust Folder")
+                    .kind(ButtonKind::Primary)
+                    .size(FieldSize::Small)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(TrustFolder), cx);
+                    }),
+            )
+            .into_any_element()
     }
 
     /// [`state`](Self::state) in a line that is out of the way: the same words, for a section

@@ -27,6 +27,7 @@ use crate::Shortcut;
 use crate::form::FieldSize;
 use crate::form::tone::DISABLED_OPACITY;
 use crate::measure::{cover, probe};
+use crate::motion::appear;
 use crate::overlay::overlay;
 use crate::placement::{Place, placed};
 use crate::scrollbar::{popup_gutter, popup_scrollbar};
@@ -965,7 +966,7 @@ impl Render for MenuView {
             })
             .p(zoomed(PADDING))
             .text_size(zoomed(TEXT_SIZE));
-        popover(menu, &theme, Surface::Large)
+        let surface = popover(menu, &theme, Surface::Large)
             .child(measure(measured))
             .child(watch_overflow(
                 self.scroll.clone(),
@@ -973,7 +974,8 @@ impl Render for MenuView {
                 cx.entity_id(),
             ))
             .child(self.rows_frame(rows))
-            .children(open)
+            .children(open);
+        appear(surface, "menu-in", cx)
     }
 }
 

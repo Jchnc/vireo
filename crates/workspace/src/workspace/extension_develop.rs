@@ -15,11 +15,12 @@ use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{AppContext as _, Context, Entity, PathPromptOptions, Window};
 use vireo_ui::toast::Toast;
 
-use super::Workspace;
+use super::{Workspace, restricted};
 use crate::actions::{DevelopExtension, NewExtension};
 use crate::extensions::{self, Problem};
 use crate::problems_panel::{self, Level};
 use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::trust::Limit;
 
 /// What the Problems panel lists of an extension under development: its mistakes, by file.
 pub(super) fn problems_by_file(
@@ -295,6 +296,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A folder the user picked from anywhere is theirs to run; one inside a folder of this
+        // window that is restricted is not, until that is trusted.
+        if let Some(root) = self.root_for(&folder).map(Path::to_path_buf)
+            && restricted::blocked(&mut self.restricted, &root, Limit::Extensions, window, cx)
+        {
+            return;
+        }
         if !folder.join(MANIFEST_FILE).is_file() {
             alert(
                 window,

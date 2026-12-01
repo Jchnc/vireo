@@ -253,7 +253,7 @@ fn reason_text(reason: &str) -> String {
         Some(("onView", id)) => format!("View {id}"),
         Some(("onDebug", kind)) => format!("Debugging {kind}"),
         _ => match reason {
-            "onStartup" => "Vireo started".to_owned(),
+            "onStartup" => "At startup".to_owned(),
             "onSave" => "First file saved".to_owned(),
             "onTests" => "Testing view".to_owned(),
             other => other.to_owned(),
@@ -608,7 +608,7 @@ fn name_cell(
     let second = match (&row.state, activity) {
         (State::Failed(reason), _) => first_line(reason),
         (_, Some(activity)) => format!(
-            "{} · started in {}",
+            "{} · ready in {}",
             reason_text(&activity.reason),
             duration_text(activity.profile.activation)
         ),
@@ -1079,7 +1079,7 @@ mod tests {
 
     #[test]
     fn what_started_an_extension_reads_as_words() {
-        assert_eq!(reason_text("onStartup"), "Vireo started");
+        assert_eq!(reason_text("onStartup"), "At startup");
         assert_eq!(reason_text("onCommand:a.go"), "Command a.go");
         assert_eq!(reason_text("onLanguage:Rust"), "Rust file opened");
         assert_eq!(reason_text("Needed by Foo"), "Needed by Foo");

@@ -592,7 +592,8 @@ impl EditorView {
             anchored()
                 .position(position)
                 .snap_to_window_with_margin(zoomed(8.0)),
-            popover(
+            vireo_ui::motion::appear(
+                popover(
                 div().id("completion-menu").occlude(),
                 &theme,
                 Surface::Large,
@@ -606,6 +607,9 @@ impl EditorView {
                         .when(code, |menu| menu.font_family(mono))
                         .text_size(zoomed(13.0))
                         .child(list),
+                "completion-in",
+                cx,
+            ),
         )
         .with_priority(1)
         .into_any_element()

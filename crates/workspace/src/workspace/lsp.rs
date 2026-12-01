@@ -178,6 +178,8 @@ pub(crate) struct LspSummary {
     pub task: Option<super::tasks::TaskStatus>,
     /// The host the window works on, when it is on one.
     pub remote: Option<super::RemoteBadge>,
+    /// A folder of the window is restricted, see [`super::restricted`].
+    pub restricted: bool,
 }
 
 /// What the user is told when none of the servers for a language is installed on the host: which
@@ -1549,6 +1551,7 @@ impl Workspace {
             branch: None,
             task: None,
             remote: None,
+            restricted: false,
         }
     }
 }

@@ -27,6 +27,7 @@ use crate::actions::{
     ShowHover,
 };
 use crate::features::Diagnostic;
+use vireo_ui::motion::appear;
 use vireo_ui::overlay::overlay;
 use vireo_ui::popup::{Delay, Pointer, Step, Sticky, types_text};
 use vireo_ui::zoom::zoomed;
@@ -630,38 +631,42 @@ impl EditorView {
                 .anchor(Anchor::TopLeft)
                 .offset(point(zoomed(-8.0), zoomed(2.0)))
                 .snap_to_window_with_margin(zoomed(8.0)),
-            card(("hover-popup", serial), cx)
-                .track_focus(&focus)
-                .max_w(zoomed(POPUP_MAX_WIDTH))
-                .max_h(zoomed(POPUP_MAX_HEIGHT))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| this.hover_pressed(window, cx)),
-                )
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_popups(cx)))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if replaces_popup(event) {
-                        this.dismiss_popups(cx);
-                    }
-                }))
-                .child(probe)
-                .child(popup_scrollbar(
-                    ("hover-bar", serial),
-                    &self.features.hover.scroll,
-                ))
-                .child(
-                    div()
-                        .id(("hover-scroll", serial))
-                        .track_scroll(&self.features.hover.scroll)
-                        .overflow_y_scroll()
-                        .max_h(zoomed(POPUP_MAX_HEIGHT - 2.0))
-                        .px(zoomed(12.0))
-                        .py(zoomed(10.0))
-                        .flex()
-                        .flex_col()
-                        .gap(zoomed(8.0))
-                        .children(sections),
-                ),
+            appear(
+                card(("hover-popup", serial), cx)
+                    .track_focus(&focus)
+                    .max_w(zoomed(POPUP_MAX_WIDTH))
+                    .max_h(zoomed(POPUP_MAX_HEIGHT))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.hover_pressed(window, cx)),
+                    )
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_popups(cx)))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if replaces_popup(event) {
+                            this.dismiss_popups(cx);
+                        }
+                    }))
+                    .child(probe)
+                    .child(popup_scrollbar(
+                        ("hover-bar", serial),
+                        &self.features.hover.scroll,
+                    ))
+                    .child(
+                        div()
+                            .id(("hover-scroll", serial))
+                            .track_scroll(&self.features.hover.scroll)
+                            .overflow_y_scroll()
+                            .max_h(zoomed(POPUP_MAX_HEIGHT - 2.0))
+                            .px(zoomed(12.0))
+                            .py(zoomed(10.0))
+                            .flex()
+                            .flex_col()
+                            .gap(zoomed(8.0))
+                            .children(sections),
+                    ),
+                ("hover-in", serial),
+                cx,
+            ),
         )
         .with_priority(1)
         .into_any_element()

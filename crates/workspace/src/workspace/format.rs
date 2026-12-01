@@ -21,6 +21,7 @@ use vireo_ui::toast::Toast;
 use super::ext_format::formatter_for;
 use super::{Then, Workspace};
 use crate::settings::Formatter;
+use crate::trust::Limit;
 
 /// The notice that formatting did not happen, which a newer one replaces.
 pub(super) struct FormatNotice;
@@ -175,13 +176,17 @@ impl Workspace {
         let view = editor.read(cx);
         let path = view.path();
         let local = path.is_some_and(|path| !vireo_remote::is_remote_path(path));
+        // The formatters a project installs are its code, so a restricted folder gets Vireo's.
+        let trusted = path.is_some_and(|path| crate::trust::standing(cx, path).is_trusted());
         let builtin = Language::detect(path, view.language().map(|language| language.name()))
             .map(Engine::Builtin);
         let project_tool = |tool: Tool| {
-            path.filter(|_| local)
+            path.filter(|_| local && trusted)
                 .and_then(|path| external::find(tool, path))
                 .map(Engine::External)
         };
+        let missing_tool =
+            |tool: &'static str| Plan::Missing(if trusted { tool } else { Limit::Tools.reason() });
         match format.formatter {
             Formatter::Off => Plan::Off,
             Formatter::Builtin => builtin.map_or(
@@ -194,17 +199,17 @@ impl Workspace {
                 Plan::Missing("No extension formats this kind of file."),
                 Plan::Provider,
             ),
-            Formatter::Prettier => project_tool(Tool::Prettier).map_or(
-                Plan::Missing("This project has no prettier installed."),
+            Formatter::Prettier => project_tool(Tool::Prettier).map_or_else(
+                || missing_tool("This project has no prettier installed."),
                 Plan::Engine,
             ),
-            Formatter::Biome => project_tool(Tool::Biome).map_or(
-                Plan::Missing("This project has no biome installed."),
+            Formatter::Biome => project_tool(Tool::Biome).map_or_else(
+                || missing_tool("This project has no biome installed."),
                 Plan::Engine,
             ),
             Formatter::Auto => {
                 let preferred = (format.prefer_project_tool && builtin.is_some())
-                    .then(|| Self::preferred_tool(path.filter(|_| local)))
+                    .then(|| Self::preferred_tool(path.filter(|_| local && trusted)))
                     .flatten();
                 if let Some(engine) = preferred.or(builtin) {
                     Plan::Engine(engine)

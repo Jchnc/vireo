@@ -77,6 +77,7 @@ mod terminal_panel;
 mod testing;
 mod testing_panel;
 mod tree_guides;
+mod trust;
 mod updates;
 mod view_state;
 mod web_panel;

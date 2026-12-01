@@ -96,6 +96,45 @@ fn range(chart: &Chart) -> (f64, f64) {
     if high <= low {
         high = low + 1.0;
     }
+    if chart.min.is_none() && chart.max.is_none() {
+        rounded(low, high)
+    } else {
+        (low, high)
+    }
+}
+
+/// The step between grid lines that reads well and covers `raw`: 1, 2, 2.5 or 5 times a power
+/// of ten.
+fn round_step(raw: f64) -> f64 {
+    let magnitude = 10_f64.powf(raw.log10().floor());
+    let fraction = raw / magnitude;
+    let nice = if fraction <= 1.0 {
+        1.0
+    } else if fraction <= 2.0 {
+        2.0
+    } else if fraction <= 2.5 {
+        2.5
+    } else if fraction <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * magnitude
+}
+
+/// `low` to `high` widened so that each line of the grid falls on a round number, as `0, 10,
+/// 20, 30` rather than `0, 8.7, 17.3, 26`.
+fn rounded(low: f64, high: f64) -> (f64, f64) {
+    let intervals = (GRID - 1) as f64;
+    let mut step = round_step((high - low) / intervals);
+    for _ in 0..8 {
+        let start = (low / step).floor() * step;
+        let end = start + step * intervals;
+        if end >= high - step * 1e-9 {
+            return (start, end);
+        }
+        step = round_step(step * 1.001);
+    }
     (low, high)
 }
 
@@ -392,5 +431,32 @@ impl ExtensionView {
             .flex_none()
             .child(plot)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rounded, short};
+
+    fn labels(low: f64, high: f64) -> Vec<String> {
+        let (low, high) = rounded(low, high);
+        (0..super::GRID)
+            .map(|line| short(low + (high - low) * line as f64 / 3.0, None))
+            .collect()
+    }
+
+    #[test]
+    fn grid_lines_fall_on_round_numbers() {
+        assert_eq!(labels(0.0, 26.0), ["0", "10", "20", "30"]);
+        assert_eq!(labels(0.0, 700.0), ["0", "250", "500", "750"]);
+        assert_eq!(labels(0.0, 300.0), ["0", "100", "200", "300"]);
+        assert_eq!(labels(0.0, 1.0), ["0", "0.5", "1", "1.5"]);
+    }
+
+    #[test]
+    fn a_range_away_from_zero_stays_where_the_data_is() {
+        let (low, high) = rounded(96.0, 131.0);
+        assert!(low <= 96.0 && high >= 131.0);
+        assert!(low >= 80.0, "{low}");
     }
 }

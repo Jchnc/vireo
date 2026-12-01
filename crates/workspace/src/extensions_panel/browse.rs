@@ -201,7 +201,8 @@ impl ExtensionsPanel {
             .into_any_element()
     }
 
-    /// The categories to narrow the Browse tab to, as pills in one row.
+    /// The categories to narrow the Browse tab to, as pills in one row that scrolls sideways
+    /// when the sidebar is too narrow for all of them.
     pub(super) fn render_categories(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let categories = gallery::categories(cx);
         if categories.len() < 2 {
@@ -209,21 +210,24 @@ impl ExtensionsPanel {
         }
         let pill = |id: String, label: String, category: Option<String>| {
             let selected = self.category == category;
-            TabItem::new(SharedString::from(id))
-                .shape(TabShape::Pill)
-                .label(label)
-                .selected(selected)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.category.clone_from(&category);
-                    this.changed(cx);
-                }))
+            div().flex_none().child(
+                TabItem::new(SharedString::from(id))
+                    .shape(TabShape::Pill)
+                    .label(label)
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.category.clone_from(&category);
+                        this.changed(cx);
+                    })),
+            )
         };
         Some(
             h_flex()
+                .id("extensions-categories")
                 .px_2()
                 .pb_1p5()
                 .gap_1()
-                .flex_wrap()
+                .overflow_x_scroll()
                 .child(pill(
                     "extensions-category-all".to_owned(),
                     "All".to_owned(),

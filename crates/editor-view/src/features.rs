@@ -639,13 +639,17 @@ impl EditorView {
                 .position(origin)
                 .offset(point(zoomed(-8.0), zoomed(-34.0)))
                 .snap_to_window_with_margin(zoomed(8.0)),
-            popover(div().id("signature-help").occlude(), &theme, Surface::Small)
-                .max_w(zoomed(POPUP_MAX_WIDTH))
-                .px_2()
-                .py_1()
-                .font(font(mono))
-                .text_size(zoomed(12.5))
-                .child(StyledText::new(signature.label.clone()).with_highlights(highlights)),
+            vireo_ui::motion::appear(
+                popover(div().id("signature-help").occlude(), &theme, Surface::Small)
+                    .max_w(zoomed(POPUP_MAX_WIDTH))
+                    .px_2()
+                    .py_1()
+                    .font(font(mono))
+                    .text_size(zoomed(12.5))
+                    .child(StyledText::new(signature.label.clone()).with_highlights(highlights)),
+                "signature-in",
+                cx,
+            ),
         )
         .with_priority(1)
         .into_any_element()

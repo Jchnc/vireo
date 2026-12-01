@@ -259,6 +259,8 @@ pub(super) struct SettingRow {
     /// Whether the row is the first and the last of its card.
     edges: (bool, bool),
     stacked: bool,
+    /// Whether the page is narrow, where rows take less room at their sides.
+    narrow: bool,
 }
 
 impl SettingRow {
@@ -281,12 +283,19 @@ impl SettingRow {
             reset: None,
             edges: (true, true),
             stacked: false,
+            narrow: false,
         }
     }
 
     /// Puts the control under the text, which fits where side by side does not.
     pub(super) fn stacked(mut self, stacked: bool) -> Self {
         self.stacked = stacked;
+        self
+    }
+
+    /// Says that the page is narrow, so the row keeps tighter sides, as its card does.
+    pub(super) fn narrow(mut self, narrow: bool) -> Self {
+        self.narrow = narrow;
         self
     }
 
@@ -432,10 +441,12 @@ impl SettingRow {
         let (modified, modified_tip) = (self.modified, self.modified_tip);
         let text = self.text(theme);
         let row = if self.stacked {
-            v_flex().gap_2().px_3().py_3()
+            v_flex().gap_2().py_3()
         } else {
-            h_flex().items_start().gap_6().px_4().py_3()
+            h_flex().items_start().gap_6().py_3()
         };
+        // A list that takes the whole width of a wide page lines up with the rows around it.
+        let row = if self.narrow { row.px_3() } else { row.px_4() };
         row.id(ElementId::from(id))
             .group(id)
             .relative()

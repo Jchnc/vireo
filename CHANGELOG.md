@@ -1,0 +1,332 @@
+# Changelog
+
+All notable changes to Vireo are written here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Until 1.0, a minor version may change settings and file formats; the release says so when it does.
+
+Release notes on GitHub come from the section of the version in this file.
+
+## [Unreleased]
+
+## [0.29.0] - 2026-12-01
+
+The extension platform, and a large set of tools built into the editor.
+
+### Added
+
+- Extensions can now do most of what the editor does. Extension API version 1 is documented in [docs/extensions](docs/extensions/README.md) and in the [API reference](crates/extensions/README.md).
+- Extension views: sidebar and panel views written in Luau as a tree of elements, with header tools, badges and rows between the lines of an editor (inline previews, code lenses, inline suggestions).
+- Extension pages, web panels and custom editors, with undo, file changes and restore for the documents they edit. Pages and web panels follow the window zoom and work in remote folders.
+- Language features from extensions: completion, hover, diagnostics, formatting and more, merged with what language servers answer. Languages can also choose how typing pairs brackets and indents.
+- Language packs: an extension can add a language with a WebAssembly tree-sitter grammar, its queries, snippets and file icons. `vireo ext check` and `vireo ext new` know how to check and scaffold one.
+- Extension debuggers and test providers, an activity monitor that shows what each extension costs, and an API for files, terminals, tasks, git, timers, explorer marks and storage behind permissions that are shown in plain words.
+- An extension manager in the sidebar, and `vireo ext new`, `check`, `pack` and `publish` for authors, and `vireo ext keygen`, `yank`, `rotate-key` and `registry` for registries. Saving an extension under development reloads it, and its mistakes appear in the Problems panel.
+- An extension gallery: registries you host yourself, signed packages, updates that can be turned on per extension, rollback, key rotation and withdrawn versions. Nothing is contacted until a registry is added.
+- Luau support in the editor: a manifest schema for extension manifests, and `luau-lsp` as the language server for Luau when it is installed.
+- A scratchpad for notes, todo lists and a whiteboard, kept as plain files per user or per project. Notes and drawings can refer to a file and line, and follow it through edits.
+- A browser tab built on WebView2, with a responsive-design frame and a ruler.
+- Chirp, an HTTP client that works on `.http` files in the repository. It has environments and variables, cookies, proxies and custom certificate authorities, server-sent events, a searchable history, and cURL import and export. Secrets of requests and environments are kept in the system keychain.
+- Built-in formatters for JavaScript, TypeScript, CSS, SCSS, Less, HTML, Vue, Svelte, Markdown, JSON, XML, YAML and TOML, including the scripts and styles embedded in markup. They read `.prettierrc`, `biome.json` and `dprint.json`, and can run the project's own `prettier` or `biome` on request.
+- A debugger for Java and Kotlin that speaks JDWP directly and needs only a JDK. It builds Maven and Gradle projects, steps through Kotlin coroutines, and debugs tests. Java can also be debugged through the debugger plugin of `jdtls`.
+- Saved remote connections with groups, colors and import from `~/.ssh/config`, PuTTY, WinSCP and FileZilla, export to a Vireo file, and reconnecting in place. Passwords and passphrases go to the keychain only.
+- Test runners for more tools, each tried against real projects: Vitest, Jest, Mocha, pytest, unittest, Go, .NET, Maven, Gradle, PHPUnit, RSpec, ExUnit and Dart, with the failing line placed in the source.
+- The command palette suggests the rest of what is typed, remembers what you use, and runs calculator, conversion and generator tools (hashes, IDs, passwords, colors, cron, CIDR and more).
+- A window accent color per folder, bookmarks and comment accents in the editor, and a lightbulb for code actions under the cursor.
+- Dropping a file on the editor inserts its path.
+
+### Changed
+
+- One control design system for fields, buttons, menus and popovers, with one popover surface for menus, tips and editor popups. Dialogs have a calm scrim in the tones of the theme and toasts are quieter.
+- Sidebar views, the welcome page with recent projects, and the title bar were reworked, and rows drop what is secondary in a narrow sidebar. Tree indent guides, scrollbar gutters and loading states are drawn the same way everywhere.
+- The editor area keeps a least width beside a wide sidebar, and the status bar drops its entries by rank in a narrow window.
+- Faster: large files are colored where they are looked at, the search index is read and filed behind the window, the parser stops at 4 MiB, long Markdown previews draw only the blocks near the view, and blinking carets and spinners redraw only what changed.
+- Remote hosts are named "Remote" throughout, and the host shows in the status bar.
+
+### Fixed
+
+- Many fixes to zoom: the gutter and its marks, selection handles, the title bar and tree guides scale with the interface at fractional zooms.
+- Restored tabs come back in the order they were written, and tabs of a remote file's page are left out of the session.
+- The debug toolbar, the values and names in the debug views, and long breakpoint file names fit the room they have.
+- A short command on Windows no longer loses the end of its output, and PowerShell options with a dot are quoted.
+
+## [0.28.0] - 2026-11-25
+
+### Added
+
+- Several folders in one window (multi-root workspaces), and several windows in one Vireo. Settings can be set per folder, per language and with an `.editorconfig`, and settings profiles can be imported and exported.
+- A debugger: Run and Debug, breakpoints (conditional, counted, logpoints), a debug console and variable views over the Debug Adapter Protocol, with debugpy, CodeLLDB and js-debug. Breakpoints stop on exceptions, and programs a session starts are debugged too.
+- Java support: syntax highlighting, and running programs and tests from the gutter.
+- A Test Explorer for Cargo, Go, JavaScript, Python and more, one group per tool in a monorepo, with run buttons in the gutter.
+- Remote folders gained search, file watching, jump hosts (`ProxyJump`), and programs, language servers, git, tasks and history that run on the host.
+- Windows packaging and updates: `cargo xtask dist` makes a portable zip and an installer, and Vireo can check for, download, verify and apply signed updates.
+- Local history keeps a copy of a file before a save, reload or discard replaces it. A save no longer overwrites changes another program made.
+- Git: a commit graph, stashes, merge conflicts you can settle from the editor, commit details, cherry-pick, revert and reset, clone with progress and a redesigned Source Control panel.
+- A unified Go To box for files, symbols, commands, lines and branches, a minimap, box selection, snippets with placeholders and choices, smart paste and code folding commands.
+- A menu bar in the title bar, file icons and icon themes, a Spotlight-style palette with tools, a welcome page with first-run setup, an in-window confirmation dialog, a shortcuts editor, back and forward navigation, reopening closed tabs, and tab groups that open as a panel.
+- Diagnostics explained in a panel, error lens text after the line, problems read from cargo's JSON, `.env` files that hide their values, and a performance overlay.
+- The settings are read forgivingly: a mistake in the JSON is marked at its line and the rest still applies.
+
+### Changed
+
+- Tabs are small pills by default, with a compact strip; the sidebar switches views from a rail. Surfaces are flat, without gradients.
+- Every list of the palette shares one fuzzy ranking.
+
+## [0.27.0] - 2026-11-23
+
+### Added
+
+- Tooltips you can point into, select and copy from, and that keep their scrollbar in view.
+
+### Changed
+
+- Rounded tabs, a resizable diff, and a readable file history.
+- Hovers wrap code instead of cutting it off.
+
+### Fixed
+
+- The blame card can start a text selection.
+
+## [0.26.0] - 2026-11-23
+
+### Added
+
+- Pill tabs, submenus and a right-click menu in the editor, with Open With and Copy submenus in the file tree.
+- Docs of the source itself in hovers, and peeking at a definition while Ctrl is held on a hover.
+- A sticky blame card, the `workbench.tab_style` setting, and moving through breadcrumbs with the keyboard.
+
+### Changed
+
+- Tab splits and groups moved into submenus, and several tabs can be dragged together.
+
+### Fixed
+
+- A maximized panel is restored when an editor shows, and the tab strip scrolls only for a tab out of view.
+
+## [0.25.0] - 2026-11-23
+
+### Added
+
+- Tasks with problem matchers, run in terminal sessions, with the Tasks settings page.
+- Named tab groups, git blame, inline blame with a commit card, and staging a single hunk.
+- Moving between changes and reverting a hunk, and peeking at a change from the gutter.
+
+### Changed
+
+- Performance pass: the index updates in one walk, the session is written on a background thread, folds and inlay hints move through edits in one pass, and searching a file runs in the background.
+
+## [0.24.0] - 2026-11-23
+
+### Added
+
+- Editor groups: split the editor area into groups of tabs, restored with the session.
+- Resizing and maximizing the bottom panel, and moving the focus between the sidebar, editor and panel with the keyboard.
+- A log of how long each startup step takes.
+
+### Changed
+
+- Performance pass: large files are read off the UI thread, the file index updates on a background thread, and edits inside a line skip folding.
+
+## [0.23.0] - 2026-11-23
+
+### Added
+
+- Sticky scroll, remembered cursors, folds and scroll position of each file, and restoring the window layout at start.
+- Configuration profiles, and `VIREO_CONFIG_DIR` to keep configuration elsewhere.
+- Shared list rows, tabs and status items.
+
+## [0.22.0] - 2026-11-23
+
+### Added
+
+- Code folding, from the language and from servers.
+- Git branches: list, switch, and a branch bar; fetch, pull, push and sync, with automatic background fetch (`git.autofetch`).
+- A file's history, with each change opened as a diff.
+- Shared form controls.
+
+## [0.21.0] - 2026-11-23
+
+### Added
+
+- A redesigned settings tab grouped by topic, a menu builder with icons and shortcuts, and rich hover content that stays open and can be selected.
+
+### Fixed
+
+- The find bar takes clicks, wheel events stay in the palette, and clickable items show a pointer.
+
+## [0.20.0] - 2026-11-23
+
+### Added
+
+- A settings editor, with a catalogue that describes every setting, and appearance settings for the editor's look: cursor styles and whitespace marks.
+- Finding in the terminal, links and paths in terminal output, and terminal settings.
+
+### Fixed
+
+- Settings files that start with a byte order mark are accepted.
+
+## [0.19.0] - 2026-11-23
+
+### Added
+
+- Inlay hints, breadcrumbs, custom key bindings and a list of keyboard shortcuts.
+
+## [0.18.0] - 2026-11-23
+
+### Added
+
+- Highlighting other occurrences of the word, go to symbol in a file or the workspace, and replace in folder.
+
+### Fixed
+
+- Search results are counted by occurrence, and the search field takes the focus the first time.
+
+## [0.17.0] - 2026-11-23
+
+### Added
+
+- Word wrap (Alt+Z), restarting language servers, outlined snippet placeholders, indentation guides, and palette matching of words in any order.
+
+## [0.16.0] - 2026-11-23
+
+### Added
+
+- Shortcuts drawn as key caps, several terminals, moving through snippet tab stops, a diff that scrolls sideways, and the reason a language server stopped.
+
+## [0.15.0] - 2026-11-23
+
+### Added
+
+- An interactive Markdown preview that is selectable, linked and synced with the editor.
+- Crash reports written to `crash.log`.
+
+### Fixed
+
+- A crash on columns after wide characters.
+
+## [0.14.1] - 2026-11-22
+
+### Fixed
+
+- Every icon the interface draws is embedded, folder paths drop the verbatim prefix, hover Markdown renders, and lists, menus and status texts were tidied.
+
+## [0.14.0] - 2026-11-22
+
+### Added
+
+- Side-by-side changes, and comparing files with their committed version.
+
+## [0.13.0] - 2026-11-22
+
+### Added
+
+- The Source Control panel: stage, unstage, discard and commit.
+- Quick fixes from code actions, and snippet expansion.
+
+## [0.12.0] - 2026-11-22
+
+### Added
+
+- Rename, find references, formatting, signature help, and the Problems panel.
+
+## [0.11.0] - 2026-11-22
+
+### Added
+
+- Find and replace, auto-closing pairs, smart newlines, settings, session restore and auto save.
+
+## [0.10.0] - 2026-11-22
+
+### Added
+
+- Extensions: manifests and the Luau host, themes from extensions, and a theme picker.
+
+## [0.9.0] - 2026-11-22
+
+### Added
+
+- The command palette and context menus, a terminal panel with an emulated terminal, and git status with line changes marked in the gutter.
+
+## [0.8.0] - 2026-11-22
+
+### Added
+
+- A Markdown preview beside the editor.
+
+## [0.7.0] - 2026-11-22
+
+### Added
+
+- Remote folders over SSH and SFTP, through a file system abstraction.
+
+## [0.6.0] - 2026-11-22
+
+### Added
+
+- Language servers: diagnostics, completion and hover.
+
+## [0.5.0] - 2026-11-22
+
+### Added
+
+- Syntax highlighting with tree-sitter.
+
+## [0.4.0] - 2026-11-22
+
+### Added
+
+- Folders, tabs, quick open, and search with fuzzy matching of paths and project text search.
+
+## [0.3.0] - 2026-11-22
+
+### Added
+
+- A single-file editor, GPU-rendered, with multiple cursors.
+
+## [0.2.0] - 2026-11-22
+
+### Added
+
+- The text buffer with grouped undo history, selections and streaming file input and output.
+
+## [0.1.0] - 2026-11-22
+
+### Added
+
+- The application window, themes with inheritance, and live theme reload.
+
+## [0.0.0] - 2026-11-22
+
+### Added
+
+- The workspace, tooling and a startup benchmark.
+
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/Jchnc/vireo/compare/v0.28.0...v0.29.0
+[0.28.0]: https://github.com/Jchnc/vireo/compare/v0.27.0...v0.28.0
+[0.27.0]: https://github.com/Jchnc/vireo/compare/v0.26.0...v0.27.0
+[0.26.0]: https://github.com/Jchnc/vireo/compare/v0.25.0...v0.26.0
+[0.25.0]: https://github.com/Jchnc/vireo/compare/v0.24.0...v0.25.0
+[0.24.0]: https://github.com/Jchnc/vireo/compare/v0.23.0...v0.24.0
+[0.23.0]: https://github.com/Jchnc/vireo/compare/v0.22.0...v0.23.0
+[0.22.0]: https://github.com/Jchnc/vireo/compare/v0.21.0...v0.22.0
+[0.21.0]: https://github.com/Jchnc/vireo/compare/v0.20.0...v0.21.0
+[0.20.0]: https://github.com/Jchnc/vireo/compare/v0.19.0...v0.20.0
+[0.19.0]: https://github.com/Jchnc/vireo/compare/v0.18.0...v0.19.0
+[0.18.0]: https://github.com/Jchnc/vireo/compare/v0.17.0...v0.18.0
+[0.17.0]: https://github.com/Jchnc/vireo/compare/v0.16.0...v0.17.0
+[0.16.0]: https://github.com/Jchnc/vireo/compare/v0.15.0...v0.16.0
+[0.15.0]: https://github.com/Jchnc/vireo/compare/v0.14.1...v0.15.0
+[0.14.1]: https://github.com/Jchnc/vireo/compare/v0.14.0...v0.14.1
+[0.14.0]: https://github.com/Jchnc/vireo/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/Jchnc/vireo/compare/v0.12.0...v0.13.0
+[0.12.0]: https://github.com/Jchnc/vireo/compare/v0.11.0...v0.12.0
+[0.11.0]: https://github.com/Jchnc/vireo/compare/v0.10.0...v0.11.0
+[0.10.0]: https://github.com/Jchnc/vireo/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/Jchnc/vireo/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/Jchnc/vireo/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/Jchnc/vireo/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/Jchnc/vireo/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/Jchnc/vireo/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/Jchnc/vireo/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/Jchnc/vireo/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/Jchnc/vireo/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/Jchnc/vireo/compare/v0.0.0...v0.1.0
+[0.0.0]: https://github.com/Jchnc/vireo/releases/tag/v0.0.0

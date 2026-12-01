@@ -20,9 +20,9 @@ use vireo_ui::gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement as _, Subscription, Window,
 };
 
-use super::Workspace;
 use super::project::ProjectSource;
 use super::tasks::notify;
+use super::{Workspace, restricted};
 use crate::actions::{
     RefreshTests, RunAllTests, RunFailedTests, ShowTesting, StopTests, ToggleTestWatch,
 };
@@ -34,6 +34,7 @@ use crate::testing::model::{Event, TestCase};
 use crate::testing::provider;
 use crate::testing::runner::{self, Batch, Detected, Error, Selection};
 use crate::testing_panel::{self, Listing, Problem, RunRequest, TestEvent, TestPanel};
+use crate::trust::Limit;
 
 /// What tests reported is kept in the editors under this name, apart from
 /// what tasks and language servers report.
@@ -278,9 +279,22 @@ impl Workspace {
     /// Lists the tests of the folder `root` in the background, replacing the
     /// listing that is going on.
     pub(super) fn discover_tests(&mut self, root: &Path, cx: &mut Context<Self>) {
+        // The tools that list tests run the project's code, so a restricted folder lists none.
+        let restricted = !crate::trust::standing(cx, root).is_trusted();
         let Some(project) = self.project_at_mut(root) else {
             return;
         };
+        project
+            .tests
+            .panel
+            .update(cx, |panel, cx| panel.set_restricted(restricted, cx));
+        if restricted {
+            if let Some(stop) = project.tests.listing.take() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            self.tests_unlisted(root);
+            return;
+        }
         if !matches!(project.source, ProjectSource::Local) {
             // The tests of providers do not depend on where the folder is.
             if self
@@ -346,6 +360,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if restricted::blocked(&mut self.restricted, root, Limit::Tests, window, cx) {
+            return;
+        }
         if self
             .running_test_panel()
             .is_some_and(|panel| panel.read(cx).is_running())
@@ -376,6 +393,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if restricted::blocked(&mut self.restricted, root, Limit::Debugging, window, cx) {
+            return;
+        }
         if self
             .running_test_panel()
             .is_some_and(|panel| panel.read(cx).is_running())

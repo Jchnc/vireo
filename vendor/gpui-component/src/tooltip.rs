@@ -159,9 +159,9 @@ impl Render for Tooltip {
 // ── Managed tooltip system ──────────────────────────────────────────────────
 
 /// Duration of the slide-down enter animation.
-const ENTER_DURATION: Duration = Duration::from_millis(150);
+const ENTER_DURATION: Duration = crate::theme::DURATION_FAST;
 /// Duration of the position-slide animation when switching tooltips.
-const SLIDE_DURATION: Duration = Duration::from_millis(200);
+const SLIDE_DURATION: Duration = crate::theme::DURATION_NORMAL;
 
 #[derive(Default)]
 struct TooltipMotion {

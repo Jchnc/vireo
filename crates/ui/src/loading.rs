@@ -37,7 +37,7 @@ const PULSE: Duration = Duration::from_millis(1600);
 pub const SHOW_AFTER: Duration = Duration::from_millis(150);
 
 /// How long a loader takes to come in once [`SHOW_AFTER`] has passed.
-const COME_IN: Duration = Duration::from_millis(120);
+const COME_IN: Duration = motion::FAST;
 
 /// How visible a loader is `progress` of the way through its delay and coming in, from none
 /// to full.
