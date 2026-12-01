@@ -22,6 +22,30 @@ impl<T> Group<T> {
         self.active = if self.tabs.len() == 1 { 0 } else { showing };
     }
 
+    /// Puts the tabs at `positions`, which are listed in the order they should have, in that
+    /// order among the places they hold now; the tabs between them stay where they are.
+    /// `positions` then says where each one is. A session opens its files and its pages one
+    /// after the other, but a file opens next to the tab showing and a page at the end, which
+    /// mixes them up.
+    pub(crate) fn restore_order(&mut self, positions: &mut [Option<usize>])
+    where
+        T: Clone,
+    {
+        let mut places: Vec<usize> = positions.iter().flatten().copied().collect();
+        places.sort_unstable();
+        let tabs: Vec<T> = positions
+            .iter()
+            .flatten()
+            .map(|position| self.tabs[*position].clone())
+            .collect();
+        for (place, tab) in places.iter().zip(tabs) {
+            self.tabs[*place] = tab;
+        }
+        for (position, place) in positions.iter_mut().flatten().zip(places) {
+            *position = place;
+        }
+    }
+
     /// Where a tab opened now goes: right after the active tab, or after its
     /// tab group, so that it is in none.
     pub(crate) fn open_index(&self) -> usize {
@@ -201,6 +225,22 @@ mod tests {
             group.push_tab(tab);
         }
         group
+    }
+
+    #[test]
+    fn restoring_puts_the_tabs_in_the_order_they_were_written() {
+        // Written as 10, 20, 30, 40; opened as 10, 30, 40 and 20 with 99 among them.
+        let mut g = group(&[10, 30, 99, 40, 20]);
+        let mut positions = vec![Some(0), Some(4), Some(1), Some(3)];
+        g.restore_order(&mut positions);
+        assert_eq!(g.tabs, [10, 20, 99, 30, 40]);
+        assert_eq!(positions, [Some(0), Some(1), Some(3), Some(4)]);
+        // A tab that did not open leaves its place to the others.
+        let mut g = group(&[2, 1]);
+        let mut positions = vec![Some(1), None, Some(0)];
+        g.restore_order(&mut positions);
+        assert_eq!(g.tabs, [1, 2]);
+        assert_eq!(positions, [Some(0), None, Some(1)]);
     }
 
     #[test]

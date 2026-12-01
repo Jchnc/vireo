@@ -735,10 +735,11 @@ impl Workspace {
         let tab_groups = shape.tab_groups();
         for (at, (id, (files, active))) in ids.iter().zip(shape.groups()).enumerate() {
             let mut positions = self.positions_of_files(*id, files, cx);
-            if let Some(group) = self.area.groups.get(*id) {
+            if let Some(group) = self.area.groups.get_mut(*id) {
                 for (_, written, key) in opened.iter().filter(|(group, ..)| group == id) {
                     positions[*written] = group.tabs.iter().position(|tab| tab == key);
                 }
+                group.restore_order(&mut positions);
             }
             let written = tab_groups.get(at).copied().unwrap_or_default();
             if let Some(group) = self.area.groups.get_mut(*id) {
