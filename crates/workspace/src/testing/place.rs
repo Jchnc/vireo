@@ -137,8 +137,8 @@ mod tests {
     #[test]
     fn a_file_url_is_a_path_with_its_escapes_undone() {
         assert_eq!(
-            from_url("file:///C:/Users/Ada%20C/proj%C3%A9/a.ts"),
-            "C:/Users/Ada C/projé/a.ts"
+            from_url("file:///C:/Users/Ada%20L/proj%C3%A9/a.ts"),
+            "C:/Users/Ada L/projé/a.ts"
         );
         assert_eq!(from_url("file:///home/me/a.ts"), "/home/me/a.ts");
         assert_eq!(from_url("src/100%.ts"), "src/100%.ts");
