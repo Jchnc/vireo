@@ -4,7 +4,7 @@ An extension is a folder with an `extension.toml` and, when it needs logic, Luau
 
 ## Quick start
 
-Open the command palette and run **Extensions: New Extension…**. Type a name, pick a template (`command`, `theme` or `view`) and choose the folder to create it in. Vireo writes the extension, adds its folder to the workspace, opens `init.luau` and starts developing it: the extension runs from where it is, and saving any of its files reloads it.
+Open the command palette and run **Extensions: New Extension…**. Type a name, pick a template (`command`, `theme`, `view` or `language`) and choose the folder to create it in. Vireo writes the extension, adds its folder to the workspace, opens `init.luau` and starts developing it: the extension runs from where it is, and saving any of its files reloads it.
 
 The same from a terminal:
 
@@ -76,6 +76,66 @@ vireo ext new acme.tasks --template view
 ```
 
 It declares a `[[views]]` entry in the manifest and registers a render function in `init.luau`; pressing a row checks it, and the number left is the count on the rail button. Save, and the view redraws. The elements, the events, lazy rows for big trees, rows that can be selected several at a time and dragged, buttons in the header of the view, `vireo.storage` for what the extension remembers between runs and `vireo.views.set_badge` for the count are in [Views](../../crates/extensions/README.md#views) and [Storage](../../crates/extensions/README.md#storage). A key binding may name one of Vireo's own commands, see [Commands of Vireo](../../crates/extensions/README.md#commands-of-vireo). `examples/extensions/session-files` is a larger one. The extension's page lists its views.
+
+## Languages
+
+An extension can add a language, with no script at all: the files it takes, how they are commented and bracketed, and a tree-sitter grammar and queries for colors, folds, an outline and indentation. The grammar is a WebAssembly module, so nothing is compiled on the machine of whoever installs the extension. To start from a working shell:
+
+```sh
+vireo ext new acme.kdl --template language
+```
+
+It writes a manifest with a `[[languages]]` entry, a README that walks through the steps below, and query files to fill in. Without a grammar a language is only named: its files get the name in the status bar, comment toggling and a language server, but no colors.
+
+**1. Build the grammar.** Every tree-sitter grammar lives in a repository with a `grammar.js`. In its folder, with the [tree-sitter CLI](https://tree-sitter.github.io/tree-sitter/creating-parsers/1-getting-started.html) of version 0.27, which fetches the toolchain it needs the first time:
+
+```sh
+tree-sitter build --wasm -o kdl.wasm
+```
+
+Put `kdl.wasm` in the extension folder, and name it in the manifest with the file type:
+
+```toml
+[[languages]]
+name = "KDL"
+extensions = ["kdl"]
+
+[languages.grammar]
+wasm = "grammar/kdl.wasm"
+```
+
+Check the licence of the grammar and keep it beside the module. Vireo reads and compiles the module when the first file of the language is parsed, off the thread that draws, which takes between 5 and 65 ms, the more for the bigger grammars; a language that is not opened costs nothing.
+
+**2. Write queries.** `tree-sitter parse some-file.kdl` prints the nodes of a file; each query matches nodes and names them with a capture. Start with colors:
+
+```scheme
+(node name: (identifier) @tag)
+(prop key: (identifier) @property)
+(string) @string
+(number) @number
+(single_line_comment) @comment
+```
+
+and point the manifest at it:
+
+```toml
+[languages.queries]
+highlights = "queries/highlights.scm"
+```
+
+`folds`, `indents`, `injections` and `outline` work the same way; [Languages](../../crates/extensions/README.md#languages) lists what each one's captures mean. The outline gives the breadcrumbs and `@` in Go To something to show for a language that has no language server.
+
+**3. See it.** Load the folder with "Extensions: Develop Extension from Folder...", open a file and edit a query: each save reloads the extension and colors the open files again. A query that does not compile, or a capture no theme reads, is marked at its file and line in the Problems panel, and `vireo ext check` prints the same.
+
+A language that Vireo has can be extended the same way: name it, and add queries after its own.
+
+```toml
+[[languages]]
+name = "TOML"
+
+[languages.queries]
+highlights = "queries/extra.scm"   # patterns here win over the ones TOML already has
+```
 
 ## Pages and web pages
 
@@ -242,6 +302,19 @@ To make your own, create an extension, list the language in `activation`, and re
 
 It starts the first time its view is shown or a command runs; nothing of it runs before that.
 
+### A language pack
+
+`examples/extensions/kdl-language` adds [KDL](https://kdl.dev), which Vireo does not ship, with a short manifest, a 72 KB grammar and four short query files, with no script. It shows each part of a language:
+
+- **The grammar** is `grammar/kdl.wasm`, built from [tree-sitter-kdl](https://github.com/amaanq/tree-sitter-kdl) with `tree-sitter build --wasm`. Its licence is beside it.
+- **`highlights.scm`** colors node names as tags, and as keywords when the node opens a block; `key=value` keys as properties, `(type)` annotations as types, and gives the `/-` that comments out a node the color of a comment.
+- **`folds.scm`** folds blocks, multi-line strings and block comments; `//` lines on consecutive lines fold as one.
+- **`outline.scm`** lists the nodes that have a block. A node is named by its text up to the block (`@name` with `@body`), so `route "/health" method="GET"` and `route "/users/:id"` are told apart in the breadcrumbs and in `@`.
+- **`indents.scm`** says a block's lines are one level deeper than the line that opens it and that a closing brace goes back.
+- **`first_line`** takes a file whose first line is `/- kdl-version 2` as KDL whatever its name.
+
+Edit a query with the folder loaded for development and the open file is colored again on save.
+
 ### A debugger
 
 `examples/extensions/dart-debugger` debugs Dart with `dart debug_adapter`, the adapter that ships with the Dart SDK, in a 120-line manifest and sixty lines of Luau. Nothing in Vireo knows about Dart debugging: the session, breakpoints, stepping, variables and the console are the debug view's own. Read it in this order:
@@ -256,4 +329,4 @@ To debug another language, change the program, the arguments and the attributes:
 
 ## Examples
 
-[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), an extension that edits files, runs tasks and reads git to prepare a release (`release-helper`), a board that opens `*.board.json` files as a page with drag and drop (`kanban`), a dashboard page (`project-pulse`), a language tool for `.env` files with a dozen providers (`env-guard`), a debugger for Dart that wraps the adapter of the Dart SDK (`dart-debugger`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.
+[examples/extensions](../../examples/extensions) has a command extension (`word-count`), a larger one that uses key bindings, a menu item, a status bar item, settings and decorations (`margin-notes`), a sidebar view with a tree, a search field and pins that survive a restart (`session-files`), an extension that edits files, runs tasks and reads git to prepare a release (`release-helper`), a board that opens `*.board.json` files as a page with drag and drop (`kanban`), a dashboard page (`project-pulse`), a language tool for `.env` files with a dozen providers (`env-guard`), a debugger for Dart that wraps the adapter of the Dart SDK (`dart-debugger`), a language Vireo does not ship, from a grammar built to WebAssembly (`kdl-language`), a dark theme (`dusk-theme`) and a light theme (`harbor-light`). Copy one and change it.

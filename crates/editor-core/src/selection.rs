@@ -197,7 +197,20 @@ impl Selections {
     /// a non-empty selection to its start or end, and every other motion
     /// collapses to the moved head. The goal column survives only Up and Down.
     pub fn move_cursors(&mut self, rope: &Rope, motion: Motion, extend: bool, tab_width: usize) {
-        self.map(|s| moved(s, rope, motion, extend, tab_width));
+        self.move_cursors_with(rope, motion, extend, tab_width, &[]);
+    }
+
+    /// [`Selections::move_cursors`] with `words` as characters that belong to words, for the
+    /// word motions.
+    pub fn move_cursors_with(
+        &mut self,
+        rope: &Rope,
+        motion: Motion,
+        extend: bool,
+        tab_width: usize,
+        words: &[char],
+    ) {
+        self.map(|s| moved(s, rope, motion, extend, tab_width, words));
     }
 
     /// Moves every head with `step`, which takes a head and its goal column
@@ -226,7 +239,12 @@ impl Selections {
 
     /// Replaces the set with the word (or run of punctuation or whitespace) at `offset`.
     pub fn select_word_at(&mut self, rope: &Rope, offset: usize) {
-        let range = movement::word_range(rope, offset);
+        self.select_word_at_with(rope, offset, &[]);
+    }
+
+    /// [`Selections::select_word_at`] with `words` as characters that belong to words.
+    pub fn select_word_at_with(&mut self, rope: &Rope, offset: usize, words: &[char]) {
+        let range = movement::word_range_with(rope, offset, words);
         *self = Self::single(Selection::new(range.start, range.end));
     }
 
@@ -312,6 +330,7 @@ fn moved(
     motion: Motion,
     extend: bool,
     tab_width: usize,
+    words: &[char],
 ) -> Selection {
     let range = selection.range();
     let collapsing = !extend && !selection.is_empty();
@@ -321,8 +340,8 @@ fn moved(
         Motion::Right if collapsing => (range.end, None),
         Motion::Left => (movement::prev_grapheme(rope, head), None),
         Motion::Right => (movement::next_grapheme(rope, head), None),
-        Motion::WordLeft => (movement::prev_word_start(rope, head), None),
-        Motion::WordRight => (movement::next_word_end(rope, head), None),
+        Motion::WordLeft => (movement::prev_word_start_with(rope, head, words), None),
+        Motion::WordRight => (movement::next_word_end_with(rope, head, words), None),
         Motion::Up => {
             let (offset, goal) = movement::move_up(rope, head, selection.goal, tab_width);
             (offset, Some(goal))

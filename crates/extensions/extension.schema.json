@@ -337,6 +337,24 @@
       ],
       "type": "object"
     },
+    "GrammarContribution": {
+      "additionalProperties": false,
+      "description": "A grammar built to WebAssembly, so nothing is compiled on the machine of whoever uses it.\n\nBuild one with the tree-sitter CLI, in the folder of the grammar:\n`tree-sitter build --wasm -o kdl.wasm`. It is read and compiled the first time a file of\nthe language is opened, off the thread that draws, and compiled once however many files use it.",
+      "properties": {
+        "symbol": {
+          "description": "The name the grammar was generated under: the part after `tree_sitter_` in the function\nthe module exports. Read from the module when it holds one grammar, so it is only needed\nfor a module that holds several.",
+          "type": "string"
+        },
+        "wasm": {
+          "description": "Path of the `.wasm` file, relative to the extension folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wasm"
+      ],
+      "type": "object"
+    },
     "IconThemeContribution": {
       "additionalProperties": false,
       "description": "An icon theme file shipped by an extension.",
@@ -376,11 +394,40 @@
     },
     "LanguageContribution": {
       "additionalProperties": false,
-      "description": "File associations for a language Vireo already highlights.",
+      "description": "A language: a new one, or more for one Vireo or another extension already has.\n\nWith the name of an existing language (or one of its aliases) the contribution\nextends it: its extensions, file names and queries are added, and its comment\nmarkers and typing rules replace the ones the language has. Any other name is a\nlanguage of its own. A language without a `grammar` is only named: files get the\nlanguage, with comments and a language server, but no colors.\n\n```toml\n[[languages]]\nname = \"KDL\"\nextensions = [\"kdl\"]\nline_comment = \"// \"\nblock_comment = [\"/*\", \"*/\"]\nbrackets = [[\"{\", \"}\"], [\"(\", \")\"]]\n\n[languages.grammar]\nwasm = \"grammar/kdl.wasm\"\n\n[languages.queries]\nhighlights = \"queries/highlights.scm\"\nfolds = \"queries/folds.scm\"\noutline = \"queries/outline.scm\"\n```",
       "properties": {
+        "aliases": {
+          "default": [],
+          "description": "Other names the language answers to, such as the word after a Markdown code fence.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "block_comment": {
+          "description": "Opening and closing delimiters of a block comment: `[\"/*\", \"*/\"]`.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "brackets": {
+          "description": "Pairs of brackets as `[opening, closing]`, one ASCII character each. Typing the opening\none writes both, the bracket next to the cursor is shown with its partner, and a new\nline after the opening one is indented. When unset, `()`, `[]` and `{}`.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
         "extensions": {
           "default": [],
-          "description": "File extensions without the leading dot.",
+          "description": "File extensions without the leading dot, such as `kdl`. Compared ignoring case.",
           "items": {
             "type": "string"
           },
@@ -388,19 +435,64 @@
         },
         "file_names": {
           "default": [],
-          "description": "Exact file names, such as `Justfile`.",
+          "description": "Exact file names, such as `Justfile`. One `*` stands for any run of characters:\n`Dockerfile.*`. Compared ignoring case, and tried before the extensions.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
+        "first_line": {
+          "description": "A regular expression the first line of a file matches when it is of this language,\nfor files that neither their name nor a `#!` line gives away: `^//\\s*kdl-version`.",
+          "type": "string"
+        },
+        "grammar": {
+          "$ref": "#/$defs/GrammarContribution",
+          "description": "The parser of the language."
+        },
+        "indent_after": {
+          "description": "Characters other than the opening brackets after which a new line is indented, such as\nthe `:` of Python. When unset, `:`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "interpreters": {
+          "default": [],
+          "description": "Programs a `#!` line names for files of this language, without directory or version:\n`node` for `#!/usr/bin/env node`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "language_server": {
+          "description": "The `name` of the `[[language_servers]]` entry of this extension that serves the language,\nwhose `language` must be this one: it makes the pair a statement, and a mismatch an error.",
+          "type": "string"
+        },
         "line_comment": {
-          "description": "Overrides the line comment marker.",
+          "description": "Prefix that comments out a line, with the space that follows it: `\"// \"`.",
           "type": "string"
         },
         "name": {
-          "description": "Language name as Vireo shows it.",
+          "description": "Language name as Vireo shows it, and as code fences, injections and `onLanguage:`\nevents name it, ignoring case.",
           "type": "string"
+        },
+        "queries": {
+          "$ref": "#/$defs/QueriesContribution",
+          "description": "The queries of the language, written against its grammar."
+        },
+        "quotes": {
+          "description": "Characters that close themselves when typed, such as `\"`. When unset, `\"`, `'` and `` ` ``.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "word_chars": {
+          "description": "Characters that are part of a word besides letters, digits and `_`, one character each:\nwith `[\"-\"]`, moving by words, deleting a word and double-clicking take\n`requests-per-minute` whole. When unset, none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -507,6 +599,33 @@
           "description": "`webview`: Show web pages of its own in a tab."
         }
       ]
+    },
+    "QueriesContribution": {
+      "additionalProperties": false,
+      "description": "The tree-sitter queries of a language: files of patterns, each a path relative to the\nextension folder. For a language that already exists, they are added after its own, and where\ntwo patterns match the same text the later wins.",
+      "properties": {
+        "folds": {
+          "description": "What folds: `@fold` marks a node that spans lines, `@fold.comment`, `@fold.imports` and\n`@fold.region` say what the folded lines are, and one-line captures of comments or imports\non consecutive lines fold together. Without this, nodes that span lines fold.",
+          "type": "string"
+        },
+        "highlights": {
+          "description": "Colors. Captures name what the text is: `@keyword`, `@string`, `@comment`, `@function`,\n`@type`, `@constant`, `@number`, `@variable`, `@property`, `@operator`, `@punctuation`,\n`@attribute` and `@tag`, or a more specific name such as `@string.escape`, which the\nthemes color like the class before the dot. `vireo ext check` lists the names no\nclass takes.",
+          "type": "string"
+        },
+        "indents": {
+          "description": "How lines are indented: the lines inside a node captured as `@indent` are one level\ndeeper than the line it starts on, and a node captured as `@outdent`, such as a closing\nbrace, takes its line back to that level. Used for new lines.",
+          "type": "string"
+        },
+        "injections": {
+          "description": "Regions written in another language: `@injection.content` marks the text and\n`@injection.language` the node that names its language, or `(#set! injection.language\n\"name\")` fixes it.",
+          "type": "string"
+        },
+        "outline": {
+          "description": "The items breadcrumbs and the symbol picker list for a file a language server does not\nserve: `@item` marks a whole item (`@item.function`, `@item.class` and the other symbol\nkinds give it an icon) and `@name` its name. Several `@name` captures are joined with\nspaces, and when the pattern also captures `@body` the name is the text from `@name` up\nto `@body`, so a signature or a header names the item. Items nest by where they are in\nthe file.",
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "ServerContribution": {
       "additionalProperties": false,
@@ -933,7 +1052,7 @@
       "type": "array"
     },
     "languages": {
-      "description": "Contributed language associations.",
+      "description": "Contributed languages: their file rules, editing rules, grammar and queries.",
       "items": {
         "$ref": "#/$defs/LanguageContribution"
       },

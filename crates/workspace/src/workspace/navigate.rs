@@ -306,6 +306,15 @@ impl Workspace {
                 .capabilities()
                 .is_none_or(|capabilities| offered(capabilities.document_symbol_provider.as_ref()))
         }) else {
+            // No server to ask: the language may list its items itself.
+            let view = editor.read(cx);
+            if let Some((items, rope)) = view.outline_items() {
+                let symbols = super::tree_outline::symbols(&items, &rope, view.path());
+                let entries = symbol_entries(&symbols, PositionEncoding::Utf8, &rope);
+                picker
+                    .update(cx, |picker, cx| picker.set_symbols(entries, cx))
+                    .ok();
+            }
             return;
         };
         let request = server.document_symbols(&path);

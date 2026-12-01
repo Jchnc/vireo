@@ -135,6 +135,9 @@ impl Workspace {
             self.forget_found_tasks();
             self.refresh_ext_features(window, cx);
         }
+        if changes.languages {
+            self.refresh_languages(window, cx);
+        }
         self.refresh_providers(cx);
         // Scripts that start now read which folders are open without waiting for an event.
         self.publish_to_extensions(cx);
