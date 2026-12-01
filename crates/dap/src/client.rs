@@ -30,9 +30,6 @@ use crate::protocol::{
     Request, Terminate,
 };
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// How long an adapter gets to end after `disconnect` before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
@@ -203,7 +200,7 @@ impl Client {
                 )?;
                 drop(stdin);
                 let stream = connect_when_ready(port, &mut child).inspect_err(|_| {
-                    let _ = child.kill();
+                    let _ = vireo_platform::process::kill_tree(&mut child);
                 })?;
                 let writer = stream
                     .try_clone()
@@ -765,7 +762,7 @@ pub fn end_adapters(limit: Duration) {
 
 fn kill(shared: &Shared) {
     if let Some(child) = lock(&shared.child).as_mut()
-        && let Err(error) = child.kill()
+        && let Err(error) = vireo_platform::process::kill_tree(child)
     {
         tracing::debug!(%error, "the adapter was gone before it was killed");
     }
@@ -782,7 +779,7 @@ fn wait_for_exit(shared: &Shared) -> Option<i32> {
                 Ok(Some(status)) => return status.code(),
                 Err(_) => return None,
                 Ok(None) if started.elapsed() > SHUTDOWN_GRACE => {
-                    let _ = child.kill();
+                    let _ = vireo_platform::process::kill_tree(child);
                     return child.wait().ok().and_then(|status| status.code());
                 }
                 Ok(None) => {}
@@ -893,11 +890,7 @@ fn start_process(
         process.current_dir(cwd);
     }
     process.envs(command.env.iter().map(|(name, value)| (name, value)));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        process.creation_flags(CREATE_NO_WINDOW);
-    }
+    vireo_platform::process::background(&mut process);
     process
         .spawn()
         .map_err(|error| DapError::Spawn(error.to_string()))

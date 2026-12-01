@@ -11099,6 +11099,7 @@ dependencies = [
  "tracing",
  "vireo-jvm",
  "vireo-lsp",
+ "vireo-platform",
  "which",
 ]
 
@@ -11161,6 +11162,7 @@ dependencies = [
  "vireo-fs",
  "vireo-git",
  "vireo-language",
+ "vireo-platform",
  "zip",
 ]
 
@@ -11323,6 +11325,7 @@ dependencies = [
 name = "vireo-platform"
 version = "0.29.0"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

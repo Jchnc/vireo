@@ -10,6 +10,7 @@ pub mod fonts;
 pub mod frame;
 pub mod instance;
 pub mod priority;
+pub mod process;
 
 use std::path::PathBuf;
 
