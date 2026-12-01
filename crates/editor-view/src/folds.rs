@@ -665,8 +665,8 @@ mod tests {
     struct Plain;
 
     impl crate::sticky::LineRows for Plain {
-        fn start_of(&self, line: usize) -> usize {
-            line
+        fn end_of(&self, line: usize) -> usize {
+            line + 1
         }
 
         fn line_at(&self, row: usize) -> usize {

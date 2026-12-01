@@ -756,7 +756,9 @@ pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyE
         Block::Paragraph { content, .. } => div()
             .child(render_inline(content, ctx, id, None))
             .into_any_element(),
-        Block::Code { language, code, .. } => render_code(language.as_deref(), code, ctx, id, cx),
+        Block::Code { language, code, .. } => {
+            render_code(language.as_deref(), code, None, ctx, id, cx)
+        }
         Block::Quote { alert, blocks, .. } => render_quote(alert.as_deref(), blocks, ctx, id, cx),
         Block::List { start, items, .. } => v_flex()
             .gap_1()
@@ -838,7 +840,16 @@ fn plain_text(text: &str, ctx: &Ctx, id: &str, family: SharedString, fill: Hsla)
     .into_any_element()
 }
 
-fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App) -> AnyElement {
+/// A block of code, highlighted. The lines are numbered from `first_line` in a muted column of
+/// their own, which is no part of the text that is selected or copied, when it is given.
+pub(crate) fn render_code(
+    language: Option<&str>,
+    code: &str,
+    first_line: Option<u32>,
+    ctx: &Ctx,
+    id: &str,
+    cx: &App,
+) -> AnyElement {
     let highlights = language
         .map(|language| code_highlights(language, code, cx))
         .unwrap_or_default();
@@ -877,6 +888,27 @@ fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App
     if at < code.len() {
         runs.push(plain(code.len() - at));
     }
+    let text = div().whitespace_nowrap().child(SelectableText::new(
+        SharedString::from(format!("{id}-text")),
+        ctx.next_order(),
+        SharedString::from(code.to_owned()),
+        runs,
+        Vec::new(),
+        Rc::clone(&ctx.on_link),
+        ctx.selection,
+    ));
+    let numbers = first_line.map(|first| {
+        let lines = u32::try_from(code.lines().count().max(1)).unwrap_or(u32::MAX);
+        v_flex()
+            .flex_none()
+            .items_end()
+            .pr(zoomed(12.0))
+            .font_family(ctx.mono_font.clone())
+            .text_color(ctx.theme.muted_foreground.opacity(0.7))
+            .children(
+                (first..first.saturating_add(lines)).map(|number| div().child(number.to_string())),
+            )
+    });
     div()
         .id(SharedString::from(format!("{id}-code")))
         .w_full()
@@ -888,15 +920,7 @@ fn render_code(language: Option<&str>, code: &str, ctx: &Ctx, id: &str, cx: &App
         .border_color(ctx.theme.border)
         .text_size(zoomed(12.5))
         .line_height(zoomed(19.0))
-        .child(div().whitespace_nowrap().child(SelectableText::new(
-            SharedString::from(format!("{id}-text")),
-            ctx.next_order(),
-            SharedString::from(code.to_owned()),
-            runs,
-            Vec::new(),
-            Rc::clone(&ctx.on_link),
-            ctx.selection,
-        )))
+        .child(h_flex().items_start().children(numbers).child(text))
         .into_any_element()
 }
 

@@ -1132,6 +1132,7 @@ mod tests {
                 style.tab_width,
                 &inlays,
                 &HiddenLines::default(),
+                &crate::blocks::Blocks::default(),
             );
             for row in 0..buffer.line_count() {
                 let source = buffer.line(row).to_string();

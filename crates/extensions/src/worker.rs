@@ -40,6 +40,10 @@ pub(crate) enum Job {
     Document {
         key: String,
     },
+    /// The tab of a page was closed.
+    PageClosed {
+        key: String,
+    },
     /// A question for a language provider.
     Provide(Box<ProvideJob>),
     /// A setting changed to this value.
@@ -126,6 +130,7 @@ pub(crate) fn run(
             Job::View { view, event, seq } => vm.run_view_event(&view, event, seq),
             Job::Web { key, message } => vm.run_web_message(&key, &message),
             Job::Document { key } => vm.run_document_changed(&key),
+            Job::PageClosed { key } => vm.run_page_closed(&key),
             Job::Provide(job) => vm.run_provider(*job),
             Job::Setting { key, value } => vm.dispatch_setting(&key, &value),
             Job::Answer { id, answer } => vm.deliver(id, answer),
@@ -302,6 +307,12 @@ impl Vm {
     fn run_document_changed(&self, key: &str) {
         self.call(&format!("page `{key}`"), || {
             self.registry.views.document_changed(&self.lua, key)
+        });
+    }
+
+    fn run_page_closed(&self, key: &str) {
+        self.call(&format!("page `{key}`"), || {
+            self.registry.views.page_closed(key)
         });
     }
 
@@ -507,7 +518,15 @@ impl Vm {
             return;
         }
         let id = &self.extension.manifest.id;
-        let message = format!("{what} failed: {}", describe(&error));
+        let described = describe(&error);
+        let message = match crate::hints::permission_hint(
+            &described,
+            &self.extension.manifest,
+            &self.extension.dir,
+        ) {
+            Some(hint) => format!("{what} failed: {described}. {hint}"),
+            None => format!("{what} failed: {described}"),
+        };
         tracing::warn!("[{id}] {message}");
         self.profiler.error(&message);
         (self.sink)(Request::ScriptError {

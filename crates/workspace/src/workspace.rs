@@ -88,6 +88,7 @@ mod snippets;
 mod stash;
 mod state;
 mod surface_documents;
+mod surface_watch;
 mod symbols;
 mod sync;
 mod tab_drag;
@@ -639,7 +640,9 @@ impl Workspace {
             EditorEvent::SignatureHelpRequested { offset } => {
                 self.lsp_signature_help(editor, offset, window, cx);
             }
-            EditorEvent::InlineSuggestionRequested | EditorEvent::CodeLensClicked { .. } => {}
+            EditorEvent::InlineSuggestionRequested
+            | EditorEvent::CodeLensClicked { .. }
+            | EditorEvent::BlockClicked { .. } => {}
             EditorEvent::BlameRequested => self.load_blame(editor, cx),
             EditorEvent::CommitDetailsRequested { id } => {
                 Self::load_commit_details(editor, id, cx);
@@ -1732,8 +1735,9 @@ impl Workspace {
                 branch: self.branch_summary(cx),
                 task: self.task_status(),
                 remote: self.remote_badge(),
-                // With no editor to draw its items beside, the bar still carries the warning.
-                extra: extension_sync::slow_item(cx).into_iter().collect(),
+                // With no editor, the items that are not for one language still show, and with
+                // them the progress of what an extension is doing.
+                extra: self.extension_status_items(None, cx),
                 ..self.lsp_summary()
             },
             cx,

@@ -415,7 +415,8 @@ impl Workspace {
         } else {
             self.extensions.marks.insert(key, marks);
         }
-        for editor in self.items.iter().map(|item| item.editor.clone()) {
+        let editors: Vec<_> = self.items.iter().map(|item| item.editor.clone()).collect();
+        for editor in editors {
             if editor.read(cx).path() == Some(Path::new(file)) {
                 self.draw_extension_marks(&editor, Some(extension), cx);
             }
@@ -445,12 +446,13 @@ impl Workspace {
                 view.clear_adornments(&SharedString::from(extension.to_owned()), cx);
             });
         }
+        self.clear_extension_rows(extension, cx);
     }
 
     /// Draws the marks extensions set for the file of `editor`: those of
     /// `only`, or of every extension.
     pub(super) fn draw_extension_marks(
-        &self,
+        &mut self,
         editor: &Entity<EditorView>,
         only: Option<&str>,
         cx: &mut Context<Self>,
@@ -469,15 +471,17 @@ impl Workspace {
                 .collect(),
         };
         for owner in owners {
-            let marks = self
+            let set = self
                 .extensions
                 .marks
                 .get(&(owner.clone(), path.clone()))
-                .map(|marks| adornments_of(marks))
-                .unwrap_or_default();
+                .cloned()
+                .unwrap_or_else(|| Arc::from([]));
+            let marks = adornments_of(&set);
             editor.update(cx, |view, cx| {
-                view.set_adornments(SharedString::from(owner), marks, cx);
+                view.set_adornments(SharedString::from(owner.clone()), marks, cx);
             });
+            self.draw_extension_rows(editor, &owner, &set, cx);
         }
     }
 
@@ -567,6 +571,7 @@ fn adornments_of(marks: &[Decoration]) -> Arc<[Adornment]> {
                 DecorationKind::Highlight => AdornmentKind::Band,
                 DecorationKind::After(text) => AdornmentKind::After(text.clone().into()),
                 DecorationKind::Icon(name) => AdornmentKind::Icon(icon_path(name)?),
+                DecorationKind::Rows { .. } => return None,
                 DecorationKind::Underline => AdornmentKind::Underline {
                     end_column: if mark.end.line == mark.start.line {
                         mark.end.column as usize

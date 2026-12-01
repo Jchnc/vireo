@@ -35,6 +35,28 @@ impl Tone {
     }
 }
 
+/// Which side of its line a block of rows sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsSide {
+    /// Between the line above and this one.
+    Above,
+    /// Between this line and the one below.
+    Below,
+}
+
+/// A piece of text in a row, which a click may turn into a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// What is written.
+    pub text: String,
+    /// Its color.
+    pub tone: Tone,
+    /// The command of the extension a click runs; none leaves the text as it is.
+    pub command: Option<String>,
+    /// What the command gets as `ctx.args`.
+    pub args: Option<serde_json::Value>,
+}
+
 /// What a decoration draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecorationKind {
@@ -46,6 +68,14 @@ pub enum DecorationKind {
     Icon(String),
     /// A line under the text from `start` to `end`.
     Underline,
+    /// Rows of text between lines, which are no part of the document: each row is a list of
+    /// pieces.
+    Rows {
+        /// Above the line or below it.
+        side: RowsSide,
+        /// The rows, top to bottom.
+        rows: Vec<Vec<Piece>>,
+    },
 }
 
 /// One mark in a document.

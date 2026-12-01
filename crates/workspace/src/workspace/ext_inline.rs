@@ -1,5 +1,5 @@
 //! What providers of extensions show inside the editor: the suggestion of text after the cursor,
-//! which Tab writes, and the code lenses after declarations.
+//! which Tab writes, the code lenses above declarations and the rows scripts leave between lines.
 //!
 //! A suggestion is asked for when typing pauses, or at once when the person asks with a key, and
 //! only of providers that registered for typing; the question is withdrawn as soon as the text or
@@ -9,8 +9,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::Value;
-use vireo_editor_view::{CodeLens, EditorEvent, EditorView};
-use vireo_extensions::{Provided, ProviderInfo, ProviderKind, Query};
+use vireo_editor_view::{
+    Block, BlockRow, BlockSegment, BlockSide, BlockTone, CodeLens, EditorEvent, EditorView,
+};
+use vireo_extensions::{
+    Decoration, DecorationKind, Provided, ProviderInfo, ProviderKind, Query, RowsSide, Tone,
+};
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{Context, Entity, EntityId, Task, Window};
 use vireo_ui::toast::Toast;
@@ -33,6 +37,60 @@ pub(super) struct Inline {
     /// What a click does, for each document with lenses: what the lenses of each entry do,
     /// title by title.
     clicks: HashMap<EntityId, Vec<Vec<Option<Click>>>>,
+    /// What a click does on the rows an extension left in a document: for each document and
+    /// extension, the clickable pieces of each block, in order.
+    row_clicks: HashMap<(EntityId, String), Vec<Vec<Click>>>,
+}
+
+/// The block rows among `marks`, and what each clickable piece of each block does.
+fn rows_of(marks: &[Decoration]) -> (Vec<Block>, Vec<Vec<Click>>) {
+    let mut blocks = Vec::new();
+    let mut clicks = Vec::new();
+    for mark in marks {
+        let DecorationKind::Rows { side, rows } = &mark.kind else {
+            continue;
+        };
+        let mut mine = Vec::new();
+        let mut shown = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut segments = Vec::with_capacity(row.len());
+            for piece in row {
+                let tone = match piece.tone {
+                    Tone::Accent => BlockTone::Accent,
+                    Tone::Info => BlockTone::Info,
+                    Tone::Success => BlockTone::Success,
+                    Tone::Warning => BlockTone::Warning,
+                    Tone::Error => BlockTone::Error,
+                    Tone::Muted => BlockTone::Muted,
+                };
+                segments.push(match &piece.command {
+                    Some(command) => {
+                        mine.push((command.clone(), piece.args.clone()));
+                        BlockSegment {
+                            action: Some(mine.len() - 1),
+                            ..BlockSegment::text(piece.text.clone(), tone)
+                        }
+                    }
+                    None => BlockSegment::text(piece.text.clone(), tone),
+                });
+            }
+            shown.push(BlockRow {
+                segments,
+                indented: true,
+            });
+        }
+        blocks.push(Block {
+            id: clicks.len(),
+            line: mark.start.line as usize,
+            side: match side {
+                RowsSide::Above => BlockSide::Above,
+                RowsSide::Below => BlockSide::Below,
+            },
+            rows: shown,
+        });
+        clicks.push(mine);
+    }
+    (blocks, clicks)
 }
 
 /// The lenses providers gave, one entry for each line, and what each title does when clicked.
@@ -78,6 +136,7 @@ impl Inline {
         self.suggestions.remove(&id);
         self.lens_tasks.remove(&id);
         self.clicks.remove(&id);
+        self.row_clicks.retain(|(document, _), _| *document != id);
     }
 }
 
@@ -97,6 +156,23 @@ impl Workspace {
             }
             EditorEvent::CodeLensClicked { entry, item } => {
                 self.code_lens_clicked(editor, (entry, item), window, cx);
+            }
+            EditorEvent::BlockClicked {
+                ref owner,
+                block,
+                action,
+            } => {
+                let key = (self.doc_id(editor), owner.to_string());
+                let click = self
+                    .ext_inline
+                    .row_clicks
+                    .get(&key)
+                    .and_then(|blocks| blocks.get(block))
+                    .and_then(|actions| actions.get(action))
+                    .cloned();
+                if let Some(click) = click {
+                    Self::run_click(editor, click, window, cx);
+                }
             }
             _ => return false,
         }
@@ -212,7 +288,7 @@ impl Workspace {
             self.ext_inline.lens_tasks.remove(&id);
             if self.ext_inline.clicks.remove(&id).is_some() {
                 let version = editor.read(cx).editor().buffer().version();
-                editor.update(cx, |view, cx| view.set_code_lenses(version, Vec::new(), cx));
+                editor.update(cx, |view, cx| view.set_code_lenses(version, &[], cx));
             }
             return;
         }
@@ -235,7 +311,7 @@ impl Workspace {
                 let (lenses, clicks) = lens_entries(collected.into_answers(cx));
                 this.ext_inline.lens_tasks.remove(&editor.entity_id());
                 this.ext_inline.clicks.insert(editor.entity_id(), clicks);
-                editor.update(cx, |view, cx| view.set_code_lenses(version, lenses, cx));
+                editor.update(cx, |view, cx| view.set_code_lenses(version, &lenses, cx));
             });
         });
         self.ext_inline.lens_tasks.insert(id, task);
@@ -257,12 +333,54 @@ impl Workspace {
             .and_then(|titles| titles.get(item))
             .cloned()
             .flatten();
-        let Some((command, args)) = click else {
-            return;
-        };
+        if let Some(click) = click {
+            Self::run_click(editor, click, window, cx);
+        }
+    }
+
+    /// Runs the command a click on a lens or a row asks for.
+    fn run_click(
+        editor: &Entity<EditorView>,
+        (command, args): Click,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let context = command_context(editor, cx);
         if let Err(message) = extensions::run_command_with(&command, args, context, cx) {
             window.push_notification(Toast::error(message), cx);
+        }
+    }
+
+    /// Shows the rows among `marks`, which `owner` set for the document of `editor`, between
+    /// its lines in place of the rows it showed.
+    pub(super) fn draw_extension_rows(
+        &mut self,
+        editor: &Entity<EditorView>,
+        owner: &str,
+        marks: &[Decoration],
+        cx: &mut Context<Self>,
+    ) {
+        let (blocks, clicks) = rows_of(marks);
+        let key = (editor.entity_id(), owner.to_owned());
+        if clicks.is_empty() {
+            self.ext_inline.row_clicks.remove(&key);
+        } else {
+            self.ext_inline.row_clicks.insert(key, clicks);
+        }
+        editor.update(cx, |view, cx| {
+            let version = view.editor().buffer().version();
+            view.set_blocks(owner.to_owned().into(), version, blocks, cx);
+        });
+    }
+
+    /// Takes the rows of `owner` away from every document.
+    pub(super) fn clear_extension_rows(&mut self, owner: &str, cx: &mut Context<Self>) {
+        self.ext_inline
+            .row_clicks
+            .retain(|(_, name), _| name != owner);
+        let owner = owner.to_owned().into();
+        for editor in self.items.iter().map(|item| item.editor.clone()) {
+            editor.update(cx, |view, cx| view.clear_blocks(&owner, cx));
         }
     }
 }
