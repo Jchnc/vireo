@@ -345,8 +345,9 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
         Event::Found(update) => {
             let release = update.release.clone();
             Toast::info(format!(
-                "Vireo {} is out. This copy was not installed by Vireo's installer, so it does not update itself.",
-                update.release.version
+                "Vireo {} is out. {}",
+                update.release.version,
+                self_update_note()
             ))
             .title("Update available")
             .action("Release Notes", ButtonKind::Primary, move |window, cx| {
@@ -371,6 +372,15 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
         }
     };
     window.push_notification(toast.replacing::<UpdateToast>(), cx);
+}
+
+/// Why a copy that finds an update leaves it to the person to install.
+const fn self_update_note() -> &'static str {
+    if cfg!(windows) {
+        "This copy was not installed by Vireo's installer, so it does not update itself."
+    } else {
+        "Vireo does not update itself on this system yet: download the new version from its release page."
+    }
 }
 
 /// Names the toast of an update, so that a newer one replaces it.
