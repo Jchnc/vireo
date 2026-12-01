@@ -116,6 +116,11 @@ pub fn run(
     let built = build(root, target, version)?;
     let exe = stage.join("vireo.exe");
     fs::copy(&built, &exe).with_context(|| format!("could not copy {}", built.display()))?;
+    // The symbols the crash log's backtraces are read with; they match the program by an id in
+    // it, which embedding the manifest leaves alone.
+    let symbols = built.with_extension("pdb");
+    fs::copy(&symbols, stage.join("vireo.pdb"))
+        .with_context(|| format!("could not copy {}", symbols.display()))?;
     embed_manifest(root, &exe)?;
     verify_program(&exe)?;
     licenses(root, &stage)?;
@@ -261,6 +266,7 @@ fn portable_zip(zip: &Path, stage: &Path) -> Result<PathBuf> {
     let mut entries = Vec::new();
     for name in [
         "vireo.exe",
+        "vireo.pdb",
         "LICENSE-MIT",
         "LICENSE-APACHE",
         "THIRD-PARTY-LICENSES.html",

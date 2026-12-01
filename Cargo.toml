@@ -197,7 +197,15 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "symbols"
+# The line numbers of Vireo's own crates go in a `vireo.pdb` beside the program, which the program
+# itself does not grow by, and which Windows reads to name the file and line of each frame of a
+# backtrace in `crash.log`. Without a PDB, or with the symbols stripped, a release build's
+# backtraces have no names at all. The other crates keep only the names of their functions.
+debug = "line-tables-only"
+strip = "none"
+
+[profile.release.package."*"]
+debug = false
 
 # Biome's formatters are big and run in the background, so they are built for size: a
 # quarter smaller, and a tenth slower on 500 KB of JavaScript, which still takes 50 ms.
