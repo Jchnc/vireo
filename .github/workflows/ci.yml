@@ -18,12 +18,18 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
+  # Fontconfig is loaded when the program runs, which keeps the program from
+  # needing its development files to link (the Windows build ignores it).
+  RUST_FONTCONFIG_DLOPEN: "1"
 
 jobs:
   check:
     name: Check (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # A platform that is not yet known to pass reports its result without
+    # holding up the "CI" check below.
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +38,13 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
+            experimental: false
+          # Linux has never run the tests of the suite on a real machine: the
+          # code was only built for it from Windows. Once this entry is green,
+          # set experimental to false so that it is required too.
+          - name: Linux
+            os: ubuntu-latest
+            experimental: true
     defaults:
       run:
         shell: bash
@@ -44,6 +57,15 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustc --version --verbose
 
+      # What GPUI links against on Linux: the X server's client library and
+      # the keyboard library. Fontconfig is opened at run time instead of being
+      # linked (RUST_FONTCONFIG_DLOPEN), and the rest is built from source.
+      - name: Install the Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev             libwayland-dev libfontconfig-dev pkg-config cmake
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
@@ -51,7 +73,9 @@ jobs:
           # Pull requests read the cache of main but do not fill it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The same on every platform, so once is enough.
       - name: Format
+        if: matrix.name == 'Windows'
         run: cargo fmt --all --check
 
       - name: Clippy
