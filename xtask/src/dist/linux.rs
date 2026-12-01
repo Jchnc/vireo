@@ -1,0 +1,295 @@
+//! The Linux release: one archive that holds the program, its licenses, a desktop entry, its
+//! icons and a script that installs them.
+//!
+//! ```text
+//! Vireo-0.29.0-x86_64-linux.tar.gz
+//! SHA256SUMS.txt
+//! ```
+//!
+//! Linux does not update itself yet, so there is no installer and no signed feed: a person
+//! downloads the archive from the release page, and the program tells them when a newer one is
+//! out.
+
+use std::env;
+use std::fs::{self, File};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use vireo_update::Version;
+
+use super::{Options, build, licenses, write_checksums};
+use crate::icon;
+
+/// The sizes of the icon the desktop picks from, by where it shows it.
+const ICON_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
+
+/// The mode of a file anyone may read, and of one anyone may run.
+const FILE: u32 = 0o644;
+const PROGRAM: u32 = 0o755;
+
+/// One file of the archive.
+struct Entry {
+    /// Where it lies in the folder the archive unpacks to.
+    path: String,
+    bytes: Vec<u8>,
+    mode: u32,
+}
+
+impl Entry {
+    fn new(path: impl Into<String>, bytes: Vec<u8>, mode: u32) -> Self {
+        Self {
+            path: path.into(),
+            bytes,
+            mode,
+        }
+    }
+}
+
+/// The name of the archive, and of the folder it unpacks to.
+fn stem(version: &Version) -> String {
+    format!("Vireo-{version}-{}-linux", env::consts::ARCH)
+}
+
+/// What `cargo xtask dist` does on Linux.
+pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
+    let version = &options.version;
+    let dist = target.join("dist");
+    let stage = dist.join("stage");
+    if stage.exists() {
+        fs::remove_dir_all(&stage)?;
+    }
+    fs::create_dir_all(&stage)?;
+    println!("== Vireo {version}");
+    if options.sign_key.is_some() {
+        println!("-- Linux does not update itself yet, so there is no feed to sign");
+    }
+
+    let built = build(root, target, version)?;
+    fs::copy(&built, stage.join("vireo"))
+        .with_context(|| format!("could not copy {}", built.display()))?;
+    licenses(root, &stage)?;
+
+    let name = format!("{}.tar.gz", stem(version));
+    println!("-- {name}");
+    let archive = dist.join(&name);
+    write_tar_gz(&archive, &stem(version), &entries(root, &stage)?)?;
+    write_checksums(&dist, [archive.as_path()])?;
+    println!("== done: {}", dist.display());
+    Ok(())
+}
+
+/// Everything the archive holds, from the program and the licenses in `stage` and the files of
+/// `packaging/linux`.
+fn entries(root: &Path, stage: &Path) -> Result<Vec<Entry>> {
+    let packaging = root.join("packaging").join("linux");
+    let read = |folder: &Path, name: &str| {
+        fs::read(folder.join(name))
+            .with_context(|| format!("could not read {}", folder.join(name).display()))
+    };
+    let mut entries = vec![
+        Entry::new("vireo", read(stage, "vireo")?, PROGRAM),
+        Entry::new("install.sh", read(&packaging, "install.sh")?, PROGRAM),
+        Entry::new("README.txt", read(&packaging, "README.txt")?, FILE),
+        Entry::new(
+            "share/applications/vireo.desktop",
+            read(&packaging, "vireo.desktop")?,
+            FILE,
+        ),
+        Entry::new(
+            "share/icons/hicolor/scalable/apps/vireo.svg",
+            read(
+                &root.join("crates").join("app").join("resources"),
+                "icon.svg",
+            )?,
+            FILE,
+        ),
+    ];
+    for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
+        entries.push(Entry::new(name, read(root, name)?, FILE));
+    }
+    entries.push(Entry::new(
+        "THIRD-PARTY-LICENSES.html",
+        read(stage, "THIRD-PARTY-LICENSES.html")?,
+        FILE,
+    ));
+    for (size, png) in icon::pngs(root, &ICON_SIZES)? {
+        entries.push(Entry::new(
+            format!("share/icons/hicolor/{size}x{size}/apps/vireo.png"),
+            png,
+            FILE,
+        ));
+    }
+    Ok(entries)
+}
+
+/// When the files of the archive say they were made: `SOURCE_DATE_EPOCH` for a build that is
+/// meant to be reproduced, else now.
+fn made_at() -> u64 {
+    env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|seconds| seconds.trim().parse().ok())
+        .unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs())
+        })
+}
+
+/// Writes `entries` to a gzip-compressed tar at `path`, all in a folder named `top`, owned by
+/// nobody in particular.
+fn write_tar_gz(path: &Path, top: &str, entries: &[Entry]) -> Result<()> {
+    if entries.is_empty() {
+        bail!("the archive has no files");
+    }
+    let file =
+        File::create(path).with_context(|| format!("could not create {}", path.display()))?;
+    let mut tar = tar::Builder::new(GzEncoder::new(file, Compression::best()));
+    let time = made_at();
+    for entry in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(u64::try_from(entry.bytes.len())?);
+        header.set_mode(entry.mode);
+        header.set_mtime(time);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_entry_type(tar::EntryType::Regular);
+        tar.append_data(
+            &mut header,
+            format!("{top}/{}", entry.path),
+            entry.bytes.as_slice(),
+        )
+        .with_context(|| format!("could not add {}", entry.path))?;
+    }
+    tar.into_inner()?
+        .finish()
+        .map_err(|err| anyhow!("could not finish the archive: {err}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+
+    use flate2::read::GzDecoder;
+
+    use super::*;
+
+    fn root() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the workspace")
+            .to_path_buf()
+    }
+
+    /// The names, modes and bytes of the files of a `.tar.gz`.
+    fn unpack(path: &Path) -> Vec<(String, u32, Vec<u8>)> {
+        let mut archive = tar::Archive::new(GzDecoder::new(File::open(path).expect("a file")));
+        archive
+            .entries()
+            .expect("entries")
+            .map(|entry| {
+                let mut entry = entry.expect("an entry");
+                let name = entry.path().expect("a path").to_string_lossy().into_owned();
+                let mode = entry.header().mode().expect("a mode");
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).expect("bytes");
+                (name, mode, bytes)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_archive_is_named_for_the_version_and_the_machine() {
+        let version: Version = "0.29.0".parse().expect("a version");
+        let name = stem(&version);
+        assert!(name.starts_with("Vireo-0.29.0-"));
+        assert!(name.ends_with("-linux"));
+        assert!(name.contains(env::consts::ARCH));
+    }
+
+    #[test]
+    fn files_keep_their_modes_inside_one_folder() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("a.tar.gz");
+        write_tar_gz(
+            &path,
+            "Vireo-1.0.0-x86_64-linux",
+            &[
+                Entry::new("vireo", vec![1, 2, 3], PROGRAM),
+                Entry::new("share/a.txt", b"hello".to_vec(), FILE),
+            ],
+        )
+        .expect("an archive");
+        assert_eq!(
+            unpack(&path),
+            [
+                (
+                    "Vireo-1.0.0-x86_64-linux/vireo".to_owned(),
+                    PROGRAM,
+                    vec![1, 2, 3]
+                ),
+                (
+                    "Vireo-1.0.0-x86_64-linux/share/a.txt".to_owned(),
+                    FILE,
+                    b"hello".to_vec()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_archive_without_files_is_an_error() {
+        let dir = tempfile::tempdir().expect("a folder");
+        assert!(write_tar_gz(&dir.path().join("a.tar.gz"), "Vireo", &[]).is_err());
+    }
+
+    #[test]
+    fn the_release_holds_what_the_install_script_looks_for() {
+        let stage = tempfile::tempdir().expect("a folder");
+        fs::write(stage.path().join("vireo"), b"program").expect("a file");
+        fs::write(stage.path().join("THIRD-PARTY-LICENSES.html"), b"licenses").expect("a file");
+        let names: Vec<String> = entries(&root(), stage.path())
+            .expect("entries")
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        for expected in [
+            "vireo",
+            "install.sh",
+            "README.txt",
+            "LICENSE-MIT",
+            "LICENSE-APACHE",
+            "THIRD-PARTY-LICENSES.html",
+            "share/applications/vireo.desktop",
+            "share/icons/hicolor/scalable/apps/vireo.svg",
+            "share/icons/hicolor/16x16/apps/vireo.png",
+            "share/icons/hicolor/512x512/apps/vireo.png",
+        ] {
+            assert!(names.iter().any(|name| name == expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn the_desktop_entry_names_the_window_class_and_the_icon() {
+        let text =
+            fs::read_to_string(root().join("packaging/linux/vireo.desktop")).expect("a file");
+        for line in [
+            "Icon=vireo",
+            "StartupWMClass=vireo",
+            "Exec=vireo %f",
+            "Type=Application",
+        ] {
+            assert!(text.lines().any(|found| found == line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_install_script_has_unix_line_endings() {
+        let script = fs::read(root().join("packaging/linux/install.sh")).expect("a file");
+        assert!(script.starts_with(b"#!/bin/sh\n"));
+        assert!(!script.contains(&b'\r'));
+    }
+}

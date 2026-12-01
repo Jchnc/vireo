@@ -20,17 +20,28 @@ const SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 /// The largest size drawn from the small design.
 const LAST_SMALL: u32 = 32;
 
-pub fn run(root: &Path) -> Result<()> {
-    let resources = root.join("crates").join("app").join("resources");
+/// Where the designs are.
+fn resources(root: &Path) -> std::path::PathBuf {
+    root.join("crates").join("app").join("resources")
+}
+
+/// The icon as a PNG at each of `sizes`, each from the design that suits it.
+pub fn pngs(root: &Path, sizes: &[u32]) -> Result<Vec<(u32, Vec<u8>)>> {
+    let resources = resources(root);
     let large = read(&resources.join("icon.svg"))?;
     let small = read(&resources.join("icon-small.svg"))?;
-    let images = SIZES
+    sizes
         .iter()
         .map(|&size| {
             let design = if size <= LAST_SMALL { &small } else { &large };
             render(design, size).map(|png| (size, png))
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect()
+}
+
+pub fn run(root: &Path) -> Result<()> {
+    let resources = resources(root);
+    let images = pngs(root, &SIZES)?;
     let target = resources.join("vireo.ico");
     fs::write(&target, ico(&images))
         .with_context(|| format!("could not write {}", target.display()))?;

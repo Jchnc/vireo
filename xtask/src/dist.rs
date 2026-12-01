@@ -1,9 +1,9 @@
-//! `cargo xtask dist`: the Windows release.
+//! `cargo xtask dist`: the release of the system it runs on.
 //!
-//! It builds the release program, gives it its manifest, collects the
-//! licenses of what it is made of, and makes what is shipped: a portable zip
-//! and, when Inno Setup is installed, a per-user installer. With a signing key
-//! it also writes the update feed that lists both, each file signed.
+//! On Windows it builds the release program, gives it its manifest, collects
+//! the licenses of what it is made of, and makes what is shipped: a portable
+//! zip and, when Inno Setup is installed, a per-user installer. With a signing
+//! key it also writes the update feed that lists both, each file signed.
 //!
 //! Everything lands in `dist` under the target folder:
 //!
@@ -13,6 +13,8 @@
 //! SHA256SUMS.txt
 //! feed.json                      (with --sign-key)
 //! ```
+//!
+//! On Linux it makes one archive and its checksum, see [`linux`].
 
 use std::env;
 use std::ffi::OsString;
@@ -29,6 +31,8 @@ use vireo_update::{KeyPair, Version, platform, sha256_file};
 
 use crate::keys;
 use crate::tools;
+
+mod linux;
 
 /// The variable that sets the version a build reports, in the program, in
 /// its version resource and in the names of the files.
@@ -119,10 +123,13 @@ pub fn run(
     args: impl Iterator<Item = String>,
     default_version: &str,
 ) -> Result<()> {
-    if !cfg!(windows) {
-        bail!("dist makes the Windows release and runs on Windows");
+    if !cfg!(windows) && !cfg!(target_os = "linux") {
+        bail!("dist makes the Windows and the Linux release and runs on those");
     }
     let options = parse(args, default_version)?;
+    if cfg!(target_os = "linux") {
+        return linux::run(root, target, &options);
+    }
     let version = &options.version;
     // Found out before the long build, not after it.
     let keys = options
@@ -161,7 +168,7 @@ pub fn run(
         Some(path) => artifacts.push((AssetKind::Installer, path)),
         None => println!("-- no installer was made"),
     }
-    write_checksums(&dist, &artifacts)?;
+    write_checksums(&dist, artifacts.iter().map(|(_, path)| path.as_path()))?;
     match &keys {
         Some(keys) => write_feed(&dist, &options, &artifacts, keys)?,
         None => println!(
@@ -183,6 +190,7 @@ fn build(root: &Path, target: &Path, version: &Version) -> Result<PathBuf> {
     let status = Command::new("cargo")
         .args(["build", "--release", "--package", "vireo-app"])
         .env(VERSION_VAR, version.to_string())
+        // Only a Windows program has a console to turn off.
         .env(GUI_VAR, "1")
         .current_dir(root)
         .status()
@@ -190,7 +198,9 @@ fn build(root: &Path, target: &Path, version: &Version) -> Result<PathBuf> {
     if !status.success() {
         bail!("`cargo build --release` exited with {status}");
     }
-    let exe = target.join("release").join("vireo.exe");
+    let exe = target
+        .join("release")
+        .join(format!("vireo{}", env::consts::EXE_SUFFIX));
     if !exe.is_file() {
         bail!("{} was not built", exe.display());
     }
@@ -366,9 +376,10 @@ fn installer(
     Ok(Some(dist.join(format!("{stem}.exe"))))
 }
 
-fn write_checksums(dist: &Path, artifacts: &[(AssetKind, PathBuf)]) -> Result<()> {
+/// Writes `SHA256SUMS.txt`, one line for each of `files`.
+fn write_checksums<'a>(dist: &Path, files: impl IntoIterator<Item = &'a Path>) -> Result<()> {
     let mut text = String::new();
-    for (_, path) in artifacts {
+    for path in files {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         writeln!(text, "{}  {name}", sha256_file(path)?)?;
     }
