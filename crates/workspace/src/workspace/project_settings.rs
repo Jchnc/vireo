@@ -434,6 +434,7 @@ impl Workspace {
         self.apply_requests_settings(cx);
         let history = local_history::limits(&self.window_settings.local_history);
         for project in &self.projects {
+        self.sync_trust(window, cx);
             project
                 .scm
                 .panel

@@ -27,8 +27,9 @@ use crate::tasks::Task;
 use crate::tasks::detect::{TargetKind, read_targets};
 use crate::tasks::runnable::{Select, Setup, rust_name};
 use crate::tasks::status::Outcome;
-use crate::workspace::Workspace;
+use crate::trust::Limit;
 use crate::workspace::tasks::notify;
+use crate::workspace::{Workspace, restricted};
 
 /// What to debug.
 #[derive(Clone)]
@@ -285,6 +286,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if restricted::blocked(&mut self.restricted, root, Limit::Debugging, window, cx) {
+            return;
+        }
         // An entry of the launch file for a program of Java or Kotlin is built like the rest.
         let launch = match launch {
             Launch::Config(config) => jvm::from_config(config, root)

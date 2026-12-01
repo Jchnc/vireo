@@ -21,7 +21,7 @@ use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{AppContext as _, Context, Div, Entity, InteractiveElement as _, Window};
 use vireo_ui::toast::Toast;
 
-use super::{TerminalPanel, Workspace};
+use super::{TerminalPanel, Workspace, restricted};
 use crate::actions::{
     ConfigureTasks, RestartTask, RunBuildTask, RunTask, RunTestTask, ShowTaskOutput, TerminateTask,
 };
@@ -39,6 +39,7 @@ use crate::tasks::runnable::results;
 use crate::tasks::status::Outcome;
 use crate::tasks::store::{Reported, Store};
 use crate::tasks::{Group, Task};
+use crate::trust::Limit;
 
 /// What the question before closing a folder says of the tasks `running` in it.
 pub(super) fn running_tasks_message(running: &[String]) -> String {
@@ -621,13 +622,17 @@ impl Workspace {
         });
     }
 
-    /// Why `task` cannot run, when the folder it runs in is on a host that only transfers files.
+    /// Why `task` cannot run, when the folder it runs in is restricted or is on a host that only
+    /// transfers files.
     fn task_blocked(&self, task: &Task, cx: &Context<Self>) -> Option<String> {
         let cwd = task
             .cwd
             .clone()
             .or_else(|| task.scope.as_ref().map(|scope| scope.root.clone()))
             .or_else(|| self.active_project(cx).map(|project| project.root.clone()))?;
+        if let Some(reason) = restricted::restriction(&cwd, Limit::Tasks, cx) {
+            return Some(reason.to_owned());
+        }
         self.files_only_host(&cwd)
             .map(|host| files_only_reason(&host))
     }
@@ -733,6 +738,9 @@ impl Workspace {
             };
             root
         };
+        if restricted::blocked(&mut self.restricted, &cwd, Limit::Tasks, window, cx) {
+            return;
+        }
         if let Some(host) = self.files_only_host(&cwd) {
             // Said instead of starting a terminal that could only fail.
             window.push_notification(

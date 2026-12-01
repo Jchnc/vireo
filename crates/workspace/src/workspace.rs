@@ -73,6 +73,7 @@ mod remote;
 mod renames;
 mod reopen;
 mod requests;
+mod restricted;
 mod save_conflict;
 mod saved_groups;
 mod scratch;
@@ -339,6 +340,8 @@ pub struct Workspace {
     parts: parts::Parts,
     _search_events: Subscription,
     close_confirmed: bool,
+    /// What the window keeps of Restricted Mode.
+    restricted: restricted::Restricted,
     /// The window this workspace is shown in.
     window: AnyWindowHandle,
 }
@@ -452,6 +455,7 @@ impl Workspace {
             menu_bar,
             parts: parts::Parts::new(cx),
             close_confirmed: false,
+            restricted: restricted::Restricted::default(),
             window: window.window_handle(),
         };
         this.start_background_jobs(window, cx);
@@ -1722,6 +1726,7 @@ impl Workspace {
             summary.activity = Some(activity.to_string());
         }
         summary.remote = self.remote_badge();
+        summary.restricted = self.is_restricted(cx);
         let width = window.viewport_size().width;
         let bar = status_bar::render(&shown, &summary, width, window, cx).into_any_element();
         (bar, Some((editor, shown)))
@@ -1735,6 +1740,7 @@ impl Workspace {
                 branch: self.branch_summary(cx),
                 task: self.task_status(),
                 remote: self.remote_badge(),
+                restricted: self.is_restricted(cx),
                 // With no editor, the items that are not for one language still show, and with
                 // them the progress of what an extension is doing.
                 extra: self.extension_status_items(None, cx),
@@ -1762,6 +1768,10 @@ impl Workspace {
     /// Handlers of the workspace's own commands.
     fn workbench_actions(root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(Self::new_file))
+            .on_action(cx.listener(Self::trust_folder))
+            .on_action(cx.listener(Self::keep_restricted))
+            .on_action(cx.listener(Self::manage_trust))
+            .on_action(cx.listener(Self::show_restrictions))
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::open_folder_in_new_window))
@@ -1947,6 +1957,7 @@ impl Render for Workspace {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title)
+            .children(self.trust_bar(cx))
             .child(
                 h_flex()
                     .flex_1()

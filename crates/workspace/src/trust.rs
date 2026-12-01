@@ -48,27 +48,11 @@ impl Limit {
     /// What it is called in a list.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Tasks => "Tasks",
-            Self::Debugging => "Debugging",
-            Self::Tests => "Tests",
-            Self::Tools => "Project tools",
-            Self::Extensions => "Extensions in development",
-        }
-    }
-
-    /// What stays off, as a sentence.
-    pub fn detail(self) -> &'static str {
-        match self {
-            Self::Tasks => "Tasks and the run buttons do not start anything.",
-            Self::Debugging => {
-                "Debug sessions do not start, and neither do the tasks they run first."
-            }
-            Self::Tests => "Tests are not found with the project's own runner, and not run.",
-            Self::Tools => {
-                "The Prettier and Biome of node_modules, and settings that are programs, are left \
-                 alone. Vireo's own formatters work."
-            }
-            Self::Extensions => "A folder under development does not load as an extension.",
+            Self::Tasks => "Tasks and run buttons",
+            Self::Debugging => "Debug sessions and the tasks they start",
+            Self::Tests => "Test discovery and test runs",
+            Self::Tools => "Prettier and Biome from node_modules",
+            Self::Extensions => "Extensions loaded from the folder",
         }
     }
 
@@ -414,7 +398,6 @@ mod tests {
     fn every_limit_has_words() {
         for limit in Limit::ALL {
             assert_ne!(limit.name(), "");
-            assert!(limit.detail().ends_with('.'));
             assert!(limit.reason().starts_with("Restricted mode:"));
         }
     }
