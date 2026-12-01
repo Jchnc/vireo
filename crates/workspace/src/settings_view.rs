@@ -1271,6 +1271,7 @@ impl SettingsView {
                         };
                         row.edges(index == 0, index + 1 == count)
                             .stacked(fit.stacked || wide)
+                            .narrow(fit.stacked)
                             .render(&theme)
                     })
                     .collect();
