@@ -311,3 +311,33 @@ fn bundled_languages_tell_nothing() {
     assert!(rust.warm_up().is_ok());
     assert_eq!(told_about("Rust"), []);
 }
+
+/// A pattern that names a child of the KDL `node`, which its grammar lets have many others in
+/// many orders, took tree-sitter minutes to analyse and nothing could stop it, so a query with
+/// one kept a core busy for as long. The analysis is bounded now: the query compiles, and does
+/// so quickly.
+#[test]
+fn a_pattern_that_is_costly_to_analyse_still_compiles_and_matches() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let query = dir.path().join("highlights.scm");
+    std::fs::write(
+        &query,
+        "(node (identifier) (node_field)) @tag\n(node (node_field) (node_field) (node_field)) @tag\n(identifier) @variable\n",
+    )
+    .expect("write");
+    let mut spec = kdl_spec();
+    spec.name = Cow::Borrowed("Vireotest Costly Analysis");
+    spec.queries = Queries::default();
+    spec.queries.highlights.push(Source::File(query));
+    let started = std::time::Instant::now();
+    let language = registered(spec);
+    language.warm_up().expect("compiles");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "took {:?}",
+        started.elapsed()
+    );
+    let (rope, syntax) = parse(&language, "server alpha=1 {\n    child\n}\n");
+    let colored = syntax.highlights(&rope, 0..rope.len_bytes());
+    assert!(colored.iter().any(|span| span.highlight == Highlight::Tag));
+}
