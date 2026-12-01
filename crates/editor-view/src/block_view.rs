@@ -1,7 +1,7 @@
 //! What the view does with block rows: takes them from their owners, keeps the text where it
 //! is when they come and go, and turns the pointer over them into hover and clicks.
 
-use vireo_ui::gpui::{Bounds, Context, Pixels, Point, SharedString};
+use vireo_ui::gpui::{Bounds, Context, EntityId, Pixels, Point, SharedString};
 
 use crate::blocks::{Block, Owner};
 use crate::view::{EditorEvent, EditorView};
@@ -37,6 +37,23 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         if self.put_blocks(Owner::Named(owner), version, blocks) {
+            cx.notify();
+        }
+    }
+
+    /// Takes in how many rows the widgets, named by the ids of their views, need: what a frame
+    /// measured. The text at the top of the view stays where it is as they change.
+    pub(crate) fn set_widget_rows(&mut self, needs: &[(EntityId, usize)], cx: &mut Context<Self>) {
+        let keep = self.top_line();
+        let mut changed = false;
+        for (view, rows) in needs {
+            changed |= self.blocks.set_measured(*view, *rows);
+        }
+        if changed {
+            self.block_ui.hovered = None;
+            if self.layout.is_some() && self.fold_ui.anchor.is_none() {
+                self.fold_ui.anchor = Some(keep);
+            }
             cx.notify();
         }
     }

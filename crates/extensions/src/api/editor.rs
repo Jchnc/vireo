@@ -9,6 +9,7 @@ use super::convert::{lua_to_json, position_from_lua, position_to_lua};
 use crate::decoration::{Decoration, DecorationKind, Piece, RowsSide, Tone};
 use crate::host::{Request, TextEdit};
 use crate::snapshot::{EditorSnapshot, Position, Selection};
+use crate::ui::{MAX_WIDGETS, ViewRuntime, WidgetSource};
 
 /// Largest document `vireo.editor.text` returns; `line` reads any size.
 const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
@@ -18,6 +19,9 @@ const MAX_DECORATIONS: usize = 20_000;
 
 /// Longest text a decoration draws after a line.
 const MAX_AFTER_CHARS: usize = 200;
+
+/// Most rows a widget may be given in advance.
+const MAX_WIDGET_ROWS: f64 = 60.0;
 
 /// Most rows one block of a decoration has, and most pieces one row has.
 const MAX_ROWS: usize = 32;
@@ -239,12 +243,12 @@ fn parse_edits(list: &Table, snapshot: &EditorSnapshot) -> Result<Vec<TextEdit>>
     Ok(edits)
 }
 
-pub(super) fn decorations_table(lua: &Lua, env: &Env) -> Result<Table> {
+pub(super) fn decorations_table(lua: &Lua, env: &Env, views: &ViewRuntime) -> Result<Table> {
     let set = {
-        let env = env.clone();
-        lua.create_function(move |_, (path, items): (Option<String>, Table)| {
+        let (env, views) = (env.clone(), views.clone());
+        lua.create_function(move |lua, (path, items): (Option<String>, Table)| {
             let file = target_file(&env, path)?;
-            let items = parse_decorations(&items)?;
+            let items = parse_decorations(lua, &views, &file, &items)?;
             env.context.send(Request::Decorate {
                 extension: env.context.id.clone(),
                 file,
@@ -254,8 +258,9 @@ pub(super) fn decorations_table(lua: &Lua, env: &Env) -> Result<Table> {
         })?
     };
     let clear = {
-        let env = env.clone();
+        let (env, views) = (env.clone(), views.clone());
         lua.create_function(move |_, path: Option<String>| {
+            views.clear_widgets(path.as_deref());
             match path {
                 Some(file) => env.context.send(Request::Decorate {
                     extension: env.context.id.clone(),
@@ -282,18 +287,98 @@ fn target_file(env: &Env, path: Option<String>) -> Result<String> {
         .ok_or_else(|| Error::runtime("no file is open to decorate; pass a path"))
 }
 
-fn parse_decorations(list: &Table) -> Result<Arc<[Decoration]>> {
+/// The decorations of `list`, which a script set for `file`. The widgets among them are given
+/// their views here, which is also where the widgets the file had before are dropped.
+fn parse_decorations(
+    lua: &Lua,
+    views: &ViewRuntime,
+    file: &str,
+    list: &Table,
+) -> Result<Arc<[Decoration]>> {
     let mut found = Vec::new();
+    let mut widgets: Vec<(String, WidgetSource)> = Vec::new();
+    let mut placed = Vec::new();
     for item in list.sequence_values::<Table>() {
         if found.len() == MAX_DECORATIONS {
             return Err(Error::runtime(format!(
                 "at most {MAX_DECORATIONS} decorations can be set at once"
             )));
         }
-        found.push(parse_decoration(&item?)?);
+        let item = item?;
+        let decoration = parse_decoration(&item)?;
+        if let DecorationKind::Widget { side, .. } = &decoration.kind {
+            let key = widget_key(&item, &decoration, *side)?;
+            if widgets.iter().any(|(known, _)| *known == key) {
+                return Err(Error::runtime(format!(
+                    "two widgets have the key `{key}`; give each a `key` of its own"
+                )));
+            }
+            if widgets.len() == MAX_WIDGETS {
+                return Err(Error::runtime(format!(
+                    "a file has at most {MAX_WIDGETS} widgets"
+                )));
+            }
+            placed.push(found.len());
+            widgets.push((key, widget_source(&item, *side)?));
+        }
+        found.push(decoration);
+    }
+    let ids = views.set_widgets(lua, file, widgets)?;
+    for (at, id) in placed.into_iter().zip(ids) {
+        if let DecorationKind::Widget { view, .. } = &mut found[at].kind {
+            *view = id;
+        }
     }
     found.sort_by_key(|decoration| decoration.start);
     Ok(found.into())
+}
+
+/// What a widget shows: the element or the function of its `above` or `below`.
+fn widget_source(item: &Table, side: RowsSide) -> Result<WidgetSource> {
+    let name = if side == RowsSide::Above {
+        "above"
+    } else {
+        "below"
+    };
+    match item.get::<Value>(name)? {
+        Value::Function(render) => Ok(WidgetSource::Render(render)),
+        value => Ok(WidgetSource::Tree(value)),
+    }
+}
+
+/// The key that tells a widget from the others of its file: the `key` of the item, or its line
+/// and side, which names it for as long as the text above it does not move.
+fn widget_key(item: &Table, decoration: &Decoration, side: RowsSide) -> Result<String> {
+    if let Some(key) = item.get::<Option<String>>("key")? {
+        return Ok(key);
+    }
+    let side = if side == RowsSide::Above {
+        "above"
+    } else {
+        "below"
+    };
+    Ok(format!("{}-{side}", decoration.start.line + 1))
+}
+
+/// Whether `value` is an element made by `vireo.ui` rather than rows of text.
+fn is_element(value: &Value) -> bool {
+    matches!(value, Value::Table(table)
+        if table.raw_get::<Option<String>>("kind").ok().flatten().is_some())
+}
+
+/// The rows a widget takes until it has been drawn, from the `height` of its item.
+fn widget_rows(item: &Table) -> Result<usize> {
+    let Some(rows) = item.get::<Option<f64>>("height")? else {
+        return Ok(0);
+    };
+    if rows.fract() != 0.0 || !(1.0..=MAX_WIDGET_ROWS).contains(&rows) {
+        return Err(Error::runtime(format!(
+            "`height` is a whole number of rows, from 1 to {MAX_WIDGET_ROWS}"
+        )));
+    }
+    // A whole number in range, as checked.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(rows as usize)
 }
 
 /// The rows of a block: a text, or a list of rows, each a text or a list of pieces, each a text or
@@ -405,9 +490,17 @@ fn parse_decoration(item: &Table) -> Result<Decoration> {
         } else {
             (RowsSide::Above, &above)
         };
-        DecorationKind::Rows {
-            side,
-            rows: parse_rows(rows)?,
+        if matches!(rows, Value::Function(_)) || is_element(rows) {
+            DecorationKind::Widget {
+                side,
+                view: String::new(),
+                rows: widget_rows(item)?,
+            }
+        } else {
+            DecorationKind::Rows {
+                side,
+                rows: parse_rows(rows)?,
+            }
         }
     } else if let Some(text) = after {
         DecorationKind::After(text.chars().take(MAX_AFTER_CHARS).collect())

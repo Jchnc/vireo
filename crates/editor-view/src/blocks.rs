@@ -10,16 +10,20 @@
 //!
 //! Without blocks the view stores and computes nothing for them.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use vireo_editor_core::Buffer;
-use vireo_ui::gpui::SharedString;
+use vireo_ui::gpui::{AnyView, EntityId, SharedString};
 
 use crate::edit_map::moves_lines;
 use crate::runs::map_line;
 
-/// The most rows one block takes; the rest is cut.
+/// The most rows one block of text takes; the rest is cut.
 pub const MAX_BLOCK_ROWS: usize = 64;
+
+/// The most rows a widget takes, however tall its view is.
+pub const MAX_WIDGET_ROWS: usize = 160;
 
 /// Which side of its line a block sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,6 +98,10 @@ pub struct BlockRow {
 }
 
 /// Rows between lines, given by an owner.
+///
+/// A block holds rows of text, or a widget: a view the owner draws in the rows. A widget takes as
+/// many rows as the view is tall once the editor has measured it, and the number of `rows` until
+/// then; their content is of no matter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     /// What the owner calls it, handed back when something in it is clicked.
@@ -104,6 +112,30 @@ pub struct Block {
     pub side: BlockSide,
     /// Its rows, top to bottom.
     pub rows: Vec<BlockRow>,
+    /// The view drawn in the rows in place of text.
+    pub widget: Option<AnyView>,
+}
+
+impl Block {
+    /// A block of rows of text.
+    pub fn text(id: usize, line: usize, side: BlockSide, rows: Vec<BlockRow>) -> Self {
+        Self {
+            id,
+            line,
+            side,
+            rows,
+            widget: None,
+        }
+    }
+
+    /// A block that shows `view`, which takes `rows` rows until it has been measured.
+    pub fn widget(id: usize, line: usize, side: BlockSide, view: AnyView, rows: usize) -> Self {
+        Self {
+            rows: vec![BlockRow::default(); rows.max(1)],
+            widget: Some(view),
+            ..Self::text(id, line, side, Vec::new())
+        }
+    }
 }
 
 /// Who gave a set of blocks; each owner has its own set, which it replaces as a whole.
@@ -162,6 +194,8 @@ pub(crate) struct Blocks {
     version: u64,
     generation: u64,
     counts: Arc<[Count]>,
+    /// The rows each widget turned out to need, by the id of its view.
+    measured: HashMap<EntityId, usize>,
 }
 
 impl Blocks {
@@ -178,6 +212,38 @@ impl Blocks {
     /// The rows blocks take, for each line that has some, ascending.
     pub(crate) fn counts(&self) -> &Arc<[Count]> {
         &self.counts
+    }
+
+    /// The rows block `index` of set `set` takes: those of its text, or what its widget needs.
+    pub(crate) fn rows_of(&self, set: usize, index: usize) -> usize {
+        let Some(block) = self.sets.get(set).and_then(|set| set.blocks.get(index)) else {
+            return 0;
+        };
+        block
+            .widget
+            .as_ref()
+            .and_then(|view| self.measured.get(&view.entity_id()))
+            .map_or(block.rows.len(), |rows| *rows)
+    }
+
+    /// Notes that the widget of `view` needs `rows` rows. Whether the rows blocks take changed.
+    pub(crate) fn set_measured(&mut self, view: EntityId, rows: usize) -> bool {
+        let rows = rows.clamp(1, MAX_WIDGET_ROWS);
+        let kept = self
+            .sets
+            .iter()
+            .flat_map(|set| set.blocks.iter())
+            .any(|block| {
+                block
+                    .widget
+                    .as_ref()
+                    .is_some_and(|widget| widget.entity_id() == view)
+            });
+        if !kept || self.measured.insert(view, rows) == Some(rows) {
+            return false;
+        }
+        self.rebuild();
+        true
     }
 
     /// What the owner calls block `index` of set `set`.
@@ -260,7 +326,12 @@ impl Blocks {
         self.sync(buffer);
         blocks.retain(|block| !block.rows.is_empty());
         for block in &mut blocks {
-            block.rows.truncate(MAX_BLOCK_ROWS);
+            let most = if block.widget.is_some() {
+                MAX_WIDGET_ROWS
+            } else {
+                MAX_BLOCK_ROWS
+            };
+            block.rows.truncate(most);
         }
         let at = if let Some(at) = self.set_of(&owner) {
             at
@@ -306,8 +377,23 @@ impl Blocks {
             }
         }
         self.sets[at].blocks = blocks.into();
+        self.forget_unused_measures();
         self.rebuild();
         true
+    }
+
+    /// Drops what was measured of widgets that no block shows any more.
+    fn forget_unused_measures(&mut self) {
+        if self.measured.is_empty() {
+            return;
+        }
+        let shown: std::collections::HashSet<EntityId> = self
+            .sets
+            .iter()
+            .flat_map(|set| set.blocks.iter())
+            .filter_map(|block| block.widget.as_ref().map(AnyView::entity_id))
+            .collect();
+        self.measured.retain(|view, _| shown.contains(view));
     }
 
     /// Sorts what is placed and counts the rows each line takes.
@@ -316,7 +402,7 @@ impl Blocks {
             .sort_by_key(|placed| (placed.line, placed.side, placed.set, placed.index));
         let mut counts: Vec<Count> = Vec::new();
         for placed in &self.placed {
-            let rows = self.sets[placed.set].blocks[placed.index].rows.len();
+            let rows = self.rows_of(placed.set, placed.index);
             if counts.last().is_none_or(|last| last.line != placed.line) {
                 counts.push(Count {
                     line: placed.line,
@@ -342,12 +428,7 @@ mod tests {
     use super::*;
 
     fn block(id: usize, line: usize, side: BlockSide, rows: usize) -> Block {
-        Block {
-            id,
-            line,
-            side,
-            rows: vec![BlockRow::default(); rows],
-        }
+        Block::text(id, line, side, vec![BlockRow::default(); rows])
     }
 
     fn named(name: &'static str) -> Owner {

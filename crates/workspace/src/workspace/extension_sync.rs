@@ -70,7 +70,7 @@ pub(super) struct ExtensionState {
     /// The notices of progress scripts show, by extension and number.
     progress: BTreeMap<(String, u64), Progress>,
     /// The marks each extension draws, by extension and file.
-    marks: HashMap<(String, PathBuf), Arc<[Decoration]>>,
+    pub(super) marks: HashMap<(String, PathBuf), Arc<[Decoration]>>,
     /// The task each terminal an extension started runs as, by extension and terminal.
     pub(in crate::workspace) terminals: HashMap<(String, u64), String>,
     change: Option<Task<()>>,
@@ -421,6 +421,7 @@ impl Workspace {
                 self.draw_extension_marks(&editor, Some(extension), cx);
             }
         }
+        self.prune_widget_updates(extension);
     }
 
     /// Takes away the marks of every extension.
@@ -571,7 +572,7 @@ fn adornments_of(marks: &[Decoration]) -> Arc<[Adornment]> {
                 DecorationKind::Highlight => AdornmentKind::Band,
                 DecorationKind::After(text) => AdornmentKind::After(text.clone().into()),
                 DecorationKind::Icon(name) => AdornmentKind::Icon(icon_path(name)?),
-                DecorationKind::Rows { .. } => return None,
+                DecorationKind::Rows { .. } | DecorationKind::Widget { .. } => return None,
                 DecorationKind::Underline => AdornmentKind::Underline {
                     end_column: if mark.end.line == mark.start.line {
                         mark.end.column as usize

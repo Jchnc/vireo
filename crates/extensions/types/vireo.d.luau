@@ -75,7 +75,8 @@ type RowPiece = string | {
 type Row = string | { RowPiece }
 
 --- A mark drawn in an editor: give `highlight`, `after`, `icon`, `underline`, `above` or `below`.
---- `above` and `below` take a text or a list of at most 32 rows, which sit between lines.
+--- `above` and `below` take a text or a list of at most 32 rows, which sit between lines, or a
+--- widget: an element, or a function that returns one, drawn between the lines.
 type Decoration = {
 	line: number?,
 	from: Position?,
@@ -84,8 +85,12 @@ type Decoration = {
 	after: string?,
 	icon: string?,
 	underline: boolean?,
-	above: string | { Row }?,
-	below: string | { Row }?,
+	above: string | { Row } | Element | ((view: View) -> Child)?,
+	below: string | { Row } | Element | ((view: View) -> Child)?,
+	--- Names a widget, so that it stays the same one while its line moves; by default its line.
+	key: string?,
+	--- The rows a widget takes before it is drawn, from 1 to 60.
+	height: number?,
 	tone: Tone?,
 }
 

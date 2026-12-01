@@ -105,6 +105,24 @@ impl EditorElement {
     pub(crate) fn new(view: Entity<EditorView>) -> Self {
         Self { view }
     }
+
+    /// Lays out the widgets in view and tells the view how many rows they turned out to need.
+    fn prepaint_widgets(
+        &self,
+        frame: &mut Frame,
+        mask: ContentMask<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let line_height = frame.line_height;
+        let measured = window.with_content_mask(Some(mask), |window| {
+            frame.blocks.prepaint_widgets(line_height, window, cx)
+        });
+        if !measured.is_empty() {
+            self.view
+                .update(cx, |view, cx| view.set_widget_rows(&measured, cx));
+        }
+    }
 }
 
 impl IntoElement for EditorElement {
@@ -281,6 +299,7 @@ impl Element for EditorElement {
         window.with_content_mask(Some(mask), |window| {
             frame.annotations.chips.prepaint_tips(window, cx);
         });
+        self.prepaint_widgets(&mut frame, mask, window, cx);
         frame.debug.prepaint_tips(window, cx);
         frame.bookmarks.prepaint_tips(window, cx);
         frame.bulb.prepaint_tips(window, cx);
@@ -369,6 +388,7 @@ impl Element for EditorElement {
                 frame.annotations.chips.paint_tips(window, cx);
             },
         );
+        paint_widgets(frame, window, cx);
         // The row that is scrolled half out at the top has its gutter drawn
         // too; the mask keeps it off what lies above the editor.
         window.with_content_mask(
@@ -407,6 +427,16 @@ impl Element for EditorElement {
             minimap.paint(window);
         }
     }
+}
+
+/// The widgets between lines, over the text and inside the text area.
+fn paint_widgets(frame: &mut Frame, window: &mut Window, cx: &mut App) {
+    let mask = ContentMask {
+        bounds: frame.text_bounds,
+    };
+    window.with_content_mask(Some(mask), |window| {
+        frame.blocks.paint_widgets(window, cx);
+    });
 }
 
 /// Everything drawn inside the text area: highlights, text and cursors.

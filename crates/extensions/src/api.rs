@@ -295,7 +295,10 @@ pub(crate) fn install(
     vireo.set("window", window::window_table(lua, &env)?)?;
     vireo.set("clipboard", window::clipboard_table(lua, &env)?)?;
     vireo.set("editor", editor::editor_table(lua, &env)?)?;
-    vireo.set("decorations", editor::decorations_table(lua, &env)?)?;
+    vireo.set(
+        "decorations",
+        editor::decorations_table(lua, &env, &registry.views)?,
+    )?;
     vireo.set(
         "languages",
         languages::languages_table(lua, &env, &registry.language_providers)?,

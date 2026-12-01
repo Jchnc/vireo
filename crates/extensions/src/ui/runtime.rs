@@ -55,6 +55,10 @@ pub(super) struct Shared {
     /// The functions of the tools a script set in the headers of its views, by view and then by
     /// the id the interface sends back.
     tools: HashMap<String, HashMap<String, Function>>,
+    /// The slot of each widget, by the file it is in and the key the script gave it.
+    pub(super) widgets: HashMap<String, HashMap<String, String>>,
+    /// How many widgets were given a slot, which numbers the next.
+    pub(super) widget_count: u64,
 }
 
 /// The state of an extension's views: shared by the functions of `vireo.views`
@@ -247,7 +251,7 @@ impl ViewRuntime {
         Ok(())
     }
 
-    fn with_slot(&self, id: &str, change: impl FnOnce(&mut Slot)) {
+    pub(super) fn with_slot(&self, id: &str, change: impl FnOnce(&mut Slot)) {
         if let Some(slot) = self.lock().slots.get_mut(id) {
             change(slot);
         }

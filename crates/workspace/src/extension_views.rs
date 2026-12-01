@@ -18,6 +18,7 @@ mod rich;
 mod selection;
 mod table;
 mod view;
+mod widget;
 
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;

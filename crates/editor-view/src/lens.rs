@@ -41,14 +41,16 @@ fn block_of(id: usize, lens: &CodeLens) -> Option<Block> {
         }
         segments.push(BlockSegment::link(title.to_owned(), item));
     }
-    (!segments.is_empty()).then(|| Block {
-        id,
-        line: lens.line,
-        side: BlockSide::Above,
-        rows: vec![BlockRow {
-            segments,
-            indented: true,
-        }],
+    (!segments.is_empty()).then(|| {
+        Block::text(
+            id,
+            lens.line,
+            BlockSide::Above,
+            vec![BlockRow {
+                segments,
+                indented: true,
+            }],
+        )
     })
 }
 

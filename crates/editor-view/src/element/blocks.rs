@@ -5,8 +5,9 @@
 use std::rc::Rc;
 
 use vireo_ui::gpui::{
-    App, Bounds, Context, FontStyle, Hsla, Pixels, Point, ShapedLine, SharedString, TextRun,
-    Window, fill, point, px, size,
+    AnyElement, AnyView, App, AvailableSpace, Bounds, ContentMask, Context, EntityId, FontStyle,
+    Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Point, ShapedLine,
+    SharedString, Styled as _, TextRun, Window, div, fill, point, px, size,
 };
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -24,6 +25,9 @@ const TEXT_SCALE: f32 = 0.9;
 const EDGE: f32 = 12.0;
 /// How much of the muted text color a piece keeps.
 const OPACITY: f32 = 0.85;
+/// The widest a widget is, and the narrowest it is made when the code is indented far in.
+const WIDGET_MAX_WIDTH: f32 = 760.0;
+const WIDGET_MIN_WIDTH: f32 = 280.0;
 /// How much of the muted text color what stands between pieces keeps.
 const FAINT_OPACITY: f32 = 0.45;
 /// The thickness of the underline of a piece under the pointer, and how far under the text it
@@ -38,15 +42,83 @@ struct Piece {
     underline: Option<(Bounds<Pixels>, Hsla)>,
 }
 
+/// A widget in view: where it goes, and the rows it has.
+struct Placed {
+    view: AnyView,
+    bounds: Bounds<Pixels>,
+    rows: usize,
+}
+
+/// A widget with its element laid out for the frame.
+struct Shown {
+    element: AnyElement,
+    area: Bounds<Pixels>,
+}
+
 /// The block rows of a frame.
 #[derive(Default)]
 pub(super) struct BlockMarks {
     pieces: Vec<Piece>,
     /// Where each piece with an action can be clicked.
     pub hits: Vec<(Bounds<Pixels>, Hit)>,
+    /// The widgets in view.
+    widgets: Vec<Placed>,
+    /// Their elements, once prepainted.
+    shown: Vec<Shown>,
 }
 
 impl BlockMarks {
+    /// Lays out the widgets in view and measures them: what the views are tall is how many rows
+    /// each needs. Returns the rows of those that need other than they have.
+    pub(super) fn prepaint_widgets(
+        &mut self,
+        line_height: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<(EntityId, usize)> {
+        let mut changed = Vec::new();
+        for placed in std::mem::take(&mut self.widgets) {
+            let width = placed.bounds.size.width;
+            let mut element = div()
+                .w(width)
+                .block_mouse_except_scroll()
+                .child(placed.view.clone())
+                .into_any_element();
+            let natural = element.layout_as_root(
+                size(AvailableSpace::Definite(width), AvailableSpace::MinContent),
+                window,
+                cx,
+            );
+            let needed = (natural.height / line_height).ceil().max(1.0);
+            // Rows are counted in whole numbers, a few at most.
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let needed = needed as usize;
+            if needed != placed.rows {
+                changed.push((placed.view.entity_id(), needed));
+            }
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: placed.bounds,
+                }),
+                |window| element.prepaint_at(placed.bounds.origin, window, cx),
+            );
+            self.shown.push(Shown {
+                element,
+                area: placed.bounds,
+            });
+        }
+        changed
+    }
+
+    /// Draws the widgets, each cut off at its rows.
+    pub(super) fn paint_widgets(&mut self, window: &mut Window, cx: &mut App) {
+        for shown in &mut self.shown {
+            window.with_content_mask(Some(ContentMask { bounds: shown.area }), |window| {
+                shown.element.paint(window, cx);
+            });
+        }
+    }
+
     pub(super) fn paint(&self, line_height: Pixels, window: &mut Window, cx: &mut App) {
         for piece in &self.pieces {
             paint_line(&piece.line, piece.origin, line_height, window, cx);
@@ -156,7 +228,7 @@ impl EditorView {
             let above: usize = found
                 .iter()
                 .filter(|(side, _)| *side == BlockSide::Above)
-                .map(|(_, found)| found.block.rows.len())
+                .map(|(_, found)| self.blocks.rows_of(found.set, found.index))
                 .sum();
             let mut above_top = grid.row_top(line) - px(count_f32(above) * grid.line_height);
             let mut below_top = grid.text_bottom(index);
@@ -168,6 +240,26 @@ impl EditorView {
                     BlockSide::Above => &mut above_top,
                     BlockSide::Below => &mut below_top,
                 };
+                if let Some(view) = &found.block.widget {
+                    let rows = self.blocks.rows_of(found.set, found.index);
+                    let height = px(count_f32(rows) * grid.line_height);
+                    let left = (grid.origin_x + indent)
+                        .min(right - px(WIDGET_MIN_WIDTH))
+                        .max(grid.origin_x);
+                    let area = Bounds::new(
+                        point(left, *top),
+                        size((right - left).min(px(WIDGET_MAX_WIDTH)), height),
+                    );
+                    if area.bottom() > grid.bounds.top() && area.top() < grid.bounds.bottom() {
+                        out.widgets.push(Placed {
+                            view: view.clone(),
+                            bounds: area,
+                            rows,
+                        });
+                    }
+                    *top += height;
+                    continue;
+                }
                 for row in &found.block.rows {
                     let shown =
                         *top + line_height > grid.bounds.top() && *top < grid.bounds.bottom();

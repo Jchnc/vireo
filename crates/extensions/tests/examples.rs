@@ -28,6 +28,7 @@ fn examples_load_without_errors() {
             "vireo.dusk-theme",
             "vireo.env-guard",
             "vireo.harbor-light",
+            "vireo.inline-previews",
             "vireo.kanban",
             "vireo.kdl-language",
             "vireo.margin-notes",
@@ -121,6 +122,122 @@ let x = 1; // FIXME wrong
         file: None,
         language: None,
     });
+}
+
+/// The widgets of the `Decorate` an editor of `file` got, with what each was drawn as.
+fn widget_trees(
+    received: &mpsc::Receiver<Request>,
+    file: &str,
+    wanted: usize,
+) -> Vec<(
+    u32,
+    vireo_extensions::RowsSide,
+    Arc<vireo_extensions::ViewTree>,
+)> {
+    let mut views = Vec::new();
+    let mut drawn = std::collections::HashMap::new();
+    loop {
+        if views.len() >= wanted && views.iter().all(|(_, _, view)| drawn.contains_key(view)) {
+            break;
+        }
+        match received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a request")
+        {
+            Request::Decorate {
+                file: at, items, ..
+            } if at == file => {
+                views = items
+                    .iter()
+                    .filter_map(|mark| match &mark.kind {
+                        DecorationKind::Widget { side, view, .. } => {
+                            Some((mark.start.line, *side, view.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            Request::ViewUpdate(update) => {
+                if let ViewState::Ready(tree) = update.state {
+                    drawn.insert(update.view, tree);
+                }
+            }
+            _ => {}
+        }
+    }
+    views
+        .into_iter()
+        .map(|(line, side, view)| (line, side, Arc::clone(&drawn[&view])))
+        .collect()
+}
+
+#[test]
+fn inline_previews_draws_pictures_colors_and_charts_between_lines() {
+    let (extensions, _) = load_dir(&examples());
+    let project = tempfile::tempdir().expect("a folder");
+    let (sender, received) = mpsc::channel();
+    let host = Host::new(move |request| {
+        let _ = sender.send(request);
+    });
+    host.register(&extensions);
+    host.set_folders(vec![vireo_extensions::Folder::local(project.path())]);
+    let readme = project.path().join("docs").join("readme.md");
+    host.set_editor(Some(EditorSnapshot {
+        file: Some(readme.display().to_string()),
+        language: Some("Markdown".into()),
+        text: Rope::from_str(
+            "# Notes\n![logo](../img/logo.png) and ![site](https://example.org/a.png)\ncolor: #3366cc and #fff, not #define\n",
+        ),
+        selections: vec![Selection {
+            anchor: Position::new(2, 0),
+            head: Position::new(2, 0),
+        }],
+        version: 1,
+    }));
+    host.activate_on_startup();
+
+    let found = widget_trees(&received, &readme.display().to_string(), 2);
+    assert_eq!(found.len(), 2);
+    // The picture of the project is under the line that names it; the address is left alone.
+    let (line, side, tree) = &found[0];
+    assert_eq!((*line, *side), (1, vireo_extensions::RowsSide::Below));
+    let Node::Stack(stack) = &tree.nodes[0] else {
+        panic!("{:?}", tree.nodes)
+    };
+    assert_eq!(stack.children.len(), 1);
+    assert!(matches!(
+        &stack.children[0],
+        Node::Image(image)
+            if image.source == vireo_extensions::ImageSource::Project("img/logo.png".to_owned())
+    ));
+    // Under the line of the cursor, a swatch for each color, which `#define` is not.
+    let (line, _, tree) = &found[1];
+    assert_eq!(*line, 2);
+    let Node::Stack(stack) = &tree.nodes[0] else {
+        panic!("{:?}", tree.nodes)
+    };
+    assert_eq!(stack.children.len(), 2);
+
+    let data = project.path().join("data.csv");
+    host.set_editor(Some(EditorSnapshot {
+        file: Some(data.display().to_string()),
+        language: None,
+        text: Rope::from_str("day,sales,returns,note\n1,10,2,a\n2,14,1,b\n3,9,4,c\n4,21,2,d\n"),
+        selections: vec![Selection::default()],
+        version: 1,
+    }));
+    host.emit(Event::ActiveEditorChanged {
+        file: Some(data.display().to_string()),
+        language: None,
+    });
+    let found = widget_trees(&received, &data.display().to_string(), 1);
+    let (line, _, tree) = &found[0];
+    assert_eq!(*line, 0);
+    let Node::Columns(columns) = &tree.nodes[0] else {
+        panic!("{:?}", tree.nodes)
+    };
+    // `day`, `sales` and `returns` are numbers; `note` is not.
+    assert_eq!(columns.children.len(), 3);
 }
 
 fn labels(nodes: &[Node], out: &mut Vec<String>) {
