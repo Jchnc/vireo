@@ -446,7 +446,7 @@ pub struct Scenario {
 }
 
 /// Every session there is.
-pub const SCENARIOS: [Scenario; 14] = [
+pub const SCENARIOS: [Scenario; 16] = [
     Scenario {
         name: "debugpy-session",
         plan: python_session_plan,
@@ -498,6 +498,16 @@ pub const SCENARIOS: [Scenario; 14] = [
         drive: lldb_dap_session,
     },
     Scenario {
+        name: "jsdebug-nodetest",
+        plan: node_test_plan,
+        drive: node_test,
+    },
+    Scenario {
+        name: "deno-session",
+        plan: deno_plan,
+        drive: deno_session,
+    },
+    Scenario {
         name: "delve-session",
         plan: go_session_plan,
         drive: go_session,
@@ -520,6 +530,8 @@ pub const SCENARIOS: [Scenario; 14] = [
 ];
 
 const MAIN_GO: &str = include_str!("../fixtures/go/main.go");
+const RUNTIME_APP: &str = include_str!("../fixtures/runtime-app.ts");
+const MATH_TEST_JS: &str = include_str!("../fixtures/math.test.js");
 const DEMO_JAVA: &str = include_str!("../fixtures/Demo.java");
 const GREETER_KT: &str = include_str!("../fixtures/Greeter.kt");
 
@@ -711,6 +723,112 @@ fn kotlin_greeter(mut run: Run, work: &Path) {
     run.terminates();
     assert!(run.output.contains("Hello, Kotlin"), "{}", run.output);
     assert!(run.output.contains("total = 8"), "{}", run.output);
+    run.end();
+}
+
+/// The tests of Node's own runner, run as the Test Explorer debugs them: `node --test` with the
+/// file, and no program of the entry's own. Node starts a process for the file, which js-debug
+/// follows in a child session of its own; a breakpoint is in the first test.
+fn node_test_plan(work: &Path) -> Plan {
+    let file = work.join("math.test.js");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(
+        &file,
+        Breakpoint::new(line_of(MATH_TEST_JS, "const sum = add(2, 3)")),
+    );
+    let entry = json!({
+        "name": "Debug adds", "adapter": "js-debug", "cwd": work, "outputCapture": "std",
+        "runtimeArgs": ["--test", "--test-reporter=spec", "--test-name-pattern=^adds$", "math.test.js"],
+    });
+    let config: LaunchConfig = serde_json::from_value(entry).expect("a configuration");
+    let arguments = config.arguments(AdapterKind::JsDebug).expect("arguments");
+    plan("js-debug", arguments, breakpoints)
+}
+
+/// The test stops in the child session of the file, where the values and the steps are those of
+/// any program of Node, and ends with the report the spec reporter prints.
+fn node_test(mut run: Run, work: &Path) {
+    let _ = work;
+    run.settles_with(1);
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.line, line_of(MATH_TEST_JS, "const sum = add(2, 3)"));
+    run.step::<StepIn>(thread);
+    let frames = run.frames(thread);
+    assert_eq!(frames[0].name, "global.add");
+    run.step::<StepOut>(thread);
+    run.go::<Continue>(thread);
+    run.terminates();
+    assert!(run.output.contains("adds"), "{}", run.output);
+    assert!(!run.output.contains("subtracts"), "{}", run.output);
+    run.end();
+}
+
+/// A program of Deno, which js-debug starts waiting for a debugger on a port of the inspector and
+/// attaches to: a conditional breakpoint in the loop of `total`, and one at the call.
+fn deno_plan(work: &Path) -> Plan {
+    let app = work.join("runtime-app.ts");
+    let mut breakpoints = Breakpoints::default();
+    breakpoints.set(
+        &app,
+        Breakpoint {
+            condition: Some("item === 3".to_owned()),
+            ..Breakpoint::new(line_of(RUNTIME_APP, "result += item"))
+        },
+    );
+    breakpoints.set(
+        &app,
+        Breakpoint::new(line_of(RUNTIME_APP, "const sum = total(values)")),
+    );
+    Plan {
+        exception_filters: Some(vec!["uncaught".to_owned()]),
+        ..plan(
+            "js-debug",
+            node_arguments(
+                &app,
+                // The port of the inspector is named, which Vireo otherwise picks, so that
+                // the recording of the session can be replayed.
+                &json!({"runtime": "deno", "attachSimplePort": DENO_INSPECTOR_PORT,
+                    "runtimeArgs": ["run", format!("--inspect-wait=127.0.0.1:{DENO_INSPECTOR_PORT}"), "--allow-all"]}),
+            ),
+            breakpoints,
+        )
+    }
+}
+
+/// Stops, variables, an expression, stepping out, and the output of the program, as a Node
+/// program has them.
+fn deno_session(mut run: Run, work: &Path) {
+    let _ = work;
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.line, line_of(RUNTIME_APP, "const sum = total(values)"));
+    // The program is a module, whose variables are those of its own scope.
+    let module = run.locals(top.id, "module");
+    assert!(variable(&module, "values").value.contains("[1, 2, 3, 4]"));
+    run.step::<StepIn>(thread);
+    assert_eq!(run.top(thread).name, "total");
+    run.go::<Continue>(thread);
+    let stop = run.stops("breakpoint");
+    let thread = stop.thread_id.expect("a thread");
+    let top = run.top(thread);
+    assert_eq!(top.line, line_of(RUNTIME_APP, "result += item"));
+    let locals = run.locals(top.id, "local");
+    assert_eq!(variable(&locals, "result").value, "3");
+    // The loop's own variable is of the scope of its block.
+    assert_eq!(run.evaluate(top.id, "item", "watch"), "3");
+    assert_eq!(run.evaluate(top.id, "result + item", "repl"), "6");
+    // Stepping out ends in the caller, at the line the call is on or the one after it.
+    run.step::<StepOut>(thread);
+    let call = line_of(RUNTIME_APP, "const sum = total(values)");
+    let top = run.top(thread);
+    assert!(top.name != "total" && top.line >= call, "{top:?}");
+    run.go::<Continue>(thread);
+    run.terminates();
+    assert!(run.output.contains("starting"), "{}", run.output);
+    assert!(run.output.contains("sum 10"), "{}", run.output);
     run.end();
 }
 
@@ -1299,6 +1417,9 @@ fn node_terminal(mut run: Run, work: &Path) {
 
 /// The port a Node program that is attached to listens for the inspector on.
 pub const INSPECTOR_PORT: u16 = 9333;
+
+/// Where the inspector of the Deno program of the scenario listens.
+const DENO_INSPECTOR_PORT: u16 = 9334;
 
 /// Attaches to a Node program that listens for the inspector, and pauses it. The program is
 /// started by the caller.

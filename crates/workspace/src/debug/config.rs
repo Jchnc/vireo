@@ -52,6 +52,8 @@ pub(crate) const TEMPLATE: &str = "\
 //                  console; integratedTerminal runs it in the terminal, to be typed to
 //   adapterPath    the adapter's executable, when it is not on the PATH; for js-debug its
 //                  src/dapDebugServer.js (the copy that VS Code carries is found by itself)
+//   runtime        deno, for a program that Deno runs (\"program\" is the script, and
+//                  \"runtimeArgs\" replaces \"run --allow-all\"); Bun cannot be debugged
 // Anything else is handed to the adapter as it is, such as \"runtimeArgs\" and \"outFiles\".
 // To attach, use \"request\": \"attach\" with \"pid\" (LLDB, js-debug) or, for a Python program
 // that runs `python -m debugpy --listen`, \"adapter\": \"debugpy\" with \"port\" (and \"host\"),
@@ -82,7 +84,7 @@ pub(crate) struct Template {
 }
 
 /// The starting points, for the languages that can be debugged.
-pub(crate) const TEMPLATES: [Template; 14] = [
+pub(crate) const TEMPLATES: [Template; 16] = [
     Template {
         label: "Node: launch a program",
         detail: "Runs a script with Node, and debugs it",
@@ -153,6 +155,27 @@ pub(crate) const TEMPLATES: [Template; 14] = [
     "adapter": "debugpy",
     "request": "attach",
     "port": 5678
+}"#,
+    },
+    Template {
+        label: "Deno: run a program",
+        detail: "Runs a script with deno run, with every permission, and debugs it",
+        text: r#"{
+    "name": "Debug Deno program",
+    "adapter": "js-debug",
+    "runtime": "deno",
+    "program": "${workspaceFolder}/main.ts",
+    "cwd": "${workspaceFolder}"
+}"#,
+    },
+    Template {
+        label: "Node: run the tests of node --test",
+        detail: "Runs Node's own test runner on the files, and follows each test process",
+        text: r#"{
+    "name": "Debug node --test",
+    "adapter": "js-debug",
+    "runtimeArgs": ["--test", "test/"],
+    "cwd": "${workspaceFolder}"
 }"#,
     },
     Template {

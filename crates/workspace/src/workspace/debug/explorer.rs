@@ -63,12 +63,77 @@ pub(in crate::workspace) fn launch_for_cases(
         Debugger::Cargo => cargo(name, first, &task.args, &dir, root),
         Debugger::Delve => Ok(delve(name, cases, whole, &dir)),
         Debugger::PythonModule(module) => Ok(python(name, module, &task.args, &dir)),
+        tool => javascript_tests(tool, name, &task.args, &dir),
+    }
+}
+
+/// The tests of a tool that runs on a JavaScript runtime, which js-debug follows, run as the
+/// tool's command `args` say, in the folder `dir`.
+fn javascript_tests(
+    debugger: Debugger,
+    name: String,
+    args: &[String],
+    dir: &Path,
+) -> Result<Launch, String> {
+    match debugger {
         Debugger::NodePackage {
             package,
             bin,
             in_process,
-        } => node(name, (package, bin, in_process), &task.args, &dir),
+        } => node(name, (package, bin, in_process), args, dir),
+        Debugger::NodeTest => Ok(node_test(name, args, dir)),
+        Debugger::Deno => Ok(deno_test(name, args, dir)),
+        _ => Err("These tests are not run by a JavaScript runtime.".to_owned()),
     }
+}
+
+/// `node --test` with the files and the name filter that the explorer's command has, under
+/// js-debug. The tests print what the spec reporter of Node does, which is what the debug
+/// console shows, and the reports the explorer reads from files are not written. Node starts a
+/// process for each file, which js-debug follows as it does the workers of other tools.
+fn node_test(name: String, command: &[String], dir: &Path) -> Launch {
+    let mut args = vec!["--test".to_owned(), "--test-reporter=spec".to_owned()];
+    args.extend(
+        command
+            .iter()
+            .filter(|arg| *arg != "--test" && !arg.starts_with("--test-reporter"))
+            .cloned(),
+    );
+    runtime_launch(name, &args, dir, None)
+}
+
+/// `deno test` with the files and the name filter that the explorer's command has, under js-debug
+/// through the inspector of Deno, and with the permissions a debugger cannot be asked for.
+fn deno_test(name: String, command: &[String], dir: &Path) -> Launch {
+    let mut args = vec!["test".to_owned(), "--allow-all".to_owned()];
+    args.extend(
+        command
+            .iter()
+            .skip_while(|arg| *arg == "test")
+            .filter(|arg| !arg.starts_with("--junit-path"))
+            .cloned(),
+    );
+    runtime_launch(name, &args, dir, Some("deno"))
+}
+
+/// A launch of js-debug that runs the runtime with `args` and no program of its own: the runtime
+/// is Node, or the `runtime` that is named.
+fn runtime_launch(name: String, args: &[String], dir: &Path, runtime: Option<&str>) -> Launch {
+    let mut config = LaunchConfig {
+        name,
+        adapter: Some(AdapterKind::JsDebug.id().to_owned()),
+        cwd: Some(dir.display().to_string()),
+        ..LaunchConfig::default()
+    };
+    config.extra.insert("runtimeArgs".to_owned(), json!(args));
+    if let Some(runtime) = runtime {
+        config.extra.insert("runtime".to_owned(), json!(runtime));
+    }
+    // The tools report on the streams of the process.
+    config
+        .extra
+        .insert("outputCapture".to_owned(), json!("std"));
+    Launch::Config(Box::new(config))
 }
 
 /// The test executable of the crate `first` is in, which is built and started by the debugger,
@@ -193,26 +258,25 @@ pub(super) fn javascript(runnable: &Runnable, setup: &Setup, name: &str) -> Resu
         Some(JsRunner::Vitest) => "vitest",
         Some(JsRunner::Jest) => "jest",
         Some(JsRunner::Mocha) => "mocha",
-        _ => return Err("Only Vitest, Jest and Mocha tests are debugged.".to_owned()),
+        Some(JsRunner::Playwright) => "playwright",
+        Some(JsRunner::NodeTest) => "node",
+        _ => {
+            return Err(
+                "Only Vitest, Jest, Mocha, Playwright and node --test tests are debugged."
+                    .to_owned(),
+            );
+        }
     };
-    let Some(Debugger::NodePackage {
-        package,
-        bin,
-        in_process,
-    }) = runner::by_id(id).and_then(TestRunner::debugger)
-    else {
+    let Some(debugger) = runner::by_id(id).and_then(TestRunner::debugger) else {
         return Err(format!("{id} tests cannot be debugged."));
     };
-    // The command is `npx <tool> ...`: the arguments are those of the tool.
+    // The command of a tool of the project is `npx <tool> ...`: the arguments are those of the
+    // tool. The one of Node's own runner is `node --test ...`.
     let task = task_for(runnable, setup, name)?;
-    let args: Vec<String> = task.args.iter().skip(1).cloned().collect();
+    let skipped = usize::from(task.command == "npx");
+    let args: Vec<String> = task.args.iter().skip(skipped).cloned().collect();
     let what = runnable.path.join("::");
-    node(
-        format!("{what} ({name})"),
-        (package, bin, in_process),
-        &args,
-        cwd,
-    )
+    javascript_tests(debugger, format!("{what} ({name})"), &args, cwd)
 }
 
 #[cfg(test)]
@@ -443,6 +507,84 @@ mod tests {
         .err()
         .expect("an error");
         assert!(error.contains("jest is not installed"), "{error}");
+    }
+
+    #[test]
+    fn node_runs_its_tests_with_the_spec_reporter_and_not_the_reports_the_explorer_reads() {
+        let cases = [case(
+            "node",
+            "pkg",
+            "test/math.test.js",
+            "test/math.test.js > adds",
+        )];
+
+        let config = config(launch("node", Path::new("/p"), &cases));
+
+        assert_eq!(config.adapter.as_deref(), Some("js-debug"));
+        assert!(config.program.is_none());
+        assert_eq!(config.cwd.as_deref(), Some("/p"));
+        let args = config.extra["runtimeArgs"].as_array().expect("arguments");
+        let args: Vec<&str> = args.iter().filter_map(|arg| arg.as_str()).collect();
+        assert_eq!(&args[..2], ["--test", "--test-reporter=spec"]);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("junit") || arg.contains("destination"))
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg.starts_with("--test-name-pattern="))
+        );
+    }
+
+    #[test]
+    fn deno_runs_its_tests_with_every_permission_through_its_inspector() {
+        let cases = [case("deno", "math_test.ts", "math_test.ts", "adds")];
+
+        let config = config(launch("deno", Path::new("/p"), &cases));
+
+        assert_eq!(config.adapter.as_deref(), Some("js-debug"));
+        assert_eq!(config.extra["runtime"], "deno");
+        let args = config.extra["runtimeArgs"].as_array().expect("arguments");
+        let args: Vec<&str> = args.iter().filter_map(|arg| arg.as_str()).collect();
+        assert_eq!(&args[..2], ["test", "--allow-all"]);
+        assert!(!args.iter().any(|arg| arg.starts_with("--junit-path")));
+        assert_eq!(args[args.len() - 1], "math_test.ts");
+        // Vireo adds the inspector's flag and the port when it starts the session.
+        assert!(args.contains(&"--filter"));
+    }
+
+    #[test]
+    fn playwright_runs_one_worker_without_a_timeout_and_with_the_list_reporter() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let package = dir.path().join("node_modules/@playwright/test");
+        std::fs::create_dir_all(&package).expect("folders");
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"bin": {"playwright": "cli.js"}}"#,
+        )
+        .expect("a package");
+        std::fs::write(package.join("cli.js"), "").expect("the script");
+        let cases = [case(
+            "playwright",
+            "e2e/a.spec.ts",
+            "e2e/a.spec.ts",
+            "e2e/a.spec.ts:4",
+        )];
+
+        let config = config(launch("playwright", dir.path(), &cases));
+
+        assert!(
+            config
+                .program
+                .as_deref()
+                .is_some_and(|program| program.replace('\\', "/").ends_with("test/cli.js"))
+        );
+        assert_eq!(config.args[0], "test");
+        assert_eq!(
+            config.args[config.args.len() - 3..],
+            ["--workers=1", "--timeout=0", "--reporter=list"]
+        );
     }
 
     #[test]

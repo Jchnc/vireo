@@ -922,7 +922,7 @@ fn start_process(
 }
 
 /// A port nothing listens on, for an adapter that is told where to listen.
-fn free_port() -> Result<u16, DapError> {
+pub(crate) fn free_port() -> Result<u16, DapError> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())

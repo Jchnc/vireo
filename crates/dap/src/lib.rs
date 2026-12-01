@@ -14,6 +14,7 @@
 pub mod adapter;
 mod breakpoints;
 mod client;
+mod deno;
 mod error;
 pub mod java;
 mod launch;

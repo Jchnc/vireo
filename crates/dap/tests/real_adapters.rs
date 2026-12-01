@@ -53,6 +53,8 @@ const SPIN_JS: &str = include_str!("fixtures/spin.js");
 const APP_TS: &str = include_str!("fixtures/app.ts");
 const MAIN_GO: &str = include_str!("fixtures/go/main.go");
 const MAIN_TEST_GO: &str = include_str!("fixtures/go/main_test.go");
+const RUNTIME_APP: &str = include_str!("fixtures/runtime-app.ts");
+const MATH_TEST_JS: &str = include_str!("fixtures/math.test.js");
 const MAIN_JAVA: &str = include_str!("fixtures/Main.java");
 
 /// What a recording keeps of the traffic, and how it keeps the machine out of it: the folder
@@ -316,14 +318,9 @@ fn workspace(with_rust: bool) -> tempfile::TempDir {
     fs::write(folder.path().join("app.js"), APP_JS).expect("app.js");
     fs::write(folder.path().join("spin.js"), SPIN_JS).expect("spin.js");
     fs::write(folder.path().join("app.ts"), APP_TS).expect("app.ts");
-    fs::write(
-        folder.path().join("go.mod"),
-        "module demo
-
-go 1.21
-",
-    )
-    .expect("go.mod");
+    fs::write(folder.path().join("go.mod"), "module demo\n\ngo 1.21\n").expect("go.mod");
+    fs::write(folder.path().join("runtime-app.ts"), RUNTIME_APP).expect("runtime-app.ts");
+    fs::write(folder.path().join("math.test.js"), MATH_TEST_JS).expect("math.test.js");
     fs::write(folder.path().join("main.go"), MAIN_GO).expect("main.go");
     fs::write(folder.path().join("main_test.go"), MAIN_TEST_GO).expect("main_test.go");
     if with_rust {
@@ -454,6 +451,16 @@ fn python_sessions_with_debugpy() {
 #[ignore = "needs js-debug and Node"]
 fn node_sessions_with_js_debug() {
     run_scenarios("jsdebug", js_debug());
+}
+
+#[test]
+#[ignore = "needs js-debug, Node and Deno"]
+fn deno_session_with_js_debug() {
+    if which::which("deno").is_err() {
+        eprintln!("skipped: deno is not on the PATH");
+        return;
+    }
+    run_scenarios("deno", js_debug());
 }
 
 #[test]

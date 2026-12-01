@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::DapError;
 use crate::adapter::AdapterKind;
+use crate::deno;
 use crate::java;
 
 /// What `${workspaceFolder}` stands for in a configuration.
@@ -395,11 +396,14 @@ impl LaunchConfig {
         set("name", json!(self.name));
         match (adapter, self.request) {
             (_, RequestKind::Launch) => {
-                // A Python program may be a module, which is run as `python -m`.
+                // A Python program may be a module, which is run as `python -m`, and a runtime
+                // may be told in its arguments what to run.
                 let module = adapter == AdapterKind::DebugPy && self.extra.contains_key("module");
+                let runs_arguments =
+                    adapter == AdapterKind::JsDebug && self.extra.contains_key("runtimeArgs");
                 match &self.program {
                     Some(program) => set("program", json!(program)),
-                    None if module => {}
+                    None if module || runs_arguments => {}
                     None => return missing("program"),
                 }
                 set("args", json!(self.args));
@@ -425,11 +429,23 @@ impl LaunchConfig {
                         set("request", json!("launch"));
                         set("env", json!(self.env));
                         set("console", json!(self.console()));
+                        // Deno is reached through the inspector it opens.
+                        if deno::is_deno(&self.extra) {
+                            set("runtimeExecutable", json!(deno::executable(&self.extra)));
+                            // An entry that names the port has made its own arguments.
+                            if !self.extra.contains_key("attachSimplePort") {
+                                let start = deno::start(&self.extra)?;
+                                set("runtimeArgs", json!(start.args));
+                                set("attachSimplePort", json!(start.port));
+                            }
+                        }
                     }
                     AdapterKind::Jvm | AdapterKind::JavaDebug | AdapterKind::Delve => {
                         unreachable!("Java is read by its own functions")
                     }
                 }
+                // What `runtime` meant is in the arguments it made; the adapter has no use of it.
+                arguments.remove("runtime");
             }
             (AdapterKind::DebugPy, RequestKind::Attach) => {
                 // The program's own debug server is reached directly, by `server_address`.
@@ -825,6 +841,45 @@ mod tests {
                 .arguments(AdapterKind::Delve)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_deno_program_is_started_waiting_for_the_debugger_and_js_debug_attaches_to_it() {
+        let arguments = config(
+            r#"{"name": "Run", "adapter": "js-debug", "runtime": "deno", "program": "/w/main.ts",
+                "args": ["--flag"]}"#,
+        )
+        .arguments(AdapterKind::JsDebug)
+        .expect("arguments");
+
+        assert_eq!(arguments["type"], "pwa-node");
+        assert_eq!(arguments["runtimeExecutable"], "deno");
+        let port = arguments["attachSimplePort"].as_u64().expect("a port");
+        assert_eq!(
+            arguments["runtimeArgs"],
+            json!([
+                "run",
+                format!("--inspect-wait=127.0.0.1:{port}"),
+                "--allow-all"
+            ])
+        );
+        assert_eq!(arguments["program"], "/w/main.ts");
+        assert_eq!(arguments["args"], json!(["--flag"]));
+        // Vireo's own word for the runtime is not the adapter's.
+        assert!(arguments.get("runtime").is_none());
+        // Tests run with `deno test`, whose files and filters follow as arguments, so no
+        // program is needed; a Node program is left alone.
+        let tests = config(
+            r#"{"name": "T", "adapter": "js-debug", "runtime": "deno",
+                "runtimeArgs": ["test", "--allow-read"], "args": ["a_test.ts"]}"#,
+        )
+        .arguments(AdapterKind::JsDebug)
+        .expect("arguments");
+        assert_eq!(tests["runtimeArgs"][0], "test");
+        let node = config(r#"{"name": "N", "adapter": "js-debug", "program": "/w/a.js"}"#)
+            .arguments(AdapterKind::JsDebug)
+            .expect("arguments");
+        assert!(node.get("attachSimplePort").is_none() && node.get("runtimeArgs").is_none());
     }
 
     #[test]

@@ -106,6 +106,10 @@ pub(crate) enum Debugger {
     Jvm,
     /// The tests of one Go package, which Delve builds and runs.
     Delve,
+    /// Node's own test runner, which js-debug follows into the process of each test file.
+    NodeTest,
+    /// `deno test`, which js-debug attaches to through the inspector of Deno.
+    Deno,
 }
 
 impl Debugger {
@@ -444,7 +448,17 @@ mod tests {
         assert_eq!(
             debugged,
             [
-                "cargo", "go", "java", "jest", "mocha", "pytest", "unittest", "vitest"
+                "cargo",
+                "deno",
+                "go",
+                "java",
+                "jest",
+                "mocha",
+                "node",
+                "playwright",
+                "pytest",
+                "unittest",
+                "vitest"
             ]
         );
     }

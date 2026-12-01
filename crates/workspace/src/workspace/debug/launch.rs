@@ -1133,9 +1133,14 @@ mod tests {
         // not followed.
         let missing = launch_for(&test, &setup(Some(JsRunner::Vitest)), file, root);
         assert!(matches!(missing, Err(message) if message.contains("vitest is not installed")));
-        for runner in [Some(JsRunner::Bun), Some(JsRunner::Playwright), None] {
+        // Bun's inspector speaks another protocol than js-debug does.
+        for runner in [Some(JsRunner::Bun), None] {
             assert!(launch_for(&test, &setup(runner), file, root).is_err());
         }
+        let missing = launch_for(&test, &setup(Some(JsRunner::Playwright)), file, root);
+        assert!(
+            matches!(missing, Err(message) if message.contains("@playwright/test is not installed"))
+        );
         // A program is a script that the adapter starts.
         let main = runnable(RunnableKind::Main, &["main"]);
         let Ok(Launch::Config(config)) = launch_for(&main, &setup(None), file, root) else {
@@ -1146,6 +1151,39 @@ mod tests {
             config
                 .program
                 .is_some_and(|program| program.ends_with("math.test.ts"))
+        );
+    }
+
+    #[test]
+    fn a_test_of_nodes_own_runner_is_run_by_node_under_js_debug_with_no_program() {
+        let setup = Setup::JavaScript {
+            runner: Some(JsRunner::NodeTest),
+            cwd: PathBuf::from("/p"),
+            file: "src/math.test.js".to_owned(),
+        };
+        let test = runnable(RunnableKind::Test, &["math", "adds"]);
+
+        let launch = launch_for(
+            &test,
+            &setup,
+            Path::new("/p/src/math.test.js"),
+            Path::new("/p"),
+        );
+
+        let Ok(Launch::Config(config)) = launch else {
+            panic!("a configuration");
+        };
+        assert_eq!(config.adapter.as_deref(), Some("js-debug"));
+        assert!(config.program.is_none());
+        assert_eq!(config.name, "math::adds (math.test.js)");
+        assert_eq!(
+            config.extra["runtimeArgs"],
+            serde_json::json!([
+                "--test",
+                "--test-reporter=spec",
+                "--test-name-pattern=^math adds$",
+                "src/math.test.js"
+            ])
         );
     }
 
