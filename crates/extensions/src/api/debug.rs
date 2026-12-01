@@ -1,7 +1,8 @@
 //! `vireo.debug`: the script's part in debugging with an adapter the extension declares.
 //!
 //! A script may fill in a configuration before the session starts, hear what happens in
-//! sessions of its debuggers, send the adapter requests of its own and start a session. All of
+//! sessions of its debuggers, read the stack and the variables of a stopped program, send the
+//! adapter requests of its own and start a session. All of
 //! it concerns the debuggers the extension itself declares in `extension.toml`.
 
 use futures::channel::oneshot;
@@ -76,6 +77,28 @@ pub(super) fn debug_table(lua: &Lua, env: &Env, registry: &Registry) -> Result<T
             },
         )?
     };
+    let stack = {
+        let env = env.clone();
+        lua.create_function(move |lua, callback: Function| {
+            let token = env.ask(lua, callback, false)?;
+            env.context.send(Request::DebugStack {
+                extension: env.context.id.clone(),
+                token,
+            });
+            Ok(())
+        })?
+    };
+    let variables = {
+        let env = env.clone();
+        lua.create_function(move |lua, callback: Function| {
+            let token = env.ask(lua, callback, false)?;
+            env.context.send(Request::DebugVariables {
+                extension: env.context.id.clone(),
+                token,
+            });
+            Ok(())
+        })?
+    };
     let start = {
         let env = env.clone();
         lua.create_function(move |lua, (config, callback): (Table, Option<Function>)| {
@@ -98,6 +121,8 @@ pub(super) fn debug_table(lua: &Lua, env: &Env, registry: &Registry) -> Result<T
     table.set("register_config_provider", register)?;
     table.set("on", on)?;
     table.set("custom_request", custom_request)?;
+    table.set("stack", stack)?;
+    table.set("variables", variables)?;
     table.set("start", start)?;
     table.set_readonly(true);
     Ok(table)
@@ -212,10 +237,16 @@ pub(crate) fn event_table(lua: &Lua, event: &DebugEvent) -> Result<Table> {
             reason,
             description,
             thread,
+            location,
         } => {
             table.set("reason", reason.as_str())?;
             table.set("description", description.as_deref())?;
             table.set("thread", *thread)?;
+            if let Some(location) = location {
+                table.set("file", location.file.as_str())?;
+                table.set("line", location.line)?;
+                table.set("column", location.column)?;
+            }
         }
         DebugEvent::Terminated => {}
         DebugEvent::Adapter { name, body } => {
@@ -224,4 +255,48 @@ pub(crate) fn event_table(lua: &Lua, event: &DebugEvent) -> Result<Table> {
         }
     }
     Ok(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use mlua::Lua;
+
+    use super::*;
+    use crate::debuggers::StopLocation;
+
+    fn stopped(location: Option<StopLocation>) -> DebugEvent {
+        DebugEvent::Stopped {
+            reason: "breakpoint".to_owned(),
+            description: None,
+            thread: Some(3),
+            location,
+        }
+    }
+
+    #[test]
+    fn a_stop_tells_where_the_program_is() {
+        let lua = Lua::new();
+        let at = StopLocation {
+            file: "/work/main.dart".to_owned(),
+            line: 12,
+            column: 5,
+        };
+        let table = event_table(&lua, &stopped(Some(at))).expect("a table");
+        assert_eq!(table.get::<String>("reason").expect("reason"), "breakpoint");
+        assert_eq!(table.get::<i64>("thread").expect("thread"), 3);
+        assert_eq!(
+            table.get::<String>("file").expect("file"),
+            "/work/main.dart"
+        );
+        assert_eq!(table.get::<u32>("line").expect("line"), 12);
+        assert_eq!(table.get::<u32>("column").expect("column"), 5);
+    }
+
+    #[test]
+    fn a_stop_without_a_file_has_no_location() {
+        let lua = Lua::new();
+        let table = event_table(&lua, &stopped(None)).expect("a table");
+        assert!(table.get::<Option<String>>("file").expect("file").is_none());
+        assert!(table.get::<Option<u32>>("line").expect("line").is_none());
+    }
 }

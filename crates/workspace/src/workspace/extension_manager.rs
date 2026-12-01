@@ -166,7 +166,7 @@ impl Workspace {
         if changes.servers {
             self.extension_servers_loaded(window, cx);
         } else if changes.debuggers {
-            self.json_servers_stale(window, cx);
+            self.json_servers_stale(cx);
         }
         if changes.debuggers {
             self.reread_launch_files(cx);

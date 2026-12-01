@@ -126,6 +126,9 @@ const DETAIL_SHARE: f32 = 0.5;
 /// The narrowest a label is cut down to before the detail starts to give way.
 const LABEL_MIN_WIDTH: f32 = 96.0;
 
+/// How much taller a row with a [subtitle](ListRow::subtitle) is than one line of its size.
+const SUBTITLE_EXTRA: f32 = 16.0;
+
 /// How much of itself a row that cannot be chosen keeps.
 const DISABLED_OPACITY: f32 = 0.5;
 
@@ -175,7 +178,9 @@ pub struct ListRow {
     file_icon: Option<FileIcon>,
     icon_opacity: f32,
     icon_room: IconRoom,
+    leading: Option<AnyElement>,
     label: Option<AnyElement>,
+    subtitle: Option<AnyElement>,
     field: Option<AnyElement>,
     detail: Option<AnyElement>,
     detail_align: Align,
@@ -206,7 +211,9 @@ impl ListRow {
             file_icon: None,
             icon_opacity: 1.0,
             icon_room: IconRoom::Fitted,
+            leading: None,
             label: None,
+            subtitle: None,
             field: None,
             detail: None,
             detail_align: Align::Start,
@@ -357,6 +364,23 @@ impl ListRow {
         self
     }
 
+    /// Anything in place of the icon, such as a picture, which makes its own room. The row is as
+    /// tall as its [`size`](Self::size) says; a leading element taller than that wants a
+    /// [`subtitle`](Self::subtitle) to make the row taller.
+    #[must_use]
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
+        self
+    }
+
+    /// A second line under the label and its detail, in smaller muted text that is cut off, such
+    /// as who made something and what it does. The row is taller by it.
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl IntoElement) -> Self {
+        self.subtitle = Some(subtitle.into_any_element());
+        self
+    }
+
     /// The main text. Anything that draws as text will do, such as a
     /// string or a `StyledText` with highlights.
     #[must_use]
@@ -453,6 +477,12 @@ impl RenderOnce for ListRow {
         let blank_icon = self.icon_room == IconRoom::Reserved && self.icon.is_none();
         let has_detail = self.detail.is_some();
         let detail_first = has_detail && self.priority == Priority::Detail;
+        let height = size.height()
+            + if self.subtitle.is_some() {
+                SUBTITLE_EXTRA
+            } else {
+                0.0
+            };
         let hover = look.hover_background;
         // The buttons take the place of the trailing part of a row that reacts to the pointer.
         let shown = hovered.as_ref().is_some_and(|hovered| *hovered.read(cx));
@@ -462,12 +492,25 @@ impl RenderOnce for ListRow {
             .guides
             .map(|guides| guides.lines(size.inset(), size.icon(), cx));
 
+        let detail_align = self.detail_align;
+        let text = text_cells(
+            self.label.take(),
+            self.detail.take(),
+            self.subtitle.take(),
+            TextLayout {
+                detail_first,
+                detail_align,
+                size,
+                muted,
+            },
+        );
+
         self.base
             .group(GROUP)
             .relative()
             .flex()
             .items_center()
-            .h(crisp(size.height()))
+            .h(crisp(height))
             .pl(zoomed(size.inset() + self.indent))
             .pr(zoomed(size.inset()))
             .gap(zoomed(gap(size)))
@@ -500,35 +543,9 @@ impl RenderOnce for ListRow {
                 el.child(swatch::dot_in(size.icon(), SWATCH_SIDE, color))
             })
             .when(blank_icon, |el| el.child(div().flex_none().size(icon_side)))
+            .when_some(self.leading, ParentElement::child)
             .when_some(self.field, ParentElement::child)
-            .when_some(self.label, |el, label| {
-                el.child(if detail_first {
-                    truncated(div().flex_shrink_1())
-                        .min_w(zoomed(LABEL_MIN_WIDTH))
-                        .child(label)
-                } else if has_detail {
-                    // The detail gives way first; the label is cut off once it has none left.
-                    truncated(div().flex_shrink_1()).child(label)
-                } else {
-                    truncated(div().flex_1().child(label))
-                })
-            })
-            .when_some(self.detail, |el, detail| {
-                let end = self.detail_align == Align::End;
-                let cell = if detail_first {
-                    // An end-aligned detail gets there by an auto margin.
-                    truncated(div().flex_shrink_0().max_w(relative(DETAIL_SHARE)))
-                        .when(end, Styled::ml_auto)
-                } else {
-                    truncated(div().flex_1())
-                };
-                el.child(
-                    cell.text_size(zoomed(size.text() - 1.0))
-                        .text_color(muted)
-                        .when(end, Styled::text_right)
-                        .child(detail),
-                )
-            })
+            .children(text)
             .when_some(hovered, |el, hovered| el.child(follow_pointer(hovered)))
             .when_some(buttons, ParentElement::child)
             .when_some(self.trailing, |el, trailing| {
@@ -554,6 +571,98 @@ fn trailing_cell(trailing: AnyElement, gives_way: bool, inset: Pixels) -> Statef
             el.refine_style(&give_way_at_end(StyleRefinement::default(), inset))
         })
         .child(trailing)
+}
+
+/// How the text of a row is laid out.
+#[derive(Clone, Copy)]
+struct TextLayout {
+    detail_first: bool,
+    detail_align: Align,
+    size: FieldSize,
+    muted: Hsla,
+}
+
+/// The cells of the text of a row: the label and the detail side by side, or, when the row has
+/// a subtitle, one column with them on its first line and the subtitle under them.
+fn text_cells(
+    label: Option<AnyElement>,
+    detail: Option<AnyElement>,
+    subtitle: Option<AnyElement>,
+    layout: TextLayout,
+) -> Vec<AnyElement> {
+    let TextLayout {
+        detail_first,
+        detail_align,
+        size,
+        muted,
+    } = layout;
+    let has_detail = detail.is_some();
+    let label = label.map(|label| label_cell(label, detail_first, has_detail));
+    let detail = detail.map(|detail| detail_cell(detail, detail_align, detail_first, size, muted));
+    let Some(subtitle) = subtitle else {
+        return label
+            .into_iter()
+            .chain(detail)
+            .map(IntoElement::into_any_element)
+            .collect();
+    };
+    let first = div()
+        .flex()
+        .items_center()
+        .gap(zoomed(gap(size)))
+        .min_w_0()
+        .children(label)
+        .children(detail);
+    vec![
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(first)
+            .child(
+                truncated(div())
+                    .text_size(zoomed(size.text() - 1.0))
+                    .text_color(muted)
+                    .child(subtitle),
+            )
+            .into_any_element(),
+    ]
+}
+
+/// The cell of the label: it keeps its width, or gives way to the detail, as the row asks.
+fn label_cell(label: AnyElement, detail_first: bool, has_detail: bool) -> Div {
+    if detail_first {
+        truncated(div().flex_shrink_1())
+            .min_w(zoomed(LABEL_MIN_WIDTH))
+            .child(label)
+    } else if has_detail {
+        // The detail gives way first; the label is cut off once it has none left.
+        truncated(div().flex_shrink_1()).child(label)
+    } else {
+        truncated(div().flex_1().child(label))
+    }
+}
+
+/// The cell of the detail, in smaller muted text.
+fn detail_cell(
+    detail: AnyElement,
+    align: Align,
+    detail_first: bool,
+    size: FieldSize,
+    muted: Hsla,
+) -> Div {
+    let end = align == Align::End;
+    let cell = if detail_first {
+        // An end-aligned detail gets there by an auto margin.
+        truncated(div().flex_shrink_0().max_w(relative(DETAIL_SHARE))).when(end, Styled::ml_auto)
+    } else {
+        truncated(div().flex_1())
+    };
+    cell.text_size(zoomed(size.text() - 1.0))
+        .text_color(muted)
+        .when(end, Styled::text_right)
+        .child(detail)
 }
 
 /// One line that is cut off with an ellipsis instead of wrapping.

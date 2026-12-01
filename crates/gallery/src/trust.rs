@@ -10,7 +10,7 @@
 use vireo_update::{KeyPair, PublicKey};
 
 use crate::error::{Error, Result};
-use crate::index::{Listing, Release};
+use crate::index::{KeyRotation, Listing, Publisher, Release};
 
 /// How much a package is vouched for, as the gallery shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +61,56 @@ pub fn message(id: &str, version: &str, sha256: &str) -> Vec<u8> {
         sha256.to_ascii_lowercase()
     )
     .into_bytes()
+}
+
+/// The bytes a publisher signs with an old key to hand over to `new`, their
+/// next key.
+pub fn rotation_message(new: &PublicKey) -> Vec<u8> {
+    format!(
+        "vireo-key-rotation/1
+new={}
+",
+        new.to_hex()
+    )
+    .into_bytes()
+}
+
+/// The statement, in hexadecimal, with which `old` hands over to `new`.
+pub fn sign_rotation(old: &KeyPair, new: &PublicKey) -> String {
+    old.sign_message(&rotation_message(new))
+}
+
+/// Whether the publisher's key history leads from `from`, a key an extension
+/// was installed with, to the key they sign with now: every step in
+/// [`Publisher::previous_keys`] from `from` on must be signed by the key it
+/// names, over the key that follows it.
+pub fn rotated_from(publisher: &Publisher, from: &str) -> bool {
+    let Some(current) = publisher.key.as_deref() else {
+        return false;
+    };
+    let same = |a: &str, b: &str| matches!((PublicKey::from_hex(a), PublicKey::from_hex(b)), (Ok(a), Ok(b)) if a == b);
+    let steps = &publisher.previous_keys;
+    let Some(start) = steps.iter().position(|step| same(&step.key, from)) else {
+        return false;
+    };
+    steps[start..]
+        .iter()
+        .zip(
+            steps[start + 1..]
+                .iter()
+                .map(|step| step.key.as_str())
+                .chain([current]),
+        )
+        .all(|(step, next)| handed_over(step, next))
+}
+
+/// Whether `step`'s key signed the statement that `next` follows it.
+fn handed_over(step: &KeyRotation, next: &str) -> bool {
+    let (Ok(old), Ok(next)) = (PublicKey::from_hex(&step.key), PublicKey::from_hex(next)) else {
+        return false;
+    };
+    old.verify_message(&rotation_message(&next), &step.signature)
+        .is_ok()
 }
 
 /// The signature of a package, in hexadecimal.

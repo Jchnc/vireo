@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use vireo_extensions::Extension;
 
 use crate::error::{Error, Result, io_error};
-use crate::trust::Trust;
+use crate::index::Publisher;
+use crate::trust::{self, Trust};
 
 /// File name of the ledger inside the store.
 const LEDGER_FILE: &str = "installed.json";
@@ -163,9 +164,11 @@ impl Ledger {
     }
 
     /// Checks that `trust` does not weaken what `id` was installed with: the
-    /// key of a publisher stays the same, and a signed extension does not
-    /// become an unsigned one.
-    pub fn check_continuity(&self, id: &str, trust: &Trust) -> Result<()> {
+    /// key of a publisher stays the same, or `listed` proves with a chain of
+    /// statements signed by the old keys that the new key is theirs (see
+    /// [`trust::rotated_from`]), and a signed extension does not become an
+    /// unsigned one.
+    pub fn check_continuity(&self, id: &str, trust: &Trust, listed: &Publisher) -> Result<()> {
         let Some(Record {
             vouched: Vouched::Verified { publisher, key },
             ..
@@ -174,7 +177,9 @@ impl Ledger {
             return Ok(());
         };
         match trust {
-            Trust::Verified { key: new, .. } if new == key => Ok(()),
+            Trust::Verified { key: new, .. } if new == key || trust::rotated_from(listed, key) => {
+                Ok(())
+            }
             Trust::Bundled => Ok(()),
             _ => Err(Error::KeyChanged {
                 publisher: publisher.clone(),
@@ -193,6 +198,16 @@ pub(crate) fn version_in(dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::KeyRotation;
+    use vireo_update::KeyPair;
+
+    fn nobody() -> Publisher {
+        Publisher {
+            name: "Acme".to_owned(),
+            key: None,
+            previous_keys: Vec::new(),
+        }
+    }
 
     fn verified(key: &str) -> Trust {
         Trust::Verified {
@@ -251,28 +266,122 @@ mod tests {
         );
         assert!(
             ledger
-                .check_continuity("acme.words", &verified("aa"))
+                .check_continuity("acme.words", &verified("aa"), &nobody())
                 .is_ok()
         );
         assert!(matches!(
-            ledger.check_continuity("acme.words", &verified("bb")),
+            ledger.check_continuity("acme.words", &verified("bb"), &nobody()),
             Err(Error::KeyChanged { .. })
         ));
         assert!(matches!(
-            ledger.check_continuity("acme.words", &Trust::Unsigned),
+            ledger.check_continuity("acme.words", &Trust::Unsigned, &nobody()),
             Err(Error::KeyChanged { .. })
         ));
         // What was never signed, or never installed from a registry, may start to be.
         ledger.set("acme.plain", record(Vouched::Unsigned));
         assert!(
             ledger
-                .check_continuity("acme.plain", &verified("bb"))
+                .check_continuity("acme.plain", &verified("bb"), &nobody())
                 .is_ok()
         );
         assert!(
             ledger
-                .check_continuity("acme.new", &Trust::Unsigned)
+                .check_continuity("acme.new", &Trust::Unsigned, &nobody())
                 .is_ok()
         );
+    }
+
+    fn installed_with(key: &KeyPair) -> Ledger {
+        let mut ledger = Ledger::default();
+        ledger.set(
+            "acme.words",
+            record(Vouched::Verified {
+                publisher: "Acme".to_owned(),
+                key: key.public().to_hex(),
+            }),
+        );
+        ledger
+    }
+
+    fn signing_as(key: &KeyPair, history: Vec<KeyRotation>) -> Publisher {
+        Publisher {
+            name: "Acme".to_owned(),
+            key: Some(key.public().to_hex()),
+            previous_keys: history,
+        }
+    }
+
+    fn handover(old: &KeyPair, new: &KeyPair) -> KeyRotation {
+        KeyRotation {
+            key: old.public().to_hex(),
+            signature: trust::sign_rotation(old, &new.public()),
+        }
+    }
+
+    fn keys<const N: usize>() -> [KeyPair; N] {
+        std::array::from_fn(|_| KeyPair::generate().expect("a key"))
+    }
+
+    fn verified_by(key: &KeyPair) -> Trust {
+        verified(&key.public().to_hex())
+    }
+
+    #[test]
+    fn a_key_the_old_key_handed_over_to_is_accepted() {
+        let [first, second, third] = keys();
+        let ledger = installed_with(&first);
+        let one_step = signing_as(&second, vec![handover(&first, &second)]);
+        assert!(
+            ledger
+                .check_continuity("acme.words", &verified_by(&second), &one_step)
+                .is_ok()
+        );
+        // Installed two keys ago: the whole chain from there must hold.
+        let two_steps = signing_as(
+            &third,
+            vec![handover(&first, &second), handover(&second, &third)],
+        );
+        assert!(
+            ledger
+                .check_continuity("acme.words", &verified_by(&third), &two_steps)
+                .is_ok()
+        );
+        assert!(
+            installed_with(&second)
+                .check_continuity("acme.words", &verified_by(&third), &two_steps)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_broken_or_missing_chain_keeps_the_key_refused() {
+        let [first, second, third, stranger] = keys();
+        let ledger = installed_with(&first);
+        let refused = |trust: &Trust, publisher: &Publisher| {
+            matches!(
+                ledger.check_continuity("acme.words", trust, publisher),
+                Err(Error::KeyChanged { .. })
+            )
+        };
+        let now = verified_by(&second);
+        // No statement at all.
+        assert!(refused(&now, &signing_as(&second, Vec::new())));
+        // A statement signed by someone other than the old key.
+        let forged = KeyRotation {
+            key: first.public().to_hex(),
+            signature: trust::sign_rotation(&stranger, &second.public()),
+        };
+        assert!(refused(&now, &signing_as(&second, vec![forged])));
+        // A statement that hands over to another key.
+        assert!(refused(
+            &now,
+            &signing_as(&second, vec![handover(&first, &stranger)])
+        ));
+        // A chain with a gap: the statement of the middle key is missing.
+        let gap = signing_as(&third, vec![handover(&first, &second)]);
+        assert!(refused(&verified_by(&third), &gap));
+        // An unsigned release never passes, whatever the chain says.
+        let chain = signing_as(&second, vec![handover(&first, &second)]);
+        assert!(refused(&Trust::Unsigned, &chain));
     }
 }

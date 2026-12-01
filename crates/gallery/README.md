@@ -60,7 +60,7 @@ A registry is an `index.json` and the packages it links to. [`registry.schema.js
 | --- | --- |
 | `id` | The extension's id, as in its `extension.toml`. Required; an id is listed once. |
 | `name` | The name in the list. Required. |
-| `publisher` | `{ "name", "key" }`. `key` is the Ed25519 public key as 64 hexadecimal digits; without it nothing of the listing can be verified. |
+| `publisher` | `{ "name", "key", "previous_keys" }`. `key` is the Ed25519 public key as 64 hexadecimal digits; without it nothing of the listing can be verified. `previous_keys` is the history of keys, see [Changing the key](#changing-the-key). |
 | `description` | One line. |
 | `categories` | How it is filed (`Themes`, `Languages`, `Tools`, `Productivity`…). The Browse tab offers the ones the registries have. |
 | `tags` | Words a search finds it by. |
@@ -81,7 +81,8 @@ A registry is an `index.json` and the packages it links to. [`registry.schema.js
 | `min_vireo` | The oldest Vireo that runs it. |
 | `permissions` | What it asks for, as a hint for the list. The package's own manifest decides at install time. |
 | `date`, `notes` | When and what changed. |
-| `yanked` | Withdrawn: no longer offered. |
+| `yanked` | Withdrawn: never offered or installed, and shown as withdrawn. `vireo ext yank` sets it. |
+| `yank_reason` | Why it was withdrawn, in a sentence; shown with the version. |
 
 ### What is signed
 
@@ -96,9 +97,33 @@ sha256=<digest in lowercase>
 
 (each line ends with a line feed), signed with Ed25519 (strict verification) by the key of the publisher. `vireo ext publish` makes it.
 
+### Changing the key
+
+`publisher.previous_keys` lists the keys the publisher signed with before, oldest first:
+
+```json
+"publisher": {
+  "name": "Acme",
+  "key": "<current key>",
+  "previous_keys": [
+    { "key": "<first key>", "signature": "<first key's signature over the second key>" },
+    { "key": "<second key>", "signature": "<second key's signature over the current key>" }
+  ]
+}
+```
+
+Each entry names an old key and carries that key's signature, in hexadecimal, of the text
+
+```text
+vireo-key-rotation/1
+new=<the key that follows it, in lowercase hexadecimal>
+```
+
+(each line ends with a line feed), where the key that follows is the next entry's, or the current `key` for the last one. `vireo ext rotate-key` writes it and signs the releases again with the new key. `trust::rotated_from` checks a chain from a given key. At most 16 earlier keys are read.
+
 ## Trust
 
-Before anything is unpacked, in this order: the version can run here, the digest matches the index, the signature matches the publisher's key, and, after unpacking, the package is the extension the index lists. Then the key is compared with the one the extension was installed with (see `ledger.rs`): a different key, or none, is refused. The ledger, the versions that updates replaced and the cache live in the `gallery` folder of the configuration folder.
+Before anything is unpacked, in this order: the version can run here, the digest matches the index, the signature matches the publisher's key, and, after unpacking, the package is the extension the index lists. Then the key is compared with the one the extension was installed with (see `ledger.rs`): a different key, or none, is refused unless the publisher's `previous_keys` lead from the recorded key to the new one, every step signed by the key it names; the new key is then the one recorded. A withdrawn version is refused at this point too. The ledger, the versions that updates replaced and the cache live in the `gallery` folder of the configuration folder.
 
 ## The built-in registry
 
@@ -112,4 +137,5 @@ Before anything is unpacked, in this order: the version can run here, the digest
 - `trust`: the signed message and `verify`.
 - `install`: `Gallery::prepare` downloads and checks, `Candidate::commit` installs and keeps the replaced version, `Gallery::rollback` swaps them back.
 - `updates`, `search`: which extensions have newer versions, and ranking.
-- `publish`, `cli`: `vireo ext keygen`, `publish` and `registry check`.
+- `probe`: what a registry offers, for the settings page: whether it can be reached, how many extensions it lists and whose signatures it can check.
+- `publish`, `maintain`, `cli`: `vireo ext keygen`, `publish`, `yank`, `rotate-key` and `registry check`.

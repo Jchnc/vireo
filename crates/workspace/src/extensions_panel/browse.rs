@@ -2,26 +2,109 @@
 //! what the registries offer, the categories, and the rows of the extensions that can be
 //! installed.
 
-use vireo_gallery::Trust;
+use std::ops::Range;
+
+use vireo_gallery::{Source, Trust};
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex};
-use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, img,
 };
 use vireo_ui::list::{ListRow, TabItem, TabShape};
 use vireo_ui::loading::Spinner;
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuItem};
 use vireo_ui::sidebar::{EmptyNote, EmptyState, LinkButton};
 use vireo_ui::tip::{Tip, Tipped};
-use vireo_ui::zoom::zoomed;
+use vireo_ui::zoom::{crisp, zoomed};
 
-use super::{ExtensionsEvent, ExtensionsPanel, Mode, Row};
+use super::{ExtensionsEvent, ExtensionsPanel, IconSlot, Mode, Row, first_line};
 use crate::extensions::gallery::{self, Entry, PAGE_PREFIX, Phase};
 
+/// The height of every row of the Browse tab, headings and notes too, which the list needs to be
+/// the same for all of them: the two lines of an extension and the room around them.
+const BROWSE_ROW: f32 = 40.0;
+
+/// The side of the tile an extension's icon sits in.
+const ICON_TILE: f32 = 28.0;
+
 impl ExtensionsPanel {
+    /// Puts `row`, a heading or a note, in a slot as tall as an extension's row, at its bottom,
+    /// so the lines of a list that has two-line rows stay evenly spaced.
+    pub(super) fn browse_slot(row: impl IntoElement) -> AnyElement {
+        div()
+            .w_full()
+            .h(crisp(BROWSE_ROW))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(row)
+            .into_any_element()
+    }
+
+    /// Starts fetching the icons of the extensions in `range` that have one and are not fetched
+    /// yet. Each is fetched once, away from the interface thread, and the row shows it when it
+    /// is there.
+    pub(super) fn fetch_icons(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let wanted: Vec<String> = range
+            .filter_map(|at| match self.rows.get(at)? {
+                Row::Listed(entry)
+                    if entry.listing.icon.is_some()
+                        && matches!(entry.source, Source::Registry(_))
+                        && !self.icons.contains_key(entry.id()) =>
+                {
+                    Some(entry.id().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        for id in wanted {
+            self.icons.insert(id.clone(), IconSlot::Pending);
+            let fetching = gallery::icon(&id, cx);
+            cx.spawn(async move |this, cx| {
+                let path = fetching.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.icons
+                        .insert(id, path.map_or(IconSlot::Missing, IconSlot::Ready));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Forgets the icons that were fetched, so that the next rows in view fetch them again.
+    pub(super) fn forget_icons(&mut self) {
+        self.icons.clear();
+    }
+
+    /// The tile at the start of a row: the extension's own icon once it is fetched, or the glyph
+    /// of its kind on a tint of the accent.
+    fn icon_tile(&self, entry: &Entry, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let tile = div()
+            .flex_none()
+            .size(zoomed(ICON_TILE))
+            .rounded(zoomed(7.0))
+            .flex()
+            .items_center()
+            .justify_center();
+        match self.icons.get(entry.id()) {
+            Some(IconSlot::Ready(path)) => tile
+                .child(img(path.clone()).size(zoomed(ICON_TILE - 2.0)))
+                .into_any_element(),
+            _ => tile
+                .bg(theme.primary.opacity(0.12))
+                .child(
+                    Icon::new(category_icon(entry))
+                        .size(zoomed(15.0))
+                        .text_color(theme.primary),
+                )
+                .into_any_element(),
+        }
+    }
+
     /// The rows of the Browse tab: what the registries offer that answers the filter, the
     /// featured first when nothing is asked, and what went wrong with a registry at the end.
     pub(super) fn browse_rows(&self, query: &str, cx: &App) -> Vec<Row> {
@@ -110,7 +193,10 @@ impl ExtensionsPanel {
                         "Check for updates"
                     })
                     .disabled(looking)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ExtensionsEvent::CheckUpdates))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.forget_icons();
+                        cx.emit(ExtensionsEvent::CheckUpdates);
+                    })),
             )
             .into_any_element()
     }
@@ -185,15 +271,22 @@ impl ExtensionsPanel {
             .into_any_element()
     }
 
-    /// A line of text that is not an extension: a registry that could not be read.
-    pub(super) fn render_note(text: &str) -> AnyElement {
-        div()
-            .px_2()
-            .py_1()
-            .child(
-                EmptyNote::new(SharedString::from(text.to_owned())).icon(IconName::TriangleAlert),
-            )
-            .into_any_element()
+    /// A line of text that is not an extension: a registry that could not be read. It is one
+    /// line, cut off, and says all of it on hover.
+    pub(super) fn render_note(&self, at: usize, text: &str) -> AnyElement {
+        let note = Tipped::new(
+            ("extensions-note", at),
+            Tip::new(text.to_owned()),
+            div().id(("extensions-note-line", at)).px_2().child(
+                EmptyNote::new(SharedString::from(first_line(text).to_owned()))
+                    .icon(IconName::TriangleAlert),
+            ),
+        );
+        if self.mode == Mode::Browse {
+            Self::browse_slot(note)
+        } else {
+            note.into_any_element()
+        }
     }
 
     /// The row of an extension a registry offers: what it is and who published it, how it is
@@ -206,40 +299,26 @@ impl ExtensionsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let narrow = vireo_ui::sidebar::is_narrow(cx);
         let id = entry.id().to_owned();
         let key = format!("{PAGE_PREFIX}{id}");
         let busy = gallery::state(cx)
             .and_then(|browse| browse.busy.get(&id))
             .is_some();
-        let detail = format!(
-            "{} · {}",
-            entry.listing.publisher.name, entry.listing.description
-        );
         let row = ListRow::new(("extension-listed", at))
             .w_full()
-            .icon(category_icon(entry))
-            .icon_color(theme.primary)
+            .leading(self.icon_tile(entry, cx))
             .label(
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.sidebar_foreground)
                     .child(SharedString::from(entry.listing.name.clone())),
             )
-            .detail(SharedString::from(detail))
+            .detail(SharedString::from(entry.release.version.clone()))
+            .subtitle(SharedString::from(subtitle(entry)))
             .trailing(
                 h_flex()
                     .gap_1p5()
                     .items_center()
-                    .when(!narrow, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(zoomed(10.5))
-                                .text_color(theme.muted_foreground.opacity(0.85))
-                                .child(SharedString::from(entry.release.version.clone())),
-                        )
-                    })
                     .child(permission_mark(at, entry, cx))
                     .child(trust_mark(at, entry, cx))
                     .child(Self::state_button(at, entry, busy, cx)),
@@ -342,6 +421,17 @@ impl ExtensionsPanel {
             );
         }
         menu
+    }
+}
+
+/// The second line of a row: who publishes the extension and what it does.
+fn subtitle(entry: &Entry) -> String {
+    let publisher = &entry.listing.publisher.name;
+    let description = entry.listing.description.trim();
+    if description.is_empty() {
+        publisher.clone()
+    } else {
+        format!("{publisher} \u{b7} {description}")
     }
 }
 

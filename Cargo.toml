@@ -301,6 +301,7 @@ strip = "none"
 tree-sitter-properties = { path = "vendor/tree-sitter-properties" }
 tree-sitter-http = { path = "vendor/tree-sitter-http" }
 tree-sitter-luau = { path = "vendor/tree-sitter-luau" }
+tree-sitter = { path = "vendor/tree-sitter" }
 gpui-base = { path = "vendor/gpui-base" }
 gpui-component = { path = "vendor/gpui-component" }
 alacritty_terminal = { path = "vendor/alacritty_terminal" }

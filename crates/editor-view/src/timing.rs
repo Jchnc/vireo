@@ -387,14 +387,14 @@ fn timing_of_sticky_and_marks() {
         ),
     );
     let line = "    let value = compute(alpha, beta) + other_value(gamma);";
-    let target = occurrences::target(line, 8..13).expect("a word");
+    let target = occurrences::target(line, 8..13, &[]).expect("a word");
     report(
         "occurrences of a word in 60 viewport lines",
         median(
             || (),
             |()| {
                 for _ in 0..60 {
-                    black_box(target.find_in(line).count());
+                    black_box(target.find_in(line, &[]).count());
                 }
             },
         ),

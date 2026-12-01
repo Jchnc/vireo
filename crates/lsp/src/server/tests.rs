@@ -226,6 +226,42 @@ fn settings_are_also_pushed_to_servers_that_wait_to_be_told() {
 }
 
 #[test]
+fn new_settings_replace_the_old_and_are_pushed_to_the_running_server() {
+    let (answered, answer) = mpsc::channel();
+    let wiring = Wiring {
+        local: true,
+        options: ServerOptions {
+            settings: Some(json!({"json": {"schemas": ["old"]}})),
+            ..ServerOptions::default()
+        },
+        ..Wiring::default()
+    };
+    let harness = start_wired(FakeOptions::new(json!({})), wiring, move |message, peer| {
+        if message["method"] == "workspace/didChangeConfiguration"
+            && message["params"]["settings"]["json"]["schemas"] == json!(["new"])
+        {
+            peer.send(&json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "workspace/configuration",
+                "params": {"items": [{"section": "json.schemas"}]},
+            }));
+        } else if message["id"] == 9 {
+            let _ = answered.send(message["result"].clone());
+        }
+    });
+    harness
+        .server
+        .update_settings(&json!({"json": {"schemas": ["new"]}}));
+    let result = answer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("answer");
+    // What the server asks for afterwards is what it was told last.
+    assert_eq!(result, json!([["new"]]));
+    harness.finish();
+}
+
+#[test]
 fn a_server_without_settings_is_answered_with_nothing_for_each_section() {
     let (answered, answer) = mpsc::channel();
     let harness = start(json!({}), move |message, peer| {

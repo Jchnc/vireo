@@ -117,6 +117,7 @@ fn listing(starter: &Starter, manifest: &Manifest) -> Listing {
         publisher: Publisher {
             name: PUBLISHER.to_owned(),
             key: None,
+            previous_keys: Vec::new(),
         },
         description: manifest.description.clone().unwrap_or_default(),
         categories: manifest.categories.clone(),
@@ -144,6 +145,7 @@ fn listing(starter: &Starter, manifest: &Manifest) -> Listing {
             date: None,
             notes: None,
             yanked: false,
+            yank_reason: None,
         }],
     }
 }

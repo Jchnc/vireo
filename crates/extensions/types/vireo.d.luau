@@ -933,7 +933,10 @@ type DebugContext = {
 }
 
 type DebugStarted = { type: string, name: string, request: string }
-type DebugStopped = { reason: string, description: string?, thread: number? }
+type DebugStopped = { reason: string, description: string?, thread: number?, file: string?, line: number?, column: number? }
+type DebugFrame = { id: number, name: string, file: string?, line: number?, column: number? }
+type DebugVariable = { name: string, value: string, type: string? }
+type DebugScope = { name: string, variables: { DebugVariable } }
 type DebugAdapterEvent = { name: string, body: any }
 
 declare vireo: {
@@ -1062,6 +1065,12 @@ declare vireo: {
 		register_config_provider: (type: string, provider: (config: DebugConfig, ctx: DebugContext) -> (DebugConfig | boolean)?) -> (),
 		--- Hears about the sessions of the extension's own debuggers.
 		on: ((event: "started", handler: (e: DebugStarted) -> ()) -> ()) & ((event: "stopped", handler: (e: DebugStopped) -> ()) -> ()) & ((event: "terminated", handler: (e: {}) -> ()) -> ()) & ((event: "event", handler: (e: DebugAdapterEvent) -> ()) -> ()),
+		--- Reads the call stack of the stopped program, top frame first; the callback gets an error when
+		--- the session is not stopped.
+		stack: (callback: (frames: { DebugFrame }?, err: string?) -> ()) -> (),
+		--- Reads the variables of the frame the person looks at, one entry for each scope that is cheap
+		--- to read, such as the locals.
+		variables: (callback: (scopes: { DebugScope }?, err: string?) -> ()) -> (),
 		--- Sends the adapter of the running session a request of its own; the callback gets its answer.
 		custom_request: (command: string, arguments: any, callback: ((body: any, err: string?) -> ())?) -> (),
 		--- Starts a session with a configuration of one of the extension's debuggers.

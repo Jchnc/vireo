@@ -8,6 +8,7 @@
 
 mod api;
 mod automation;
+mod build_grammar;
 mod builtin;
 mod check;
 pub mod cli;
@@ -45,7 +46,7 @@ pub use contributions::{
 pub use debuggers::{
     AdapterLaunch, AttributeKind, AttributeRequest, DebugEvent, DebuggerAttribute,
     DebuggerConfiguration, DebuggerConnection, DebuggerContribution, DebuggerVariant,
-    RESERVED_TYPES,
+    RESERVED_TYPES, StopLocation,
 };
 pub use decoration::{Decoration, DecorationKind, Piece, RowsSide, Tone};
 pub use error::ExtensionError;

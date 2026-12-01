@@ -146,7 +146,9 @@ impl Gallery {
         remove(&cleanup);
         let prepared = prepared?;
         confirm_manifest(listing, release, prepared.manifest())?;
-        self.store.ledger().check_continuity(&listing.id, &trust)?;
+        self.store
+            .ledger()
+            .check_continuity(&listing.id, &trust, &listing.publisher)?;
         Ok(Candidate {
             prepared,
             trust,
@@ -157,6 +159,13 @@ impl Gallery {
 
     /// Why Vireo cannot run `release`, if it cannot.
     fn check_runs(&self, listing: &Listing, release: &Release) -> Result<()> {
+        if release.yanked {
+            return Err(Error::Withdrawn {
+                name: listing.name.clone(),
+                version: release.version.clone(),
+                reason: release.yank_reason.clone(),
+            });
+        }
         if release.api > API_VERSION {
             return Err(Error::Incompatible(format!(
                 "{} {} is written for extension API {}, and this Vireo implements {API_VERSION}. \
@@ -665,6 +674,73 @@ pub(crate) mod tests {
             fixture.prepare_in(&unsigned, "1.2.0").expect_err("refused"),
             Error::KeyChanged { .. }
         ));
+    }
+
+    #[test]
+    fn an_update_after_a_key_handover_is_accepted() {
+        let fixture = Fixture::new();
+        fixture.publish("1.0.0", "", true);
+        fixture
+            .prepare("1.0.0")
+            .expect("prepares")
+            .commit()
+            .expect("commits");
+        let new = KeyPair::generate().expect("a key");
+        crate::maintain::rotate_key(&fixture.registry, &fixture.keys, &new).expect("rotates");
+        fixture.publish_in(&fixture.registry, &new, "1.1.0", "", true);
+        let candidate = fixture.prepare("1.1.0").expect("the chain checks");
+        let installed = candidate.commit().expect("commits");
+        assert_eq!(installed.manifest.version, "1.1.0");
+        // The new key is the one kept now, so a break of the chain later is caught.
+        let record = fixture.gallery.store.ledger().get("acme.words").cloned();
+        assert!(matches!(
+            record.map(|record| record.vouched),
+            Some(Vouched::Verified { key, .. }) if key == new.public().to_hex()
+        ));
+    }
+
+    #[test]
+    fn a_key_handover_without_the_old_keys_statement_is_refused() {
+        let fixture = Fixture::new();
+        fixture.publish("1.0.0", "", true);
+        fixture
+            .prepare("1.0.0")
+            .expect("prepares")
+            .commit()
+            .expect("commits");
+        let new = KeyPair::generate().expect("a key");
+        crate::maintain::rotate_key(&fixture.registry, &fixture.keys, &new).expect("rotates");
+        // Someone who edited the statement out of the index.
+        let path = fixture.registry.join("index.json");
+        let mut index: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("reads")).expect("json");
+        index["extensions"][0]["publisher"]["previous_keys"] = serde_json::json!([]);
+        fs::write(&path, index.to_string()).expect("writes");
+        assert!(matches!(
+            fixture.prepare("1.0.0").expect_err("refused"),
+            Error::KeyChanged { .. }
+        ));
+    }
+
+    #[test]
+    fn a_withdrawn_version_is_never_installed() {
+        let fixture = Fixture::new();
+        fixture.publish("1.0.0", "", true);
+        crate::maintain::yank(
+            &fixture.registry,
+            "acme.words",
+            "1.0.0",
+            Some("Deletes files"),
+            false,
+        )
+        .expect("yanks");
+        let error = fixture.prepare("1.0.0").expect_err("refused");
+        assert!(matches!(error, Error::Withdrawn { .. }), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "Words 1.0.0 was withdrawn by its publisher: Deletes files."
+        );
+        assert!(!fixture.gallery.extensions_dir.join("acme.words").exists());
     }
 
     #[test]

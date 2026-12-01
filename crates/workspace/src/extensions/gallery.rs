@@ -80,6 +80,9 @@ pub(crate) struct Browse {
     pub problems: Vec<Problem>,
     pub updates: Vec<Update>,
     pub busy: HashMap<String, Busy>,
+    /// The addresses of the settings the registries were read from, to read them again when the
+    /// settings list others.
+    pub read_from: String,
 }
 
 impl Global for Browse {}
@@ -96,8 +99,22 @@ impl Browse {
             problems: Vec::new(),
             updates: Vec::new(),
             busy: HashMap::new(),
+            read_from: String::new(),
         }
     }
+}
+
+/// Looks at the registry at `address`, as the settings write it, and tells what it offers. A copy
+/// fetched less than `fresh_for` ago is used without asking the server. Blocks: call it away from
+/// the interface thread.
+pub(crate) fn probe_address(
+    address: &str,
+    fresh_for: std::time::Duration,
+) -> Result<vireo_gallery::Probe, String> {
+    let location = vireo_gallery::Location::parse(address).map_err(|error| error.to_string())?;
+    let root = store_root().ok_or("There is no configuration folder to keep a cache in.")?;
+    let client = vireo_gallery::Client::new(vireo_gallery::Store::new(root).cache_dir());
+    vireo_gallery::probe(&client, &location, fresh_for).map_err(|error| error.to_string())
 }
 
 /// Where the gallery keeps its record of installs, its cache and the versions that updates replaced.
@@ -311,6 +328,15 @@ pub(crate) struct GalleryPage {
     pub size: u64,
     pub links: Vec<(&'static str, String)>,
     pub license: Option<String>,
+    /// Set when the installed version was withdrawn by its publisher, with their reason.
+    pub installed_withdrawn: Option<Withdrawn>,
+}
+
+/// A version its publisher withdrew.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Withdrawn {
+    /// Why, in a sentence, when the publisher said.
+    pub reason: Option<String>,
 }
 
 /// What an install shows while it runs.
@@ -327,7 +353,8 @@ pub(crate) struct VersionLine {
     pub version: String,
     pub date: Option<String>,
     pub installed: bool,
-    pub withdrawn: bool,
+    /// Set for a version the publisher withdrew, with the reason they gave.
+    pub withdrawn: Option<Withdrawn>,
 }
 
 /// How an install that is under way is worded, for a row.
@@ -395,6 +422,7 @@ pub(crate) fn installed_page(id: &str, version: &str, cx: &App) -> Option<Galler
             size: 0,
             links: Vec::new(),
             license: None,
+            installed_withdrawn: None,
         },
         |entry| page_of(entry, cx),
     );
@@ -438,7 +466,7 @@ fn page_of(entry: &Entry, cx: &App) -> GalleryPage {
                 version: release.version.clone(),
                 date: release.date.clone(),
                 installed: installed.as_deref() == Some(release.version.as_str()),
-                withdrawn: release.yanked,
+                withdrawn: withdrawn(release),
             })
             .collect(),
         notes: entry.release.notes.clone(),
@@ -446,7 +474,23 @@ fn page_of(entry: &Entry, cx: &App) -> GalleryPage {
         size: entry.release.size,
         links,
         license: listing.license.clone(),
+        installed_withdrawn: installed
+            .as_deref()
+            .and_then(|version| listing.release(version))
+            .and_then(withdrawn),
     }
+}
+
+/// What the publisher said of `release` when they withdrew it; `None` while it is offered.
+fn withdrawn(release: &Release) -> Option<Withdrawn> {
+    release.yanked.then(|| Withdrawn {
+        reason: release
+            .yank_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned),
+    })
 }
 
 /// What the page of an extension that is listed in a registry shows. When the extension is
@@ -481,6 +525,34 @@ pub(crate) fn page_data(id: &str, cx: &App) -> Option<PageData> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_withdrawn_release_says_why() {
+        let mut release = Release {
+            version: "1.0.0".to_owned(),
+            url: "x.vireoext".to_owned(),
+            sha256: "ab".repeat(32),
+            size: 1,
+            signature: None,
+            api: 1,
+            min_vireo: None,
+            permissions: Vec::new(),
+            date: None,
+            notes: None,
+            yanked: false,
+            yank_reason: None,
+        };
+        assert_eq!(withdrawn(&release), None);
+        release.yanked = true;
+        assert_eq!(withdrawn(&release), Some(Withdrawn { reason: None }));
+        release.yank_reason = Some("  Deletes files.  ".to_owned());
+        assert_eq!(
+            withdrawn(&release),
+            Some(Withdrawn {
+                reason: Some("Deletes files.".to_owned())
+            })
+        );
+    }
 
     #[test]
     fn newer_means_a_higher_version_not_a_later_string() {

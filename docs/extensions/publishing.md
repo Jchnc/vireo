@@ -41,9 +41,30 @@ This
 
 The listing (name, description, categories, tags, website, repository) is read from `extension.toml`; the `categories`, `keywords`, `homepage` and `repository` keys are for this. `--publisher` names the publisher the first time; after that the index remembers it. `--min-vireo 0.30.0` says the oldest Vireo that runs the release, `--notes "..."` adds a line about what changed and `--icon logo.png` (or `.svg`) copies an icon into `registry/icons/` and links it; the page of the extension shows it.
 
-A published version never changes: publishing the same version with other contents is refused, so raise `version` for every release. Publishing the very same package again is accepted and changes nothing. A registry keeps one key per extension; `publish` refuses a different key, or none, once an extension is listed with one.
+A published version never changes: publishing the same version with other contents is refused, so raise `version` for every release. Publishing the very same package again is accepted and changes nothing. A registry keeps one key per extension; `publish` refuses a different key, or none, once an extension is listed with one. To change the key, see [Change your key](#change-your-key).
 
-To withdraw a release, set `"yanked": true` on it in `index.json`. It is no longer offered, and people who have it are told to update.
+## Withdraw a release
+
+```text
+vireo ext yank acme.word-count 1.2.0 --registry ../registry --reason "Deletes files when the selection is empty"
+```
+
+sets `yanked` and `yank_reason` on the release in `index.json`. A withdrawn version is never offered, never installed (not even when someone asks for it by name) and never counted as an update; the page of the extension lists it as withdrawn with your reason, and people who have it installed see the reason and are told to update. The package stays in the registry, so the index still checks. `--restore` offers the version again.
+
+## Change your key
+
+Keep the old key until the change is out. Make a new one and hand the registry over:
+
+```text
+vireo ext keygen ../acme-2.key
+vireo ext rotate-key --registry ../registry --old-key ../acme.key --key ../acme-2.key
+```
+
+For every extension listed with the old key, `rotate-key` signs a short statement with the old key (it says "this key is followed by the new one"), adds it to the publisher's `previous_keys` in the index, lists the new key as the publisher's key and signs the releases again with it. Publish with the new key from then on.
+
+People who installed an extension keep the key it was installed with and refuse updates signed by another one, unless the index proves the change: Vireo follows `previous_keys` from the key they have to the current one, and every step must be signed by the key it names. Each step is checked with the key of the step before it, so nobody but the holder of the old key can say who follows it. A statement that is missing, edited or signed by someone else leaves the update refused, with the reason. Rotate again whenever you need to: the history grows by one entry each time, and an installed extension accepts any chain that starts at its key.
+
+A key that leaked is a different case: whoever holds it can sign a statement too, so a handover cannot be told from theirs. Publish under a new extension id with a new key and tell people to switch.
 
 ## Host it
 
@@ -59,7 +80,7 @@ To try it before it is hosted, serve the folder on the loopback address (`python
 
 ## Add the registry in Vireo
 
-In the settings, under Extension Gallery, `gallery.registries` is a list of addresses separated by semicolons:
+In the settings, under Extension Gallery, Registries is a list. Type a link to the `index.json` or a folder in the field under it: while you type, Vireo looks at the address and says whether it can be reached, how many extensions it lists and whose signatures it can check, and Add puts it at the end of the list. Each row says the same about a registry that is in the list, and moves up or down (the registry above wins when two list the same version of an extension) or is removed with the buttons that show under the pointer. The setting keeps the list as one text, `gallery.registries`, addresses separated by semicolons, which can also be edited in the file:
 
 ```json
 { "gallery": { "registries": "https://example.org/extensions/index.json; D:/registries/mine" } }

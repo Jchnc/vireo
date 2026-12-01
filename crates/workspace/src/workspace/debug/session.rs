@@ -27,9 +27,9 @@ use vireo_ui::toast::Toast;
 use crate::actions::{PauseDebugging, StepInto, StepOut as StepOutAction, StepOver};
 use crate::debug::expression::expression_at;
 use crate::debug::model::{
-    Change, FrameInfo, Phase, ScopeInfo, TargetRow, ThreadInfo, Watched, focus_after,
+    Change, FrameInfo, Phase, Place, ScopeInfo, TargetRow, ThreadInfo, Watched, focus_after,
 };
-use vireo_extensions::DebugEvent;
+use vireo_extensions::{DebugEvent, StopLocation};
 
 use crate::debug_console::Tone;
 use crate::debug_panel::ExceptionRow;
@@ -48,6 +48,18 @@ struct Execution {
     line: usize,
     /// Whether the frame is the one that stopped.
     current: bool,
+}
+
+/// `event`, a stop of the program, with where it is.
+fn with_location(mut event: DebugEvent, place: Option<&Place>) -> DebugEvent {
+    if let DebugEvent::Stopped { location, .. } = &mut event {
+        *location = place.map(|place| StopLocation {
+            file: place.path.display().to_string(),
+            line: u32::try_from(place.line).unwrap_or(0),
+            column: u32::try_from(place.column).unwrap_or(0),
+        });
+    }
+    event
 }
 
 /// Names one target of the session that goes on. Ids are not used again, so what is asked of a
@@ -87,6 +99,9 @@ pub(in crate::workspace) struct Target {
     frame: Option<i64>,
     threads: Vec<ThreadInfo>,
     execution: Option<Execution>,
+    /// The stop the extension that owns the session is yet to be told of, which waits for the
+    /// stack so that it can say where the program is.
+    stopped: Option<DebugEvent>,
     /// What reads the events and the handshake; they end with the target.
     _tasks: Vec<Task<()>>,
 }
@@ -305,6 +320,7 @@ impl Workspace {
             frame: None,
             threads: Vec::new(),
             execution: None,
+            stopped: None,
             _tasks: tasks,
         });
         let before = known.focus;
@@ -333,6 +349,23 @@ impl Workspace {
         if let Some(owner) = owner {
             crate::extensions::debug_event(owner, event, cx);
         }
+    }
+
+    /// The frames of the thread that stopped in the session of the extension `extension`, top
+    /// first, and the frame that is looked at, when the program is stopped.
+    pub(super) fn extension_stack(&self, extension: &str) -> Option<(Vec<FrameInfo>, Option<i64>)> {
+        let session = self.debug.session.as_ref()?;
+        if session.extension.as_deref() != Some(extension) {
+            return None;
+        }
+        let target = session
+            .focused()
+            .filter(|target| target.phase == Phase::Stopped)?;
+        let thread = target
+            .threads
+            .iter()
+            .find(|thread| Some(thread.id) == target.thread)?;
+        Some((thread.frames.clone(), target.frame))
     }
 
     /// The connection to the adapter of the target that is looked at, when the session is one
@@ -626,14 +659,14 @@ impl Workspace {
                 });
             }
             Event::Stopped(stop) => {
-                self.tell_debug_extension(
-                    DebugEvent::Stopped {
+                if let Some(target) = self.target_mut(at) {
+                    target.stopped = Some(DebugEvent::Stopped {
                         reason: stop.reason.clone(),
                         description: stop.description.clone(),
                         thread: stop.thread_id,
-                    },
-                    cx,
-                );
+                        location: None,
+                    });
+                }
                 self.debug_stopped(at, &stop, window, cx);
             }
             Event::Custom { name, body } => {
@@ -864,9 +897,13 @@ impl Workspace {
         let Some(target) = self.target_mut(at).filter(|target| target.epoch == epoch) else {
             return;
         };
+        let stopped = target.stopped.take();
         let (threads, thread) = match read {
             Ok(read) => read,
             Err(error) => {
+                if let Some(event) = stopped {
+                    self.tell_debug_extension(event, cx);
+                }
                 let text = error.to_string();
                 self.debug
                     .console
@@ -876,7 +913,7 @@ impl Workspace {
         };
         target.thread = thread;
         target.threads = threads;
-        let frame = thread
+        let shown = thread
             .and_then(|thread| {
                 target
                     .threads
@@ -894,9 +931,13 @@ impl Workspace {
                             .is_some_and(|place| place.path.is_file())
                     })
                     .or_else(|| thread.frames.first())
-            })
-            .map(|frame| frame.id);
+            });
+        let frame = shown.map(|frame| frame.id);
+        let place = shown.and_then(|frame| frame.place.clone());
         target.frame = frame;
+        if let Some(event) = stopped {
+            self.tell_debug_extension(with_location(event, place.as_ref()), cx);
+        }
         if self.focused_at() != Some(at) {
             return;
         }
@@ -1648,6 +1689,29 @@ mod tests {
             text: text.map(str::to_owned),
             hit_breakpoint_ids: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_stop_the_extension_hears_of_says_where_the_program_is() {
+        let stopped = DebugEvent::Stopped {
+            reason: "step".to_owned(),
+            description: None,
+            thread: Some(1),
+            location: None,
+        };
+        let place = Place {
+            path: PathBuf::from("/work/main.dart"),
+            line: 7,
+            column: 3,
+        };
+        let DebugEvent::Stopped { location, .. } = with_location(stopped.clone(), Some(&place))
+        else {
+            panic!("still a stop");
+        };
+        let at = location.expect("a location");
+        assert_eq!((at.line, at.column), (7, 3));
+        assert!(at.file.ends_with("main.dart"));
+        assert_eq!(with_location(stopped.clone(), None), stopped);
     }
 
     #[test]

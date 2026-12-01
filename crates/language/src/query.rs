@@ -1,7 +1,7 @@
 //! The queries of a language, compiled against its grammar, and the errors
 //! that come of writing them.
 
-use std::{fmt, path::PathBuf, sync::mpsc, thread, time::Duration};
+use std::{fmt, path::PathBuf};
 
 use thiserror::Error;
 use tree_sitter::{Query, QueryError, QueryErrorKind};
@@ -142,11 +142,6 @@ pub(crate) struct OutlineQuery {
 const OUTLINE_NAME: &str = "name";
 const OUTLINE_BODY: &str = "body";
 
-/// How long the analysis of a query by tree-sitter may take. It can grow without bound for a
-/// pattern that lists children of a node whose grammar allows many kinds of them in many
-/// orders, and nothing can stop it once it runs, so the wait is given up and the query left out.
-const COMPILE_BUDGET: Duration = Duration::from_secs(10);
-
 /// The roles the folding query gives to captures: `fold`, and `fold.comment`,
 /// `fold.imports` or `fold.region` for what the folded lines hold.
 fn fold_kind(name: &str) -> Option<FoldKind> {
@@ -244,29 +239,17 @@ impl<'a> Joined<'a> {
         Ok(Some(joined))
     }
 
-    /// Compiles the text against `grammar`.
+    /// Compiles the text against `grammar`. Tree-sitter checks the patterns against the grammar
+    /// as it compiles them; that analysis is bounded in the tree-sitter that Vireo builds (see
+    /// `vendor/tree-sitter/VENDORED.md`), so a pattern a grammar makes expensive to analyse
+    /// compiles all the same and is only matched less cleverly.
     fn compile(
         &self,
         grammar: &tree_sitter::Language,
         language: &str,
         kind: QueryKind,
     ) -> Result<Query, QueryCompileError> {
-        let Some(compiled) = compile_within_budget(grammar, &self.text) else {
-            let (source, _) = self.pieces[0];
-            let seconds = COMPILE_BUDGET.as_secs();
-            return Err(QueryCompileError::new(
-                language,
-                kind,
-                source,
-                format!(
-                    "tree-sitter needed more than {seconds} seconds to analyse the patterns, so the \
-                     query is left out; a pattern that names a child of a node whose grammar lets \
-                     it have many others can take exponentially longer for each one it names, so \
-                     name fewer or match the child on its own"
-                ),
-            ));
-        };
-        compiled.map_err(|error| {
+        Query::new(grammar, &self.text).map_err(|error| {
             let (source, first) = self
                 .pieces
                 .iter()
@@ -280,25 +263,6 @@ impl<'a> Joined<'a> {
             found
         })
     }
-}
-
-/// Compiles `text`, or gives up waiting after [`COMPILE_BUDGET`] and returns `None`. A compile that
-/// is given up keeps its thread until it ends, which costs a core and nothing else.
-fn compile_within_budget(
-    grammar: &tree_sitter::Language,
-    text: &str,
-) -> Option<Result<Query, QueryError>> {
-    let (sender, receiver) = mpsc::channel();
-    let (grammar_for_thread, text_for_thread) = (grammar.clone(), text.to_owned());
-    let spawned = thread::Builder::new()
-        .name("query-compile".to_owned())
-        .spawn(move || {
-            let _ = sender.send(Query::new(&grammar_for_thread, &text_for_thread));
-        });
-    if spawned.is_err() {
-        return Some(Query::new(grammar, text));
-    }
-    receiver.recv_timeout(COMPILE_BUDGET).ok()
 }
 
 pub(crate) fn compile_highlights(

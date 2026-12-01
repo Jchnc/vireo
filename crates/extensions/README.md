@@ -357,7 +357,7 @@ There is no `locals` query. A language server or a provider of the script (`vire
 
 A language a person picks for a document (the status bar, or "Editor: Change Language Mode…") stays for it when extensions are loaded again, as long as the language exists; plain text, picked by hand, stays plain text.
 
-**Typing.** `brackets` are pairs of ASCII characters: typing the opening one writes both, a backspace between an empty pair deletes both, the bracket beside the cursor is shown with its partner, and Enter after the opener indents. `quotes` close themselves unless they follow a word character. `word_chars` adds characters to what a word is, for moving and deleting by words, double-clicking, selecting the next occurrence, growing a selection and changing the case of a word: with `["-"]`, `requests-per-minute` is one word. A key left out keeps Vireo's default for it, so `brackets = [["<", ">"]]` alone changes the brackets and nothing else.
+**Typing.** `brackets` are pairs of ASCII characters: typing the opening one writes both, a backspace between an empty pair deletes both, the bracket beside the cursor is shown with its partner, and Enter after the opener indents. `quotes` close themselves unless they follow a word character. `word_chars` adds characters to what a word is, for moving and deleting by words, double-clicking, selecting the next occurrence, growing a selection, changing the case of a word, the word hover and go to definition look up, the word completion replaces and the other occurrences that are highlighted under the cursor: with `["-"]`, `requests-per-minute` is one word. A key left out keeps Vireo's default for it, so `brackets = [["<", ">"]]` alone changes the brackets and nothing else.
 
 `examples/extensions/kdl-language` is a complete language pack for a language Vireo does not have.
 
@@ -404,7 +404,7 @@ A debugger that starts a program needs the `process` permission, or the manifest
 
 launch.json is completed and checked by a JSON Schema that Vireo writes from `attributes` and `configurations` of every extension that is switched on, so a new `type` is offered under `adapter` with its label, its attributes are completed with their descriptions and defaults, and a missing `required` one is reported (with the JSON language server installed). The entries of `configurations` are listed by `Debug: Add Launch Configuration` after the ones of Vireo's own. What the entry holds that is not a key of Vireo's own (`program`, `args`, `cwd`, `env`, `stopOnEntry`, `port`, `host`, `pid`) is handed to the adapter in its `launch` or `attach` request as it is written, with `${workspaceFolder}` replaced.
 
-With nothing chosen to run and no entry in launch.json, F5 on a file whose language is one of the debugger's `languages` starts the debugger with its first configuration that launches a program, the way the play buttons of Vireo's own languages debug a file. A `program` of that configuration that names a file that is not there is left out, so the configuration provider below can fill it in. The language is the one Vireo names for the file, or, for a language it does not highlight, the one it knows from the extension of the file (Dart, Swift, Ruby and a few others).
+With nothing chosen to run and no entry in launch.json, F5 on a file whose language is one of the debugger's `languages` starts the debugger with its first configuration that launches a program, the way the play buttons of Vireo's own languages debug a file. A `program` of that configuration that names a file that is not there is left out, so the configuration provider below can fill it in. The language is the one Vireo names for the file, or, for a language it does not highlight, the one it knows from the extension of the file (Dart, Swift, Ruby and a few others). With no file open at all, F5 looks at the files of the folders that are open: when some are in a language of a debugger, it offers the debugger in a list ("Debug with Dart") instead of saying there is nothing to debug, and the one picked starts with its first configuration.
 
 The extension starts when a session of its debugger begins (`onDebug:<type>`). Its script may fill the configuration in first, see [Debugging](#debugging).
 
@@ -430,9 +430,10 @@ A script that uses what a permission it did not declare fails, as any script tha
 vireo ext new <name> [--template command|theme|view|page|language] [--dir <folder>]
 vireo ext check [<folder>]
 vireo ext pack [<folder>] [--out <file>]
+vireo ext build-grammar <grammar-folder> [<extension-folder>] [--language <name>]
 ```
 
-`new` writes an extension: its manifest, a script, a theme or a language, a README, `vireo.d.luau`, the Luau types of the API below, and `extension.schema.json`, the JSON Schema of the manifest, which the manifest names on its first line (`#:schema ./extension.schema.json`) so that editors complete, document and check it. Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. The schema is generated from the manifest types (`vireo_extensions::json_schema`), and a unit test fails when the committed `extension.schema.json` is stale. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared, and for each language it loads the grammar and compiles every query, so that a module that is not a tree-sitter grammar, a node a query names that the grammar lacks and a capture nothing reads are reported at their file and line. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
+`new` writes an extension: its manifest, a script, a theme or a language, a README, `vireo.d.luau`, the Luau types of the API below, and `extension.schema.json`, the JSON Schema of the manifest, which the manifest names on its first line (`#:schema ./extension.schema.json`) so that editors complete, document and check it. Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. The schema is generated from the manifest types (`vireo_extensions::json_schema`), and a unit test fails when the committed `extension.schema.json` is stale. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared, and for each language it loads the grammar and compiles every query, so that a module that is not a tree-sitter grammar, a node a query names that the grammar lacks and a capture nothing reads are reported at their file and line. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. `build-grammar` builds a language's grammar for you: it runs `tree-sitter build --wasm` in the folder of the grammar (the repository with its `grammar.js`), writes the module to the file the extension's `[languages.grammar] wasm` names, creating the folder, and then runs `check` on the extension, so a grammar and queries that do not fit are reported at once. An extension with several grammars needs `--language`. It needs the tree-sitter command line tool (`npm install -g tree-sitter-cli` or `cargo install tree-sitter-cli --locked`, version 0.27); without it the command says how to get it and changes nothing. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
 
 `types/vireo.d.luau` follows the API below one member per line; a unit test fails when the two list different functions.
 
@@ -1059,7 +1060,31 @@ end)
 ```lua
 vireo.debug.on(event, function(e) end)
 ```
-Hears about the sessions of the extension's own debuggers; nothing is delivered for the sessions of other adapters. `event` is `"started"` (`e.type`, `e.name`, `e.request` is `"launch"` or `"attach"`), `"stopped"` (`e.reason` as the adapter says it, `e.description`, `e.thread`), `"terminated"` and `"event"`, an event of the adapter that Vireo has no use for itself, such as one of the adapter's own (`e.name`, `e.body`).
+Hears about the sessions of the extension's own debuggers; nothing is delivered for the sessions of other adapters. `event` is `"started"` (`e.type`, `e.name`, `e.request` is `"launch"` or `"attach"`), `"stopped"` (`e.reason` as the adapter says it, `e.description`, `e.thread`, and where the program is: `e.file`, `e.line` and `e.column` counted from 1, left out when the code is not a file; it comes once the stack was read, a moment after the program stopped), `"terminated"` and `"event"`, an event of the adapter that Vireo has no use for itself, such as one of the adapter's own (`e.name`, `e.body`).
+
+```lua
+vireo.debug.stack(function(frames, err) end)
+```
+Reads the call stack of the stopped program: `frames` lists the frames of the thread that stopped, the top one first, each `{ id, name, file, line, column }` (`file`, `line` and `column` are nil for code that is not a file). The callback gets an error while the session is running or is not one of the extension's debuggers. It reads what Vireo has read already, so it costs no request to the adapter.
+
+```lua
+vireo.debug.stack(function(frames)
+	if frames then vireo.window.show_message(frames[1].name .. " at line " .. tostring(frames[1].line)) end
+end)
+```
+
+```lua
+vireo.debug.variables(function(scopes, err) end)
+```
+Reads the variables of the frame the person looks at: `scopes` lists the scopes that are cheap to read, such as the locals, each `{ name, variables = { { name, value, type } } }`; the children of a variable are not read, and a scope the adapter says is expensive is left out. The callback gets an error while the session is running.
+
+```lua
+vireo.debug.variables(function(scopes)
+	for _, scope in scopes or {} do
+		for _, variable in scope.variables do print(scope.name, variable.name, variable.value) end
+	end
+end)
+```
 
 ```lua
 vireo.debug.custom_request(command, arguments, function(body, err) end)

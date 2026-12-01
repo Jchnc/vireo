@@ -263,7 +263,12 @@ pub struct LanguageServer {
     name: String,
     core: Arc<Core>,
     process: Option<SharedProcess>,
+    settings: SharedSettings,
 }
+
+/// The settings of a server, which its handler answers `workspace/configuration` from and
+/// [`LanguageServer::update_settings`] replaces.
+type SharedSettings = Arc<Mutex<Option<Value>>>;
 
 /// The process of a server, held by the client and by what watches for its end.
 type SharedProcess = Arc<Mutex<Box<dyn ServerProcess>>>;
@@ -356,11 +361,12 @@ impl LanguageServer {
         } = options;
         let (process, stderr) = process.unzip();
         let pushed = settings.clone();
+        let settings: SharedSettings = Arc::new(Mutex::new(settings));
         let handler = EventHandler {
             on_event: Box::new(on_event),
             process: process.clone(),
             stderr,
-            settings,
+            settings: Arc::clone(&settings),
         };
         let transport = Transport::spawn(name, reader, writer, Box::new(handler), uri_map)?;
         let core = Arc::new(Core {
@@ -382,7 +388,20 @@ impl LanguageServer {
             name: name.to_owned(),
             core,
             process,
+            settings,
         })
+    }
+
+    /// Replaces the settings the server is configured with, as [`ServerOptions::settings`] gave
+    /// them, and tells it with `workspace/didChangeConfiguration`; the servers that ask for
+    /// their settings are told to ask again, as that notification does for them. The server
+    /// keeps running, with its documents open.
+    pub fn update_settings(&self, settings: &Value) {
+        *lock(&self.settings) = Some(settings.clone());
+        self.notify_when_ready(
+            "workspace/didChangeConfiguration",
+            json!({"settings": settings}),
+        );
     }
 
     /// Name from the [`ServerConfig`].
@@ -1208,7 +1227,7 @@ struct EventHandler {
     on_event: Box<dyn Fn(ServerEvent) + Send>,
     process: Option<SharedProcess>,
     stderr: Option<Arc<StderrTail>>,
-    settings: Option<Value>,
+    settings: SharedSettings,
 }
 
 impl Handler for EventHandler {
@@ -1245,8 +1264,7 @@ impl Handler for EventHandler {
 
     fn request(&mut self, method: &str, params: &Value) -> Option<Value> {
         if method == "workspace/configuration" {
-            return self
-                .settings
+            return lock(&self.settings)
                 .as_ref()
                 .map(|settings| configuration(settings, params));
         }

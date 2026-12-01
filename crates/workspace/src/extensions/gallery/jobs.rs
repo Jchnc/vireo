@@ -90,14 +90,17 @@ pub(crate) fn notify(toast: Toast, cx: &mut App) {
 
 /// Reads the registries unless that was done a moment ago; opening Browse calls it.
 pub(crate) fn refresh(force: bool, cx: &mut App) -> Task<()> {
+    let addresses = settings(cx).gallery.registries;
     let browse = state_mut(cx);
-    if browse.phase == Phase::Loading || (browse.phase == Phase::Ready && !force) {
+    // The registries are read again when the settings list others than were read.
+    let listed_again = browse.phase == Phase::Ready && browse.read_from != addresses;
+    if browse.phase == Phase::Loading || (browse.phase == Phase::Ready && !force && !listed_again) {
         return Task::ready(());
     }
     let first = browse.phase == Phase::Idle;
     browse.phase = Phase::Loading;
+    browse.read_from.clone_from(&addresses);
     let runtime = browse.runtime.clone();
-    let addresses = settings(cx).gallery.registries;
     announce(cx);
     cx.spawn(async move |cx| {
         let fresh_for = if force && !first {

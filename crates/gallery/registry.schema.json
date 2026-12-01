@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "KeyRotation": {
+      "description": "One step in the history of a publisher's key: an old key and its signed\nstatement that the next key in the chain is theirs.",
+      "properties": {
+        "key": {
+          "description": "The old Ed25519 public key, as 64 hexadecimal digits.",
+          "type": "string"
+        },
+        "signature": {
+          "description": "The signature, in hexadecimal, that the old key made over the key\nthat follows it: the next entry of `previous_keys`, or the\npublisher's current `key` for the last one.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "signature"
+      ],
+      "type": "object"
+    },
     "Listing": {
       "description": "An extension of a registry.",
       "properties": {
@@ -102,6 +120,13 @@
         "name": {
           "description": "The name shown with the extension.",
           "type": "string"
+        },
+        "previous_keys": {
+          "description": "The keys the publisher signed with before, oldest first, each with\nthe statement that hands over to the next one (see\n[`crate::trust::rotated_from`]). Leave it out until the key changes.",
+          "items": {
+            "$ref": "#/$defs/KeyRotation"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -172,8 +197,15 @@
           "description": "The version, as in the extension's `extension.toml`.",
           "type": "string"
         },
+        "yank_reason": {
+          "description": "Why it was withdrawn, in a sentence, shown with the version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "yanked": {
-          "description": "Withdrawn by its publisher: it is no longer offered, and an\ninstalled copy is advised to update.",
+          "description": "Withdrawn by its publisher: it is never offered or installed, and an\ninstalled copy is advised to update.",
           "type": "boolean"
         }
       },

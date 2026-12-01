@@ -46,6 +46,9 @@ pub const SCHEMA: u32 = 1;
 /// Most listings read from one index; a registry beyond it is cut short.
 const MAX_LISTINGS: usize = 5_000;
 
+/// Most earlier keys one publisher can list.
+const MAX_ROTATIONS: usize = 16;
+
 /// The layout of an index file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "Vireo extension registry index")]
@@ -72,6 +75,23 @@ pub struct Publisher {
     /// signatures of the packages. Without it nothing can be verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The keys the publisher signed with before, oldest first, each with
+    /// the statement that hands over to the next one (see
+    /// [`crate::trust::rotated_from`]). Leave it out until the key changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_keys: Vec<KeyRotation>,
+}
+
+/// One step in the history of a publisher's key: an old key and its signed
+/// statement that the next key in the chain is theirs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeyRotation {
+    /// The old Ed25519 public key, as 64 hexadecimal digits.
+    pub key: String,
+    /// The signature, in hexadecimal, that the old key made over the key
+    /// that follows it: the next entry of `previous_keys`, or the
+    /// publisher's current `key` for the last one.
+    pub signature: String,
 }
 
 /// An extension of a registry.
@@ -157,10 +177,13 @@ pub struct Release {
     /// What changed, in a sentence or two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
-    /// Withdrawn by its publisher: it is no longer offered, and an
+    /// Withdrawn by its publisher: it is never offered or installed, and an
     /// installed copy is advised to update.
     #[serde(default, skip_serializing_if = "is_false")]
     pub yanked: bool,
+    /// Why it was withdrawn, in a sentence, shown with the version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yank_reason: Option<String>,
 }
 
 fn default_api() -> u32 {
@@ -252,6 +275,16 @@ impl Listing {
         if let Some(key) = &self.publisher.key {
             vireo_update::PublicKey::from_hex(key)
                 .map_err(|_| "the publisher's key is not 64 hexadecimal digits".to_owned())?;
+        }
+        if self.publisher.previous_keys.len() > MAX_ROTATIONS {
+            return Err(format!(
+                "the publisher lists more than {MAX_ROTATIONS} earlier keys"
+            ));
+        }
+        for old in &self.publisher.previous_keys {
+            vireo_update::PublicKey::from_hex(&old.key).map_err(|_| {
+                "an earlier key of the publisher is not 64 hexadecimal digits".to_owned()
+            })?;
         }
         if self.versions.is_empty() {
             return Err("it lists no versions".to_owned());
@@ -400,6 +433,7 @@ pub(crate) mod tests {
             date: None,
             notes: None,
             yanked: false,
+            yank_reason: None,
         }
     }
 
@@ -410,6 +444,7 @@ pub(crate) mod tests {
             publisher: Publisher {
                 name: "Acme".to_owned(),
                 key: None,
+                previous_keys: Vec::new(),
             },
             description: String::new(),
             categories: Vec::new(),

@@ -26,7 +26,7 @@ use crate::actions::{
     CollapseSelections, Copy as CopyAction, End, Home, MoveDown, MoveUp, PageDown, PageUp,
     ShowHover,
 };
-use crate::features::{Diagnostic, word_at};
+use crate::features::Diagnostic;
 use vireo_ui::overlay::overlay;
 use vireo_ui::popup::{Delay, Pointer, Step, Sticky, types_text};
 use vireo_ui::zoom::zoomed;
@@ -308,7 +308,7 @@ impl EditorView {
             .iter()
             .find(|diagnostic| diagnostic.range.start <= offset && offset < diagnostic.range.end)
             .map(|diagnostic| diagnostic.range.clone());
-        let word = word_at(&buffer, offset);
+        let word = self.word_at(offset);
         diagnostic.or((!word.is_empty()).then_some(word))
     }
 
@@ -469,7 +469,7 @@ impl EditorView {
     /// syntax tree, for going to a definition without a language server.
     pub fn local_definition(&self, offset: usize) -> Option<usize> {
         let buffer = self.editor.buffer();
-        let name = buffer.slice(word_at(&buffer, offset)).to_string();
+        let name = buffer.slice(self.word_at(offset)).to_string();
         if name.is_empty() {
             return None;
         }

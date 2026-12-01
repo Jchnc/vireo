@@ -52,6 +52,37 @@ impl ExtensionPage {
                         .into_any_element(),
                 );
             }
+            if let Some(withdrawn) = self
+                .data
+                .gallery
+                .as_ref()
+                .and_then(|gallery| gallery.installed_withdrawn.as_ref())
+            {
+                let text = withdrawn.reason.as_ref().map_or_else(
+                    || "this version was withdrawn".to_owned(),
+                    |reason| {
+                        format!(
+                            "this version was withdrawn: {}",
+                            reason.trim_end_matches('.')
+                        )
+                    },
+                );
+                parts.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(theme.warning)
+                        .child("·")
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(zoomed(13.0))
+                                .text_color(theme.warning),
+                        )
+                        .child(SharedString::from(text))
+                        .into_any_element(),
+                );
+            }
             if let Some(update) = self.data.gallery.as_ref().and_then(|g| g.update.as_ref()) {
                 parts.push(
                     div()
@@ -280,10 +311,21 @@ fn version_line(
     if line.installed {
         text.push_str(" · installed");
     }
-    if line.withdrawn {
+    if let Some(withdrawn) = &line.withdrawn {
         text.push_str(" · withdrawn");
+        if let Some(reason) = &withdrawn.reason {
+            text.push_str(": ");
+            text.push_str(reason.trim_end_matches('.'));
+        }
     }
-    line_of(text, if line.withdrawn { muted } else { color })
+    line_of(
+        text,
+        if line.withdrawn.is_some() {
+            muted
+        } else {
+            color
+        },
+    )
 }
 
 /// A line that opens `url` in the browser.

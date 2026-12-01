@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::build_grammar;
 use crate::check::{Report, check};
 use crate::package::{PackageError, pack, package_name};
 use crate::scaffold::{Template, scaffold};
@@ -18,7 +19,10 @@ Commands:
         Validate the manifest and the syntax of every script, with file and line.
   pack [<folder>] [--out <file>]
         Check the extension and build <id>-<version>.vireoext.
-  keygen, publish, registry check
+  build-grammar <grammar-folder> [<extension-folder>] [--language <name>]
+        Build a language's tree-sitter grammar to WebAssembly with the tree-sitter
+        command line tool, into the file the manifest names, then check the extension.
+  keygen, publish, yank, rotate-key, registry check
         Sign and publish releases to a registry of extensions; see
         `vireo ext publish` and docs/extensions/publishing.md.
 ";
@@ -46,6 +50,9 @@ pub(crate) fn execute(
         Some((command, rest)) if command == "new" => new(rest, cwd, out),
         Some((command, rest)) if command == "check" => check_command(rest, cwd, out),
         Some((command, rest)) if command == "pack" => pack_command(rest, cwd, out),
+        Some((command, rest)) if command == "build-grammar" => {
+            build_grammar_command(rest, cwd, out)
+        }
         Some((flag, _)) if flag == "--help" || flag == "-h" || flag == "help" => {
             let _ = write!(out, "{USAGE}");
             return 0;
@@ -188,6 +195,34 @@ fn pack_command(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
     }
 }
 
+fn build_grammar_command(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
+    let parsed = Parsed::parse(args, &["--language"])?;
+    let (grammar, dir) = match parsed.positional.as_slice() {
+        [grammar] => (cwd.join(grammar), cwd.to_owned()),
+        [grammar, extension] => (cwd.join(grammar), cwd.join(extension)),
+        _ => {
+            return Err(Failure::Usage(
+                "build-grammar takes the folder of the grammar and, optionally, the extension's"
+                    .into(),
+            ));
+        }
+    };
+    let target =
+        build_grammar::target(&dir, parsed.option("--language")).map_err(Failure::Failed)?;
+    let tool = build_grammar::find_tool(&build_grammar::path_dirs())
+        .ok_or_else(|| Failure::Failed(format!("vireo ext: {}", build_grammar::MISSING)))?;
+    let _ = writeln!(
+        out,
+        "Building the grammar of {} into {}",
+        target.language,
+        target.wasm.display()
+    );
+    build_grammar::build(&tool, &grammar, &target).map_err(Failure::Failed)?;
+    let report = check(&dir);
+    print_report(&report, out);
+    Ok(i32::from(!report.is_ok()))
+}
+
 fn folder_argument(parsed: &Parsed, cwd: &Path) -> Result<PathBuf, Failure> {
     match parsed.positional.as_slice() {
         [] => Ok(cwd.to_owned()),
@@ -290,6 +325,8 @@ mod tests {
             &["new"],
             &["new", "a", "b"],
             &["new", "a", "--template", "nope"],
+            &["build-grammar"],
+            &["build-grammar", "a", "b", "c"],
             &["check", "--wat"],
             &["pack", "--out"],
         ] {
