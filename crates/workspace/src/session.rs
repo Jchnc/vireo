@@ -199,9 +199,24 @@ impl Session {
     /// The session without what lives on a remote host.
     fn local(&self) -> Self {
         let local = |path: &Path| !vireo_remote::is_remote_path(path);
+        // A page that edits a file of a host is no more there than the file is: it would be read
+        // from a disk that has no such path, before anything is connected.
+        let on_host = |index: usize| match self.pages.get(index) {
+            Some(Page::Surface(page)) => {
+                page.document
+                    && page
+                        .instance
+                        .as_deref()
+                        .is_some_and(|file| !local(Path::new(file)))
+            }
+            _ => false,
+        };
         let groups = self
             .shape()
-            .filter_map(&mut |file: PathBuf| local(&file).then_some(file));
+            .filter_map(&mut |file: PathBuf| match page_index(&file) {
+                Some(index) => (!on_host(index)).then_some(file),
+                None => local(&file).then_some(file),
+            });
         Self {
             layout: self.layout.clone().map(Layout::without_remote_folders),
             more_folders: self
@@ -568,6 +583,35 @@ mod tests {
         let local = session.local();
 
         assert_eq!(folders_of(&local), [Path::new("/w/api")]);
+    }
+
+    #[test]
+    fn a_page_that_edits_a_file_of_a_host_is_left_out_of_the_session() {
+        let surface = |instance: PathBuf| {
+            Page::Surface(SurfaceSnapshot {
+                extension: "acme.board".to_owned(),
+                id: "acme.board.main".to_owned(),
+                instance: Some(instance.display().to_string()),
+                title: "plan".to_owned(),
+                document: true,
+                web: false,
+            })
+        };
+        let host = vireo_remote::root_for("box")
+            .join("srv")
+            .join("plan.board.json");
+        let session = Session::new(
+            None,
+            Some(Shape::single(vec![page_marker(0), page_marker(1)], 0)),
+        )
+        .with_pages(vec![
+            surface(PathBuf::from("/w/plan.board.json")),
+            surface(host),
+        ]);
+
+        let local = session.local();
+
+        assert_eq!(local.shape().groups()[0].0, [page_marker(0)].as_slice());
     }
 
     #[test]

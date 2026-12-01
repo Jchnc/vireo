@@ -510,6 +510,20 @@ fn events_reach_subscribers_with_file_and_language() {
 }
 
 #[test]
+fn a_change_of_folders_reaches_subscribers_with_no_file() {
+    let (host, collector, _root) = start(
+        r#"
+        vireo.on("folders", function(event) vireo.window.show_message(`folders {event.file}`) end)
+        "#,
+        "activation = [\"onStartup\"]
+",
+    );
+    host.activate_on_startup();
+    host.emit(Event::FoldersChanged);
+    assert_eq!(collector.wait_messages(1), ["folders nil"]);
+}
+
+#[test]
 fn an_unsubscribed_event_does_not_wake_the_extension() {
     let (host, collector, _root) = start(
         r#"

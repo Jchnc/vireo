@@ -35,7 +35,7 @@ type SettingEvent = {
 	value: any,
 }
 
-type EventName = "open" | "save" | "change" | "active_editor" | "selection"
+type EventName = "open" | "save" | "change" | "active_editor" | "selection" | "folders"
 
 type MessageLevel = "info" | "warning" | "error"
 

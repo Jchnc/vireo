@@ -501,15 +501,17 @@ pub(crate) enum EventKind {
     Change,
     ActiveEditor,
     Selection,
+    Folders,
 }
 
 impl EventKind {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Open,
         Self::Save,
         Self::Change,
         Self::ActiveEditor,
         Self::Selection,
+        Self::Folders,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -519,6 +521,7 @@ impl EventKind {
             Self::Change => "change",
             Self::ActiveEditor => "active_editor",
             Self::Selection => "selection",
+            Self::Folders => "folders",
         }
     }
 
@@ -619,6 +622,8 @@ pub enum Event {
         /// Language of the file, if detected.
         language: Option<String>,
     },
+    /// A folder was opened, added or removed, or the folders were replaced.
+    FoldersChanged,
 }
 
 impl Event {
@@ -629,6 +634,7 @@ impl Event {
             Self::Changed { .. } => EventKind::Change,
             Self::ActiveEditorChanged { .. } => EventKind::ActiveEditor,
             Self::SelectionChanged { .. } => EventKind::Selection,
+            Self::FoldersChanged => EventKind::Folders,
         }
     }
 
@@ -641,6 +647,7 @@ impl Event {
             Self::Changed { file, language }
             | Self::ActiveEditorChanged { file, language }
             | Self::SelectionChanged { file, language } => (file.as_deref(), language.as_deref()),
+            Self::FoldersChanged => (None, None),
         }
     }
 
