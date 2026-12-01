@@ -12,6 +12,7 @@ use vireo_editor_core::{Buffer, Edit, Editor, FindQuery};
 use vireo_language::{FoldKind, FoldRange};
 
 use crate::appearance::{Whitespace, whitespace_marks};
+use crate::blocks::Blocks;
 use crate::display::DisplayMap;
 use crate::folds::Folds;
 use crate::geometry::{expand_tabs, indent_columns};
@@ -247,12 +248,12 @@ fn timing_of_row_map() {
         report(
             &format!("row map of 200k lines wrapped at 40, {label}"),
             median(RowMap::default, |mut map| {
-                map.update(&buffer, Some(40), 4, &inlays, &none);
+                map.update(&buffer, Some(40), 4, &inlays, &none, &Blocks::default());
                 black_box(map);
             }),
         );
         let mut map = RowMap::default();
-        map.update(&buffer, Some(40), 4, &inlays, &none);
+        map.update(&buffer, Some(40), 4, &inlays, &none, &Blocks::default());
         for (what, text) in [("a one-character edit", "x"), ("a line break", "\n")] {
             let mut edited = buffer.clone();
             edit(&mut edited, [500], text);
@@ -261,7 +262,7 @@ fn timing_of_row_map() {
                 median(
                     || map.clone(),
                     |mut map| {
-                        map.update(&edited, Some(40), 4, &inlays, &none);
+                        map.update(&edited, Some(40), 4, &inlays, &none, &Blocks::default());
                         black_box(map);
                     },
                 ),
@@ -272,7 +273,7 @@ fn timing_of_row_map() {
             median(
                 || map.clone(),
                 |mut map| {
-                    map.update(&buffer, Some(40), 4, &inlays, &none);
+                    map.update(&buffer, Some(40), 4, &inlays, &none, &Blocks::default());
                     black_box(map);
                 },
             ),

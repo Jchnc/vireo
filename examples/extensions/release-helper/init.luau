@@ -233,12 +233,15 @@ local function prepare()
 		end,
 	}
 	progress:update{ detail = "Running the checks", fraction = 0.4 }
-	local result = vireo.await(vireo.tasks.run, "Run checks")
+	local result, why = vireo.await(vireo.tasks.run, "Run checks")
 	if cancelled then
 		return
 	end
 	progress:done()
-	if result and result.outcome == "succeeded" then
+	if why then
+		-- The task never started, for instance on a folder of a host that only transfers files.
+		vireo.window.show_message(`{target} is bumped, but the checks could not run: {why}`, "warning")
+	elseif result and result.outcome == "succeeded" then
 		local choice = vireo.await(
 			vireo.window.show_message,
 			`{target} is ready: the checks passed.`,
@@ -309,11 +312,8 @@ vireo.views.register("vireo.release-helper.main", function(v)
 		refresh()
 		return ui.progress{ label = "Reading the repository" }
 	end
-	if problem then
-		return ui.empty{ icon = "git-branch", title = "No history to show", hint = problem }
-	end
 	local current = if #versions > 0 then versions[1].text else nil
-	return {
+	local sections = {
 		ui.button{
 			label = if current then `Prepare {current} release…` else "Prepare release…",
 			icon = "rocket",
@@ -328,19 +328,25 @@ vireo.views.register("vireo.release-helper.main", function(v)
 			count = #versions,
 			if #versions > 0 then ui.list{ rows = version_rows() } else ui.text("No file of the version_files setting has a version."),
 		},
-		ui.section{
-			key = "commits",
-			title = if last_tag then `Since {last_tag}` else "Commits",
-			count = #commits,
-			if #commits > 0 then ui.list{ rows = commit_rows() } else ui.text("Nothing new since the last tag."),
-		},
-		ui.section{
-			key = "changes",
-			title = "Changed files",
-			count = #changes,
-			if #changes > 0 then ui.list{ rows = change_rows() } else ui.text("The working tree is clean."),
-		},
 	}
+	-- The versions come from files, which every folder has; the rest comes from git.
+	if problem then
+		table.insert(sections, ui.empty{ icon = "git-branch", title = "No history to show", hint = problem })
+		return sections
+	end
+	table.insert(sections, ui.section{
+		key = "commits",
+		title = if last_tag then `Since {last_tag}` else "Commits",
+		count = #commits,
+		if #commits > 0 then ui.list{ rows = commit_rows() } else ui.text("Nothing new since the last tag."),
+	})
+	table.insert(sections, ui.section{
+		key = "changes",
+		title = "Changed files",
+		count = #changes,
+		if #changes > 0 then ui.list{ rows = change_rows() } else ui.text("The working tree is clean."),
+	})
+	return sections
 end)
 
 vireo.commands.register("vireo.release-helper.prepare", function()
@@ -366,3 +372,5 @@ vireo.commands.register("vireo.release-helper.refresh", refresh)
 -- Anything that changes the tree, or a save, changes what the view shows.
 vireo.workspace.watch("**/*", refresh_soon)
 vireo.on("save", refresh_soon)
+-- The view can be drawn before a folder is open, and has to be again when one is.
+vireo.on("folders", refresh)

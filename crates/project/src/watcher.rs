@@ -49,6 +49,24 @@ impl ProjectWatcher {
         root: &Path,
         on_changes: impl Fn(Vec<PathChange>) + Send + 'static,
     ) -> Result<Self, WatchError> {
+        Self::start(root, RecursiveMode::Recursive, on_changes)
+    }
+
+    /// Starts watching the files directly in `dir`, and not those in the folders below it: for
+    /// a file that is outside every project, whose own folder may be a very large one. Batches
+    /// are made as for [`ProjectWatcher::new`].
+    pub fn shallow(
+        dir: &Path,
+        on_changes: impl Fn(Vec<PathChange>) + Send + 'static,
+    ) -> Result<Self, WatchError> {
+        Self::start(dir, RecursiveMode::NonRecursive, on_changes)
+    }
+
+    fn start(
+        root: &Path,
+        mode: RecursiveMode,
+        on_changes: impl Fn(Vec<PathChange>) + Send + 'static,
+    ) -> Result<Self, WatchError> {
         let (tx, rx) = mpsc::channel::<Message>();
         let handler_tx = tx.clone();
         let mut watcher =
@@ -58,7 +76,7 @@ impl ProjectWatcher {
                 }
                 Err(err) => tracing::warn!(%err, "project watcher error"),
             })?;
-        watcher.watch(root, RecursiveMode::Recursive)?;
+        watcher.watch(root, mode)?;
 
         let root = root.to_path_buf();
         thread::Builder::new()
@@ -410,6 +428,30 @@ mod tests {
 
         fs::remove_file(&file).expect("remove");
         wait_for(&rx, |batch| has(batch, &file, &[ChangeKind::Removed]));
+    }
+
+    #[test]
+    fn a_shallow_watcher_reports_the_files_of_its_folder_and_not_those_below() {
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path();
+        fs::create_dir(root.join("sub")).expect("create dir");
+        let (tx, rx) = mpsc::channel();
+        let _watcher = ProjectWatcher::shallow(root, move |batch| {
+            let _ = tx.send(batch);
+        })
+        .expect("watcher starts");
+        let below = root.join("sub").join("deep.txt");
+        let here = root.join("here.txt");
+
+        fs::write(&below, "x").expect("write");
+        fs::write(&here, "x").expect("write");
+
+        let mut seen = Vec::new();
+        wait_for(&rx, |batch| {
+            seen.extend(batch.iter().map(|change| change.path.clone()));
+            has(batch, &here, &[ChangeKind::Created, ChangeKind::Modified])
+        });
+        assert!(!seen.contains(&below), "{seen:?}");
     }
 
     #[test]

@@ -139,6 +139,12 @@ impl Workspace {
                 }
                 return;
             };
+            // A script that waits for the answer is told why, and says it in its own words; one
+            // that does not gets the notice a task started by hand does.
+            if let (Some(reason), Some(token)) = (this.task_blocked(&task, cx), &token) {
+                extensions::answer(token, Err(reason), cx);
+                return;
+            }
             let key = task.key();
             this.start_task(task, window, cx);
             match (this.tasks.runs.get_mut(&key), token) {

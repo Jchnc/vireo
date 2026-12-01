@@ -13,8 +13,8 @@ const EPSILON: f32 = 1e-3;
 
 /// How lines map to display rows once long lines wrap and folded ones hide.
 pub(crate) trait LineRows {
-    /// The row line `line` starts on.
-    fn start_of(&self, line: usize) -> usize;
+    /// The row after the last of line `line`, block rows below it included.
+    fn end_of(&self, line: usize) -> usize;
 
     /// The line that has display row `row`.
     fn line_at(&self, row: usize) -> usize;
@@ -99,7 +99,7 @@ impl<'a> Scopes<'a> {
             }
         }
         let lift = picked.last().map_or(0.0, |&last| {
-            let end = count_f32(rows.start_of(self.ranges[last].end + 1)) - scroll;
+            let end = count_f32(rows.end_of(self.ranges[last].end)) - scroll;
             (count_f32(picked.len()) - end).clamp(0.0, 1.0)
         });
         Stack {
@@ -148,7 +148,7 @@ impl<'a> Scopes<'a> {
         // The nearest range before may have ended already; one of those
         // around it may still go on.
         while let Some(index) = at {
-            if count_f32(rows.start_of(self.ranges[index].end + 1)) > y + EPSILON {
+            if count_f32(rows.end_of(self.ranges[index].end)) > y + EPSILON {
                 break;
             }
             at = self.parents[index];
@@ -171,8 +171,8 @@ mod tests {
     struct Plain;
 
     impl LineRows for Plain {
-        fn start_of(&self, line: usize) -> usize {
-            line
+        fn end_of(&self, line: usize) -> usize {
+            line + 1
         }
 
         fn line_at(&self, row: usize) -> usize {
@@ -399,8 +399,9 @@ impl S {
     struct Folded;
 
     impl LineRows for Folded {
-        fn start_of(&self, line: usize) -> usize {
-            line.saturating_sub(4).max(line.min(3))
+        fn end_of(&self, line: usize) -> usize {
+            let next = line + 1;
+            next.saturating_sub(4).max(next.min(3))
         }
 
         fn line_at(&self, row: usize) -> usize {

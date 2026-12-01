@@ -16,6 +16,9 @@ use crate::system::{TestItem, TestJob, TestOutcome, TestRequest, TestRunRequest,
 const MAX_DEPTH: usize = 16;
 const MAX_TESTS: usize = 100_000;
 
+/// Most characters one `output` carries.
+const MAX_OUTPUT_CHARS: usize = 1 << 20;
+
 /// Most results one `report` carries.
 const MAX_RESULTS: usize = 10_000;
 
@@ -182,12 +185,32 @@ fn run_object(lua: &Lua, env: &Env, provider: &str, run: &TestRunRequest) -> Res
             Ok(())
         })?
     };
+    let output = {
+        let (env, provider, number) = (env.clone(), provider.to_owned(), run.run);
+        lua.create_function(move |_, (_, text): (Value, mlua::LuaString)| {
+            let text: String = text
+                .to_string_lossy()
+                .chars()
+                .take(MAX_OUTPUT_CHARS)
+                .collect();
+            if !text.is_empty() {
+                env.context.send(Request::TestOutput {
+                    extension: env.context.id.clone(),
+                    provider: provider.clone(),
+                    run: number,
+                    text,
+                });
+            }
+            Ok(())
+        })?
+    };
     let object = lua.create_table()?;
     object.set("run", run.run)?;
     object.set("ids", run.ids.clone())?;
     object.set("all", run.ids.is_empty())?;
     object.set("debug", run.debug)?;
     object.set("report", report)?;
+    object.set("output", output)?;
     object.set_readonly(true);
     Ok(object)
 }

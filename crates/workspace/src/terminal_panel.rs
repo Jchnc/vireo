@@ -8,8 +8,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use vireo_remote::RemoteFs;
 use vireo_terminal::{
-    Key, Modifiers, OutputReader, SelectionKind, Snapshot, TermColor, Terminal, TerminalEvent,
-    TerminalOptions, ViewportPoint,
+    Key, Modifiers, OutputReader, SelectionKind, Snapshot, TermColor, Terminal, TerminalError,
+    TerminalEvent, TerminalOptions, ViewportPoint,
 };
 use vireo_ui::form::{FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName as Lucide;
@@ -35,6 +35,7 @@ mod clipboard;
 mod find;
 mod header;
 mod links;
+mod logs;
 mod menu;
 mod metrics;
 mod overlays;
@@ -45,6 +46,7 @@ mod tasks;
 use find::FindBar;
 use header::Level;
 use links::HoverLink;
+pub(crate) use logs::printable;
 use metrics::{Metrics, cell_pixels};
 use vireo_ui::zoom::{crisp, zoomed};
 
@@ -125,6 +127,9 @@ struct Session {
     started: Option<Started>,
     /// The task the session runs, if it is not a shell.
     task: Option<tasks::TaskSession>,
+    /// What the session shows, when it is the text of a program that runs elsewhere and not a
+    /// shell: the key of the log.
+    log: Option<String>,
     /// What the session is called when it runs a program of a debugger, whatever the program
     /// titles its window.
     label: Option<SharedString>,
@@ -422,9 +427,7 @@ impl TerminalPanel {
         intro: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Session {
-        let id = self.next_id;
-        self.next_id += 1;
-        let (sender, mut receiver) = mpsc::unbounded();
+        let (sender, receiver) = mpsc::unbounded();
         let on_event = move |event| {
             let _ = sender.unbounded_send(event);
         };
@@ -434,6 +437,20 @@ impl TerminalPanel {
             Some(host) => remote::start(&host, options, json, intro, on_event),
             None => Terminal::spawn(options, on_event),
         };
+        self.seat_session(spawned, receiver, started, cx)
+    }
+
+    /// The session for `spawned`, the terminal that was started or why it was not, which the
+    /// events in `receiver` are about. `started` is where it runs when that is on a host.
+    fn seat_session(
+        &mut self,
+        spawned: Result<Terminal, TerminalError>,
+        mut receiver: mpsc::UnboundedReceiver<TerminalEvent>,
+        started: Option<(RemoteFs, PathBuf)>,
+        cx: &mut Context<Self>,
+    ) -> Session {
+        let id = self.next_id;
+        self.next_id += 1;
         let mut session = Session {
             id,
             terminal: None,
@@ -444,6 +461,7 @@ impl TerminalPanel {
             size: (0, 0),
             started: started.map(|(host, folder)| Started { host, folder }),
             task: None,
+            log: None,
             label: None,
             servers: OutputReader::default(),
             _events: Task::ready(()),

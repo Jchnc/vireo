@@ -1,0 +1,47 @@
+id = "vireo.inline-previews"
+name = "Inline Previews"
+version = "1.0.0"
+api = "1"
+description = "Shows the pictures a file names, the colors on the cursor's line and a chart of each CSV column right between the lines of the text."
+categories = ["Productivity"]
+keywords = ["preview", "image", "color", "csv", "chart"]
+main = "init.luau"
+activation = ["onStartup"]
+
+[[commands]]
+id = "vireo.inline-previews.toggle"
+title = "Toggle Previews"
+
+[[menus]]
+place = "editor"
+command = "vireo.inline-previews.toggle"
+
+[[settings]]
+key = "images"
+type = "bool"
+default = true
+title = "Pictures"
+description = "Show the pictures that Markdown, HTML and CSS files name, under the line that names them."
+
+[[settings]]
+key = "colors"
+type = "bool"
+default = true
+title = "Colors"
+description = "Show swatches under the cursor's line when it holds a color such as #3366cc."
+
+[[settings]]
+key = "charts"
+type = "bool"
+default = true
+title = "CSV charts"
+description = "Show a chart of every column of numbers under the header of a CSV file."
+
+[[settings]]
+key = "limit"
+type = "number"
+default = 60
+min = 1
+max = 400
+title = "Previews per file"
+description = "Most pictures shown in one file."

@@ -218,6 +218,12 @@ impl Workspace {
                 results,
                 ..
             } => self.provider_results(&provider, run, &results, cx),
+            Request::TestOutput {
+                provider,
+                run,
+                text,
+                ..
+            } => self.provider_output(&provider, run, &text),
             Request::TestJobEnded {
                 provider,
                 job,
@@ -266,6 +272,7 @@ impl Workspace {
             view.update(cx, |view, cx| view.apply(update, cx));
         }
         self.apply_surface_update(update, cx);
+        self.apply_widget_update(update, cx);
     }
 
     /// Opens the file `action` names in a tab.

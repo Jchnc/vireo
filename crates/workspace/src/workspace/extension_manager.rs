@@ -36,6 +36,8 @@ pub(super) struct ExtensionsState {
     monitor: Option<MonitorTab>,
     /// The tabs of the pages extensions fill.
     pub(super) surfaces: Vec<super::pages::SurfaceTab>,
+    /// What watches the files those tabs edit that are outside the open folders.
+    pub(super) outside: super::surface_watch::OutsideWatch,
     /// What follows the web pages of those tabs.
     pub(super) web_events: Vec<Subscription>,
     /// What is wrong in the extensions under development, as the Problems panel lists it.
@@ -75,6 +77,7 @@ impl Workspace {
             pages: Vec::new(),
             monitor: None,
             surfaces: Vec::new(),
+            outside: super::surface_watch::OutsideWatch::new(window, cx),
             web_events: Vec::new(),
             raw_problems: Vec::new(),
             problems: BTreeMap::new(),

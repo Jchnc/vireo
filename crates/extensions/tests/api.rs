@@ -14,7 +14,7 @@ use support::{Collector, command_manifest, host, make};
 use tempfile::TempDir;
 use vireo_extensions::{
     CommandContext, DecorationKind, EditorSnapshot, Event, Folder, Host, Level, Position, Request,
-    Selection, TextEdit, Token, Tone,
+    RowsSide, Selection, TextEdit, Token, Tone,
 };
 
 const ID: &str = "acme.demo";
@@ -382,6 +382,103 @@ fn decorations_are_validated_sorted_and_owned_by_the_extension() {
 }
 
 #[test]
+fn rows_between_lines_are_texts_or_pieces_that_may_run_a_command() {
+    let (host, collector, _root) = start(
+        &command(
+            r#"
+            vireo.decorations.set(nil, {
+                { line = 2, below = "a note" },
+                { line = 3, above = {
+                    "one",
+                    { { text = "ok", tone = "success" }, " and ", { text = "Run", command = "acme.demo.run", args = { name = "x" } } },
+                } },
+            })
+            for _, bad in {
+                { { line = 1, above = {} } },
+                { { line = 1, above = 3 } },
+                { { line = 1, above = { { { tone = "error" } } } } },
+                { { line = 1, above = { { { text = "x", tone = "loud" } } } } },
+                { { line = 1, above = "a", below = "b" } },
+                { { line = 1, highlight = true, above = "a" } },
+            } do
+                local ok = pcall(vireo.decorations.set, "a.rs", bad)
+                vireo.window.set_status("bad", tostring(ok))
+            end
+            "#,
+        ),
+        "",
+    );
+    host.set_editor(Some(snapshot(
+        "abc
+def
+ghi
+",
+    )));
+    run(&host);
+
+    let sets = collector.wait_for(1, |r| matches!(r, Request::Decorate { .. }));
+    let Request::Decorate { items, .. } = &sets[0] else {
+        panic!("{:?}", sets[0])
+    };
+    assert_eq!(items.len(), 2);
+    let DecorationKind::Rows { side, rows } = &items[0].kind else {
+        panic!("{:?}", items[0])
+    };
+    assert_eq!(
+        (*side, rows.len(), items[0].start.line),
+        (RowsSide::Below, 1, 1)
+    );
+    assert_eq!(rows[0][0].text, "a note");
+    assert_eq!(rows[0][0].tone, Tone::Muted);
+    let DecorationKind::Rows { side, rows } = &items[1].kind else {
+        panic!("{:?}", items[1])
+    };
+    assert_eq!((*side, rows.len(), rows[1].len()), (RowsSide::Above, 2, 3));
+    assert_eq!(rows[1][0].tone, Tone::Success);
+    assert_eq!(rows[1][2].command.as_deref(), Some("acme.demo.run"));
+    assert_eq!(rows[1][2].args, Some(json!({ "name": "x" })));
+    assert_eq!(rows[1][1].command, None);
+
+    let statuses = collector.wait_for(6, |r| matches!(r, Request::SetStatus { .. }));
+    assert_eq!(statuses.len(), 6, "every malformed block is refused");
+}
+
+#[test]
+fn using_what_an_undeclared_permission_gives_tells_where_to_declare_it() {
+    for (call, permission) in [
+        ("vireo.process.run({ \"echo\" }, function() end)", "process"),
+        (
+            "vireo.workspace.write_file(\"a.txt\", \"x\")",
+            "files:write",
+        ),
+        (
+            "vireo.webview.open({ id = \"acme.demo.w\", html = \"x\" })",
+            "webview",
+        ),
+        (
+            "vireo.http.get(\"https://example.com\", function() end)",
+            "network",
+        ),
+    ] {
+        let (host, collector, _root) = start(&command(call), "");
+        host.set_editor(Some(snapshot(
+            "abc
+",
+        )));
+        run(&host);
+        let errors = collector.wait_for(1, |r| matches!(r, Request::ScriptError { .. }));
+        let Request::ScriptError { message, .. } = &errors[0] else {
+            panic!("{:?}", errors[0])
+        };
+        assert!(
+            message.contains(&format!("`{permission}` permission")),
+            "{call}: {message}"
+        );
+        assert!(message.contains("extension.toml"), "{message}");
+    }
+}
+
+#[test]
 fn events_reach_subscribers_with_file_and_language() {
     let (host, collector, _root) = start(
         r#"
@@ -410,6 +507,20 @@ fn events_reach_subscribers_with_file_and_language() {
         collector.wait_messages(3)[1..],
         ["change a.rs Rust", "selection a.rs"]
     );
+}
+
+#[test]
+fn a_change_of_folders_reaches_subscribers_with_no_file() {
+    let (host, collector, _root) = start(
+        r#"
+        vireo.on("folders", function(event) vireo.window.show_message(`folders {event.file}`) end)
+        "#,
+        "activation = [\"onStartup\"]
+",
+    );
+    host.activate_on_startup();
+    host.emit(Event::FoldersChanged);
+    assert_eq!(collector.wait_messages(1), ["folders nil"]);
 }
 
 #[test]

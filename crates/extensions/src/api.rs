@@ -295,7 +295,10 @@ pub(crate) fn install(
     vireo.set("window", window::window_table(lua, &env)?)?;
     vireo.set("clipboard", window::clipboard_table(lua, &env)?)?;
     vireo.set("editor", editor::editor_table(lua, &env)?)?;
-    vireo.set("decorations", editor::decorations_table(lua, &env)?)?;
+    vireo.set(
+        "decorations",
+        editor::decorations_table(lua, &env, &registry.views)?,
+    )?;
     vireo.set(
         "languages",
         languages::languages_table(lua, &env, &registry.language_providers)?,
@@ -419,7 +422,7 @@ fn on_function(lua: &Lua, handlers: &Table, interest: &Arc<Interest>) -> Result<
         if kind.is_none() && event != "setting" {
             return Err(Error::runtime(format!(
                 "unknown event `{event}`; expected \"open\", \"save\", \"change\", \
-                 \"active_editor\", \"selection\" or \"setting\""
+                 \"active_editor\", \"selection\", \"folders\" or \"setting\""
             )));
         }
         if let Some(kind) = kind {

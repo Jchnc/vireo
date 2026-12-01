@@ -13,6 +13,8 @@ pub mod actions;
 mod adornments;
 mod appearance;
 mod blame;
+mod block_view;
+mod blocks;
 mod bookmarks;
 mod box_select;
 mod censor;
@@ -62,6 +64,9 @@ pub use accents::{AccentColor, AccentTag};
 pub use adornments::{Adornment, AdornmentKind, AdornmentTone};
 pub use appearance::{Appearance, CursorShape, InlineDiagnostics, LineNumbers, Whitespace};
 pub use blame::{Blame, BlameCommit, CommitDetails};
+pub use blocks::{
+    Block, BlockRow, BlockSegment, BlockSide, BlockTone, MAX_BLOCK_ROWS, MAX_WIDGET_ROWS,
+};
 pub use bookmarks::BookmarkMark;
 pub use changes::Hunk;
 pub use chips::ChipMenu;

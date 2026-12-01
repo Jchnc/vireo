@@ -5,6 +5,7 @@
 pub mod attention;
 pub mod clock;
 pub mod console;
+pub mod diagnostics;
 pub mod fonts;
 pub mod frame;
 pub mod instance;

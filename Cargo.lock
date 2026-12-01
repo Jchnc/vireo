@@ -11325,6 +11325,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",

@@ -386,6 +386,17 @@ pub enum Request {
         /// What happened.
         results: Vec<TestOutcome>,
     },
+    /// A run prints text for the person to read, as a program prints to its terminal.
+    TestOutput {
+        /// Extension id.
+        extension: String,
+        /// The provider id.
+        provider: String,
+        /// The run, as [`TestRunRequest::run`](crate::TestRunRequest).
+        run: u64,
+        /// What it printed, as it came.
+        text: String,
+    },
     /// A listing or a run of a provider ended; `error` says why when it failed.
     TestJobEnded {
         /// Extension id.
@@ -510,15 +521,17 @@ pub(crate) enum EventKind {
     Change,
     ActiveEditor,
     Selection,
+    Folders,
 }
 
 impl EventKind {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Open,
         Self::Save,
         Self::Change,
         Self::ActiveEditor,
         Self::Selection,
+        Self::Folders,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -528,6 +541,7 @@ impl EventKind {
             Self::Change => "change",
             Self::ActiveEditor => "active_editor",
             Self::Selection => "selection",
+            Self::Folders => "folders",
         }
     }
 
@@ -628,6 +642,8 @@ pub enum Event {
         /// Language of the file, if detected.
         language: Option<String>,
     },
+    /// A folder was opened, added or removed, or the folders were replaced.
+    FoldersChanged,
 }
 
 impl Event {
@@ -638,6 +654,7 @@ impl Event {
             Self::Changed { .. } => EventKind::Change,
             Self::ActiveEditorChanged { .. } => EventKind::ActiveEditor,
             Self::SelectionChanged { .. } => EventKind::Selection,
+            Self::FoldersChanged => EventKind::Folders,
         }
     }
 
@@ -650,6 +667,7 @@ impl Event {
             Self::Changed { file, language }
             | Self::ActiveEditorChanged { file, language }
             | Self::SelectionChanged { file, language } => (file.as_deref(), language.as_deref()),
+            Self::FoldersChanged => (None, None),
         }
     }
 
@@ -958,6 +976,25 @@ impl Host {
             &mut state,
             owner,
             Job::Document {
+                key: key.to_owned(),
+            },
+        )
+    }
+
+    /// Tells the extension of the page `key` that its tab was closed, which runs the `on_close`
+    /// the script gave. Nothing happens when the script is not running.
+    pub fn page_closed(&self, key: &str) -> Result<(), ExtensionError> {
+        let mut state = self.lock();
+        let Some(owner) = Self::owner_of(&state, base_of(key)) else {
+            return Ok(());
+        };
+        if !state.workers.contains_key(&owner) {
+            return Ok(());
+        }
+        Self::send_or_fail(
+            &mut state,
+            owner,
+            Job::PageClosed {
                 key: key.to_owned(),
             },
         )

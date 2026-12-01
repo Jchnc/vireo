@@ -56,11 +56,13 @@ pub(crate) enum Surface {
     View,
     /// In a tab of the editor area: more room, and a layout that may fill it.
     Page,
+    /// Between the lines of an editor, as tall as what it holds.
+    Widget,
 }
 
 /// Where the view stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Status {
+pub(super) enum Status {
     /// The extension has not drawn it yet.
     Waiting,
     Ready,
@@ -111,8 +113,8 @@ impl vireo_ui::gpui::component::searchable_list::SearchableListItem for Pick {
 /// A view an extension contributes, in one window.
 pub(crate) struct ExtensionView {
     pub(super) id: ViewId,
-    status: Status,
-    tree: Option<Arc<ViewTree>>,
+    pub(super) status: Status,
+    pub(super) tree: Option<Arc<ViewTree>>,
     pub(super) lines: Vec<Line>,
     /// What the containers among the lines hold, which are laid out in their own panes.
     pub(super) panes: Panes,
@@ -147,6 +149,8 @@ pub(crate) struct ExtensionView {
     pub(super) documents: HashMap<String, (String, Arc<vireo_markdown::Document>)>,
     /// The pictures made from bytes a script gave, by the id of the element.
     pub(super) pictures: HashMap<String, Arc<vireo_ui::gpui::Image>>,
+    /// The images, by id, that were clicked to show at their own size rather than to fit.
+    pub(super) zoomed_images: HashSet<String>,
     /// The id of the extension the view belongs to, which its relative paths start from.
     pub(super) extension: Option<String>,
     /// The folder of the project, which relative links and project images start from.
@@ -176,6 +180,8 @@ pub(crate) struct ExtensionView {
     /// panel fills the window's body, and the count of problems the Problems tab carries.
     maximized: bool,
     problems: usize,
+    /// What a view between the lines of an editor keeps.
+    pub(super) widget: Option<super::widget::Widget>,
 }
 
 impl Focusable for ExtensionView {
@@ -208,6 +214,7 @@ impl ExtensionView {
             menu_table: None,
             documents: HashMap::new(),
             pictures: HashMap::new(),
+            zoomed_images: HashSet::new(),
             extension: None,
             project: None,
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
@@ -224,7 +231,23 @@ impl ExtensionView {
             hinted_width: Pixels::ZERO,
             maximized: false,
             problems: 0,
+            widget: None,
         }
+    }
+
+    /// A view between the lines of an editor, of the extension `extension`; `home` is the focus
+    /// of the editor, which Escape gives back.
+    pub(crate) fn new_widget(
+        id: ViewId,
+        extension: String,
+        project: Option<std::path::PathBuf>,
+        home: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(id, cx);
+        view.set_surface(Surface::Widget, extension, project);
+        view.widget = Some(super::widget::Widget::new(home));
+        view
     }
 
     /// Whether the panel the view is a tab of fills the window's body.
@@ -717,6 +740,9 @@ impl ExtensionView {
 
 impl Render for ExtensionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.surface == Surface::Widget {
+            return self.widget_body(window, cx);
+        }
         let body = match self.status.clone() {
             Status::Waiting => SkeletonRows::new(WAITING_ROWS)
                 .row_height(ROW_HEIGHT)
@@ -812,5 +838,6 @@ impl Render for ExtensionView {
                 .ok()
                 .flatten()
         })
+        .into_any_element()
     }
 }

@@ -27,6 +27,7 @@ use crate::actions::{
     RefreshTests, RunAllTests, RunFailedTests, ShowTesting, StopTests, ToggleTestWatch,
 };
 
+use crate::extensions::system;
 use crate::tasks::Task;
 use crate::tasks::status::Outcome;
 use crate::testing::model::{Event, TestCase};
@@ -54,6 +55,9 @@ pub(super) struct Testing {
     provider_run: Option<ProviderRun>,
     /// The number the last run of a provider had.
     next_run: u64,
+    /// What the last run of a provider printed, when the last run was one: the Output button
+    /// shows it.
+    provider_log: Option<providers::ProviderLog>,
 }
 
 /// A run asked of a provider, whose results are told by its number.
@@ -158,6 +162,21 @@ impl Workspace {
     pub(super) fn render_testing_of(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let project = &self.projects[index];
         if !matches!(project.source, ProjectSource::Local) {
+            // A remote folder has no tests of Vireo's tools, but the providers of extensions
+            // list theirs for it.
+            if !system::test_providers(cx).is_empty() {
+                let (root, panel) = (project.root.clone(), project.tests.panel.clone());
+                if !project.tests.listed && panel.read(cx).is_idle() {
+                    if let Some(project) = self.project_at_mut(&root) {
+                        project.tests.listed = true;
+                    }
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update(cx, Workspace::request_provider_listings);
+                    })
+                    .detach();
+                }
+                return panel.into_any_element();
+            }
             let theme = cx.theme().clone();
             let files_only = self.files_only_host(&project.root);
             return testing_panel::elsewhere(
@@ -243,7 +262,9 @@ impl Workspace {
             }
             TestEvent::Listed => self.run_waiting_item(root, window, cx),
             TestEvent::ShowOutput => {
-                if let Some(key) = self.testing.last_key.clone() {
+                if self.testing.provider_log.is_some() {
+                    self.show_provider_log(window, cx);
+                } else if let Some(key) = self.testing.last_key.clone() {
                     self.show_task_terminal(&key, window, cx);
                 } else {
                     notify(window, cx, "No tests have run yet.");
@@ -261,6 +282,14 @@ impl Workspace {
             return;
         };
         if !matches!(project.source, ProjectSource::Local) {
+            // The tests of providers do not depend on where the folder is.
+            if self
+                .projects
+                .first()
+                .is_some_and(|first| first.root == root)
+            {
+                self.request_provider_listings(cx);
+            }
             return;
         }
         if let Some(stop) = project.tests.listing.take() {
@@ -453,6 +482,7 @@ impl Workspace {
         }
         panel.update(cx, |panel, _| panel.focus_run(runner.id(), &batch.project));
         self.testing.last_key = Some(task.key());
+        self.testing.provider_log = None;
         // The tests of a folder run there.
         let task = Task {
             cwd: task.cwd.or(Some(root)),

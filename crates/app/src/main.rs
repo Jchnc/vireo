@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use tracing::{Level, debug, error, info};
+use vireo_platform::diagnostics;
 use vireo_platform::instance::{self, Endpoint, Request, Role, Server};
 use vireo_theme::Appearance;
 use vireo_ui::gpui::{App, QuitMode, WindowAppearance};
@@ -49,6 +50,7 @@ fn main() -> Result<()> {
 
     init_tracing();
     record_crashes();
+    diagnostics::watch_fatal_errors();
 
     let Args {
         print_startup_only,
@@ -62,11 +64,28 @@ fn main() -> Result<()> {
         (None, None)
     } else {
         match claim_instance(path.as_deref()) {
-            Launch::Delegated => return Ok(()),
+            Launch::Delegated => {
+                // Without a window of its own this launch looks like a window that vanished.
+                let paths = usize::from(path.is_some());
+                info!("handed {paths} path(s) to the running Vireo");
+                diagnostics::record_session(&format!(
+                    "handed {paths} path(s) to the running Vireo and exited"
+                ));
+                return Ok(());
+            }
             Launch::Instance(server, requests) => (Some(server), Some(requests)),
             Launch::Alone => (None, None),
         }
     };
+    if !print_startup_only {
+        if !new_instance {
+            diagnostics::note_previous_run();
+        }
+        diagnostics::record_session(&diagnostics::start_event(
+            vireo_update::VERSION,
+            new_instance,
+        ));
+    }
 
     let phase = Phases(started);
     let themes = phase.time("themes loaded", || {
@@ -88,6 +107,7 @@ fn main() -> Result<()> {
             Ok(window) => window,
             Err(err) => {
                 error!("failed to open the main window: {err:#}");
+                diagnostics::record_session(&format!("failed to open the main window: {err:#}"));
                 cx.quit();
                 return;
             }
@@ -117,6 +137,9 @@ fn main() -> Result<()> {
     });
     // The adapters of the debugger end with the application, however it quit.
     vireo_workspace::end_debug_adapters();
+    if !print_startup_only {
+        diagnostics::record_exit(started.elapsed().as_secs());
+    }
     Ok(())
 }
 
@@ -170,6 +193,11 @@ fn claim_instance(path: Option<&Path>) -> Launch {
 fn serve_launches(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(request) = requests.next().await {
+            let paths = request.open.len();
+            info!("another launch handed over {paths} path(s)");
+            diagnostics::record_session(&format!(
+                "another launch handed over {paths} path(s) to this Vireo"
+            ));
             cx.update(|cx| vireo_workspace::open_requested(request.open, cx));
         }
     })
@@ -211,22 +239,25 @@ fn system_appearance(cx: &App) -> Appearance {
     }
 }
 
-/// Writes the message and backtrace of a crash to `crash.log` in the
-/// configuration directory, which a window-only program would otherwise
-/// lose, then lets the default handler run.
+/// Writes the message and backtrace of a panic to `crash.log` in the configuration directory,
+/// which a window-only program would otherwise lose, then lets the default handler run. A panic
+/// that a thread survives, such as one in a script's callback, is written too: the log tells the
+/// thread, so a panic on the interface's own thread stands out from the rest.
 fn record_crashes() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
+        let thread = std::thread::current();
         let report = format!(
-            "Vireo {} crashed\n{info}\n\n{backtrace}\n",
-            vireo_update::VERSION
+            "Vireo {} panicked on thread '{}'
+{info}
+
+{backtrace}",
+            vireo_update::VERSION,
+            thread.name().unwrap_or("<unnamed>")
         );
         error!("{info}");
-        if let Some(dir) = vireo_platform::config_dir() {
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(dir.join("crash.log"), report);
-        }
+        diagnostics::record_crash(&report);
         default(info);
     }));
 }

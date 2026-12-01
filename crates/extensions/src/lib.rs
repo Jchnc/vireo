@@ -17,6 +17,7 @@ mod debuggers;
 mod decoration;
 mod error;
 mod extension;
+mod hints;
 mod host;
 mod language;
 mod languages;
@@ -47,7 +48,7 @@ pub use debuggers::{
     DebuggerConfiguration, DebuggerConnection, DebuggerContribution, DebuggerVariant,
     RESERVED_TYPES, StopLocation,
 };
-pub use decoration::{Decoration, DecorationKind, Tone};
+pub use decoration::{Decoration, DecorationKind, Piece, RowsSide, Tone};
 pub use error::ExtensionError;
 pub use extension::{Extension, load_dir};
 pub use host::{

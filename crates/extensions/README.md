@@ -422,6 +422,8 @@ The extension starts when a session of its debugger begins (`onDebug:<type>`). I
 
 `Manifest::permissions` and `Permission::describe` give the list and a sentence for each, for the screen that asks before an extension is installed.
 
+A script that uses what a permission it did not declare fails, as any script that calls `nil` does, but its error also says which permission it needs and that it goes in `permissions` of `extension.toml`. An extension written before `process`, `files:write` or `webview` existed meets this the first time it runs on a Vireo that has them: update its manifest and reload it, and Vireo asks the person again, listing what the update asks for, when it is installed over the old one.
+
 ## Command line
 
 ```sh
@@ -523,6 +525,7 @@ vireo.on(event, function(e) end)
 | `"change"` | the text changed and typing paused (300 ms) | `{ file, language }` |
 | `"active_editor"` | another editor became the active one, or none is open | `{ file, language }`, `file` may be nil |
 | `"selection"` | the cursor or selection moved (at most every 120 ms) | `{ file, language }` |
+| `"folders"` | a folder was opened, added or removed | `{}`; read `vireo.workspace.folders()` |
 | `"setting"` | a setting changed | `{ key, value }` |
 
 Handlers read the current state with `vireo.editor`; an event is a hint to look, not a copy of what changed.
@@ -584,7 +587,7 @@ vireo.decorations.set(path_or_nil, items)   -- nil: the active file
 vireo.decorations.clear(path_or_nil)        -- nil: every file
 ```
 
-Each item has one of four kinds and an optional `tone`:
+Each item has one of seven kinds and an optional `tone`:
 
 | Item | Draws |
 | --- | --- |
@@ -592,6 +595,9 @@ Each item has one of four kinds and an optional `tone`:
 | `{ line = 3, after = "text" }` | text after the end of the line (200 characters at most, cut to fit) |
 | `{ line = 3, icon = "bug" }` | a Lucide icon in the gutter |
 | `{ from = pos, to = pos, underline = true }` | a wavy line under the characters, on one line |
+| `{ line = 3, above = rows }` | rows of text between line 2 and line 3 |
+| `{ line = 3, below = rows }` | rows of text between line 3 and line 4 |
+| `{ line = 3, below = element }` | a widget between line 3 and line 4, see [Widgets between lines](#widgets-between-lines) |
 
 `tone` is `"accent"` (the default), `"info"`, `"success"`, `"warning"`, `"error"` or `"muted"` (the default of `after`); the theme chooses the colors. At most 20 000 items per call.
 
@@ -600,6 +606,75 @@ vireo.decorations.set(nil, {
 	{ line = 3, icon = "bug", tone = "error" },
 	{ line = 3, after = "  unused", tone = "muted" },
 })
+```
+
+#### Rows between lines
+
+`above` and `below` put whole rows of text between the lines of the document, such as the result of a test under its function or a note over a declaration. The rows take room in the editor, so the text below them moves down, but they are no part of the text: the cursor skips them, they have no line number, and they fold, scroll and wrap along with their line. They are drawn small and muted, lined up with the code of their line. A block on a folded line is not shown.
+
+`rows` is a text for one row, or a list of rows (32 at most). A row is a text, or a list of pieces (12 at most) written side by side. A piece is a text, or `{ text, tone, command, args }`: a piece with a `command`, a command of the extension, can be clicked and runs it with `args` as `ctx.args`. The `tone` of a piece defaults to `"muted"`.
+
+```lua
+vireo.decorations.set(nil, {
+	{ line = 12, above = {
+		{ { text = "3 passed", tone = "success" }, "  ·  ", { text = "Run again", command = "acme.run", args = { name = "parse" } } },
+	} },
+	{ line = 40, below = "this branch is never taken" },
+})
+```
+
+#### Widgets between lines
+
+A widget puts a view between the lines of a document: anything `vireo.ui` can build, such as the result of a test with a button to run it again, a picture under the path it shows, a chart of the numbers below it or a thread of comments with a field to reply in. Give `above` or `below` an element, or a function that returns one, in place of rows of text:
+
+```lua
+local ui = vireo.ui
+
+vireo.decorations.set(nil, {
+	{ line = 12, key = "result", below = ui.stack{
+		horizontal = true, gap = 8,
+		ui.badge{ label = "3 passed", tone = "success" },
+		ui.text("in 0.4 s"),
+		ui.button{ label = "Run again", icon = "rotate-cw", kind = "ghost", on_click = function()
+			vireo.commands.run("acme.run-test")
+		end },
+	} },
+})
+```
+
+An element is drawn at once and is what the widget shows until the script sets another. A function is called with the `view` table of [Views](#views) when the widget first comes on screen, and again after everything that could change it (what the person did in it, `view:refresh()`); it is never called for a widget that is out of sight, so a hundred of them cost a hundred small tables and nothing else.
+
+| Field | Is for |
+| --- | --- |
+| `key` | a name for the widget, so that it stays the same one while its line moves; by default its line and side. Two widgets of a file need different keys |
+| `height` | how many rows to keep for it until it has been drawn, from 1 to 60; by default Vireo guesses from what it holds |
+
+Setting decorations replaces the widgets of the file as well: a widget whose key is set again keeps its fields, its focus and its place; one that is not set again is gone.
+
+Widgets behave as the text around them does. They take the rows they need, which the editor measures when they come on screen, they are lined up with the code of their line and are at most 760 pixels wide, and they scroll, fold away with their line, wrap again when the window is resized and grow with the zoom. A click goes to the widget and not to the text behind it; the wheel scrolls the editor. A field takes the keyboard when it is clicked, and Escape in it gives the keyboard back to the editor. The context menu of a widget copies what it says.
+
+Keep them small: a few lines of text, badges, buttons, a table of a few rows, an image or a spark chart. A file has at most 1 000 widgets.
+
+```lua
+-- A thread of comments under a line, with a field to answer in.
+local function thread(line, comments)
+	local replies = {}
+	for _, comment in ipairs(comments) do
+		table.insert(replies, ui.text("**" .. comment.author .. "** " .. comment.text))
+	end
+	return {
+		line = line, key = "thread-" .. line, below = function(view)
+			return ui.stack{
+				gap = 4,
+				ui.stack(replies),
+				ui.input{ placeholder = "Reply", on_submit = function(text)
+					table.insert(comments, { author = "you", text = text })
+					view:refresh()
+				end },
+			}
+		end,
+	}
+end
 ```
 
 ### Window
@@ -669,6 +744,24 @@ vireo.workspace.read_file("Cargo.toml", function(text, err)
 	if text then vireo.window.show_message(#text .. " bytes") end
 end)
 ```
+
+**Where each part runs when the folder is on another machine** (names of `vireo`, as in `vireo.git`). The rule is that what reads or changes the files of the folder goes through its connection, and what is a program of the extension's own, or of this computer, stays here.
+
+| API | SSH connection | SFTP connection (files only) |
+| --- | --- | --- |
+| `read_file`, `find_files`, `open`, events with a `file` | through the connection | the same |
+| `files:write` (`write_file`, `rename`, `delete`), `apply_edit` | through the connection; the preview is the same | the same |
+| `watch` | found by looking at the open files and the shown folders, so later | the same, by polling |
+| `git` | runs `git` on the host, in the folder | `err` says that source control needs a program on the host |
+| `tasks.run` | runs on the host, in the folder | the callback gets `nil` and `err`, `<host> only transfers files, so tasks cannot run there.`; without a callback a notice says it |
+| `terminals.open` | the shell or program runs on the host | a notice says nothing can run there and `on_exit` is called without a code |
+| `process.run` | on this computer, in the first folder that is on it, and where Vireo was started when there is none | the same |
+| `http` | from this computer | the same |
+| language providers, decorations, views, pages | on this computer, on the text Vireo has read | the same |
+| custom editors: a page's `document` | read and saved through the connection | the same |
+| `explorer.decorate`, `vireo.storage` | paths as Vireo names them; stored on this computer for the folder | the same |
+
+Check `err` of `tasks.run` and `git` in an extension that is meant to work there, and say it in your own words: a task that could not start is not a task that failed.
 
 ### Settings
 
@@ -849,7 +942,7 @@ local build = vireo.terminals.open{
 ```lua
 vireo.tasks.run(name, callback)   -- callback(result, err)
 ```
-Runs a task and tells how it ended. `name` is one the extension declares in `[[tasks]]` (as `"Run checks"`, without the extension's name) or the label of any task of the project as the task list shows it (`"cargo: build"`). It runs in the terminal panel with its output read for problems, as when the person runs it. `result` is `{ outcome = "succeeded" | "failed" | "stopped", code = <exit code or nil> }`; `err` says that there is no such task.
+Runs a task and tells how it ended. `name` is one the extension declares in `[[tasks]]` (as `"Run checks"`, without the extension's name) or the label of any task of the project as the task list shows it (`"cargo: build"`). It runs in the terminal panel with its output read for problems, as when the person runs it. `result` is `{ outcome = "succeeded" | "failed" | "stopped", code = <exit code or nil> }`; `err` says why there is no result: that there is no such task, or that the task could not start, as on a folder of a host that only transfers files.
 
 ```lua
 vireo.async(function()
@@ -922,7 +1015,7 @@ debug = false                 # true when `run` handles requests to debug
 ```lua
 vireo.testing.register(id, { discover = function(provider) end, run = function(provider, request) end, stop = function(provider, run) end })
 ```
-`discover` lists the tests with `provider:set(tests)`, a table of nodes `{ id, name, file, line }`; a node with `children` is a group and has no `id`. `run` runs the tests `request.ids` names (`request.all` is true when it is all of them) and tells how each went with `request:report(results)`, a result or a table of them as `{ id, status, took, message, file, line }` where `status` is `"running"`, `"passed"`, `"failed"` or `"skipped"`, `took` is milliseconds and `file` and `line` place a failure. A listing and a run end when their function returns, and run as `vireo.async` runs a function, so they can wait with `vireo.await` for programs and files; an error ends them and is shown in the Testing view or as a notice. `request.debug` is set when the person chose Debug (the Debug button shows for providers with `debug = true`). `stop` is told when the person stops a run. Results reach the view as they are reported, so a long run fills in. The extension starts when the Testing view first lists tests (`onTests`, the default for an extension with providers); the tests are listed with those of the first folder.
+`discover` lists the tests with `provider:set(tests)`, a table of nodes `{ id, name, file, line }`; a node with `children` is a group and has no `id`. `run` runs the tests `request.ids` names (`request.all` is true when it is all of them) and tells how each went with `request:report(results)`, a result or a table of them as `{ id, status, took, message, file, line }` where `status` is `"running"`, `"passed"`, `"failed"` or `"skipped"`, `took` is milliseconds and `file` and `line` place a failure. A listing and a run end when their function returns, and run as `vireo.async` runs a function, so they can wait with `vireo.await` for programs and files; an error ends them and is shown in the Testing view or as a notice. `request.debug` is set when the person chose Debug (the Debug button shows for providers with `debug = true`). `stop` is told when the person stops a run. `request:output(text)` prints text for the person to read, such as what the tool wrote: the Output button of the Testing view opens it in a terminal that is read-only, and what is printed later shows there as it comes (the last run's, 1 MiB at most). Results reach the view as they are reported, so a long run fills in. The extension starts when the Testing view first lists tests (`onTests`, the default for an extension with providers). The tests are listed in the section of the folder that holds their `file`, when that is an absolute path; a test without a file, with a relative one (which starts at the first folder) or with one in no open folder is in the first folder's, and a window of remote folders lists them in theirs.
 
 ```lua
 vireo.testing.register("acme.lua-tests.suite", {
@@ -1305,7 +1398,7 @@ end)
 vireo.languages.register_code_lens(selector, provider)
 ```
 
-Clickable text after the line of a declaration. Returns `{ line, title, command, args }`; several titles on one line are written side by side. A click runs `command`, a command of the extension, with `args` as `ctx.args`. A title without a command is only text.
+Clickable text in a row of its own above the line of a declaration, small and muted, lined up with the code, with a dot between the titles of one line. Returns `{ line, title, command, args }`; several titles on one line are written side by side. A click runs `command`, a command of the extension, with `args` as `ctx.args`. A title without a command is only text. The row is a block row like those of [Rows between lines](#rows-between-lines), so the code below it moves down when the lenses arrive; the line at the top of the view stays where it is, and lenses stay on their lines as the text is edited until the provider answers again.
 
 ```lua
 vireo.commands.register("acme.lens.run", function(ctx)
@@ -1344,7 +1437,7 @@ end)
 vireo.languages.register_inline_completion(selector, provider, { trigger = "typing", delay_ms = 250 })
 ```
 
-Ghost text after the cursor: Tab writes it, Escape or any edit or move takes it away. Return text, or `{ text }`; a suggestion of several lines shows its first line and how many more there are (`… +2 lines`), because the editor has no room between its lines to draw them, and Tab writes all of it. By default it is asked after a pause in typing (`delay_ms`); with `trigger = "manual"` only when the key is pressed (Alt+\, Editor: Show Inline Suggestion). `ctx.automatic` tells which. Nothing is asked while the completion list is open or with several cursors. A provider that fetches suggestions from a service should use `vireo.await` and ask for a longer `timeout_ms`.
+Ghost text at the cursor: Tab writes it, Escape or any edit or move takes it away. Return text, or `{ text }`. The first line of a suggestion is shown after the cursor and the others in rows below the line of the cursor, dimmed and in full (twelve rows at most, the last saying how many lines are left out), so all of it can be read before Tab writes it; a suggestion that starts with a line break is shown entirely in the rows below. By default it is asked after a pause in typing (`delay_ms`); with `trigger = "manual"` only when the key is pressed (Alt+\, Editor: Show Inline Suggestion). `ctx.automatic` tells which. Nothing is asked while the completion list is open or with several cursors. A provider that fetches suggestions from a service should use `vireo.await` and ask for a longer `timeout_ms`.
 
 ```lua
 vireo.languages.register_inline_completion("markdown", function(ctx)
@@ -1724,9 +1817,10 @@ Markdown as the markdown preview draws it: headings, lists, tables, task lists, 
 
 ```lua
 ui.code{ content = "fn main() {\n    println!(\"hi\");\n}", language = "Rust" }
+ui.code{ content = snippet, language = "Rust", line_numbers = true, first_line = 42 }
 ```
 
-A block of code, highlighted with the colors of the editor and read-only. `language` is a name Vireo knows, such as `"Rust"` or `"Python"`; without one the code is plain.
+A block of code, highlighted with the colors of the editor and read-only. `language` is a name Vireo knows, such as `"Rust"` or `"Python"`; without one the code is plain. `line_numbers = true` numbers the lines in a muted column that is not part of what is selected or copied, from 1 or from `first_line`, which also numbers the lines by itself: use it for an excerpt of a file.
 
 #### ui.image
 
@@ -1737,7 +1831,7 @@ ui.image{ svg = [[<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>]]
 ui.image{ data = png_in_base64 }                                     -- PNG or JPEG bytes as base64
 ```
 
-Give exactly one of `src`, `svg` and `data`. A `src` is a relative path with `/` separators that stays inside its folder, links included. An image that cannot be read shows its `alt`. `width` and `height` are in pixels at a zoom of one; the image is never wider than the room it has.
+Give exactly one of `src`, `svg` and `data`. A `src` is a relative path with `/` separators that stays inside its folder, links included. An image that cannot be read shows its `alt`. `width` and `height` are in pixels at a zoom of one; the image is never wider than the room it has. A click on an image toggles between that and its own size, which scrolls sideways when it is wider than the room, so a screenshot can be read; `zoom = false` leaves the click out for an image that is only decoration.
 
 #### ui.chart
 
@@ -1858,18 +1952,19 @@ end)
 ```
 
 ```lua
-vireo.pages.register(id, render)
+vireo.pages.register(id, render, options?)
 ```
-Says what a page declared in `extension.toml` shows. `render(page)` is called when the tab is first drawn and after anything done in it, as for a view; `page` is the same table a view's render function receives, with `page.id`, `page:refresh()`, `page:render(tree)` and the members below.
+Says what a page declared in `extension.toml` shows. `render(page)` is called when the tab is first drawn and after anything done in it, as for a view; `page` is the same table a view's render function receives, with `page.id`, `page:refresh()`, `page:render(tree)` and the members below. `options` is `{ on_close }`, see below.
 
 ```lua
 vireo.pages.open(id, options?)
 ```
-Opens the page in a tab, or brings its tab forward. The palette lists each declared page as `<extension name>: <title>`, so people can open it without a command; `open` is for a command, a button or an event of your own. `options` is `{ title, icon, instance, render }`:
+Opens the page in a tab, or brings its tab forward. The palette lists each declared page as `<extension name>: <title>`, so people can open it without a command; `open` is for a command, a button or an event of your own. `options` is `{ title, icon, instance, render, on_close }`:
 
 - `title` and `icon` replace those of the manifest for this tab.
 - `instance` makes the tab one of several of the page, such as one for each file or name: the tabs share the render function and are told apart by this text, which `page.instance` returns.
 - `render` makes a page the manifest does not declare. Its id starts with the extension's, and it is not restored with the session.
+- `on_close(page)` runs when a tab of the page is closed, whether the person closed it or the script did with `page:close()`: it is the place to stop what the page started, or to remember that it is closed. It is the same function for every tab of the page, and `page.instance` tells which; a page opened again without `on_close` keeps the one it had. A tab that was restored and has not been drawn yet has nothing to tell. The page's `document` is gone by then.
 
 ```lua
 vireo.commands.register("acme.pulse.open", function()
@@ -1920,12 +2015,12 @@ vireo.webview.register("acme.graph.view", {
 ```lua
 vireo.webview.register(id, handlers)
 ```
-Says who hears a web page declared in the manifest. `handlers` is `{ on_message, on_document }`, both optional: `on_message(message, panel)` runs when the page posts a message, with the message as a value and the `panel`, the table a page's script receives (see [Pages](#pages)) with `panel:post(message)` besides; `on_document(panel)` runs when the document of an editor changed by something else.
+Says who hears a web page declared in the manifest. `handlers` is `{ on_message, on_document, on_close }`, all optional: `on_message(message, panel)` runs when the page posts a message, with the message as a value and the `panel`, the table a page's script receives (see [Pages](#pages)) with `panel:post(message)` besides; `on_document(panel)` runs when the document of an editor changed by something else; `on_close(panel)` runs when its tab is closed.
 
 ```lua
 vireo.webview.open(options)
 ```
-Opens a web page that the manifest does not declare, or a declared one with other content. `options` is `{ id, title, icon, instance, html, file, on_message, on_document }`: give `html`, a document as text, or `file`, an HTML file of the extension folder, and the same functions as `register`.
+Opens a web page that the manifest does not declare, or a declared one with other content. `options` is `{ id, title, icon, instance, html, file, on_message, on_document, on_close }`: give `html`, a document as text, or `file`, an HTML file of the extension folder, and the same functions as `register`.
 
 ```lua
 vireo.webview.open{ id = "acme.graph.preview", title = "Preview", html = "<h1>Hello</h1>",
@@ -1958,7 +2053,13 @@ vireo.commands.register("acme.graph.preview", open_preview)
 if vireo.storage.get("preview", "workspace") then open_preview() end   -- on activation
 ```
 
-A tab that nothing fills stays empty and can be closed. Vireo does not tell a script that the person closed a tab, so a script that wants a closed panel to stay closed clears the flag when the page closes itself (`panel:close()`).
+A tab that nothing fills shows that it waits for the extension, and can be closed. A script that wants a closed panel to stay closed clears the flag in `on_close`:
+
+```lua
+vireo.webview.open{ id = "acme.graph.preview", title = "Preview", html = render(),
+	on_message = on_preview_message,
+	on_close = function() vireo.storage.set("preview", false, "workspace") end }
+```
 
 **What a page may load.** Files are served from the extension's folder at `https://<extension id with dashes>.vireo-ext.invalid/`, and from nowhere else: `..`, absolute paths and links that leave the folder are not found. The page runs under a strict content security policy: its own files, `data:` and `blob:`, inline styles and scripts, and no frames, plugins or forms. The network is not reachable unless the extension also asked for `network`; then the page may load from, and be taken to, web addresses. Links that open a new window open in the system browser, and only with `network`. The page gets no camera, microphone, location or other permission, and cannot start programs.
 
@@ -2029,6 +2130,7 @@ Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file.
 | Timers | 256 per extension, none shorter than 50 ms when repeating, none longer than a day |
 | One `apply_edit` | 1 000 files, 50 000 changes |
 | Marks on files | 50 000 per call |
+| Widgets between lines | 1 000 per file |
 | A slow call | 200 ms: calls that take this long are counted, and three within a minute put a warning in the status bar |
 
 The first two can be changed with `Host::with_limits`. When the time budget runs out the VM raises an error that `pcall` cannot swallow for long: every later check fails too. A native call that never returns to the VM, such as a pathological `string.find`, is not interrupted. Hitting the memory limit raises an out-of-memory error and the heap is collected afterwards. Either way the host sends `Request::ScriptError` and the extension handles the next job normally.

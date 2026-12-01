@@ -36,13 +36,13 @@ use crate::syntax::highlight_batches;
 use crate::view::{Axis, EditorEvent, EditorView, Layout};
 
 mod adornments;
+mod blocks;
 mod bookmarks;
 mod chips;
 mod conflicts;
 mod debug;
 mod ghost;
 mod inline;
-mod lens;
 mod lightbulb;
 mod marks;
 mod minimap;
@@ -51,13 +51,13 @@ mod sticky;
 mod strip;
 
 use adornments::AdornmentMarks;
+use blocks::BlockMarks;
 use bookmarks::BookmarkMarks;
 use chips::ChipMarks;
 use conflicts::ConflictMarks;
 use debug::DebugMarks;
 use ghost::Ghost;
 use inline::Inline;
-use lens::LensMarks;
 use lightbulb::BulbMark;
 use marks::FoldMarks;
 pub(crate) use minimap::{Grip, Mark, Minimap, Row};
@@ -104,6 +104,24 @@ pub(crate) struct EditorElement {
 impl EditorElement {
     pub(crate) fn new(view: Entity<EditorView>) -> Self {
         Self { view }
+    }
+
+    /// Lays out the widgets in view and tells the view how many rows they turned out to need.
+    fn prepaint_widgets(
+        &self,
+        frame: &mut Frame,
+        mask: ContentMask<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let line_height = frame.line_height;
+        let measured = window.with_content_mask(Some(mask), |window| {
+            frame.blocks.prepaint_widgets(line_height, window, cx)
+        });
+        if !measured.is_empty() {
+            self.view
+                .update(cx, |view, cx| view.set_widget_rows(&measured, cx));
+        }
     }
 }
 
@@ -161,8 +179,8 @@ pub(crate) struct Frame {
     bulb: BulbMark,
     /// Merge conflicts: tints, links and scrollbar marks.
     conflicts: ConflictMarks,
-    /// Code lenses after lines.
-    lens: LensMarks,
+    /// Block rows between lines, such as code lenses.
+    blocks: BlockMarks,
     /// The overview along the right edge.
     minimap: Option<Minimap>,
     /// Where the pointer changes its shape or a click lands.
@@ -195,8 +213,8 @@ struct Hitboxes {
     bulb: Vec<Hitbox>,
     /// Over the links of merge conflicts.
     conflicts: Vec<Hitbox>,
-    /// Over the code lenses.
-    lens: Vec<Hitbox>,
+    /// Over the pieces of block rows that can be clicked.
+    blocks: Vec<Hitbox>,
     /// Over the chips in the text, which a click opens.
     chips: Vec<Hitbox>,
 }
@@ -211,11 +229,11 @@ impl Hitboxes {
             &DebugMarks,
             (&BookmarkMarks, &BulbMark),
         ),
-        (chips, lens): (&ChipMarks, &LensMarks),
+        (chips, blocks): (&ChipMarks, &BlockMarks),
         window: &mut Window,
     ) -> Self {
         Self {
-            lens: hitboxes(&lens.hits, window),
+            blocks: hitboxes(&blocks.hits, window),
             chips: hitboxes(&chips.hits(), window),
             folds: hitboxes(folds, window),
             changes: hitboxes(changes, window),
@@ -281,6 +299,7 @@ impl Element for EditorElement {
         window.with_content_mask(Some(mask), |window| {
             frame.annotations.chips.prepaint_tips(window, cx);
         });
+        self.prepaint_widgets(&mut frame, mask, window, cx);
         frame.debug.prepaint_tips(window, cx);
         frame.bookmarks.prepaint_tips(window, cx);
         frame.bulb.prepaint_tips(window, cx);
@@ -328,7 +347,7 @@ impl Element for EditorElement {
             .chain(&boxes.bookmarks)
             .chain(&boxes.bulb)
             .chain(&boxes.conflicts)
-            .chain(&boxes.lens)
+            .chain(&boxes.blocks)
             .chain(&boxes.chips)
         {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
@@ -369,6 +388,7 @@ impl Element for EditorElement {
                 frame.annotations.chips.paint_tips(window, cx);
             },
         );
+        paint_widgets(frame, window, cx);
         // The row that is scrolled half out at the top has its gutter drawn
         // too; the mask keeps it off what lies above the editor.
         window.with_content_mask(
@@ -407,6 +427,16 @@ impl Element for EditorElement {
             minimap.paint(window);
         }
     }
+}
+
+/// The widgets between lines, over the text and inside the text area.
+fn paint_widgets(frame: &mut Frame, window: &mut Window, cx: &mut App) {
+    let mask = ContentMask {
+        bounds: frame.text_bounds,
+    };
+    window.with_content_mask(Some(mask), |window| {
+        frame.blocks.paint_widgets(window, cx);
+    });
 }
 
 /// Everything drawn inside the text area: highlights, text and cursors.
@@ -491,7 +521,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
     frame.inline.paint(line_height, window, cx);
     frame.adornments.paint_texts(line_height, window, cx);
     frame.conflicts.paint_links(line_height, window, cx);
-    frame.lens.paint(line_height, window, cx);
+    frame.blocks.paint(line_height, window, cx);
     for cursor in &frame.cursors {
         window.paint_quad(if frame.hollow_cursors {
             fill(*cursor, Hsla::transparent_black())
@@ -579,8 +609,11 @@ struct Grid {
     folds: f32,
     /// The lines with rows in the frame.
     lines: Visible,
-    /// The row each of those lines starts on, and the one after the last.
+    /// The row the text of each of those lines starts on, and the one after the last.
     starts: Vec<usize>,
+    /// The row after the text of each of those lines; empty while no line has block rows, when
+    /// it is the start of the next.
+    ends: Vec<usize>,
 }
 
 impl Grid {
@@ -591,12 +624,23 @@ impl Grid {
         self.bounds.top() + px(count_f32(self.starts[index]) * self.line_height - self.scroll_top)
     }
 
-    /// Full-width band behind every row of a line.
+    /// Bottom of the text of the line that is `index`th of those with rows in the frame.
+    fn text_bottom(&self, index: usize) -> Pixels {
+        let end = self.ends.get(index).unwrap_or(&self.starts[index + 1]);
+        self.bounds.top() + px(count_f32(*end) * self.line_height - self.scroll_top)
+    }
+
+    /// Full-width band behind every row of the text of a line, which a line that does not show
+    /// has none of.
     fn band(&self, line: usize) -> Bounds<Pixels> {
         let top = self.row_top(line);
+        let height = self
+            .lines
+            .index_of(line)
+            .map_or(px(0.0), |index| self.text_bottom(index) - top);
         Bounds::new(
             point(self.bounds.left(), top),
-            size(self.bounds.size.width, self.row_top(line + 1) - top),
+            size(self.bounds.size.width, height),
         )
     }
 
@@ -682,8 +726,8 @@ impl EditorView {
                 inline.has(row)
             });
         annotations.underlines.append(&mut adornments.underlines);
-        let (lens, ghost) =
-            self.after_line_text(text, (&grid, &style), (&inline, &bulb), (window, cx));
+        let blocks = self.block_marks(text, (&grid, &style), (window, cx));
+        let ghost = self.blame_ghost(text, &grid, &style, (&inline, &bulb), (window, cx));
         let conflicts = self.conflict_marks(&rows, &shaped, &grid, &style, (window, cx));
 
         let background = to_hsla(colors.editor_background);
@@ -732,7 +776,7 @@ impl EditorView {
             hitboxes: Hitboxes::new(
                 (&marks.hits, &annotations.markers.hits),
                 (&inline, &run, &conflicts, &debug, (&bookmarks, &bulb)),
-                (&annotations.chips, &lens),
+                (&annotations.chips, &blocks),
                 window,
             ),
             annotations,
@@ -746,7 +790,7 @@ impl EditorView {
             bookmarks,
             bulb,
             conflicts,
-            lens,
+            blocks,
             minimap,
             hint_tips: Vec::new(),
             run_tips: Vec::new(),
@@ -837,6 +881,7 @@ impl EditorView {
         self.sync_conflicts();
         self.sync_snippet();
         self.sync_inlays();
+        self.sync_blocks();
         self.sync_censor();
         self.sync_folds();
         if self.reveal_pending {
@@ -900,9 +945,7 @@ impl EditorView {
 
     /// Where the lines of `rows` sit in the frame.
     fn grid(&self, layout: Layout, style: &TextStyle, rows: &Visible) -> Grid {
-        let end = rows
-            .bounds()
-            .map_or(0, |(_, last)| self.rows.start_of(last + 1));
+        let end = rows.bounds().map_or(0, |(_, last)| self.rows.end_of(last));
         Grid {
             bounds: layout.bounds,
             origin_x: layout.bounds.left() + px(layout.gutter - self.scroll_left),
@@ -917,6 +960,13 @@ impl EditorView {
                 .map(|line| self.rows.start_of(line))
                 .chain(std::iter::once(end))
                 .collect(),
+            ends: if self.blocks.is_empty() {
+                Vec::new()
+            } else {
+                rows.iter()
+                    .map(|line| self.rows.start_of(line) + self.rows.rows_of(line))
+                    .collect()
+            },
         }
     }
 

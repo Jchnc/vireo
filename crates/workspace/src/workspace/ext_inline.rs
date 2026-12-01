@@ -1,23 +1,31 @@
 //! What providers of extensions show inside the editor: the suggestion of text after the cursor,
-//! which Tab writes, and the code lenses after declarations.
+//! which Tab writes, the code lenses above declarations and the rows scripts leave between lines.
 //!
 //! A suggestion is asked for when typing pauses, or at once when the person asks with a key, and
 //! only of providers that registered for typing; the question is withdrawn as soon as the text or
 //! the cursor moves. Lenses are asked for when a document opens and when edits settle.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use serde_json::Value;
-use vireo_editor_view::{CodeLens, EditorEvent, EditorView};
-use vireo_extensions::{Provided, ProviderInfo, ProviderKind, Query};
+use vireo_editor_view::{
+    Block, BlockRow, BlockSegment, BlockSide, BlockTone, CodeLens, EditorEvent, EditorView,
+};
+use vireo_extensions::{
+    Decoration, DecorationKind, Provided, ProviderInfo, ProviderKind, Query, RowsSide, Tone,
+    ViewUpdate,
+};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{Context, Entity, EntityId, Task, Window};
+use vireo_ui::gpui::{
+    AnyView, AppContext as _, Context, Entity, EntityId, Focusable as _, Task, Window,
+};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use super::ext_language::{Answer, Round, position_at, providers_for};
 use super::extension_requests::command_context;
+use crate::extension_views::{ExtensionView, ViewId};
 use crate::extensions;
 
 /// What a click on a lens does: the command of an extension and what it gets as `ctx.args`.
@@ -33,6 +41,122 @@ pub(super) struct Inline {
     /// What a click does, for each document with lenses: what the lenses of each entry do,
     /// title by title.
     clicks: HashMap<EntityId, Vec<Vec<Option<Click>>>>,
+    /// What a click does on the rows an extension left in a document: for each document and
+    /// extension, the clickable pieces of each block, in order.
+    row_clicks: HashMap<(EntityId, String), Vec<Vec<Click>>>,
+    /// The widgets extensions draw in each editor, by the id of the editor and of the view.
+    widgets: HashMap<(EntityId, String), Widget>,
+    /// The editors, with the extension, whose widgets changed height and wait to be laid out
+    /// again, which is done once for all of them.
+    due: HashSet<(EntityId, String)>,
+    refresh: Option<Task<()>>,
+    /// What each widget was last drawn as, by the id of its view, for editors that open after
+    /// the extension drew it.
+    drawn: HashMap<String, ViewUpdate>,
+}
+
+/// A widget of an editor, and the rows it was last given.
+struct Widget {
+    view: Entity<ExtensionView>,
+    rows: usize,
+}
+
+/// What stands between the id of an extension and the number in the id of its widgets' views.
+const WIDGET_MARK: &str = ".widget#";
+
+/// How tall a row of the editor is, at a zoom of one, as far as widgets guess it before they are
+/// measured.
+const ROW_GUESS: f32 = 20.0;
+
+/// How long updates of widgets are gathered before the rows they take are set again.
+const REFRESH: Duration = Duration::from_millis(16);
+
+/// How many rows a widget is given until it is measured: what its tree is estimated to take, or
+/// what its script said, or a few.
+fn rows_for(view: &ExtensionView, hint: usize) -> usize {
+    match view.widget_height() {
+        Some(height) => {
+            // A handful of rows, a whole number.
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rows = (height / ROW_GUESS).ceil() as usize;
+            rows.max(1)
+        }
+        None if hint > 0 => hint,
+        None => 2,
+    }
+}
+
+/// The block rows among `marks`, and what each clickable piece of each block does. `widget`
+/// gives the view of a widget, by its id and the rows its script asked for, and the rows to give
+/// it for now.
+fn rows_of(
+    marks: &[Decoration],
+    mut widget: impl FnMut(&str, usize) -> Option<(AnyView, usize)>,
+) -> (Vec<Block>, Vec<Vec<Click>>) {
+    let mut blocks = Vec::new();
+    let mut clicks = Vec::new();
+    for mark in marks {
+        if let DecorationKind::Widget { side, view, rows } = &mark.kind {
+            if let Some((shown, rows)) = widget(view, *rows) {
+                blocks.push(Block::widget(
+                    clicks.len(),
+                    mark.start.line as usize,
+                    block_side(*side),
+                    shown,
+                    rows,
+                ));
+                clicks.push(Vec::new());
+            }
+            continue;
+        }
+        let DecorationKind::Rows { side, rows } = &mark.kind else {
+            continue;
+        };
+        let mut mine = Vec::new();
+        let mut shown = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut segments = Vec::with_capacity(row.len());
+            for piece in row {
+                let tone = match piece.tone {
+                    Tone::Accent => BlockTone::Accent,
+                    Tone::Info => BlockTone::Info,
+                    Tone::Success => BlockTone::Success,
+                    Tone::Warning => BlockTone::Warning,
+                    Tone::Error => BlockTone::Error,
+                    Tone::Muted => BlockTone::Muted,
+                };
+                segments.push(match &piece.command {
+                    Some(command) => {
+                        mine.push((command.clone(), piece.args.clone()));
+                        BlockSegment {
+                            action: Some(mine.len() - 1),
+                            ..BlockSegment::text(piece.text.clone(), tone)
+                        }
+                    }
+                    None => BlockSegment::text(piece.text.clone(), tone),
+                });
+            }
+            shown.push(BlockRow {
+                segments,
+                indented: true,
+            });
+        }
+        blocks.push(Block::text(
+            clicks.len(),
+            mark.start.line as usize,
+            block_side(*side),
+            shown,
+        ));
+        clicks.push(mine);
+    }
+    (blocks, clicks)
+}
+
+fn block_side(side: RowsSide) -> BlockSide {
+    match side {
+        RowsSide::Above => BlockSide::Above,
+        RowsSide::Below => BlockSide::Below,
+    }
 }
 
 /// The lenses providers gave, one entry for each line, and what each title does when clicked.
@@ -78,6 +202,8 @@ impl Inline {
         self.suggestions.remove(&id);
         self.lens_tasks.remove(&id);
         self.clicks.remove(&id);
+        self.row_clicks.retain(|(document, _), _| *document != id);
+        self.widgets.retain(|(document, _), _| *document != id);
     }
 }
 
@@ -97,6 +223,23 @@ impl Workspace {
             }
             EditorEvent::CodeLensClicked { entry, item } => {
                 self.code_lens_clicked(editor, (entry, item), window, cx);
+            }
+            EditorEvent::BlockClicked {
+                ref owner,
+                block,
+                action,
+            } => {
+                let key = (self.doc_id(editor), owner.to_string());
+                let click = self
+                    .ext_inline
+                    .row_clicks
+                    .get(&key)
+                    .and_then(|blocks| blocks.get(block))
+                    .and_then(|actions| actions.get(action))
+                    .cloned();
+                if let Some(click) = click {
+                    Self::run_click(editor, click, window, cx);
+                }
             }
             _ => return false,
         }
@@ -212,7 +355,7 @@ impl Workspace {
             self.ext_inline.lens_tasks.remove(&id);
             if self.ext_inline.clicks.remove(&id).is_some() {
                 let version = editor.read(cx).editor().buffer().version();
-                editor.update(cx, |view, cx| view.set_code_lenses(version, Vec::new(), cx));
+                editor.update(cx, |view, cx| view.set_code_lenses(version, &[], cx));
             }
             return;
         }
@@ -235,7 +378,7 @@ impl Workspace {
                 let (lenses, clicks) = lens_entries(collected.into_answers(cx));
                 this.ext_inline.lens_tasks.remove(&editor.entity_id());
                 this.ext_inline.clicks.insert(editor.entity_id(), clicks);
-                editor.update(cx, |view, cx| view.set_code_lenses(version, lenses, cx));
+                editor.update(cx, |view, cx| view.set_code_lenses(version, &lenses, cx));
             });
         });
         self.ext_inline.lens_tasks.insert(id, task);
@@ -257,12 +400,180 @@ impl Workspace {
             .and_then(|titles| titles.get(item))
             .cloned()
             .flatten();
-        let Some((command, args)) = click else {
-            return;
-        };
+        if let Some(click) = click {
+            Self::run_click(editor, click, window, cx);
+        }
+    }
+
+    /// Runs the command a click on a lens or a row asks for.
+    fn run_click(
+        editor: &Entity<EditorView>,
+        (command, args): Click,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let context = command_context(editor, cx);
         if let Err(message) = extensions::run_command_with(&command, args, context, cx) {
             window.push_notification(Toast::error(message), cx);
+        }
+    }
+
+    /// Shows the rows among `marks`, which `owner` set for the document of `editor`, between
+    /// its lines in place of the rows it showed.
+    pub(super) fn draw_extension_rows(
+        &mut self,
+        editor: &Entity<EditorView>,
+        owner: &str,
+        marks: &[Decoration],
+        cx: &mut Context<Self>,
+    ) {
+        let (blocks, clicks) = self.widget_blocks(editor, owner, marks, cx);
+        let key = (editor.entity_id(), owner.to_owned());
+        if clicks.is_empty() {
+            self.ext_inline.row_clicks.remove(&key);
+        } else {
+            self.ext_inline.row_clicks.insert(key, clicks);
+        }
+        editor.update(cx, |view, cx| {
+            let version = view.editor().buffer().version();
+            view.set_blocks(owner.to_owned().into(), version, blocks, cx);
+        });
+    }
+
+    /// The blocks of `marks`: rows of text and the widgets, whose views are made when the editor
+    /// has none yet and dropped when a mark no longer names them.
+    fn widget_blocks(
+        &mut self,
+        editor: &Entity<EditorView>,
+        owner: &str,
+        marks: &[Decoration],
+        cx: &mut Context<Self>,
+    ) -> (Vec<Block>, Vec<Vec<Click>>) {
+        let id = editor.entity_id();
+        let prefix = format!("{owner}{WIDGET_MARK}");
+        let wanted: HashSet<&str> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                DecorationKind::Widget { view, .. } => Some(view.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.ext_inline.widgets.retain(|(document, view), _| {
+            *document != id || !view.starts_with(&prefix) || wanted.contains(view.as_str())
+        });
+        if wanted.is_empty() {
+            return rows_of(marks, |_, _| None);
+        }
+        let home = editor.read(cx).focus_handle(cx);
+        let project = self.active_project(cx).map(|project| project.root.clone());
+        let owner = owner.to_owned();
+        let (widgets, drawn) = (&mut self.ext_inline.widgets, &self.ext_inline.drawn);
+        rows_of(marks, |view, hint| {
+            let entry = widgets.entry((id, view.to_owned())).or_insert_with(|| {
+                let made = cx.new(|cx| {
+                    ExtensionView::new_widget(
+                        ViewId::new(view),
+                        owner.clone(),
+                        project.clone(),
+                        home.clone(),
+                        cx,
+                    )
+                });
+                if let Some(update) = drawn.get(view) {
+                    made.update(cx, |made, cx| made.apply(update, cx));
+                }
+                Widget {
+                    view: made,
+                    rows: 0,
+                }
+            });
+            entry.rows = rows_for(entry.view.read(cx), hint);
+            Some((entry.view.clone().into(), entry.rows))
+        })
+    }
+
+    /// Takes in what an extension drew of a widget. A widget that is taller or shorter than it
+    /// was thought to be is given other rows, once for everything that changed in a moment.
+    pub(crate) fn apply_widget_update(&mut self, update: &ViewUpdate, cx: &mut Context<Self>) {
+        if !update.view.contains(WIDGET_MARK) {
+            return;
+        }
+        self.ext_inline
+            .drawn
+            .insert(update.view.clone(), update.clone());
+        let mut moved = Vec::new();
+        for ((editor, view), widget) in &mut self.ext_inline.widgets {
+            if *view != update.view {
+                continue;
+            }
+            widget.view.update(cx, |view, cx| view.apply(update, cx));
+            let rows = rows_for(widget.view.read(cx), 0);
+            if rows != widget.rows {
+                moved.push((*editor, update.extension.clone()));
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        self.ext_inline.due.extend(moved);
+        if self.ext_inline.refresh.is_none() {
+            self.ext_inline.refresh = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REFRESH).await;
+                this.update(cx, Self::refresh_widget_rows).ok();
+            }));
+        }
+    }
+
+    /// Forgets what was drawn of the widgets of `extension` that no mark of it names any more.
+    pub(super) fn prune_widget_updates(&mut self, extension: &str) {
+        let prefix = format!("{extension}{WIDGET_MARK}");
+        let named: HashSet<&str> = self
+            .extensions
+            .marks
+            .iter()
+            .filter(|((owner, _), _)| owner == extension)
+            .flat_map(|(_, marks)| marks.iter())
+            .filter_map(|mark| match &mark.kind {
+                DecorationKind::Widget { view, .. } => Some(view.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.ext_inline
+            .drawn
+            .retain(|view, _| !view.starts_with(&prefix) || named.contains(view.as_str()));
+    }
+
+    /// Sets the rows of the editors whose widgets changed height.
+    fn refresh_widget_rows(&mut self, cx: &mut Context<Self>) {
+        self.ext_inline.refresh = None;
+        for (editor, owner) in std::mem::take(&mut self.ext_inline.due) {
+            let Some(editor) = self
+                .items
+                .iter()
+                .map(|item| item.editor.clone())
+                .find(|candidate| candidate.entity_id() == editor)
+            else {
+                continue;
+            };
+            self.draw_extension_marks(&editor, Some(&owner), cx);
+        }
+    }
+
+    /// Takes the rows of `owner` away from every document.
+    pub(super) fn clear_extension_rows(&mut self, owner: &str, cx: &mut Context<Self>) {
+        self.ext_inline
+            .row_clicks
+            .retain(|(_, name), _| name != owner);
+        let prefix = format!("{owner}{WIDGET_MARK}");
+        self.ext_inline
+            .widgets
+            .retain(|(_, view), _| !view.starts_with(&prefix));
+        self.ext_inline
+            .drawn
+            .retain(|view, _| !view.starts_with(&prefix));
+        let owner = owner.to_owned().into();
+        for editor in self.items.iter().map(|item| item.editor.clone()) {
+            editor.update(cx, |view, cx| view.clear_blocks(&owner, cx));
         }
     }
 }
