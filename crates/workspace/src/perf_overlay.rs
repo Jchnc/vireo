@@ -232,6 +232,7 @@ impl Render for PerfOverlay {
 
         let panel = v_flex()
             .id("performance-overlay")
+            .relative()
             .w(zoomed(WIDTH))
             .gap_1p5()
             .px_3()
@@ -249,7 +250,14 @@ impl Render for PerfOverlay {
             .child(timing_section(&stats, &tones, &mono))
             .child(divider(theme.border))
             .child(services_section(&self.services, &tones, &mono))
-            .child(self.probe(cx));
+            .child(self.probe(cx))
+            // A web page under the panel is cut away where the panel lies.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(vireo_ui::occlusion::occluder(zoomed(10.0))),
+            );
         drop(stats);
 
         self.placed()
