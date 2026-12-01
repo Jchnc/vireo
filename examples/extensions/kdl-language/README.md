@@ -57,8 +57,8 @@ Problems panel, and `vireo ext check` prints the same.
 ## Snippets
 
 `snippets/kdl.toml` holds snippets for KDL (`node`, `arg`, `prop`, `typed`,
-`slash`, `version`). Vireo reads snippet files from a `[[snippets]]` entry of the
-manifest:
+`slash`, `version`), offered in completion in KDL files. The manifest names the
+file in a `[[snippets]]` entry:
 
 ```toml
 [[snippets]]

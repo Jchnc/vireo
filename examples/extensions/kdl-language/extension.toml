@@ -23,3 +23,7 @@ highlights = "queries/highlights.scm"
 folds = "queries/folds.scm"
 indents = "queries/indents.scm"
 outline = "queries/outline.scm"
+
+[[snippets]]
+language = "KDL"
+path = "snippets/kdl.toml"

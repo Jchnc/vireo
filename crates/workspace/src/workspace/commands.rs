@@ -678,7 +678,7 @@ impl Workspace {
                 return;
             };
             let language = registry.by_name(name);
-            editor.update(cx, |view, cx| view.set_language(language, cx));
+            editor.update(cx, |view, cx| view.pick_language(language, cx));
             // Each language can have settings of its own.
             this.apply_language_settings(&editor, window, cx);
             this.focus_active(window, cx);

@@ -79,6 +79,8 @@ const REMEMBERED_TREES: usize = 8;
 #[derive(Default)]
 pub(crate) struct SyntaxState {
     language: Option<Arc<Language>>,
+    /// Whether a person chose the language, which no later detection takes away.
+    picked: bool,
     parsed: Option<Parsed>,
     /// Bumped whenever the parse result changes, so shaped lines are redone.
     generation: u64,
@@ -309,7 +311,16 @@ impl EditorView {
     /// files without a telling name, and parses the document with it.
     pub(crate) fn detect_language(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
         let language = path.and_then(|path| self.language_of(path, cx));
+        self.syntax.picked = false;
         self.set_language(language, cx);
+    }
+
+    /// Sets the language a person chose, `None` for plain text. It stays when the languages of
+    /// extensions are loaded again, as far as the language still exists.
+    pub fn pick_language(&mut self, language: Option<Arc<Language>>, cx: &mut Context<Self>) {
+        self.set_language(language, cx);
+        self.syntax.picked = true;
+        self.tell_peers(cx, |peer, _| peer.syntax.picked = true);
     }
 
     /// The language the registry gives the file at `path`, going by its name and by the start
@@ -329,15 +340,22 @@ impl EditorView {
     }
 
     /// Takes the language the registry has now for the document, after the languages of extensions
-    /// changed: the one of the same name, so that a language picked by hand stays, or else the one
-    /// the file's name gives. Parses again only when it is not the value already held, and says
-    /// whether it was.
+    /// changed: the one of the same name, or else the one the file's name gives. A language a
+    /// person picked, plain text included, is kept for as long as it exists. Parses again only
+    /// when it is not the value already held, and says whether it was.
     pub fn refresh_language(&mut self, cx: &mut Context<Self>) -> bool {
         let named = self
             .syntax
             .language
             .as_ref()
             .and_then(|held| cx.global::<Languages>().0.by_name(held.name()));
+        if self.syntax.picked && named.is_none() {
+            if self.syntax.language.is_none() {
+                return false;
+            }
+            // The language is gone: the file is detected anew.
+            self.syntax.picked = false;
+        }
         let wanted = named.or_else(|| {
             let path = self.path.clone()?;
             self.language_of(&path, cx)
@@ -348,7 +366,9 @@ impl EditorView {
             _ => false,
         };
         if !same {
+            let picked = self.syntax.picked;
             self.set_language(wanted, cx);
+            self.syntax.picked = picked;
         }
         !same
     }
