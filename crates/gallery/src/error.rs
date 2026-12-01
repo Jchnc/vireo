@@ -43,7 +43,9 @@ pub enum Error {
     /// The publisher of an installed extension now has another key.
     #[error(
         "{publisher} signed this extension with a different key than the one it was installed \
-         with. Nothing was installed; uninstall the extension first if you trust the new key."
+         with, and the registry lists no statement, signed by the old key, that hands over to \
+         the new one. Nothing was installed; uninstall the extension first if you trust the \
+         new key."
     )]
     KeyChanged {
         /// The publisher's name.
@@ -60,6 +62,16 @@ pub enum Error {
     /// This version of Vireo cannot run the extension.
     #[error("{0}")]
     Incompatible(String),
+    /// The publisher withdrew this version.
+    #[error("{name} {version} was withdrawn by its publisher{}.", withdrawn_reason(.reason.as_deref()))]
+    Withdrawn {
+        /// The extension's name.
+        name: String,
+        /// The withdrawn version.
+        version: String,
+        /// Why, when the publisher said.
+        reason: Option<String>,
+    },
     /// The download was cancelled.
     #[error("the download was cancelled")]
     Cancelled,
@@ -81,6 +93,14 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+}
+
+/// `: reason` for the message of a withdrawn version, or nothing.
+fn withdrawn_reason(reason: Option<&str>) -> String {
+    reason
+        .map(|reason| reason.trim().trim_end_matches('.'))
+        .filter(|reason| !reason.is_empty())
+        .map_or_else(String::new, |reason| format!(": {reason}"))
 }
 
 /// The result of a step of the gallery.

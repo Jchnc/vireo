@@ -1,5 +1,6 @@
 //! The publishing half of `vireo ext`: making a signing key, adding a
-//! release to a registry and checking a registry.
+//! release to a registry, withdrawing one, changing the key and checking a
+//! registry.
 
 use std::ffi::OsString;
 use std::fs;
@@ -16,7 +17,7 @@ use crate::publish::{PublishOptions, publish};
 use crate::trust;
 
 /// The commands this module runs, for the usage of `vireo ext`.
-pub const COMMANDS: [&str; 3] = ["keygen", "publish", "registry"];
+pub const COMMANDS: [&str; 5] = ["keygen", "publish", "yank", "rotate-key", "registry"];
 
 const USAGE: &str = "\
 Usage: vireo ext <command>
@@ -29,6 +30,13 @@ Commands:
           [--base-url <url>] [--min-vireo <version>] [--notes <text>] [--icon <png|svg>]
         Check and pack the extension, sign the package with the key and add it
         to the registry's index, creating the registry if the folder has none.
+  yank <id> <version> --registry <folder> [--reason <text>] [--restore]
+        Withdraw a version: it is no longer offered or installed, and people who
+        have it are told why. With --restore the version is offered again.
+  rotate-key --registry <folder> --old-key <file> --key <file>
+        Hand the extensions listed with the old key over to a new one: the old key
+        signs a statement that the new key follows it, and the releases are signed
+        again. People who installed with the old key accept updates from the new.
   registry check <folder-or-address>
         Read the index and, for a folder, check every package against its
         digest, size and signature.
@@ -59,6 +67,8 @@ pub(crate) fn execute(
     let outcome = match args.split_first() {
         Some((command, rest)) if command == "keygen" => keygen(rest, cwd, out),
         Some((command, rest)) if command == "publish" => publish_command(rest, cwd, out),
+        Some((command, rest)) if command == "yank" => yank_command(rest, cwd, out),
+        Some((command, rest)) if command == "rotate-key" => rotate_key_command(rest, cwd, out),
         Some((command, rest)) if command == "registry" => registry(rest, cwd, out),
         _ => Err(Failure::Usage(String::new())),
     };
@@ -94,18 +104,24 @@ fn failed(error: impl ToString) -> Failure {
 struct Parsed {
     positional: Vec<String>,
     options: Vec<(String, String)>,
+    switches: Vec<String>,
 }
 
 impl Parsed {
-    fn parse(args: &[String], known: &[&str]) -> Result<Self, Failure> {
+    /// Reads `args`: `known` are the options that take a value, `switches`
+    /// the ones that stand alone.
+    fn parse(args: &[String], known: &[&str], switches: &[&str]) -> Result<Self, Failure> {
         let mut parsed = Self {
             positional: Vec::new(),
             options: Vec::new(),
+            switches: Vec::new(),
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if !arg.starts_with("--") {
                 parsed.positional.push(arg.clone());
+            } else if switches.contains(&arg.as_str()) {
+                parsed.switches.push(arg.clone());
             } else if known.contains(&arg.as_str()) {
                 let value = args
                     .next()
@@ -118,6 +134,10 @@ impl Parsed {
         Ok(parsed)
     }
 
+    fn switch(&self, name: &str) -> bool {
+        self.switches.iter().any(|switch| switch == name)
+    }
+
     fn option(&self, name: &str) -> Option<&str> {
         self.options
             .iter()
@@ -127,7 +147,7 @@ impl Parsed {
 }
 
 fn keygen(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
-    let parsed = Parsed::parse(args, &[])?;
+    let parsed = Parsed::parse(args, &[], &[])?;
     let [file] = parsed.positional.as_slice() else {
         return Err(Failure::Usage("keygen takes one file".into()));
     };
@@ -196,6 +216,7 @@ fn publish_command(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome 
             "--notes",
             "--icon",
         ],
+        &[],
     )?;
     let folder = match parsed.positional.as_slice() {
         [] => cwd.to_owned(),
@@ -250,6 +271,73 @@ fn publish_command(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome 
     }
 }
 
+fn yank_command(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
+    let parsed = Parsed::parse(args, &["--registry", "--reason"], &["--restore"])?;
+    let [id, version] = parsed.positional.as_slice() else {
+        return Err(Failure::Usage("yank takes an id and a version".into()));
+    };
+    let registry = parsed
+        .option("--registry")
+        .ok_or_else(|| Failure::Usage("--registry <folder> is needed".into()))?;
+    let restore = parsed.switch("--restore");
+    if restore && parsed.option("--reason").is_some() {
+        return Err(Failure::Usage(
+            "--reason goes with withdrawing, not with --restore".into(),
+        ));
+    }
+    let done = crate::maintain::yank(
+        &cwd.join(registry),
+        id,
+        version,
+        parsed.option("--reason"),
+        restore,
+    )
+    .map_err(failed)?;
+    let _ = writeln!(
+        out,
+        "{id} {version} is {}{}.",
+        if done.withdrawn {
+            "withdrawn"
+        } else {
+            "offered again"
+        },
+        if done.changed {
+            ""
+        } else {
+            " (the index already said so)"
+        }
+    );
+    Ok(0)
+}
+
+fn rotate_key_command(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
+    let parsed = Parsed::parse(args, &["--registry", "--old-key", "--key"], &[])?;
+    if !parsed.positional.is_empty() {
+        return Err(Failure::Usage("rotate-key takes only options".into()));
+    }
+    let need = |name: &str| {
+        parsed
+            .option(name)
+            .map(|file| cwd.join(file))
+            .ok_or_else(|| Failure::Usage(format!("{name} <file> is needed")))
+    };
+    let registry = parsed
+        .option("--registry")
+        .ok_or_else(|| Failure::Usage("--registry <folder> is needed".into()))?;
+    let old = read_key(&need("--old-key")?)?;
+    let new = read_key(&need("--key")?)?;
+    let done = crate::maintain::rotate_key(&cwd.join(registry), &old, &new).map_err(failed)?;
+    let _ = writeln!(
+        out,
+        "Handed {} over to the new key {}, and signed {} releases again. Publish with the new \
+         key from now on.",
+        done.listings.join(", "),
+        new.public().to_hex(),
+        done.resigned
+    );
+    Ok(0)
+}
+
 fn registry(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
     let Some((sub, rest)) = args.split_first() else {
         return Err(Failure::Usage("registry needs a command: check".into()));
@@ -257,7 +345,7 @@ fn registry(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
     if sub != "check" {
         return Err(Failure::Usage(format!("unknown registry command {sub}")));
     }
-    let parsed = Parsed::parse(rest, &[])?;
+    let parsed = Parsed::parse(rest, &[], &[])?;
     let [target] = parsed.positional.as_slice() else {
         return Err(Failure::Usage(
             "registry check takes one folder or address".into(),
@@ -450,10 +538,135 @@ mod tests {
             &["publish", "--wat", "x"],
             &["registry"],
             &["registry", "audit"],
+            &["yank", "acme.words"],
+            &["yank", "acme.words", "1.0.0"],
+            &["rotate-key"],
         ] {
             let (code, _, err) = run_in(dir.path(), args);
             assert_eq!(code, 2, "{args:?}");
             assert!(err.contains("Usage: vireo ext"), "{args:?}: {err}");
         }
+    }
+
+    #[test]
+    fn a_withdrawn_version_is_listed_with_its_reason() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        run_in(dir.path(), &["keygen", "acme.key"]);
+        extension(&dir.path().join("words"), "1.0.0", "");
+        run_in(
+            dir.path(),
+            &[
+                "publish",
+                "words",
+                "--registry",
+                "registry",
+                "--key",
+                "acme.key",
+                "--publisher",
+                "Acme",
+            ],
+        );
+        let (code, out, err) = run_in(
+            dir.path(),
+            &[
+                "yank",
+                "acme.words",
+                "1.0.0",
+                "--registry",
+                "registry",
+                "--reason",
+                "Deletes files",
+            ],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(out.contains("is withdrawn"), "{out}");
+        let index = fs::read_to_string(dir.path().join("registry/index.json")).expect("reads");
+        assert!(index.contains("\"yanked\": true"), "{index}");
+        assert!(index.contains("Deletes files"), "{index}");
+
+        let (code, _, err) = run_in(
+            dir.path(),
+            &["yank", "acme.words", "9.9.9", "--registry", "registry"],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("no version 9.9.9"), "{err}");
+
+        let (code, out, _) = run_in(
+            dir.path(),
+            &[
+                "yank",
+                "acme.words",
+                "1.0.0",
+                "--registry",
+                "registry",
+                "--restore",
+            ],
+        );
+        assert_eq!(code, 0);
+        assert!(out.contains("offered again"), "{out}");
+    }
+
+    #[test]
+    fn a_key_is_handed_over_and_the_registry_still_checks() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        run_in(dir.path(), &["keygen", "old.key"]);
+        run_in(dir.path(), &["keygen", "new.key"]);
+        extension(&dir.path().join("words"), "1.0.0", "");
+        run_in(
+            dir.path(),
+            &[
+                "publish",
+                "words",
+                "--registry",
+                "registry",
+                "--key",
+                "old.key",
+                "--publisher",
+                "Acme",
+            ],
+        );
+        // The new key cannot publish before the registry is handed over.
+        extension(&dir.path().join("words"), "1.1.0", "");
+        let (code, _, err) = run_in(
+            dir.path(),
+            &[
+                "publish",
+                "words",
+                "--registry",
+                "registry",
+                "--key",
+                "new.key",
+            ],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("rotate-key"), "{err}");
+
+        let (code, out, err) = run_in(
+            dir.path(),
+            &[
+                "rotate-key",
+                "--registry",
+                "registry",
+                "--old-key",
+                "old.key",
+                "--key",
+                "new.key",
+            ],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        let (code, out, _) = run_in(dir.path(), &["registry", "check", "registry"]);
+        assert_eq!(code, 0, "{out}");
+        let (code, out, err) = run_in(
+            dir.path(),
+            &[
+                "publish",
+                "words",
+                "--registry",
+                "registry",
+                "--key",
+                "new.key",
+            ],
+        );
+        assert_eq!(code, 0, "{out}{err}");
     }
 }

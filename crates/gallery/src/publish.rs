@@ -95,7 +95,7 @@ pub fn publish(options: &PublishOptions) -> Result<Published> {
     let sha256 = vireo_update::sha256_file(&staging)?;
     let size = fs::metadata(&staging).map_err(io_error(&staging))?.len();
 
-    let at = match listing_position(&index, options, manifest, &sha256, &index_path) {
+    let at = match listing_position(&index, options, manifest, &sha256) {
         Ok(at) => at,
         Err(error) => {
             let _ = fs::remove_file(&staging);
@@ -128,6 +128,7 @@ pub fn publish(options: &PublishOptions) -> Result<Published> {
         date: Some(today()),
         notes: options.notes.clone(),
         yanked: false,
+        yank_reason: None,
     };
     let readme =
         copy_readme(options, &extension.dir, &manifest.id)?.map(|file| link(READMES_DIR, &file));
@@ -170,7 +171,6 @@ fn listing_position(
     options: &PublishOptions,
     manifest: &Manifest,
     sha256: &str,
-    index_path: &Path,
 ) -> Result<Option<usize>> {
     let Some(at) = index
         .extensions
@@ -192,10 +192,9 @@ fn listing_position(
     let key = options.key.as_ref().map(|keys| keys.public().to_hex());
     match (&listing.publisher.key, &key) {
         (Some(listed), Some(new)) if listed != new => Err(Error::Publish(format!(
-            "{} is listed with the key {listed}, and this key is {new}. A registry keeps one \
-             publisher key for an extension; change it in {} only if you mean to.",
-            manifest.id,
-            index_path.display()
+            "{} is listed with the key {listed}, and this key is {new}. To change the key, hand \
+             the registry over to it with `vireo ext rotate-key`.",
+            manifest.id
         ))),
         (Some(_), None) => Err(Error::Publish(format!(
             "{} is listed with a publisher key, so a release without a signature would be \
@@ -224,6 +223,7 @@ fn new_listing(options: &PublishOptions, manifest: &Manifest) -> Result<Listing>
         publisher: Publisher {
             name: publisher,
             key: None,
+            previous_keys: Vec::new(),
         },
         description: String::new(),
         categories: Vec::new(),
@@ -277,7 +277,7 @@ fn describe(
         });
 }
 
-fn read_index(path: &Path) -> Result<IndexFile> {
+pub(crate) fn read_index(path: &Path) -> Result<IndexFile> {
     match fs::read_to_string(path) {
         Ok(text) => {
             let file: IndexFile = serde_json::from_str(&text).map_err(|error| {
@@ -302,7 +302,7 @@ fn read_index(path: &Path) -> Result<IndexFile> {
     }
 }
 
-fn write_index(path: &Path, index: &IndexFile) -> Result<()> {
+pub(crate) fn write_index(path: &Path, index: &IndexFile) -> Result<()> {
     let mut text = serde_json::to_string_pretty(index)
         .map_err(std::io::Error::other)
         .map_err(io_error(path))?;
@@ -455,7 +455,10 @@ mod tests {
         assert!(error.to_string().contains("Sign it with --key"), "{error}");
         let error =
             publish(&options(Some(KeyPair::generate().expect("a key")))).expect_err("refused");
-        assert!(error.to_string().contains("one publisher key"), "{error}");
+        assert!(
+            error.to_string().contains("vireo ext rotate-key"),
+            "{error}"
+        );
     }
 
     #[test]
