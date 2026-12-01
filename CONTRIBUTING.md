@@ -42,10 +42,48 @@ build(repo): pin rust toolchain to 1.99.1
 
 ## Branches and releases
 
-- `main` is always green.
+- `main` is always green: every push to it and every pull request runs `.github/workflows/ci.yml` (format, clippy, tests and `cargo deny`).
 - Work on `feat/<topic>`, `fix/<topic>` or `perf/<topic>`. Integrate with `git merge --ff-only` or squash; avoid needless merge commits.
 - Versions follow SemVer and are marked with annotated tags (`v0.1.0`).
-- `CHANGELOG.md` will be generated from commit messages with `git-cliff` (planned).
+- `CHANGELOG.md` is written by hand, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style: say what a person using Vireo would notice, in plain sentences. Add a line under `[Unreleased]` with the change that earns it.
+- A test that needs something only some machines have (a language server, a JDK, a real debug adapter, an SSH server) skips itself when it is missing, and is switched on by an environment variable named in the test. CI sets none of them.
+
+## Releasing
+
+A release is a tag. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds with `cargo xtask dist`, and publishes a GitHub Release with the portable zip, the installer, `SHA256SUMS.txt` and, when signing is set up, the signed update feed `feed.json`. The text of the release is the message of the tag followed by the section of that version in `CHANGELOG.md`. Only a tag on `main` is released, and the workflow checks that the tag is annotated, that its version is the one in `[workspace.package]` of `Cargo.toml`, and that the changelog has a section for it.
+
+### Once: the signing key
+
+Updates are signed with an Ed25519 key. Make the pair on your own machine, in a folder outside the repository:
+
+```sh
+cargo xtask keygen <folder outside the repository>
+```
+
+It writes `vireo-update.key` (the private key) and `vireo-update.pub`, and prints the public key. Keep the private key secret and backed up: with it anyone can sign an update, and without it no installed copy can ever be updated to a release signed by another key. Then, in the repository's *Settings, Secrets and variables, Actions*:
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `VIREO_UPDATE_SIGNING_KEY` | The text of `vireo-update.key` |
+| Variable | `VIREO_UPDATE_PUBLIC_KEY` | The 64 hexadecimal digits of `vireo-update.pub` |
+
+The workflow compiles the public key into the program and the address of `https://github.com/<owner>/<repository>/releases/latest/download/feed.json` as the feed it looks at, and signs `feed.json` with the secret. The secret is written to a temporary file for the build and removed after it, and never reaches the log. Without the secret or the variable the release is still published, without `feed.json`, and the job summary says so: that copy of Vireo makes no update requests. The pre-release tags (`v0.30.0-preview.1`) are marked as such on GitHub, so they are never the *latest* release the feed address follows.
+
+### Each release
+
+1. Set `version` in `[workspace.package]` of `Cargo.toml` (and run `cargo check` so `Cargo.lock` follows). It is the version of the crates; the program, the About dialog, the installer and the names of the files all carry the one of the tag.
+2. In `CHANGELOG.md`, rename `[Unreleased]` to the version with the date, start a new empty `[Unreleased]` and add the comparison links at the bottom.
+3. Commit and merge to `main`, and wait for CI to pass.
+4. Tag it, with a one-line summary as the message, and push the tag:
+
+   ```sh
+   git tag -a v0.30.0 -m "v0.30.0: a short summary of the release"
+   git push origin v0.30.0
+   ```
+
+5. Watch the *Release* run in the Actions tab. To try the whole pipeline first, tag a pre-release such as `v0.30.0-preview.1` (it needs its own `[0.30.0-preview.1]` section in the changelog) and delete the release and the tag afterwards.
+
+A failed run can be started again from the Actions tab; it replaces what an earlier run published. To build a release by hand, `cargo xtask dist --version 0.30.0 --sign-key <vireo-update.key>` makes the same files under `target/dist` (see [Installing and updating](docs/user-guide.md#installing-and-updating)), and `cargo xtask changelog 0.30.0` prints the text of a release.
 
 ## Code rules
 

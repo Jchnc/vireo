@@ -622,7 +622,7 @@ An icon is the name of an entry of `icons`, or else the name of a Lucide icon th
 
 The installer is made with [Inno Setup 6](https://jrsoftware.org/isdl.php) from `packaging/windows/vireo.iss`. Without Inno Setup installed `cargo xtask dist` says so and makes the zip only (`--skip-installer` does the same on purpose). Besides it the command needs the Windows SDK (the build script compiles the icon and version information with `rc.exe`, and `mt.exe` gives the program its manifest) and `cargo install cargo-about` (for `THIRD-PARTY-LICENSES.html`, from `about.toml` and `about.hbs`).
 
-The program carries the icon of `crates/app/resources/vireo.ico`, drawn from the two SVG files beside it by `cargo xtask icon`; version information; and a manifest that makes it per-monitor DPI aware (version 2), long path aware and UTF-8, and declares Windows 10 and 11 support. The release build is a window application, so double-clicking it opens no console. `--version 1.2.3` (or `VIREO_VERSION`) sets the version that the program, the version resource and the file names carry; it defaults to the version of the workspace.
+The program carries the icon of `crates/app/resources/vireo.ico`, drawn from the two SVG files beside it by `cargo xtask icon`; version information; and a manifest that makes it per-monitor DPI aware (version 2), long path aware and UTF-8, and declares Windows 10 and 11 support. The release build is a window application, so double-clicking it opens no console. `--version 1.2.3` (or `VIREO_VERSION`) sets the version that the program, the version resource and the file names carry; it defaults to the version of the workspace. `vireo --version` prints it. The repository builds its releases on GitHub when a tag is pushed (see [Releasing](../CONTRIBUTING.md#releasing)).
 
 ### Updates
 
@@ -667,7 +667,7 @@ The feed is one JSON file; the files it lists may be beside it, since a link wit
 }
 ```
 
-`kind` is `installer` or `portable`. `cargo xtask dist --sign-key <file> [--notes <file>]` writes this file for the release it built; keep the older releases' entries when you publish a new one.
+`kind` is `installer` or `portable`. `cargo xtask dist --sign-key <file> [--notes <file>] [--notes-url <https link>] [--assets-url <https folder>]` writes this file for the release it built: `--notes` is the Markdown shown with the update, `--notes-url` the page that the Release Notes button opens, and `--assets-url` the folder the files are linked in (without it they are linked by name, beside the feed). Keep the older releases' entries when you publish a new one by hand; a feed that always lists the latest release only needs that one.
 
 #### Signing
 
@@ -675,6 +675,6 @@ The signature is Ed25519, over a short text that names the version, the platform
 
 1. `cargo xtask keygen <folder>` writes `vireo-update.key` (the private key; keep it secret and backed up) and `vireo-update.pub` into a folder outside the repository (it refuses a folder inside it) and prints the public key.
 2. Set the public key while building: `$env:VIREO_UPDATE_PUBLIC_KEY = "<64 hexadecimal digits>"`, and optionally `$env:VIREO_UPDATE_FEED_URL = "https://…/feed.json"`, then `cargo xtask dist --sign-key <path to vireo-update.key>`. Both variables are read when the program is compiled, so a change rebuilds it.
-3. Upload the files of `dist` and `feed.json` to the place the feed address points at.
+3. Upload the files of `dist` and `feed.json` to the place the feed address points at. `cargo xtask dist` refuses a signing key whose public half is not the one in `VIREO_UPDATE_PUBLIC_KEY`, before it builds anything.
 
 No private key is ever committed; the tests make their own keys in memory and the packaging tests use temporary folders. Nothing in `cargo xtask dist` publishes or uploads anything.
