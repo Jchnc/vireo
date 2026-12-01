@@ -1,8 +1,26 @@
-# vireo-extensions
+# Extension reference
 
-Extension manifests and the Luau host. An extension is a folder with an `extension.toml` and, when it needs logic, Luau scripts. This crate is headless: it parses manifests, runs scripts, checks, packs and installs extension folders, and hands the interface a stream of `Request`s. Nothing here depends on the UI. For a walk through writing one, see [Writing an extension](../../docs/extensions/writing-an-extension.md); this page is the reference.
+The reference for **extension API 1**: every manifest key and every function of the `vireo` table, with an example for each. It is the source of `types/vireo.d.luau`, and tests keep the types, the manifest schema and the examples in step with it. To learn the ideas first, read the [guide](../../docs/extensions/guide.md); to see what to build, the [cookbook](../../docs/extensions/cookbook.md) and [What you can build](../../docs/extensions/what-you-can-build.md); for the whole surface on one page, [Extension API 1](../../docs/extensions/api-1.md).
 
-This file is the reference for **extension API version 1**. Start from `examples/extensions/margin-notes`: it uses key bindings, a menu item, a status bar item, settings and decorations in about 120 lines. For a view of your own, start from `examples/extensions/session-files`: a sidebar view with a tree, a search field, a switch, a context menu, a count on its icon and pins that survive a restart.
+This is also the documentation of the `vireo-extensions` crate, which is headless: it parses manifests, runs scripts, checks, packs and installs extension folders, and hands the interface a stream of `Request`s. Nothing here depends on the UI.
+
+## Contents
+
+- [Manifest](#manifest): [key bindings](#key-bindings), [menu items](#menu-items), [status bar items](#status-bar-items), [settings](#settings), [views](#sidebar-and-panel-views), [languages](#languages), [tasks](#tasks), [debuggers](#debuggers), [permissions](#permissions)
+- [Command line](#command-line)
+- [Luau API](#luau-api): [editor](#reading-the-editor), [decorations](#decorations), [window](#window), [workspace](#workspace), [storage](#storage), [callbacks and await](#callbacks-and-await), [network](#network-permission-network), [programs](#programs-permission-process), [timers](#timers), [files](#changing-files-permission-fileswrite), [terminals and tasks](#terminals-and-tasks-permission-process), [git](#git-read-only), [tests](#test-providers), [debugging](#debugging), [calls between extensions](#calls-between-extensions)
+- [Language features](#language-features): [selectors](#selectors), [the performance contract](#the-performance-contract) and one section for each provider
+- [Views](#views): [elements](#elements), [tables, text and pictures](#tables-text-and-pictures), [layout](#layout), [forms](#forms)
+- [Pages](#pages), [web pages](#web-pages), [custom editors](#custom-editors)
+- [Limits](#limits), [running extensions](#running-extensions), [embedding the host](#embedding-the-host)
+
+## Conventions
+
+- Positions count from 1: `{ line = 1, col = 1 }`, with `col` in characters. A range is `{ from = pos, to = pos }`.
+- A function that has to wait takes a callback last and calls it with `(value, err)`; see [Callbacks and await](#callbacks-and-await).
+- A `luau signature` block shows the shape of a call, with `?` for what may be left out. Every other `luau` block is an example that type-checks against `vireo.d.luau` and runs as written; a name it uses without defining (`render`, `files`) stands for code around it.
+- A manifest snippet shows one contribution at a time, as part of an extension `acme.word-count` that declares the command `acme.word-count.count`. One that starts with its own `id` is a whole manifest.
+- A name in code font with its namespace, such as `vireo.window.show_message`, is a function of the API; inside a section about a namespace the short name stands for it.
 
 ## Manifest
 
@@ -278,7 +296,7 @@ options = ["words", "characters"]  # required for enum
 
 Settings appear in Vireo's Settings under *Extensions*, in a group named after the extension, and are kept in `settings.json` as `"extensions": { "acme_word-count": { "goal": 500 } }` (the id's dots written as underscores). A number is whole when its default, `min` and `max` are written without a fraction. Read them with `vireo.settings.get`; a value that does not fit the declaration reads as the default.
 
-### Views
+### Sidebar and panel views
 
 ```toml
 [[views]]
@@ -323,6 +341,11 @@ injections = "queries/injections.scm"
 folds = "queries/folds.scm"
 indents = "queries/indents.scm"
 outline = "queries/outline.scm"
+
+[[language_servers]]
+language = "KDL"
+name = "kdl-ls"
+command = "kdl-ls"
 ```
 
 **Which language a file is.** The file name is tried first, then the extension, the program of a `#!` line, and last `first_line`. Everything an extension adds is tried before what Vireo has, so an extension can claim `.h` for another language. Names are compared ignoring case.
@@ -370,6 +393,8 @@ A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension n
 A `[[debuggers]]` entry adds a debug adapter, a program that speaks the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/). Launch configurations name it by its `type` as the `adapter` of an entry of `.vireo/launch.json`, and from there it is debugged like any adapter of Vireo's own: breakpoints, stepping, variables, the call stack, the debug console and the Run and Debug list work the same, and none of them knows that the adapter came from an extension.
 
 ```toml
+permissions = ["process"]           # starting the adapter is starting a program
+
 [[debuggers]]
 type = "dart"                       # lowercase letters, digits and "-"; not one of Vireo's own adapters
 label = "Dart"                      # shown to people
@@ -433,88 +458,52 @@ vireo ext pack [<folder>] [--out <file>]
 vireo ext build-grammar <grammar-folder> [<extension-folder>] [--language <name>]
 ```
 
-`new` writes an extension: its manifest, a script, a theme or a language, a README, `vireo.d.luau`, the Luau types of the API below, and `extension.schema.json`, the JSON Schema of the manifest, which the manifest names on its first line (`#:schema ./extension.schema.json`) so that editors complete, document and check it. Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. The schema is generated from the manifest types (`vireo_extensions::json_schema`), and a unit test fails when the committed `extension.schema.json` is stale. A name without a `.` gets the id `local.<name>`. `check` validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors; it also reports a command that is declared and never registered, or registered and never declared, and for each language it loads the grammar and compiles every query, so that a module that is not a tree-sitter grammar, a node a query names that the grammar lacks and a capture nothing reads are reported at their file and line. `pack` runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. `build-grammar` builds a language's grammar for you: it runs `tree-sitter build --wasm` in the folder of the grammar (the repository with its `grammar.js`), writes the module to the file the extension's `[languages.grammar] wasm` names, creating the folder, and then runs `check` on the extension, so a grammar and queries that do not fit are reported at once. An extension with several grammars needs `--language`. It needs the tree-sitter command line tool (`npm install -g tree-sitter-cli` or `cargo install tree-sitter-cli --locked`, version 0.27); without it the command says how to get it and changes nothing. In Rust: `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`.
+- **`new`** writes an extension: its manifest, a script, a theme or a language, a README, `vireo.d.luau` (the Luau types of the API below) and `extension.schema.json` (the JSON Schema of the manifest, named on the manifest's first line, `#:schema ./extension.schema.json`, so that editors complete, document and check it). Vireo does the same for every file named `extension.toml` with the [taplo](https://taplo.tamasfe.dev) language server installed, whether or not the line is there. A name without a `.` gets the id `local.<name>`.
+- **`check`** validates the manifest, the files it names and the syntax of every `.luau` file, printing `file:line: error: message` and exiting with 1 on errors. It also reports a command that is declared and never registered, or registered and never declared, and for each language it loads the grammar and compiles every query, so that a module that is not a tree-sitter grammar, a node a query names that the grammar lacks and a capture nothing reads are reported at their file and line.
+- **`pack`** runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root.
+- **`build-grammar`** builds a language's grammar: it runs `tree-sitter build --wasm` in the folder of the grammar (the repository with its `grammar.js`), writes the module to the file the extension's `[languages.grammar] wasm` names, creating the folder, and then runs `check`, so a grammar and queries that do not fit are reported at once. An extension with several grammars needs `--language`. It needs the tree-sitter command line tool, version 0.27 (`npm install -g tree-sitter-cli` or `cargo install tree-sitter-cli --locked`); without it the command says how to get it and changes nothing.
 
-`types/vireo.d.luau` follows the API below one member per line; a unit test fails when the two list different functions.
-
-## Host
-
-```rust
-let (extensions, errors) = vireo_extensions::load_dir(&extensions_dir);
-let host = Host::new(|request| forward_to_ui(request)); // runs on extension threads
-host.register(&extensions);
-host.activate_on_startup();
-host.run_command("acme.word-count.count", context)?;
-host.emit(Event::Saved { file, language });
-```
-
-Every activated extension owns a Luau VM on a thread named `ext-<id>`, fed by a queue of jobs, so a slow script never blocks the caller or another extension. Methods return quickly; script failures arrive as `Request::ScriptError` and leave the extension usable. `Host::deactivate(id)` stops one extension, interrupting a script that is running, and `deactivate_all` stops them all; `Host` stops and joins all threads on drop.
-
-The interface tells the host what scripts may read, and answers their questions:
-
-| Call | Purpose |
-| --- | --- |
-| `set_editor(Option<EditorSnapshot>)` | the active editor; the text is a shared rope, so this is cheap. Call it before emitting the event that reports the change |
-| `set_folders(Vec<Folder>)` | the open folders, the first being the project; a `Folder` is its path and the `vireo_fs::Fs` its files are read through, which for a folder on another machine is that machine's |
-| `set_workspace_file(Option<PathBuf>)` | the file the open workspace is saved in; what `vireo.storage` keeps for the workspace follows it |
-| `set_settings(id, values)` | what people set for an extension's settings; changed keys reach the script as `setting` events |
-| `answer(&Token, Result<Value, String>)` | the answer to a `Request` that carries a `Token` (a notification with actions, `Pick`, `Input`, `ReadClipboard`, `Edit` with a callback) |
-| `set_storage_dir(PathBuf)` | where `vireo.storage` keeps its files, one folder per extension; without it nothing is kept between runs |
-| `view_event(view_id, ViewEvent, seq)` | what people do with a view: `Show` when it comes on screen (which starts the extension if need be), `Run` with a handler id from the tree when they use an element, `Expand` when a lazy row opens or closes. `seq` numbers the events; the update that reflects one carries it back |
-| `emit(Event)` | `Opened`, `Saved`, `Changed`, `ActiveEditorChanged`, `SelectionChanged` |
-| `files_changed(Vec<PathChange>)` | what changed in the open folders, once for a burst; woken only for the extensions that watch |
-| `terminal_event(id, terminal, TerminalEvent)` | what a terminal a script started printed, or that it ended |
-| `cancel_progress(id, notice)` | the person cancelled a progress notice |
-| `test_request(provider, TestRequest)` | asks a test provider to list its tests, run some or stop a run; it answers with `TestsListed`, `TestResults` and `TestJobEnded` |
-| `profile(id)`, `profiles()` | what a running extension has cost: activation time, calls, total and longest call time, memory |
-| `activity(id)`, `activities()` | everything the monitor of running extensions shows: that cost, what started the extension, what it holds, its last minute, the calls that were slow and its latest errors |
-| `begin_capture(id)`, `end_capture(id)` | counts the calls of a running extension by the function that was entered (a command, an event handler, a provider, a view) and returns them, the costliest first |
-| `resolve_debug_config(type, config)` | lets the script of the extension that declares a debugger fill in a configuration before its session starts; resolves to the configuration, or to nothing when the script gave the session up |
-| `debug_event(id, DebugEvent)` | tells the extension what happened in a session of one of its debuggers |
-
-Views arrive as `Request::ViewUpdate`: an `Arc<ViewTree>` (the same `Arc` while nothing changed) or the message of a failure. `Request::ViewBadge` sets or clears the count on a view's icon.
-
-`Changed` and `SelectionChanged` fire often: the sender should wait for a pause or a beat, and the host queues at most one of each per extension. An extension that did not subscribe to an event is never woken for it.
+Registries have their own commands, `keygen`, `publish`, `yank`, `rotate-key` and `registry check`: see [Publishing](../../docs/extensions/publishing.md). In Rust, the crate offers `check`, `pack`, `prepare` (unpack a folder or a package beside the extensions folder and check it) followed by `Prepared::commit`, and `uninstall`. `json_schema` generates the schema from the manifest types, and a unit test fails when the committed `extension.schema.json` is stale; another fails when `types/vireo.d.luau` and this reference list different functions.
 
 ## Luau API
 
-Scripts see a global `vireo` table and nothing else from the host. Positions count from 1: `{ line = 1, col = 1 }`, with `col` in characters. A range is `{ from = pos, to = pos }`.
+Scripts see a global `vireo` table and nothing else from the host.
 
 ### Basics
 
-```lua
-vireo.extension            -- { id = "...", name = "...", version = "..." }
-print(...)  vireo.log(...) -- the log, prefixed with "[<id>] "
-require("lib/util")        -- <ext>/lib/util.luau or <ext>/lib/util/init.luau
+```luau
+print(vireo.extension.id, vireo.extension.name, vireo.extension.version)
+vireo.log("started")             -- as print: written to the log, prefixed with "[<id>] "
+local util = require("lib/util") -- <extension>/lib/util.luau or <extension>/lib/util/init.luau
 ```
 
 `require` takes relative names with `/` separators, runs the module once and caches its result. Names that are absolute, contain `..`, `\` or `:`, or that resolve (through a symlink) outside the extension folder are errors, as are cycles.
 
 ### Commands
 
-```lua
+```luau signature
 vireo.commands.register(id, function(ctx) end)
 ```
 Registers the handler of a command the manifest declares; an undeclared or twice registered id raises an error. `ctx` is `{ file, language, selection, text }`; `file`, `language` and `text` may be nil, and `text` (the whole document) is nil above 1 MiB.
 
-```lua
+```luau
 vireo.commands.register("acme.shout", function(ctx)
 	vireo.editor.replace_selection(string.upper(ctx.selection))
 end)
 ```
 
-```lua
+```luau signature
 vireo.commands.run(id)
 ```
 Runs any command: the id of a command of Vireo ([Commands of Vireo](#commands-of-vireo)), its palette label, or the id of an extension's.
 
-```lua
+```luau
 vireo.commands.run("vireo.go.to-line")
 ```
 
 ### Events
 
-```lua
+```luau signature
 vireo.on(event, function(e) end)
 ```
 
@@ -530,7 +519,7 @@ vireo.on(event, function(e) end)
 
 Handlers read the current state with `vireo.editor`; an event is a hint to look, not a copy of what changed.
 
-```lua
+```luau
 vireo.on("change", function()
 	vireo.window.set_status("lines", `{vireo.editor.line_count()} lines`)
 end)
@@ -540,7 +529,7 @@ end)
 
 All of these read the active editor and return nil when there is none. They are answered from a snapshot, so they never wait.
 
-```lua
+```luau
 vireo.editor.path()           -- "C:\\work\\main.rs"
 vireo.editor.language()       -- "Rust"
 vireo.editor.text()           -- the whole document; an error above 8 MiB, read it with line()
@@ -554,17 +543,17 @@ vireo.editor.selected_text()  -- the text of the primary selection
 
 ### Changing the editor
 
-```lua
+```luau signature
 vireo.editor.insert(text)             -- at every cursor
 vireo.editor.replace_selection(text)
 ```
 
-```lua
+```luau signature
 vireo.editor.edit(edits, callback?)
 ```
 Applies edits as **one undo step**. Each edit is `{ from = pos, to = pos?, text = "..." }`; leave out `to` to insert. Positions refer to the document as `vireo.editor` last read it, must lie inside it, and edits must not overlap, or an error is raised. If the document changed in between, nothing is applied and `callback(nil, "the document changed since it was read")` is called; on success `callback(true)`.
 
-```lua
+```luau
 -- Number the lines of the selection.
 local range = vireo.editor.selection()
 local edits = {}
@@ -574,7 +563,7 @@ end
 vireo.editor.edit(edits)
 ```
 
-```lua
+```luau signature
 vireo.editor.select(range)   -- { from = pos, to = pos? }: select and show it; no `to` is a cursor
 ```
 
@@ -582,7 +571,7 @@ vireo.editor.select(range)   -- { from = pos, to = pos? }: select and show it; n
 
 Decorations are marks an extension draws in an editor. They belong to the extension: setting replaces its marks in that file, clearing takes them away, and they follow the text as it is edited until the extension sets them again. They are stored by Vireo and drawn without calling the script.
 
-```lua
+```luau signature
 vireo.decorations.set(path_or_nil, items)   -- nil: the active file
 vireo.decorations.clear(path_or_nil)        -- nil: every file
 ```
@@ -601,7 +590,7 @@ Each item has one of seven kinds and an optional `tone`:
 
 `tone` is `"accent"` (the default), `"info"`, `"success"`, `"warning"`, `"error"` or `"muted"` (the default of `after`); the theme chooses the colors. At most 20 000 items per call.
 
-```lua
+```luau
 vireo.decorations.set(nil, {
 	{ line = 3, icon = "bug", tone = "error" },
 	{ line = 3, after = "  unused", tone = "muted" },
@@ -614,7 +603,7 @@ vireo.decorations.set(nil, {
 
 `rows` is a text for one row, or a list of rows (32 at most). A row is a text, or a list of pieces (12 at most) written side by side. A piece is a text, or `{ text, tone, command, args }`: a piece with a `command`, a command of the extension, can be clicked and runs it with `args` as `ctx.args`. The `tone` of a piece defaults to `"muted"`.
 
-```lua
+```luau
 vireo.decorations.set(nil, {
 	{ line = 12, above = {
 		{ { text = "3 passed", tone = "success" }, "  ·  ", { text = "Run again", command = "acme.run", args = { name = "parse" } } },
@@ -627,7 +616,7 @@ vireo.decorations.set(nil, {
 
 A widget puts a view between the lines of a document: anything `vireo.ui` can build, such as the result of a test with a button to run it again, a picture under the path it shows, a chart of the numbers below it or a thread of comments with a field to reply in. Give `above` or `below` an element, or a function that returns one, in place of rows of text:
 
-```lua
+```luau
 local ui = vireo.ui
 
 vireo.decorations.set(nil, {
@@ -635,7 +624,7 @@ vireo.decorations.set(nil, {
 		horizontal = true, gap = 8,
 		ui.badge{ label = "3 passed", tone = "success" },
 		ui.text("in 0.4 s"),
-		ui.button{ label = "Run again", icon = "rotate-cw", kind = "ghost", on_click = function()
+		ui.button{ label = "Run again", icon = "rotate-cw", style = "ghost", on_click = function()
 			vireo.commands.run("acme.run-test")
 		end },
 	} },
@@ -655,7 +644,7 @@ Widgets behave as the text around them does. They take the rows they need, which
 
 Keep them small: a few lines of text, badges, buttons, a table of a few rows, an image or a spark chart. A file has at most 1 000 widgets.
 
-```lua
+```luau
 -- A thread of comments under a line, with a field to answer in.
 local function thread(line, comments)
 	local replies = {}
@@ -679,59 +668,59 @@ end
 
 ### Window
 
-```lua
+```luau signature
 vireo.window.show_message(text, options?, callback?)
 ```
 Shows a notification. `options` is a level (`"info"`, the default, `"warning"` or `"error"`) or `{ level = "warning", actions = { "Open", "Later" } }`; up to four actions become buttons. With a callback, it is called with the number of the button pressed, or with `nil` when the notification went without one: closed, or faded after a few seconds when it has no buttons.
 
-```lua
+```luau
 vireo.window.show_message("Build finished.", { actions = { "Open log" } }, function(choice)
 	if choice == 1 then vireo.workspace.open("build.log") end -- nil: it was dismissed
 end)
 ```
 
-```lua
+```luau signature
 vireo.window.set_status(key, status)
 ```
 Sets a status bar item: `key` is the `id` of one the manifest declares, or a name of the script's own. `status` is text, a table `{ text, icon, tooltip }`, or nil to hide the item.
 
-```lua
+```luau
 vireo.window.set_status("count", { text = "42 words", tooltip = "In this file" })
 ```
 
-```lua
+```luau signature
 vireo.window.pick(items, options?, callback)
 ```
 Asks the person to choose. `items` are strings or `{ label, detail }`; `options` is `{ placeholder }`. The callback gets the number of the choice, or nil when dismissed.
 
-```lua
+```luau
 vireo.window.pick({ "Words", { label = "Lines", detail = "per file" } }, function(index) end)
 ```
 
-```lua
+```luau signature
 vireo.window.input(options?, callback)
 ```
 Asks for a line of text. `options` is `{ prompt, placeholder, value }`. The callback gets the text, or nil when dismissed.
 
-```lua
+```luau
 vireo.window.input({ prompt = "Daily goal", value = "500" }, function(text) end)
 ```
 
 ### Clipboard
 
-```lua
+```luau signature
 vireo.clipboard.read(callback)   -- callback(text): nil when the clipboard holds no text
 vireo.clipboard.write(text)
 ```
 
 ### Workspace
 
-```lua
+```luau signature
 vireo.workspace.folders()        -- { "C:\\work\\app", ... }: the open folders, the project first
 vireo.workspace.open(path)       -- open a file; a relative path is relative to the project
 ```
 
-```lua
+```luau signature
 vireo.workspace.read_file(path, callback)   -- callback(text, err)
 vireo.workspace.find_files(glob, callback)  -- callback(paths, err)
 ```
@@ -739,7 +728,7 @@ vireo.workspace.find_files(glob, callback)  -- callback(paths, err)
 
 **Folders on another machine** (an SSH or SFTP project) work the same way: `folders()` lists them with the paths Vireo uses for them, which `read_file`, `find_files`, `open` and the `file` of the events understand and no other program does. Their files are read through the folder's own connection, so a read waits for the network and may fail with its error. A path in such a folder can only be read inside it (`..` is refused), and `files:outside-project` does not reach other machines. On a remote folder `find_files` skips hidden files and what the `.gitignore` files exclude, each applying below the folder it is in and the nearest winning, as on a local one. It lists every folder of a level at once, and every `.gitignore` those listings show, so a tree costs a few round trips for each level of depth; a big one still takes longer than a local one and stops, like any search, after 5 seconds or 5 000 files. `vireo.process` always runs on this computer, in the first folder that is on it.
 
-```lua
+```luau
 vireo.workspace.read_file("Cargo.toml", function(text, err)
 	if text then vireo.window.show_message(#text .. " bytes") end
 end)
@@ -765,7 +754,7 @@ Check `err` of `tasks.run` and `git` in an extension that is meant to work there
 
 ### Settings
 
-```lua
+```luau signature
 vireo.settings.get(key)   -- the value people set, or the default; an error for a key that is not declared
 ```
 
@@ -773,7 +762,7 @@ React to changes with `vireo.on("setting", ...)`.
 
 ### Storage
 
-```lua
+```luau signature
 vireo.storage.get(key, scope?)          -- the value, or nil
 vireo.storage.set(key, value, scope?)   -- nil removes the key
 ```
@@ -782,7 +771,7 @@ What an extension remembers between runs. `scope` is `"global"` (the default: ke
 
 Neither call waits for the disk: a store is read once, the first time it is used, and `set` changes it in memory and has a thread of its own write the file a moment after the last change, whole and in a way a crash cannot half do. Each scope of an extension holds at most 1 MiB, and a key is at most 128 bytes; a `set` that would go over is refused and the old value stays. `"workspace"` without an open folder is an error on `set` and nil on `get`.
 
-```lua
+```luau
 local pins = vireo.storage.get("pinned", "workspace") or {}
 table.insert(pins, "src/main.rs")
 vireo.storage.set("pinned", pins, "workspace")
@@ -794,14 +783,14 @@ The files are in `extension-data/<extension id>/` in Vireo's configuration folde
 
 ### JSON
 
-```lua
+```luau signature
 vireo.json.decode(text)          -- value, or nil and a message
 vireo.json.encode(value, pretty?) -- text
 ```
 
 For the many files that are JSON, and for the documents of [custom editors](#custom-editors). `decode` turns objects into tables with text keys, arrays into lists and numbers into numbers; JSON's `null` is nil, so a key that holds it is absent. A mistake in the text is not an error: `decode` answers `nil, "message with the place"`. `encode` writes a table that is a list, or empty, as an array and any other as an object, with its keys in order so that the same value is always the same text; `pretty` indents it by two spaces. It raises an error for values JSON cannot hold: functions, and numbers that are not finite.
 
-```lua
+```luau
 local board, err = vireo.json.decode(page.document:text())
 board.title = "Launch plan"
 page.document:set_text(vireo.json.encode(board, true))
@@ -813,7 +802,7 @@ Every function that has to wait for the interface, the disk or the network takes
 
 To write a chain of questions in order, run it inside `vireo.async` and call `vireo.await(fn, ...)`, which passes the callback for you and returns what the callback receives:
 
-```lua
+```luau
 vireo.async(function()
 	local index = vireo.await(vireo.window.pick, { "Words", "Lines" })
 	if not index then return end
@@ -826,13 +815,13 @@ An error inside `vireo.async` is reported like any other script error. `vireo.aw
 
 ### Network (permission `network`)
 
-```lua
+```luau signature
 vireo.http.get(url, options?, callback)
 vireo.http.post(url, body, options?, callback)
 ```
 `options` is `{ headers = { ["Accept"] = "application/json" }, timeout = 10 }` (seconds, at most 120, default 30). The callback gets `{ status, body, headers }` (header names in lower case) or `nil, err`; a response with an error status is still a response. Bodies are cut at 8 MiB. Cookies are not kept.
 
-```lua
+```luau
 vireo.http.get("https://example.com/api", { timeout = 5 }, function(response, err)
 	if response and response.status == 200 then print(response.body) end
 end)
@@ -840,12 +829,12 @@ end)
 
 ### Programs (permission `process`)
 
-```lua
+```luau signature
 vireo.process.run(command, args, options?, callback)
 ```
 Starts a program, without a shell, in the project folder (the first folder that is on this computer). `options` is `{ cwd, stdin, timeout }`. The callback gets `{ code, stdout, stderr }` (output cut at 8 MiB each) or `nil, err` when it could not start or outlived the timeout, in which case it is killed.
 
-```lua
+```luau
 vireo.process.run("git", { "rev-parse", "--short", "HEAD" }, function(result)
 	if result and result.code == 0 then vireo.window.set_status("rev", result.stdout) end
 end)
@@ -853,14 +842,14 @@ end)
 
 ### Timers
 
-```lua
+```luau signature
 vireo.set_timeout(ms, handler)    -- returns a number
 vireo.set_interval(ms, handler)   -- returns a number
 vireo.cancel_timer(id)
 ```
 `set_timeout` calls `handler` once after `ms` milliseconds, `set_interval` every `ms` milliseconds (at least 50), both on the extension's thread like any other handler, each call with its own time budget. `cancel_timer` stops either; a timer that already fired is not affected. An extension has at most 256 timers at once, and none can be set for longer than a day. One thread keeps the clock for an extension, started when the script sets its first timer, and it sleeps until the next is due: a timer costs nothing while it waits. If a run of an interval is still queued when the next is due, that one is skipped, so a script that is busy is not flooded.
 
-```lua
+```luau
 local ticks = 0
 local timer
 timer = vireo.set_interval(1000, function()
@@ -872,7 +861,7 @@ end)
 
 ### Changing files (permission `files:write`)
 
-```lua
+```luau signature
 vireo.workspace.write_file(path, text, callback)   -- callback(ok, err)
 vireo.workspace.create_dir(path, callback)
 vireo.workspace.rename(from, to, callback)
@@ -880,19 +869,19 @@ vireo.workspace.delete(path, callback)
 ```
 These exist only for an extension that lists `files:write`. Paths are as for `read_file`: relative ones start at the first folder, and files outside the open folders also need `files:outside-project`. A path on a network share (`\\host\share`) is refused before anything looks at it. Changes go through the file system of the folder that holds the path, so a folder on another machine is changed over its own connection. `write_file` writes the text as it is, with the folders above the file made as needed, replacing what is there; the file is written whole or not at all. `rename` refuses to replace a file and `delete` takes a folder with everything in it for good; neither touches an open folder or one that holds an open folder. An open editor that has no unsaved changes follows what is written to its file, as with any other program.
 
-```lua
+```luau
 vireo.async(function()
 	local ok, err = vireo.await(vireo.workspace.write_file, "docs/CHANGES.md", "# Changes\n")
 	if not ok then vireo.window.show_message(err, "error") end
 end)
 ```
 
-```lua
+```luau signature
 vireo.workspace.apply_edit(edit, callback)   -- callback(result, err)
 ```
 Changes several files as one edit. `edit` is `{ title = "...", preview = true, files = { { path = "Cargo.toml", edits = { ... } } } }`, each edit as for `vireo.editor.edit` (`from`, `to` and `text`, positions counted from 1) but in the positions of the file as it is on disk. A file that is open in an editor changes there, as **one undo step** of that editor, and stays unsaved; one that is not open is written through its folder's file system. With `preview = true` the person sees every change first, file by file and line by line, and may decline. The callback gets `{ applied = <files changed>, skipped = { { path, reason } } }`, or nil when the person declined. A file is skipped, and the rest still changed, when it has unsaved changes (the positions would not mean what the script read), is not text, or the edits do not fit it (a position outside the file, or edits that overlap). An edit holds at most 1 000 files and 50 000 changes.
 
-```lua
+```luau
 vireo.workspace.apply_edit({
 	title = "Bump the version to 1.2.0",
 	preview = true,
@@ -906,13 +895,13 @@ end)
 
 ### Watching files
 
-```lua
+```luau signature
 local handle = vireo.workspace.watch(globs, function(changes) end)
 handle:stop()
 ```
 Calls the handler when files of the open folders are created, changed or deleted by anything: Vireo, another program, a checkout. `globs` is a glob or a table of them, matched against paths from each folder as `find_files` does. The handler gets a list of `{ path, kind }` with `path` absolute and `kind` one of `"created"`, `"changed"` and `"deleted"`; one call covers a burst of changes, which Vireo gathers for a moment, with one change for each path (a file that appears and goes within a burst is not told at all). Matching is done on the extension's own thread, and an extension that does not watch is never woken. On a folder of another machine changes are found by looking at the files that are open and the folders that are shown, so they arrive later and only for those.
 
-```lua
+```luau
 vireo.workspace.watch({ "**/*.toml", "src/**/*.rs" }, function(changes)
 	for _, change in changes do print(change.kind, change.path) end
 end)
@@ -920,14 +909,14 @@ end)
 
 ### Terminals and tasks (permission `process`)
 
-```lua
+```luau signature
 local terminal = vireo.terminals.open(options)
 terminal:send(text)
 terminal:close()
 ```
 Starts a terminal in the bottom panel. `options` is `{ name, command, args, cwd, env, show, on_output, on_exit }`: `name` is the tab's, `command` a program, or a command line for the shell, and left out it is the shell itself; `args` are added after it, quoted for the shell; `cwd` is relative to the first folder, which is where it starts by default; `env` adds environment variables; `show = false` leaves the panel as it is. `on_output(lines)` hears what the program prints, in batches and without escape sequences, as the screen shows it, and `on_exit(code)` when it ends, with its exit code when known. `send` types text, a line break pressing Enter, and `close` ends the program and closes the tab. A terminal on a folder of another machine runs there.
 
-```lua
+```luau
 local build = vireo.terminals.open{
 	name = "Docs", command = "mdbook", args = { "serve" },
 	on_output = function(lines)
@@ -939,12 +928,12 @@ local build = vireo.terminals.open{
 }
 ```
 
-```lua
+```luau signature
 vireo.tasks.run(name, callback)   -- callback(result, err)
 ```
 Runs a task and tells how it ended. `name` is one the extension declares in `[[tasks]]` (as `"Run checks"`, without the extension's name) or the label of any task of the project as the task list shows it (`"cargo: build"`). It runs in the terminal panel with its output read for problems, as when the person runs it. `result` is `{ outcome = "succeeded" | "failed" | "stopped", code = <exit code or nil> }`; `err` says why there is no result: that there is no such task, or that the task could not start, as on a folder of a host that only transfers files.
 
-```lua
+```luau
 vireo.async(function()
 	local result = vireo.await(vireo.tasks.run, "cargo: test")
 	if result and result.outcome == "failed" then vireo.window.show_message("The tests fail.", "error") end
@@ -953,14 +942,14 @@ end)
 
 ### Progress
 
-```lua
+```luau signature
 local progress = vireo.window.progress(options)
 progress:update(fields)
 progress:done()
 ```
 Shows work that goes on as a notice in the status bar, with a spinner. `options` is `{ title, cancellable, on_cancel }`. `update` takes `{ detail, fraction, title }`: what it is on, how far it is from 0 to 1 (without one the notice only says that work goes on), and a new title. A `cancellable` notice shows that a click cancels it, and calls `on_cancel` then; the script ends its work and calls `done`, which takes the notice away. A notice is also taken away when its extension is stopped or reloaded.
 
-```lua
+```luau
 local progress = vireo.window.progress{ title = "Releasing", cancellable = true, on_cancel = function() cancelled = true end }
 progress:update{ detail = "Bumping versions", fraction = 0.25 }
 progress:done()
@@ -968,7 +957,7 @@ progress:done()
 
 ### Git (read-only)
 
-```lua
+```luau signature
 vireo.git.status(callback)            -- callback(status, err)
 vireo.git.branch(callback)            -- callback(name, err)
 vireo.git.log(options, callback)      -- callback(commits, err)
@@ -980,7 +969,7 @@ Questions about the repository of the first folder, or of the file given. They r
 
 `status` gives `{ root, branch, detached, ahead, behind, changes }`, `changes` being `{ path, kind, staged, from }` with `kind` one of `"added"`, `"modified"`, `"deleted"`, `"renamed"`, `"untracked"`, `"typechange"` and `"conflicted"` (a file changed both staged and unstaged is listed twice). `branch` is the branch's short name, or the abbreviated commit when `HEAD` is detached. `log` takes `{ limit, since, path }` (`limit` 50 by default and at most 500; `since` is a tag, branch or commit, which lists what came after it; `path` lists the commits that changed a file instead) and gives `{ id, short_id, author, time, subject }`, newest first (a file's history has `date`, as git words it, in place of `time`). `tags` gives up to 200 names, newest first. `diff` compares a file on disk with `HEAD` and gives `{ path, hunks }`, each hunk `{ kind, old_line, old_count, new_line, new_count, removed, added }` with the lines themselves. `blame` gives `{ id, short_id, author, time, summary }` for the commit that last changed the line (from 1), or nil for a line that is not committed yet.
 
-```lua
+```luau
 vireo.git.log({ since = "v1.2.0" }, function(commits)
 	vireo.window.show_message(`{#commits} commits since v1.2.0`)
 end)
@@ -988,13 +977,13 @@ end)
 
 ### Marks in the explorer
 
-```lua
+```luau signature
 vireo.explorer.decorate(marks)
 vireo.explorer.clear()
 ```
 Puts a badge and a color on files and folders in the explorer. `marks` is a table of `{ path, badge, tone, tooltip }`: `path` absolute or relative to the first folder, `badge` up to three characters drawn after the name (without one only the name is tinted), `tone` as for decorations, `tooltip` shown when the pointer rests on the badge (a mark without a `badge` only tints the name, and takes the place of the git letter when it has one). Setting replaces the extension's marks, so keep one table and set it again when things change; Vireo keeps the marks and looks them up as it draws a row, without asking the script, so the explorer scrolls as fast as ever. A mark wins over the color the explorer gives a file for its git status. At most 50 000 marks.
 
-```lua
+```luau
 vireo.explorer.decorate({
 	{ path = "Cargo.toml", badge = "v", tone = "info", tooltip = "Version 1.2.0" },
 	{ path = "crates/core", tone = "warning" },
@@ -1006,18 +995,23 @@ vireo.explorer.decorate({
 A provider adds tests of a tool Vireo does not know to the Testing view. Declare it in `extension.toml` and register it from the script:
 
 ```toml
+id = "acme.lua-tests"
+name = "Lua Tests"
+version = "1.0.0"
+main = "init.luau"
+
 [[test_providers]]
 id = "acme.lua-tests.suite"   # starts with the extension id and a dot
 name = "Lua tests"            # what its tests are grouped under
 debug = false                 # true when `run` handles requests to debug
 ```
 
-```lua
+```luau signature
 vireo.testing.register(id, { discover = function(provider) end, run = function(provider, request) end, stop = function(provider, run) end })
 ```
 `discover` lists the tests with `provider:set(tests)`, a table of nodes `{ id, name, file, line }`; a node with `children` is a group and has no `id`. `run` runs the tests `request.ids` names (`request.all` is true when it is all of them) and tells how each went with `request:report(results)`, a result or a table of them as `{ id, status, took, message, file, line }` where `status` is `"running"`, `"passed"`, `"failed"` or `"skipped"`, `took` is milliseconds and `file` and `line` place a failure. A listing and a run end when their function returns, and run as `vireo.async` runs a function, so they can wait with `vireo.await` for programs and files; an error ends them and is shown in the Testing view or as a notice. `request.debug` is set when the person chose Debug (the Debug button shows for providers with `debug = true`). `stop` is told when the person stops a run. `request:output(text)` prints text for the person to read, such as what the tool wrote: the Output button of the Testing view opens it in a terminal that is read-only, and what is printed later shows there as it comes (the last run's, 1 MiB at most). Results reach the view as they are reported, so a long run fills in. The extension starts when the Testing view first lists tests (`onTests`, the default for an extension with providers). The tests are listed in the section of the folder that holds their `file`, when that is an absolute path; a test without a file, with a relative one (which starts at the first folder) or with one in no open folder is in the first folder's, and a window of remote folders lists them in theirs.
 
-```lua
+```luau
 vireo.testing.register("acme.lua-tests.suite", {
 	discover = function(provider)
 		local files = vireo.await(vireo.workspace.find_files, "tests/**/*_test.lua")
@@ -1040,12 +1034,12 @@ vireo.testing.register("acme.lua-tests.suite", {
 
 A script takes part in debugging with the debuggers its own manifest declares, see [Debuggers](#debuggers). The adapter does the debugging; the script fills configurations in, listens and may talk to the adapter.
 
-```lua
+```luau signature
 vireo.debug.register_config_provider(type, function(config, ctx) end)
 ```
 Fills in a configuration of the debugger `type` just before its session starts, so a configuration can leave out what only the situation knows, such as the file to run. `config` is the entry of launch.json as a table (`${workspaceFolder}` is replaced already); `ctx.type` is the debugger and `ctx.folder` the project. The function runs as `vireo.async` runs a function, so it may wait for a pick or a program with `vireo.await`. Change the table, or return another one; return `false` to give the session up, as when a pick was dismissed. A function that ends in an error shows its message instead of starting the session. Only one provider is registered for a type.
 
-```lua
+```luau
 vireo.debug.register_config_provider("dart", function(config, ctx)
 	if config.program then return end
 	local file = vireo.editor.path()
@@ -1057,28 +1051,28 @@ vireo.debug.register_config_provider("dart", function(config, ctx)
 end)
 ```
 
-```lua
+```luau signature
 vireo.debug.on(event, function(e) end)
 ```
 Hears about the sessions of the extension's own debuggers; nothing is delivered for the sessions of other adapters. `event` is `"started"` (`e.type`, `e.name`, `e.request` is `"launch"` or `"attach"`), `"stopped"` (`e.reason` as the adapter says it, `e.description`, `e.thread`, and where the program is: `e.file`, `e.line` and `e.column` counted from 1, left out when the code is not a file; it comes once the stack was read, a moment after the program stopped), `"terminated"` and `"event"`, an event of the adapter that Vireo has no use for itself, such as one of the adapter's own (`e.name`, `e.body`).
 
-```lua
+```luau signature
 vireo.debug.stack(function(frames, err) end)
 ```
 Reads the call stack of the stopped program: `frames` lists the frames of the thread that stopped, the top one first, each `{ id, name, file, line, column }` (`file`, `line` and `column` are nil for code that is not a file). The callback gets an error while the session is running or is not one of the extension's debuggers. It reads what Vireo has read already, so it costs no request to the adapter.
 
-```lua
+```luau
 vireo.debug.stack(function(frames)
 	if frames then vireo.window.show_message(frames[1].name .. " at line " .. tostring(frames[1].line)) end
 end)
 ```
 
-```lua
+```luau signature
 vireo.debug.variables(function(scopes, err) end)
 ```
 Reads the variables of the frame the person looks at: `scopes` lists the scopes that are cheap to read, such as the locals, each `{ name, variables = { { name, value, type } } }`; the children of a variable are not read, and a scope the adapter says is expensive is left out. The callback gets an error while the session is running.
 
-```lua
+```luau
 vireo.debug.variables(function(scopes)
 	for _, scope in scopes or {} do
 		for _, variable in scope.variables do print(scope.name, variable.name, variable.value) end
@@ -1086,12 +1080,12 @@ vireo.debug.variables(function(scopes)
 end)
 ```
 
-```lua
+```luau signature
 vireo.debug.custom_request(command, arguments, function(body, err) end)
 ```
 Sends the adapter of the running session a request that is not part of Vireo's own use of the protocol and calls back with its answer. The session must be one of the extension's debuggers; otherwise the callback gets an error. `arguments` may be left out.
 
-```lua
+```luau
 vireo.debug.start({ type = "dart", name = "Debug this file", program = vireo.editor.path() }, function(ok, err) end)
 ```
 Starts a session with a configuration of one of the extension's debuggers, as the Run and Debug list would. The callback is told once the session started or why it did not.
@@ -1101,28 +1095,32 @@ Starts a session with a configuration of one of the extension's debuggers, as th
 An extension offers functions to others, and one that needs them lists it under `dependencies`:
 
 ```toml
+id = "acme.status"
+name = "Status"
+version = "1.0.0"
+main = "init.luau"
 dependencies = ["acme.word-count"]   # started before this extension, and the only ones it may call
 ```
 
-```lua
+```luau signature
 vireo.extensions.export(functions)
 ```
 Offers a table of functions. They run on the exporting extension's own thread, under its time budget, and may wait with `vireo.await` as a command does; what they return is what the caller gets.
 
-```lua
+```luau
 -- in acme.word-count
 vireo.extensions.export({
 	count = function(text) return select(2, text:gsub("%S+", "")) end,
 })
 ```
 
-```lua
+```luau signature
 local other = vireo.extensions.get(id)
 other.name(arguments..., callback)
 ```
 Returns a table for the extension `id`, which must be among the `dependencies`, or nil when it is not installed, switched off or failed to start. Every name in the table is a function that calls the export of that name: the arguments, with a callback last that gets `(result, err)`. The two extensions have a VM each, so the call is queued for the other thread, and arguments and results cross as data: text, numbers, booleans and tables of those, never functions. An error in the function, a name that is not exported, and the exporter stopping before it answers all reach the callback as `err`.
 
-```lua
+```luau
 local counter = vireo.extensions.get("acme.word-count")
 if counter then
 	counter.count("one two three", function(words) vireo.window.set_status("words", `{words}`) end)
@@ -1131,7 +1129,7 @@ end
 
 An extension cannot set the badge or tools of another's view, since `vireo.views` only names the views of its own manifest. To let others do it, export a function that does:
 
-```lua
+```luau
 vireo.extensions.export({ set_badge = function(count) vireo.views.set_badge("acme.inbox.main", count) end })
 ```
 
@@ -1147,7 +1145,7 @@ Scripts run in Luau's sandbox: the standard libraries are read-only, `io`, `debu
 
 An extension can be a language tool: a linter, a framework helper, a smart snippet engine, a source of inline suggestions. It registers **providers** with `vireo.languages.register_*`, each for the documents a **selector** names, and Vireo asks them while the document is edited. What they answer shows in the same places and the same way as what a language server answers, merged with it: completion items in one list, hover text in one popup, quick fixes in one lightbulb, diagnostics in one Problems panel.
 
-```lua
+```luau
 vireo.languages.register_hover("markdown", function(ctx)
 	local word = ctx.doc.line(ctx.position.line):sub(ctx.position.col, ctx.position.col + 3)
 	if word == "TODO" then
@@ -1162,7 +1160,7 @@ The extension must be running to be asked: list `onLanguage:markdown` in `activa
 
 The first argument of every `register_*` says which documents the provider is for.
 
-```lua
+```luau
 vireo.languages.register_hover("markdown", provider)                        -- one language
 vireo.languages.register_hover({ "toml", "yaml" }, provider)                -- several
 vireo.languages.register_hover({ patterns = { ".env*", "**/config/*.ini" } }, provider)
@@ -1178,7 +1176,7 @@ A provider is `function(ctx, reply)`. `ctx` always has `ctx.doc`, the document *
 
 A provider answers in one of three ways, whichever suits it:
 
-```lua
+```luau
 -- 1. Return the answer. Returning nothing, with nothing started, is "nothing to offer".
 vireo.languages.register_hover("markdown", function(ctx) return "text" end)
 
@@ -1209,7 +1207,7 @@ Providers run on the extension's own thread, never on the interface's, under the
 
 ### Completion
 
-```lua
+```luau signature
 vireo.languages.register_completion(selector, provider, { triggers = { "@" } })
 ```
 
@@ -1227,7 +1225,7 @@ Called while typing a word and after each of `triggers`. `ctx.word` is the word 
 | `sort`, `filter` | what the list is ordered by and what typing is matched against; the label when left out |
 | `preselect` | select it first when it matches |
 
-```lua
+```luau
 vireo.languages.register_completion("markdown", function(ctx)
 	return {
 		{ label = "callout", kind = "snippet", detail = "A highlighted note",
@@ -1238,13 +1236,13 @@ end, { triggers = { ">" } })
 
 ### Hover
 
-```lua
+```luau signature
 vireo.languages.register_hover(selector, provider)
 ```
 
 Called when the pointer rests on a word. Returns Markdown: a string, or a list of strings. It follows what the language server says, under a divider.
 
-```lua
+```luau
 vireo.languages.register_hover({ patterns = { ".env*" } }, function(ctx)
 	local name = ctx.doc.line(ctx.position.line):match("^([%w_]+)=")
 	if name then return "`" .. name .. "` is read by the app at startup." end
@@ -1253,14 +1251,14 @@ end)
 
 ### Definition and references
 
-```lua
+```luau signature
 vireo.languages.register_definition(selector, provider)
 vireo.languages.register_references(selector, provider)
 ```
 
 Called by Go to Definition (F12) and Find References. Each returns a list of locations, `{ path = "...", from = pos, to = pos }`; `path` is the document itself when left out, and may be in another file, absolute or relative to the open folder. One definition is gone to at once, several are listed to pick from; what a language server says goes first.
 
-```lua
+```luau
 vireo.languages.register_definition("markdown", function(ctx)
 	local target = ctx.doc.line(ctx.position.line):match("%[%[(.-)%]%]")
 	if target then
@@ -1271,13 +1269,13 @@ end)
 
 ### Document symbols
 
-```lua
+```luau signature
 vireo.languages.register_symbols(selector, provider)
 ```
 
 Returns the outline of the document, which breadcrumbs, Go to Symbol in Editor and the outline list: `{ name, kind, from, to, name_range, children }`, where `from` and `to` span the whole symbol and `name_range` is where going to it lands. `kind` is `"file"`, `"module"`, `"namespace"`, `"package"`, `"class"`, `"method"`, `"property"`, `"field"`, `"constructor"`, `"enum"`, `"interface"`, `"function"`, `"variable"`, `"constant"`, `"string"`, `"number"`, `"boolean"`, `"array"`, `"object"`, `"key"`, `"null"`, `"enum_member"`, `"struct"`, `"event"`, `"operator"` or `"type_parameter"`.
 
-```lua
+```luau
 vireo.languages.register_symbols("markdown", function(ctx)
 	local symbols = {}
 	for number = 1, ctx.doc.line_count() do
@@ -1292,13 +1290,13 @@ end)
 
 ### Code actions
 
-```lua
+```luau signature
 vireo.languages.register_code_actions(selector, provider)
 ```
 
 Called when the cursor rests (it lights the lightbulb) and when Ctrl+. or the bulb opens the list. `ctx.range` is the selection. Returns actions: `{ title, kind, edits, files, command, args, preferred }`. `kind` is `"quickfix"` (the default), `"refactor"` or `"source"`. `edits` are made together as one undo step, in the text the question was asked about; if it changed meanwhile, nothing is made. `files` changes other files, `{ path, edits }` for each, with the edits in the positions of the file as it is on disk: it needs the `files:write` permission, the person sees every change in a preview before anything is made, an open file with unsaved changes is left out and said so, and the document the action was asked for is changed with `edits`, not here. Open files change in their editors, one undo step each. `command` is a command of the extension that runs after the edits and gets `args` as `ctx.args`. An action needs `edits`, `files` or a `command`.
 
-```lua
+```luau
 vireo.languages.register_code_actions("markdown", function(ctx)
 	local line = ctx.doc.line(ctx.range.from.line)
 	if line:find("%s+$") then
@@ -1311,7 +1309,7 @@ end)
 
 ### Diagnostics
 
-```lua
+```luau
 local lint = vireo.diagnostics.create("markdown-lint")
 lint.set(path, items)    -- replaces what the collection reports for the file
 lint.clear(path_or_nil)  -- nil: every file
@@ -1321,15 +1319,15 @@ A collection is a named set of problems. They are underlined in the editors that
 
 Lint when the text settles, not on every keystroke. `change` fires 300 ms after typing pauses, with at most one waiting:
 
-```lua
+```luau
 local lint = vireo.diagnostics.create("markdown-lint")
 
 local function check()
-	local path = vireo.editor.path()
-	if not path or vireo.editor.language() ~= "Markdown" then return end
+	local path, count = vireo.editor.path(), vireo.editor.line_count()
+	if not path or not count or vireo.editor.language() ~= "Markdown" then return end
 	local items = {}
-	for number = 1, vireo.editor.line_count() do
-		local line = vireo.editor.line(number)
+	for number = 1, count do
+		local line = vireo.editor.line(number) or ""
 		local at = line:find("%s+$")
 		if at then
 			table.insert(items, {
@@ -1352,7 +1350,7 @@ What an extension reports is removed when it is switched off or reloaded.
 
 ### Formatting
 
-```lua
+```luau signature
 vireo.languages.register_formatter(selector, provider)
 vireo.languages.register_range_formatter(selector, provider)
 ```
@@ -1361,7 +1359,7 @@ Used by Format Document, format on save and, with a range formatter, Format Sele
 
 Which formatter formats a file follows the setting `format.formatter`: `auto` picks Vireo's own formatter where there is one, then the language server, then an extension's; `extension` picks the extension's over the others. Set it for one language in a `"[language]"` block.
 
-```lua
+```luau
 vireo.languages.register_formatter("toml", function(ctx)
 	local lines = {}
 	for number = 1, ctx.doc.line_count() do
@@ -1373,13 +1371,13 @@ end)
 
 ### Inlay hints
 
-```lua
+```luau signature
 vireo.languages.register_inlay_hints(selector, provider)
 ```
 
 Text shown inside the code, for the lines in `ctx.range`. Returns `{ at = pos, label, kind, pad_left, pad_right }`; `kind` is `"type"`, `"parameter"` or `"other"`. They follow the hints of the language server and the setting `editor.inlay_hints`.
 
-```lua
+```luau
 vireo.languages.register_inlay_hints({ patterns = { "*.css" } }, function(ctx)
 	local hints = {}
 	for number = ctx.range.from.line, ctx.range.to.line do
@@ -1394,13 +1392,13 @@ end)
 
 ### Code lenses
 
-```lua
+```luau signature
 vireo.languages.register_code_lens(selector, provider)
 ```
 
 Clickable text in a row of its own above the line of a declaration, small and muted, lined up with the code, with a dot between the titles of one line. Returns `{ line, title, command, args }`; several titles on one line are written side by side. A click runs `command`, a command of the extension, with `args` as `ctx.args`. A title without a command is only text. The row is a block row like those of [Rows between lines](#rows-between-lines), so the code below it moves down when the lenses arrive; the line at the top of the view stays where it is, and lenses stay on their lines as the text is edited until the provider answers again.
 
-```lua
+```luau
 vireo.commands.register("acme.lens.run", function(ctx)
 	vireo.window.show_message("Run " .. ctx.args.name)
 end)
@@ -1419,13 +1417,13 @@ end)
 
 ### Signature help
 
-```lua
+```luau signature
 vireo.languages.register_signature_help(selector, provider)
 ```
 
 Asked after `(` and `,`, and after each of the `triggers` it names, such as `{ triggers = { "<" } }`. Returns the signature of the call around the cursor: a string, or `{ label, parameters, active }` where `parameters` lists the parts of `label` and `active` (from 1) is the one being typed, which is drawn bold.
 
-```lua
+```luau
 vireo.languages.register_signature_help("markdown", function(ctx)
 	return { label = "link(text, target)", parameters = { "text", "target" }, active = 1 }
 end)
@@ -1433,13 +1431,13 @@ end)
 
 ### Inline completion
 
-```lua
+```luau signature
 vireo.languages.register_inline_completion(selector, provider, { trigger = "typing", delay_ms = 250 })
 ```
 
 Ghost text at the cursor: Tab writes it, Escape or any edit or move takes it away. Return text, or `{ text }`. The first line of a suggestion is shown after the cursor and the others in rows below the line of the cursor, dimmed and in full (twelve rows at most, the last saying how many lines are left out), so all of it can be read before Tab writes it; a suggestion that starts with a line break is shown entirely in the rows below. By default it is asked after a pause in typing (`delay_ms`); with `trigger = "manual"` only when the key is pressed (Alt+\, Editor: Show Inline Suggestion). `ctx.automatic` tells which. Nothing is asked while the completion list is open or with several cursors. A provider that fetches suggestions from a service should use `vireo.await` and ask for a longer `timeout_ms`.
 
-```lua
+```luau
 vireo.languages.register_inline_completion("markdown", function(ctx)
 	local line = ctx.doc.line(ctx.position.line)
 	if line:sub(1, ctx.position.col - 1) == "- [" then
@@ -1450,13 +1448,13 @@ end, { delay_ms = 150 })
 
 ### Folding
 
-```lua
+```luau signature
 vireo.languages.register_folding(selector, provider)
 ```
 
 Returns `{ from = line, to = line }` pairs: the first line stays visible when the rest folds. They join the ranges of the language server.
 
-```lua
+```luau
 vireo.languages.register_folding("markdown", function(ctx)
 	local folds, start = {}, nil
 	for number = 1, ctx.doc.line_count() do
@@ -1478,7 +1476,7 @@ language = "Markdown"
 path = "snippets/markdown.toml"
 ```
 
-```toml
+```toml snippets
 [[snippet]]
 name = "Callout"                # shown beside the prefix when there is no description
 prefix = "callout"              # what is typed to get it: one word, or a list of them
@@ -1496,7 +1494,7 @@ An extension can add its own views to the sidebar, each with a button on the vie
 
 A view needs three things: a `[[views]]` entry in `extension.toml`, a render function registered for it, and the elements the function returns.
 
-```lua
+```luau
 local ui = vireo.ui
 local clicks = 0
 
@@ -1517,13 +1515,13 @@ end)
 
 **When `render` runs again.** After any function of the view has run (a click, a typed letter, a switch), and when the script calls `view:refresh()`, for instance from an editor event:
 
-```lua
+```luau
 vireo.on("save", function() view:refresh() end)
 ```
 
 `view` is the table `render` is called with. It has `view.id`, `view:refresh()`, `view:set_badge(count)` and `view:render(tree)`, which hands over a tree directly instead of returning it, for a script that has one ready outside `render`:
 
-```lua
+```luau
 vireo.on("save", function(event)
 	view:render(ui.text("Last saved: " .. event.file))
 end)
@@ -1531,7 +1529,7 @@ end)
 
 `view:set_badge(n)` puts a count on the view's icon on the rail, and `view:set_badge(nil)` takes it away. It is shown even while the view is not, for an extension that is already running:
 
-```lua
+```luau
 view:set_badge(#unread)
 ```
 
@@ -1539,24 +1537,24 @@ view:set_badge(#unread)
 
 The header of a view holds its title, and beside it a few icon buttons, which are the tools of the view. The manifest declares tools that run a command; a script can set others in their place, which run its own functions. A view in the sidebar shows them where Vireo's own views show theirs, and a view in the panel before the buttons that maximize and close it; the ones that do not fit go behind a `…` menu.
 
-```lua
+```luau signature
 vireo.views.set_tools(id, tools)
 ```
 Sets the tools of the view `id`, a table of up to 8 of `{ icon, tooltip, on_click, disabled }`. Give `on_click` to run a function, or `command` to run a command, one of the extension's or one of Vireo's; `disabled` dims the button. `nil` puts back the tools the manifest declares. A function runs like that of a button in the view, so the view is drawn again after it. `view:set_tools(tools)` does the same for the view it is called on.
 
-```lua
+```luau
 vireo.views.set_tools("acme.clicker.main", {
 	{ icon = "refresh-cw", tooltip = "Refresh", on_click = function() scan() end },
 	{ icon = "trash-2", tooltip = "Clear", command = "acme.clicker.clear", disabled = #items == 0 },
 })
 ```
 
-```lua
+```luau signature
 vireo.views.set_badge(id, count)
 ```
 Puts `count` on the icon of the view `id` on the rail, or after the title of its tab in the panel; `nil` takes it away. It needs no render function and no view on screen, so an extension that starts with `onStartup` can show what is waiting before anyone opens the view:
 
-```lua
+```luau
 vireo.views.set_badge("acme.inbox.main", #unread)
 ```
 
@@ -1588,7 +1586,7 @@ Every element is made by a helper of `vireo.ui`, which takes one table and retur
 | `ui.badge`, `ui.kbd`, `ui.span` | small things for a line of text |
 | `ui.stat` | a number that matters, with a label |
 
-```lua
+```luau
 vireo.ui.section(props)   vireo.ui.list(props)     vireo.ui.row(props)
 vireo.ui.text(props)      vireo.ui.button(props)   vireo.ui.link(props)
 vireo.ui.input(props)     vireo.ui.toggle(props)   vireo.ui.select(props)
@@ -1604,7 +1602,7 @@ A view returns one element or a table of them, top to bottom. Icons are Lucide n
 
 #### ui.section
 
-```lua
+```luau
 ui.section{
 	key = "pinned", title = "Pinned", icon = "pin", count = 3,
 	collapsed = false,   -- starts folded; what the person did wins afterwards
@@ -1618,7 +1616,7 @@ The header shows the title, the count at its end, and the `actions` as buttons w
 
 #### ui.list and ui.row
 
-```lua
+```luau
 ui.list{
 	key = "files",
 	selected = "src/main.rs",            -- the key of the row that starts selected
@@ -1651,7 +1649,7 @@ A list is virtualized: ten thousand rows cost what the rows in sight cost. Every
 
 **Several rows.** A list with `multiple = true` selects several rows the way the explorer does: Ctrl+click adds a row or takes it out, Shift+click and Shift+Up or Down select everything from where the selection started, and Ctrl+A selects the whole list. The second argument of every function of a row is `keys`, the keys of all the rows selected with it, in the order of the list: a menu entry or a button on a selected row acts on all of them, and on any other row, which becomes the selection first, on that row alone. In a list without `multiple`, `keys` holds the one key. A Ctrl or Shift click only changes the selection, it is not a click on the row, and so does not run `on_click`.
 
-```lua
+```luau
 menu = { { label = "Forget", danger = true, on_click = function(key, keys)
 	for _, each in keys do forget(each) end
 end } }
@@ -1663,7 +1661,7 @@ end } }
 
 **Moving rows.** A list with an `on_move` function can be reordered by dragging: rows, and all the rows selected with the one picked up, are dropped on a row of the list, and a line in the accent color shows where they would land, above that row or below it. The function is called with their keys, the key of the row they were dropped on, `"before"` or `"after"` as the line said, and the key of the list they came from. It is the script that reorders its data and describes the list again; nothing moves until it does.
 
-```lua
+```luau
 on_move = function(keys, target, place, from)
 	order = reorder(order, keys, target, place == "after")
 end
@@ -1671,7 +1669,7 @@ end
 
 **Moving rows between lists.** Lists that give the same `group` take rows from one another, as the columns of a board do. The function of the list the rows are dropped in is called, with the key of the list they came from last; the `from` of a list that is not in a group is its own key. An empty list that can be dropped on shows a dashed place for it, and then `target` is `nil` and `place` is `"after"`.
 
-```lua
+```luau
 ui.list{ key = "doing", group = "cards", on_move = function(keys, target, place, from)
 	move_cards(from, "doing", keys, target, place == "after")
 end, rows = cards_of("doing") }
@@ -1679,7 +1677,7 @@ end, rows = cards_of("doing") }
 
 `children` is a table of rows, or a function that returns one. A function is called **only when the row is opened**, and the row shows a spinner until its rows arrive, so a huge tree can be read as it is explored:
 
-```lua
+```luau
 ui.row{ key = path, label = name, children = function() return rows_of(path) end }
 ```
 
@@ -1687,7 +1685,7 @@ An open lazy row is read again each time the view is drawn, so what `children` r
 
 #### ui.text
 
-```lua
+```luau
 ui.text("Plain words.")
 ui.text{ content = "Saved **3** files to `out/`.", markdown = true, tone = "muted" }
 ```
@@ -1696,7 +1694,7 @@ With `markdown = true` the text may use `**bold**`, `_italic_` and `` `code` ``,
 
 **Links and other things in a line.** Give the words and the elements as the array part of the text, in the order they are read: strings, `ui.link`, `ui.badge`, `ui.kbd` and `ui.span`. They flow and wrap together like words.
 
-```lua
+```luau
 ui.text{ "Run ", ui.link{ label = "the build", on_click = build }, " or press ", ui.kbd("Ctrl+Shift+B"),
 	", then look for ", ui.badge{ label = "3 errors", tone = "error" }, ".", tone = "muted" }
 ui.text{ "This is ", ui.span{ "important", bold = true, tone = "warning" }, " and so is ", ui.span{ "this", code = true } }
@@ -1706,7 +1704,7 @@ ui.text{ "This is ", ui.span{ "important", bold = true, tone = "warning" }, " an
 
 #### ui.button
 
-```lua
+```luau
 ui.button{ label = "Scan", icon = "refresh-cw", style = "primary", disabled = scanning, on_click = scan }
 ```
 
@@ -1714,7 +1712,7 @@ ui.button{ label = "Scan", icon = "refresh-cw", style = "primary", disabled = sc
 
 #### ui.link
 
-```lua
+```luau
 ui.link{ label = "Open the log", icon = "scroll-text", disabled = not has_log, on_click = open_log }
 ```
 
@@ -1722,7 +1720,7 @@ An action in a line of its own, drawn as a link with the accent color: for what 
 
 #### ui.input
 
-```lua
+```luau
 ui.input{
 	key = "filter", search = true, placeholder = "Filter files",
 	value = filter,                              -- optional
@@ -1735,13 +1733,13 @@ Without `value` the field keeps what the person types and the script only hears 
 
 #### ui.toggle
 
-```lua
+```luau
 ui.toggle{ key = "grouped", label = "Group by language", value = grouped, on_change = function(on) grouped = on end }
 ```
 
 #### ui.select
 
-```lua
+```luau
 ui.select{
 	key = "mode", placeholder = "Mode", value = mode,
 	options = { "fast", "careful", { value = "x", label = "Experimental" } },
@@ -1751,14 +1749,14 @@ ui.select{
 
 #### ui.progress
 
-```lua
+```luau
 ui.progress{ value = 0.4, label = "Indexing" }    -- 0 to 1
 ui.progress{ label = "Waiting for the server" }    -- no value: a quiet loading note
 ```
 
 #### ui.empty
 
-```lua
+```luau
 ui.empty{
 	icon = "inbox", title = "Nothing here yet", hint = "Open a file to start.",
 	action = { label = "Open file", icon = "file", on_click = open },
@@ -1767,7 +1765,7 @@ ui.empty{
 
 #### ui.divider
 
-```lua
+```luau
 ui.divider()
 ```
 
@@ -1775,7 +1773,7 @@ ui.divider()
 
 #### ui.table
 
-```lua
+```luau
 ui.table{
 	key = "files",
 	columns = {
@@ -1806,7 +1804,7 @@ Selecting works as in a [list](#uilist-and-uirow) with the pointer: a click sele
 
 #### ui.markdown
 
-```lua
+```luau
 ui.markdown{ content = "# Notes\n\nSee [the guide](docs/guide.md) or [run it](command:acme.notes.run).\n" }
 ui.markdown("A paragraph with a [link](https://example.com).")
 ```
@@ -1815,7 +1813,7 @@ Markdown as the markdown preview draws it: headings, lists, tables, task lists, 
 
 #### ui.code
 
-```lua
+```luau
 ui.code{ content = "fn main() {\n    println!(\"hi\");\n}", language = "Rust" }
 ui.code{ content = snippet, language = "Rust", line_numbers = true, first_line = 42 }
 ```
@@ -1824,7 +1822,7 @@ A block of code, highlighted with the colors of the editor and read-only. `langu
 
 #### ui.image
 
-```lua
+```luau
 ui.image{ src = "assets/logo.svg", width = 96, alt = "The logo" }   -- a file of the extension folder
 ui.image{ src = "project:docs/screenshot.png" }                      -- a file of the project
 ui.image{ svg = [[<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>]] }
@@ -1835,7 +1833,7 @@ Give exactly one of `src`, `svg` and `data`. A `src` is a relative path with `/`
 
 #### ui.chart
 
-```lua
+```luau
 ui.chart{ type = "line", values = { 3, 5, 4, 8, 9, 7 }, labels = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" } }
 ui.chart{
 	type = "bar", height = 180, unit = "%",
@@ -1852,7 +1850,7 @@ ui.chart{ type = "spark", values = recent_counts }
 
 #### ui.stat
 
-```lua
+```luau
 ui.stat{ label = "Open issues", value = "42", delta = "-6 this week", tone = "success", spark = { 50, 49, 47, 48, 44, 42 } }
 ```
 
@@ -1860,7 +1858,7 @@ A number that matters: a quiet label, the value large, a `delta` tinted by `tone
 
 #### ui.badge and ui.kbd
 
-```lua
+```luau
 ui.badge{ label = "beta", tone = "warning", icon = "flask-conical" }
 ui.kbd("Ctrl+Shift+P")
 ```
@@ -1873,7 +1871,7 @@ Elements go top to bottom. These put them somewhere else. Each takes its element
 
 #### ui.stack
 
-```lua
+```luau
 ui.stack{ horizontal = true, gap = 8, wrap = true, align = "center", padding = 12,
 	ui.button{ label = "Run" }, ui.badge{ label = "3" }, ui.text("Ready") }
 ```
@@ -1882,7 +1880,7 @@ A line of elements: one under the other, or with `horizontal = true` side by sid
 
 #### ui.columns
 
-```lua
+```luau
 ui.columns{ gap = 16, weights = { 2, 1, 1 }, board_column("todo"), board_column("doing"), board_column("done") }
 ```
 
@@ -1890,7 +1888,7 @@ Elements side by side that share the width, each as wide as its `weight` says co
 
 #### ui.split
 
-```lua
+```luau
 ui.split{ direction = "horizontal", size = 260, min = 160, ui.stack{ files }, ui.stack{ editor } }
 ui.split{ direction = "vertical", share = 0.3, top, bottom }
 ```
@@ -1899,7 +1897,7 @@ Two panes with a divider the person drags (a double click puts it back). `direct
 
 #### ui.tabs
 
-```lua
+```luau
 ui.tabs{ key = "main", selected = current, on_change = function(key) current = key end, tabs = {
 	{ key = "files", label = "Files", icon = "files", badge = 12, content = files_view() },
 	{ key = "log", label = "Log", content = { ui.text("..."), log_list } },
@@ -1916,7 +1914,7 @@ A [page](#pages) whose tree is just one `ui.split`, `ui.columns`, `ui.stack` or 
 
 #### ui.field and ui.form
 
-```lua
+```luau
 ui.form{
 	ui.field{ label = "Name", required = true, error = name_error, hint = "Shown in the tab.",
 		ui.input{ key = "name", value = name, on_change = function(text) name = text end } },
@@ -1936,13 +1934,18 @@ An element is a plain table: no styles, colors, sizes or custom drawing, so ever
 A page is a tab of the editor area that an extension fills: a dashboard, a board, a tool. It is described with the same elements as a view, drawn by the same code and updated the same way (the script runs on its own thread, Vireo draws what it last described and compares trees, so nothing moves that did not change), and it has everything a tab has: it can be split, dragged, pinned, and it comes back with the session. A view lives in the sidebar or the panel and is for glancing; a page has the room for the work.
 
 ```toml
+id = "acme.pulse"
+name = "Project Pulse"
+version = "1.0.0"
+main = "init.luau"
+
 [[pages]]
 id = "acme.pulse.dashboard"
 title = "Project Pulse"
 icon = "activity"
 ```
 
-```lua
+```luau
 vireo.pages.register("acme.pulse.dashboard", function(page)
 	return ui.columns{
 		ui.stat{ label = "Files", value = tostring(#files) },
@@ -1951,12 +1954,12 @@ vireo.pages.register("acme.pulse.dashboard", function(page)
 end)
 ```
 
-```lua
+```luau signature
 vireo.pages.register(id, render, options?)
 ```
 Says what a page declared in `extension.toml` shows. `render(page)` is called when the tab is first drawn and after anything done in it, as for a view; `page` is the same table a view's render function receives, with `page.id`, `page:refresh()`, `page:render(tree)` and the members below. `options` is `{ on_close }`, see below.
 
-```lua
+```luau signature
 vireo.pages.open(id, options?)
 ```
 Opens the page in a tab, or brings its tab forward. The palette lists each declared page as `<extension name>: <title>`, so people can open it without a command; `open` is for a command, a button or an event of your own. `options` is `{ title, icon, instance, render, on_close }`:
@@ -1966,7 +1969,7 @@ Opens the page in a tab, or brings its tab forward. The palette lists each decla
 - `render` makes a page the manifest does not declare. Its id starts with the extension's, and it is not restored with the session.
 - `on_close(page)` runs when a tab of the page is closed, whether the person closed it or the script did with `page:close()`: it is the place to stop what the page started, or to remember that it is closed. It is the same function for every tab of the page, and `page.instance` tells which; a page opened again without `on_close` keeps the one it had. A tab that was restored and has not been drawn yet has nothing to tell. The page's `document` is gone by then.
 
-```lua
+```luau
 vireo.commands.register("acme.pulse.open", function()
 	vireo.pages.open("acme.pulse.dashboard")
 end)
@@ -1994,6 +1997,10 @@ Pages declared in the manifest are restored where they were when Vireo starts ag
 When the elements are not enough, a page can be a web page of the extension's own, shown in a tab by the web view of Vireo's browser. It needs the `webview` permission, and the web view starts only when such a tab is opened.
 
 ```toml
+id = "acme.graph"
+name = "Graph"
+version = "1.0.0"
+main = "init.luau"
 permissions = ["webview"]
 
 [[pages]]
@@ -2002,7 +2009,7 @@ title = "Graph"
 webview = "web/index.html"
 ```
 
-```lua
+```luau
 vireo.webview.register("acme.graph.view", {
 	on_message = function(message, panel)
 		if message.type == "ready" then
@@ -2012,17 +2019,17 @@ vireo.webview.register("acme.graph.view", {
 })
 ```
 
-```lua
+```luau signature
 vireo.webview.register(id, handlers)
 ```
 Says who hears a web page declared in the manifest. `handlers` is `{ on_message, on_document, on_close }`, all optional: `on_message(message, panel)` runs when the page posts a message, with the message as a value and the `panel`, the table a page's script receives (see [Pages](#pages)) with `panel:post(message)` besides; `on_document(panel)` runs when the document of an editor changed by something else; `on_close(panel)` runs when its tab is closed.
 
-```lua
+```luau signature
 vireo.webview.open(options)
 ```
 Opens a web page that the manifest does not declare, or a declared one with other content. `options` is `{ id, title, icon, instance, html, file, on_message, on_document, on_close }`: give `html`, a document as text, or `file`, an HTML file of the extension folder, and the same functions as `register`.
 
-```lua
+```luau
 vireo.webview.open{ id = "acme.graph.preview", title = "Preview", html = "<h1>Hello</h1>",
 	on_message = function(message, panel) vireo.log(message.type) end }
 ```
@@ -2041,7 +2048,7 @@ and the theme as CSS variables on `:root`, which follow the interface when it ch
 
 **After a restart.** A tab of a declared page (`webview = "..."` in the manifest) comes back as it was, with the extension's file. A tab of a page that a script opened with `html` has no file to come back with: Vireo keeps the tab, its place and its title, and leaves it empty. The extension gives it its page by opening the same `id` (and `instance`) again when it starts, which fills that tab instead of making a new one, and does not take the keys from the tab the person was in. An extension that wants its panel back keeps in `vireo.storage` that it was open, and opens it again on activation:
 
-```lua
+```luau
 local function open_preview()
 	vireo.storage.set("preview", true, "workspace")
 	vireo.webview.open{ id = "acme.graph.preview", title = "Preview", html = render(),
@@ -2055,7 +2062,7 @@ if vireo.storage.get("preview", "workspace") then open_preview() end   -- on act
 
 A tab that nothing fills shows that it waits for the extension, and can be closed. A script that wants a closed panel to stay closed clears the flag in `on_close`:
 
-```lua
+```luau
 vireo.webview.open{ id = "acme.graph.preview", title = "Preview", html = render(),
 	on_message = on_preview_message,
 	on_close = function() vireo.storage.set("preview", false, "workspace") end }
@@ -2068,6 +2075,11 @@ vireo.webview.open{ id = "acme.graph.preview", title = "Preview", html = render(
 An extension can open the files of a type in a page of its own instead of the text editor: a board for `*.board.json`, a table for `*.csv`, a preview for a drawing format. A `[[editors]]` entry binds names to a page, and the page reads and writes the file through its `document`.
 
 ```toml
+id = "acme.board"
+name = "Board"
+version = "1.0.0"
+main = "init.luau"
+
 [[pages]]
 id = "acme.board.main"
 title = "Board"
@@ -2082,7 +2094,7 @@ default = true
 
 `patterns` match the name of the file, ignoring case, not its path. With `default = true` opening such a file, from the explorer, a search or a link, shows this page instead of the text editor; without it the text editor opens as always. Either way **File: Open With…** lists the text editor and every editor of the file's type, and opens the file in the one chosen. There is a tab for each file: the page's render function is called for each with `page.instance` the path of the file.
 
-```lua
+```luau
 vireo.pages.register("acme.board.main", function(page)
 	local document = page.document
 	local board = vireo.json.decode(document:text())
@@ -2144,3 +2156,44 @@ Waiting costs nothing: a script that has finished its handler is asleep until th
 A call that takes 200 ms or more is slow. It is not stopped, only counted, and the call limit of 2 s stays what ends a script that runs away. When three calls of one extension are slow within a minute Vireo puts a quiet warning in the status bar, `<extension> is slow`, which opens the monitor; looking at the page takes it away until the extension is slow again. `Limits::slow_call` and `Limits::slow_limit` set both numbers. `Request::SlowExtension` carries the warning to the interface, once for each time it starts.
 
 Slow calls run on the extension's own thread, so they never freeze the editor, but a language provider that answers late loses its answer, and a command that spins keeps the extension from its other work. The usual causes are work on the whole document in a handler of `change`, a loop that reads files one by one where `vireo.workspace.find_files` and a single read would do, and a provider that builds what it could cache.
+
+## Embedding the host
+
+For the interface that hosts extensions, not for authors.
+
+```rust
+let (extensions, errors) = vireo_extensions::load_dir(&extensions_dir);
+let host = Host::new(|request| forward_to_ui(request)); // runs on extension threads
+host.register(&extensions);
+host.activate_on_startup();
+host.run_command("acme.word-count.count", context)?;
+host.emit(Event::Saved { file, language });
+```
+
+Every activated extension owns a Luau VM on a thread named `ext-<id>`, fed by a queue of jobs, so a slow script never blocks the caller or another extension. Methods return quickly; script failures arrive as `Request::ScriptError` and leave the extension usable. `Host::deactivate(id)` stops one extension, interrupting a script that is running, and `deactivate_all` stops them all; `Host` stops and joins all threads on drop.
+
+The interface tells the host what scripts may read, and answers their questions:
+
+| Call | Purpose |
+| --- | --- |
+| `set_editor(Option<EditorSnapshot>)` | the active editor; the text is a shared rope, so this is cheap. Call it before emitting the event that reports the change |
+| `set_folders(Vec<Folder>)` | the open folders, the first being the project; a `Folder` is its path and the `vireo_fs::Fs` its files are read through, which for a folder on another machine is that machine's |
+| `set_workspace_file(Option<PathBuf>)` | the file the open workspace is saved in; what `vireo.storage` keeps for the workspace follows it |
+| `set_settings(id, values)` | what people set for an extension's settings; changed keys reach the script as `setting` events |
+| `answer(&Token, Result<Value, String>)` | the answer to a `Request` that carries a `Token` (a notification with actions, `Pick`, `Input`, `ReadClipboard`, `Edit` with a callback) |
+| `set_storage_dir(PathBuf)` | where `vireo.storage` keeps its files, one folder per extension; without it nothing is kept between runs |
+| `view_event(view_id, ViewEvent, seq)` | what people do with a view: `Show` when it comes on screen (which starts the extension if need be), `Run` with a handler id from the tree when they use an element, `Expand` when a lazy row opens or closes. `seq` numbers the events; the update that reflects one carries it back |
+| `emit(Event)` | `Opened`, `Saved`, `Changed`, `ActiveEditorChanged`, `SelectionChanged` |
+| `files_changed(Vec<PathChange>)` | what changed in the open folders, once for a burst; woken only for the extensions that watch |
+| `terminal_event(id, terminal, TerminalEvent)` | what a terminal a script started printed, or that it ended |
+| `cancel_progress(id, notice)` | the person cancelled a progress notice |
+| `test_request(provider, TestRequest)` | asks a test provider to list its tests, run some or stop a run; it answers with `TestsListed`, `TestResults` and `TestJobEnded` |
+| `profile(id)`, `profiles()` | what a running extension has cost: activation time, calls, total and longest call time, memory |
+| `activity(id)`, `activities()` | everything the monitor of running extensions shows: that cost, what started the extension, what it holds, its last minute, the calls that were slow and its latest errors |
+| `begin_capture(id)`, `end_capture(id)` | counts the calls of a running extension by the function that was entered (a command, an event handler, a provider, a view) and returns them, the costliest first |
+| `resolve_debug_config(type, config)` | lets the script of the extension that declares a debugger fill in a configuration before its session starts; resolves to the configuration, or to nothing when the script gave the session up |
+| `debug_event(id, DebugEvent)` | tells the extension what happened in a session of one of its debuggers |
+
+Views arrive as `Request::ViewUpdate`: an `Arc<ViewTree>` (the same `Arc` while nothing changed) or the message of a failure. `Request::ViewBadge` sets or clears the count on a view's icon.
+
+`Changed` and `SelectionChanged` fire often: the sender should wait for a pause or a beat, and the host queues at most one of each per extension. An extension that did not subscribe to an event is never woken for it.
