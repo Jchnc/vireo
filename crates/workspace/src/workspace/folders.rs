@@ -283,6 +283,8 @@ impl Workspace {
             self.reset_bookmarks(cx);
             self.reload_folder_settings(false, window, cx);
         }
+        // Scripts read which folders are open, and they were told before this change.
+        self.publish_to_extensions(cx);
         self.save_session(cx);
         self.sync_window_title(window, cx);
         cx.notify();
