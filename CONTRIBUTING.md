@@ -8,8 +8,9 @@ Install the toolchain pinned in `rust-toolchain.toml` (`rustup` does this on fir
 git config core.hooksPath .githooks
 ```
 
-The hooks run:
+On Linux, install the libraries the README lists first, and build with `RUST_FONTCONFIG_DLOPEN=1` so that fontconfig is not linked. The Linux job of CI is not required yet (see `.github/workflows/ci.yml`); a change that touches platform code should still pass it.
 
+The hooks run:
 - `pre-commit`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
 - `commit-msg`: validates the Conventional Commits format and rejects `Co-authored-by` trailers.
 - `pre-push`: `cargo test --workspace` and `cargo deny check`.
@@ -50,7 +51,7 @@ build(repo): pin rust toolchain to 1.99.1
 
 ## Releasing
 
-A release is a tag. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds with `cargo xtask dist`, and publishes a GitHub Release with the portable zip, the installer, `SHA256SUMS.txt` and, when signing is set up, the signed update feed `feed.json`. The text of the release is the message of the tag followed by the section of that version in `CHANGELOG.md`. Only a tag on `main` is released, and the workflow checks that the tag is annotated, that its version is the one in `[workspace.package]` of `Cargo.toml`, and that the changelog has a section for it.
+A release is a tag. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds with `cargo xtask dist` on Windows and on Linux, and publishes a GitHub Release with the portable zip, the installer, the Linux archive `Vireo-<version>-x86_64-linux.tar.gz`, `SHA256SUMS.txt` (the sums of all three) and, when signing is set up, the signed update feed `feed.json`. The text of the release is the message of the tag followed by the section of that version in `CHANGELOG.md`. Only a tag on `main` is released, and the workflow checks that the tag is annotated, that its version is the one in `[workspace.package]` of `Cargo.toml`, and that the changelog has a section for it.
 
 ### Once: the signing key
 

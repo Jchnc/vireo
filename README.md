@@ -12,7 +12,7 @@ GPU-rendered, extensible in Luau, and as comfortable on a remote host as on your
 [![Release](https://img.shields.io/github/v/release/Jchnc/vireo?sort=semver&style=flat-square&label=release&color=3d6fe0)](https://github.com/Jchnc/vireo/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-3d6fe0?style=flat-square)](#license)
 [![Rust](https://img.shields.io/badge/rust-1.99-3d6fe0?style=flat-square&logo=rust&logoColor=white)](rust-toolchain.toml)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-3d6fe0?style=flat-square)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-3d6fe0?style=flat-square)](#requirements)
 [![Last commit](https://img.shields.io/github/last-commit/Jchnc/vireo?style=flat-square&color=3d6fe0)](https://github.com/Jchnc/vireo/commits/main)
 
 [Highlights](#highlights) · [Getting started](#getting-started) · [Documentation](#documentation) · [Extensions](docs/extensions/README.md) · [Architecture](ARCHITECTURE.md)
@@ -30,10 +30,10 @@ Vireo is a desktop editor built from scratch on [GPUI](https://www.gpui.rs). The
 | Debug console receiving 40,000 lines per second | 3.8 ms median frame |
 | Idle window | 0.3 to 0.7% of one core |
 
-**Download** the installer or the portable zip from [Releases](https://github.com/Jchnc/vireo/releases/latest), or [build it yourself](#getting-started).
+**Download** the installer or the portable zip for Windows, or the archive for Linux, from [Releases](https://github.com/Jchnc/vireo/releases/latest), or [build it yourself](#getting-started).
 
 > [!NOTE]
-> Vireo is in active development ahead of 1.0. Windows 10 and 11 are supported today; the core is platform-independent, and macOS and Linux are next.
+> Vireo is in active development ahead of 1.0. Windows 10 and 11 are supported today. Linux (x86_64, X11 and Wayland) is a preview: it builds, ships and is tested in CI, but it has had far less use than Windows, and the browser tab and the web pages of extensions are not available there yet ([what differs](docs/user-guide.md#linux)). macOS is next.
 
 ## Highlights
 
@@ -78,9 +78,15 @@ Extensions are published to registries you host yourself, as signed packages wit
 
 ### Requirements
 
-- Windows 10 or 11, x64.
 - [Rust](https://rustup.rs). The toolchain pinned in `rust-toolchain.toml` is installed automatically.
-- Visual Studio Build Tools with the **Desktop development with C++** workload.
+- **Windows 10 or 11, x64**, with Visual Studio Build Tools and its **Desktop development with C++** workload.
+- **Linux, x86_64**, on X11 or Wayland, with a GPU driver that has Vulkan or OpenGL 3.3 (Mesa is enough). To build, a C and C++ compiler, CMake, and the development files of the X client and keyboard libraries. On Debian and Ubuntu:
+
+  ```sh
+  sudo apt install build-essential cmake pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libwayland-dev
+  ```
+
+  Set `RUST_FONTCONFIG_DLOPEN=1` when building so that fontconfig is loaded when Vireo runs, not linked; without it, also install `libfontconfig-dev`. To run, a font such as DejaVu or Noto and, for saved passwords, a Secret Service provider such as GNOME Keyring or KWallet.
 
 ### Build and run
 
@@ -98,7 +104,9 @@ Pass a file or folder to open it: `cargo run --release -p vireo-app -- path/to/p
 cargo xtask dist
 ```
 
-This builds a portable zip and, when [Inno Setup 6](https://jrsoftware.org/isdl.php) is installed, a per-user installer that needs no administrator rights. See [Installing and updating](docs/user-guide.md#installing-and-updating) for the details.
+On Windows this builds a portable zip and, when [Inno Setup 6](https://jrsoftware.org/isdl.php) is installed, a per-user installer that needs no administrator rights. See [Installing and updating](docs/user-guide.md#installing-and-updating) for the details.
+
+On Linux it builds `Vireo-<version>-x86_64-linux.tar.gz`: the program, its licenses, a desktop entry, the icons and an `install.sh` that installs for you or for everyone and removes it again. [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) must be installed on both systems, as it writes the licenses of the dependencies.
 
 ## Documentation
 

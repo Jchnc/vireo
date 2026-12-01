@@ -635,6 +635,21 @@ Your own are JSON files in the `icon-themes` folder next to your color themes (`
 
 An icon is the name of an entry of `icons`, or else the name of a Lucide icon that Vireo carries (`file-code`, `folder-git-2`, ...). An entry of `icons` is a Lucide icon (`lucide`) or an SVG file beside the theme (`svg`, at most 64 KiB, drawn in one color: only where it paints matters, and partly transparent shapes make lighter areas). A color is a slot of the color theme's palette (`red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `violet`, `pink` or `neutral`), so the icon follows the color theme, or a fixed `#rrggbb`. A file takes the first icon that says so, in this order: its whole name (`file_names`, ignoring case), a pattern (`file_globs`, tried in order; `*` stands for any run of characters, `?` for one and `{a,b}` for either), its extension (`file_extensions`; `d.ts` is tried before `ts`), its language (`languages`, which reaches files that an extension's file associations gave a language), and finally `file`. A folder takes the icon of its name from `folder_names` or `folder_names_open`, and a folder with no open icon keeps its closed one, or else `folder` and `folder_open`. Vireo writes `icon-theme.schema.json` next to your icon themes for editors that validate JSON; files that do not load are reported in the log and skipped.
 
+## Linux
+
+Vireo runs on Linux (x86_64) on X11 and Wayland, as a preview: it is built and tested there by the same checks as on Windows, but it has had less use. It needs a GPU driver with Vulkan or OpenGL 3.3 (Mesa is enough), and the Download page's archive says what else (fontconfig and a font; a Secret Service provider for saved passwords). What works as on Windows is everything the guide describes, with Ctrl as the main key. What differs:
+
+- **Files and folders.** The configuration folder is `$XDG_CONFIG_HOME/vireo` or else `~/.config/vireo` (settings, themes, extensions, `connections.json` and the logs); `VIREO_CONFIG_DIR` points Vireo at another one. File names are case sensitive there, and the explorer treats them so. Line endings of a new file are `
+`.
+- **Dialogs and the system.** Open and save dialogs and Reveal in File Manager go through the desktop portal (`xdg-desktop-portal` and the backend of your desktop, which GNOME, KDE and most others install); without one Vireo says so instead of opening a dialog. Links and Open with System Application use `xdg-open`.
+- **The window.** Where the compositor leaves the frame to the application, as GNOME does on Wayland, Vireo draws its own title bar buttons and window border; elsewhere it uses the system's. A launch while Vireo runs hands its folder or file to the running window through a socket in `$XDG_RUNTIME_DIR`, as the second launch does on Windows.
+- **Terminal and tasks.** The terminal starts `$SHELL`, or else `/bin/sh`, in the open folder; bash, zsh and fish are quoted for correctly, and a task's command line is run by that shell with `-c`. A test run that is stopped, a `process.run` of an extension that times out and a debug adapter that has to be killed end the programs they started too, not only the first.
+- **Saved passwords** go to the Secret Service over D-Bus (GNOME Keyring, KWallet, KeePassXC). Without one running, Vireo cannot keep them and asks for the password each time.
+- **Fonts.** Text drawn into a picture, such as an exported whiteboard, uses the font family it names when fontconfig lists it (`fc-list`), and else DejaVu, Liberation or Noto.
+- **Browser and web pages.** The browser tab, the device preview and the web pages and panels of extensions need a web view, and Linux has none yet: web links open in your own browser, the dev servers a terminal announces are not offered in a tab, and a page of an extension says that web pages are not available here. Everything else of extensions works, including views, custom editors and language packs.
+- **Updates.** Vireo does not update itself: with an update feed configured it tells you that a newer version is out and shows its notes, and you download it from the release page.
+- **Crashes.** A panic is written to `crash.log` in the configuration folder; a crash of the process itself (a stack overflow, a signal) is not recorded yet, only that the run never ended in `sessions.log`.
+
 ## Installing and updating
 
 ### Extension gallery
@@ -656,6 +671,16 @@ The installer is made with [Inno Setup 6](https://jrsoftware.org/isdl.php) from 
 
 The program carries the icon of `crates/app/resources/vireo.ico`, drawn from the two SVG files beside it by `cargo xtask icon`; version information; and a manifest that makes it per-monitor DPI aware (version 2), long path aware and UTF-8, and declares Windows 10 and 11 support. The release build is a window application, so double-clicking it opens no console. `--version 1.2.3` (or `VIREO_VERSION`) sets the version that the program, the version resource and the file names carry; it defaults to the version of the workspace. `vireo --version` prints it. The repository builds its releases on GitHub when a tag is pushed (see [Releasing](../CONTRIBUTING.md#releasing)).
 
+### Packaging for Linux
+
+`cargo xtask dist` on Linux builds `Vireo-<version>-x86_64-linux.tar.gz` and `SHA256SUMS.txt` into `dist` under the target folder. The archive unpacks to one folder:
+
+- `vireo`, the program, which runs from where it is.
+- `install.sh`, which installs for the current user under `~/.local`, for everyone under `/usr/local` when run as root, or under `--prefix DIR`, and removes it again with `--uninstall`. It copies the program, the desktop entry (with the program's whole path in `Exec`, so a launcher without the folder in its `PATH` still finds it), the icons at 16 to 512 pixels and the licenses, refreshes the desktop and icon caches when their tools are there, and touches nothing else.
+- `share/applications/vireo.desktop` and `share/icons/hicolor/...` (the icon as PNG and SVG), for packagers who install the files themselves; `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-LICENSES.html` and a `README.txt`.
+
+The command needs `cargo install cargo-about` for the licenses, and the libraries of the README's requirements. It makes no installer and no update feed, since a Linux copy does not update itself. The release workflow builds the archive on Ubuntu 22.04 so that it runs on that system's C library or a newer one. The files of the package are in `packaging/linux`.
+
 ### Updates
 
 Vireo looks for a newer version a little after it starts and every six hours, and from Help, Check for Updates. It does so only where there is a feed to look at: `update.feed_url` in the settings (Updates page), or else the address built into the program from the variable `VIREO_UPDATE_FEED_URL` when it was built. With neither, or with `update.channel` set to `none`, Vireo makes no network request at all.
@@ -669,7 +694,7 @@ A newer version is downloaded in the background into the temporary folder, conti
 
 - a copy set up by the installer runs the new installer silently, which replaces the program and starts it again;
 - a portable copy (the one with `vireo.portable` beside it) unpacks the zip next to itself and a helper, a copy of the program that runs without a window, swaps the files in once Vireo has quit, undoes the swap if any file cannot be replaced, and starts the new version;
-- a copy built from the sources hears of updates, and shows their notes, but does not change its own files.
+- a copy built from the sources hears of updates, and shows their notes, but does not change its own files. A Linux copy is always of this kind.
 
 #### The feed
 
