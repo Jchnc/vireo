@@ -2,7 +2,9 @@
 //! drawing that is exported as a picture, and words that are turned, which a window cannot draw
 //! turned itself.
 
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// The file of the font family `family` that the system has installed, or else a font the system
 /// has for plain text (see [`system_font_file`](crate::system_font_file)). `None` when there is
@@ -46,9 +48,47 @@ fn installed(family: &str) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-#[cfg(not(windows))]
+/// Where Unix lists its fonts: fontconfig answers for the family, and what it hands back for one
+/// that is not installed is another font, which [`from_fontconfig`] tells from a match.
+#[cfg(unix)]
+fn installed(family: &str) -> Option<PathBuf> {
+    let output = std::process::Command::new("fc-match")
+        .args(["--format", "%{family}|%{file}"])
+        .arg(family)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    from_fontconfig(family, &String::from_utf8_lossy(&output.stdout)).filter(|file| file.is_file())
+}
+
+#[cfg(not(any(windows, unix)))]
 fn installed(_family: &str) -> Option<PathBuf> {
     None
+}
+
+/// The file in the answer of `fc-match --format '%{family}|%{file}'`, when the font it names is
+/// `family` itself. A font lists its family under several names, separated by commas, and a
+/// request for a family that is missing is answered with the closest font, which does not
+/// count. Only the files a picture can be drawn with count: `.ttf`, `.otf` and `.ttc`.
+#[cfg(any(unix, test))]
+fn from_fontconfig(family: &str, answer: &str) -> Option<PathBuf> {
+    let (families, file) = answer.trim().split_once('|')?;
+    let wanted = family.trim().to_lowercase();
+    let named = families
+        .split(',')
+        .any(|name| name.trim().to_lowercase() == wanted);
+    let file = PathBuf::from(file.trim());
+    let drawable = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["ttf", "otf", "ttc"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        });
+    (named && drawable).then_some(file)
 }
 
 /// The file in `fonts`, each listed under the name the system gives it, that is the regular face
@@ -117,6 +157,28 @@ mod tests {
             best_match("Segoe UI Variable Text", &fonts),
             Some(Path::new("SegUIVar.ttf"))
         );
+    }
+
+    #[test]
+    fn fontconfig_answers_for_the_family_asked_for() {
+        let answer =
+            "DejaVu Sans,DejaVu Sans Book|/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf\n";
+        assert_eq!(
+            from_fontconfig("dejavu sans", answer),
+            Some(PathBuf::from(
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+            ))
+        );
+        assert_eq!(from_fontconfig("Inter", answer), None);
+    }
+
+    #[test]
+    fn fontconfig_files_a_picture_cannot_use_are_ignored() {
+        assert_eq!(
+            from_fontconfig("Fixed", "Fixed|/usr/share/fonts/misc/6x13.pcf.gz"),
+            None
+        );
+        assert_eq!(from_fontconfig("Fixed", "garbage"), None);
     }
 
     #[test]

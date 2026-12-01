@@ -42,8 +42,19 @@ pub fn system_font_file() -> Option<PathBuf> {
         PathBuf::from("/usr/share/fonts/truetype/dejavu"),
         PathBuf::from("/usr/share/fonts/TTF"),
         PathBuf::from("/usr/share/fonts/dejavu"),
+        PathBuf::from("/usr/share/fonts/truetype/liberation"),
+        PathBuf::from("/usr/share/fonts/liberation"),
+        PathBuf::from("/usr/share/fonts/truetype/noto"),
+        PathBuf::from("/usr/share/fonts/noto"),
     ]);
-    let names = ["segoeui.ttf", "arial.ttf", "Arial.ttf", "DejaVuSans.ttf"];
+    let names = [
+        "segoeui.ttf",
+        "arial.ttf",
+        "Arial.ttf",
+        "DejaVuSans.ttf",
+        "LiberationSans-Regular.ttf",
+        "NotoSans-Regular.ttf",
+    ];
     folders
         .flat_map(|folder| names.map(|name| folder.join(name)))
         .find(|file| file.is_file())
