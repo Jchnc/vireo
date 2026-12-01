@@ -8,10 +8,12 @@ mod extension;
 mod go;
 mod jvm;
 mod launch;
+mod reporting;
 mod session;
 
-pub(super) use self::explorer::launch_for_cases;
+pub(super) use self::explorer::sessions_for_cases;
 pub(super) use self::launch::{Launch, launch_for};
+pub(super) use self::reporting::Remaining;
 
 use std::path::{Path, PathBuf};
 
@@ -108,6 +110,8 @@ pub(super) struct DebugState {
     test_task: Option<crate::tasks::Task>,
     /// The folder the session that is going on, or the last one, is for.
     running_in: Option<PathBuf>,
+    /// The run of the Test Explorer's tests that is being debugged.
+    tests: Option<reporting::TestDebug>,
 }
 
 impl Workspace {
@@ -134,6 +138,7 @@ impl Workspace {
             last: None,
             test_task: None,
             running_in: None,
+            tests: None,
         }
     }
 

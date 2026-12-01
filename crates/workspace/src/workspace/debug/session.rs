@@ -598,6 +598,8 @@ impl Workspace {
         }
         // Dropping the session asks the adapter to end.
         drop(had);
+        // What the tests printed is final, and the executables that were to follow are given up.
+        self.finish_test_debugging(cx);
         self.debug.breakpoints.forget_session();
         if announce && was_on {
             self.debug.console.update(cx, |console, cx| {
@@ -657,6 +659,9 @@ impl Workspace {
                         console.print(&output.output, tone, cx);
                     }
                 });
+                if stream {
+                    self.debug_test_output(&output.output, cx);
+                }
             }
             Event::Stopped(stop) => {
                 if let Some(target) = self.target_mut(at) {
@@ -689,7 +694,14 @@ impl Workspace {
                     .console
                     .update(cx, |console, cx| console.print(&text, Tone::Note, cx));
             }
-            Event::Terminated if at.target == FIRST => self.end_debug_session(true, cx),
+            Event::Terminated if at.target == FIRST => {
+                // The program ended by itself: the executables of the tests that are left follow.
+                let rest = self.take_remaining_tests();
+                self.end_debug_session(true, cx);
+                if let Some(rest) = rest {
+                    self.debug_test_sessions(rest, window, cx);
+                }
+            }
             Event::Breakpoint(changed) => {
                 self.debug.breakpoints.changed(&changed.breakpoint);
                 self.sync_breakpoint_marks(cx);

@@ -8,7 +8,7 @@ use vireo_editor_view::{EditorView, RunAction, RunState as ItemState, Runnable, 
 use vireo_language::scan;
 use vireo_ui::gpui::{AppContext as _, ClipboardItem, Context, Entity, Window};
 
-use super::super::debug::launch_for_cases;
+use super::super::debug::{Remaining, sessions_for_cases};
 use super::{Origin, RunState, notify, shell_of_tasks};
 use crate::tasks::runnable::resolve::{Resolved, resolve};
 use crate::tasks::runnable::results;
@@ -160,7 +160,7 @@ impl Workspace {
             Self::copy_listed_command(&waiting.root, &cases, whole, window, cx);
         } else if waiting.action == RunAction::Debug {
             let whole = waiting.runnable.kind == RunnableKind::Group;
-            self.debug_listed_tests(&waiting.root, &cases, whole, false, window, cx);
+            self.debug_listed_tests(&waiting.root, (&cases, &indices), whole, false, window, cx);
         } else {
             self.run_tests(&waiting.root, &RunRequest::Chosen(indices), window, cx);
         }
@@ -172,17 +172,29 @@ impl Workspace {
     pub(in crate::workspace) fn debug_listed_tests(
         &mut self,
         root: &Path,
-        cases: &[TestCase],
+        tests: (&[TestCase], &[usize]),
         whole: bool,
         everything: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(runner) = cases.first().and_then(|case| runner::by_id(case.runner)) else {
+        let Some(first) = tests.0.first() else {
             return;
         };
-        match launch_for_cases(runner, root, cases, whole, everything) {
-            Ok(launch) => self.begin_debug(&launch, root, window, cx),
+        let Some(runner) = runner::by_id(first.runner) else {
+            return;
+        };
+        match sessions_for_cases(runner, root, tests, whole, everything) {
+            Ok(sessions) => self.debug_test_sessions(
+                Remaining {
+                    root: root.to_path_buf(),
+                    runner: runner.id(),
+                    project: first.project.clone(),
+                    queue: sessions.into(),
+                },
+                window,
+                cx,
+            ),
             Err(message) => notify(window, cx, &message),
         }
     }

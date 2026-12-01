@@ -113,34 +113,35 @@ pub(crate) enum Debugger {
 }
 
 impl Debugger {
-    /// Whether one debug session follows `cases`, which are of one tool: a Rust session runs
-    /// one test executable, which holds the tests of one crate of one package.
-    pub(crate) fn follows(self, cases: &[TestCase]) -> bool {
+    /// Whether one debug run follows `cases`, which are of one tool and one project: the tests
+    /// of a Rust or Go project are in several executables, which are debugged one after the
+    /// other, but the tests of two projects are not one run.
+    pub(crate) fn follows(cases: &[TestCase]) -> bool {
         let Some(first) = cases.first() else {
             return false;
         };
-        let same_place = cases
+        cases
             .iter()
-            .all(|case| case.runner == first.runner && case.project == first.project);
+            .all(|case| case.runner == first.runner && case.project == first.project)
+    }
+
+    /// Whether the tests `first` and `other`, of one tool and project, are run by one debug
+    /// session: a Rust session runs one test executable, which holds the tests of one crate of
+    /// one package, and a Go session the tests of one package.
+    pub(crate) fn shares_session(self, first: &TestCase, other: &TestCase) -> bool {
         match self {
-            Self::Cargo => {
-                same_place
-                    && cases
-                        .iter()
-                        .all(|case| case.unit == first.unit && crate_of(case) == crate_of(first))
-            }
-            Self::Delve => same_place && cases.iter().all(|case| case.unit == first.unit),
-            _ => same_place,
+            Self::Cargo => first.unit == other.unit && crate_of(first) == crate_of(other),
+            Self::Delve => first.unit == other.unit,
+            _ => true,
         }
     }
 
-    /// What a person is told when the tests chosen are more than one session follows.
-    pub(crate) fn one_at_a_time(self) -> &'static str {
-        match self {
-            Self::Cargo => "Debug the tests of one test executable at a time.",
-            Self::Delve => "Debug the tests of one Go package at a time.",
-            _ => "Debug the tests of one project at a time.",
-        }
+    /// Whether what the program prints in a debug session is what the tool's own run prints,
+    /// so that the tests' outcomes can be read from it: the human output of Rust's test harness
+    /// is. The other tools write reports to files, or the package line of Go that tells which
+    /// package the tests of an output are of, which a debugger does not run.
+    pub(crate) fn reports(self) -> bool {
+        self == Self::Cargo
     }
 }
 
@@ -464,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rust_session_follows_the_tests_of_one_crate_and_the_others_those_of_one_project() {
+    fn a_debug_run_follows_the_tests_of_one_project_and_a_session_those_of_one_executable() {
         let in_file = |unit: &str, file: &str| {
             let mut test = case("cargo", "", unit, "t");
             test.groups = vec![
@@ -477,17 +478,23 @@ mod tests {
         let mixed = [in_file("a", "src/lib.rs"), in_file("a", "tests/api.rs")];
         let other = [in_file("a", "src/lib.rs"), in_file("b", "src/lib.rs")];
 
-        assert!(Debugger::Cargo.follows(&lib));
-        assert!(!Debugger::Cargo.follows(&mixed));
-        assert!(!Debugger::Cargo.follows(&other));
-        assert!(!Debugger::Cargo.follows(&[]));
+        for run in [&lib, &mixed, &other] {
+            assert!(Debugger::follows(run));
+        }
+        assert!(!Debugger::follows(&[]));
+        // A session runs the tests of a crate of a package.
+        assert!(Debugger::Cargo.shares_session(&lib[0], &lib[1]));
+        assert!(!Debugger::Cargo.shares_session(&mixed[0], &mixed[1]));
+        assert!(!Debugger::Cargo.shares_session(&other[0], &other[1]));
         // The tools that are run in the one process do not care for the files.
-        assert!(Debugger::PythonModule("pytest").follows(&mixed));
+        assert!(Debugger::follows(&mixed));
+        assert!(Debugger::PythonModule("pytest").shares_session(&mixed[0], &mixed[1]));
+        assert!(Debugger::Cargo.reports() && !Debugger::Delve.reports());
         let elsewhere = [
             case("pytest", "", "pytest", "a"),
             case("pytest", "x", "pytest", "b"),
         ];
-        assert!(!Debugger::PythonModule("pytest").follows(&elsewhere));
+        assert!(!Debugger::follows(&elsewhere));
     }
 
     #[test]

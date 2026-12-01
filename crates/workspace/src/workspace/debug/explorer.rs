@@ -20,9 +20,56 @@ use crate::testing::model::TestCase;
 use crate::testing::runner::{self, Debugger, Selection, TestRunner};
 use crate::testing::{go, js};
 
-/// What debugs `cases`, which are all of one tool and project, as `runner` runs them: `whole`
-/// when they are the tests of units that are run whole, and `everything` when they are all of
-/// the tool's tests. `root` is the folder the tests were listed for.
+/// One debug session of a run of tests, and which of the explorer's tests it runs.
+pub(in crate::workspace) struct TestSession {
+    pub launch: Launch,
+    /// The positions of its tests in the explorer's suite.
+    pub indices: Vec<usize>,
+}
+
+/// What debugs `cases`, which are all of one tool and project, and sit at `indices` of the
+/// explorer's suite: a session for each executable that runs some of them, such as the library
+/// and the integration tests of a Rust crate, in the order of the first test of each.
+pub(in crate::workspace) fn sessions_for_cases(
+    runner: &dyn TestRunner,
+    root: &Path,
+    tests: (&[TestCase], &[usize]),
+    whole: bool,
+    everything: bool,
+) -> Result<Vec<TestSession>, String> {
+    let (cases, indices) = tests;
+    let Some(debugger) = runner.debugger() else {
+        return Err(format!("{} tests cannot be debugged.", runner.label()));
+    };
+    if !Debugger::follows(cases) {
+        return Err("Debug the tests of one tool and project at a time.".to_owned());
+    }
+    let mut groups: Vec<(Vec<TestCase>, Vec<usize>)> = Vec::new();
+    for (case, index) in cases.iter().zip(indices) {
+        match groups
+            .iter_mut()
+            .find(|(group, _)| debugger.shares_session(&group[0], case))
+        {
+            Some((group, positions)) => {
+                group.push(case.clone());
+                positions.push(*index);
+            }
+            None => groups.push((vec![case.clone()], vec![*index])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(group, indices)| {
+            launch_for_cases(runner, root, &group, whole, everything)
+                .map(|launch| TestSession { launch, indices })
+        })
+        .collect()
+}
+
+/// What debugs `cases`, which are all of one tool and project and are run by one session, as
+/// `runner` runs them: `whole` when they are the tests of units that are run whole, and
+/// `everything` when they are all of the tool's tests. `root` is the folder the tests were
+/// listed for.
 pub(in crate::workspace) fn launch_for_cases(
     runner: &dyn TestRunner,
     root: &Path,
@@ -33,10 +80,16 @@ pub(in crate::workspace) fn launch_for_cases(
     let Some(debugger) = runner.debugger() else {
         return Err(format!("{} tests cannot be debugged.", runner.label()));
     };
-    if !debugger.follows(cases) {
-        return Err(debugger.one_at_a_time().to_owned());
+    if !Debugger::follows(cases) {
+        return Err("Debug the tests of one tool and project at a time.".to_owned());
     }
     let first = &cases[0];
+    if !cases
+        .iter()
+        .all(|case| debugger.shares_session(first, case))
+    {
+        return Err("These tests are not run by one debug session.".to_owned());
+    }
     let dir = if first.project.is_empty() {
         root.to_path_buf()
     } else {
@@ -401,18 +454,56 @@ mod tests {
         assert_eq!(cargo.dir, Some(PathBuf::from("/p/tools/demo")));
     }
 
+    fn sessions(runner: &str, root: &Path, cases: &[TestCase]) -> Vec<(Launch, Vec<usize>)> {
+        let runner = runner::by_id(runner).expect("a runner");
+        let indices: Vec<usize> = (0..cases.len()).collect();
+        sessions_for_cases(runner, root, (cases, &indices), false, false)
+            .expect("sessions")
+            .into_iter()
+            .map(|session| (session.launch, session.indices))
+            .collect()
+    }
+
     #[test]
-    fn the_tests_of_two_executables_are_not_one_session() {
+    fn the_tests_of_two_executables_are_two_sessions_in_the_order_of_their_first_tests() {
         let cases = [
-            case("cargo", "demo", "src/lib.rs", "a"),
+            case("cargo", "demo", "src/lib.rs", "util::a"),
             case("cargo", "demo", "tests/api.rs", "b"),
+            case("cargo", "demo", "src/lib.rs", "util::c"),
         ];
 
+        // One session cannot run both, and says so.
         let error = launch("cargo", Path::new("/p"), &cases)
             .err()
             .expect("an error");
+        assert!(error.contains("one debug session"), "{error}");
+        let sessions = sessions("cargo", Path::new("/p"), &cases);
 
-        assert!(error.contains("one test executable"), "{error}");
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].1, [0, 2]);
+        assert_eq!(sessions[1].1, [1]);
+        let crates: Vec<(Select, Vec<String>)> = sessions
+            .iter()
+            .map(|(launch, _)| match launch {
+                Launch::Cargo(cargo) => (cargo.build.select.clone(), cargo.args.clone()),
+                _ => panic!("a cargo launch"),
+            })
+            .collect();
+        assert_eq!(crates[0].0, Select::Crate("src/lib.rs".to_owned()));
+        assert_eq!(
+            crates[0].1,
+            ["--exact", "util::a", "util::c", "--nocapture"]
+        );
+        assert_eq!(crates[1].0, Select::Crate("tests/api.rs".to_owned()));
+        assert_eq!(crates[1].1, ["--exact", "b", "--nocapture"]);
+        // The tests of two projects are not a run.
+        let mut elsewhere = cases[..2].to_vec();
+        elsewhere[1].project = "tools/demo".to_owned();
+        let runner = runner::by_id("cargo").expect("a runner");
+        assert!(
+            sessions_for_cases(runner, Path::new("/p"), (&elsewhere, &[0, 1]), false, false)
+                .is_err()
+        );
         // The tests of a tool no adapter follows have no session at all.
         let dotnet = [case("dotnet", "demo", "ATests.cs", "ATests.Adds")];
         assert!(launch("dotnet", Path::new("/p"), &dotnet).is_err());
@@ -447,11 +538,22 @@ mod tests {
             folder.path().join("math")
         );
         assert_eq!(config.args[2..], ["-test.run", "^(TestAdd|TestSub)$"]);
-        // The tests of two packages are two sessions.
+        // The tests of two packages are two sessions, one for each folder.
         let mut two = cases.to_vec();
         two[1].unit = "example.com/demo/other".to_owned();
-        let error = launch("go", folder.path(), &two).err().expect("an error");
-        assert!(error.contains("one Go package"), "{error}");
+        let sessions = sessions("go", folder.path(), &two);
+        assert_eq!(sessions.len(), 2);
+        let programs: Vec<String> = sessions
+            .iter()
+            .map(|(launch, _)| match launch {
+                Launch::Config(config) => config.program.clone().unwrap_or_default(),
+                _ => panic!("a configuration"),
+            })
+            .collect();
+        assert!(
+            programs[0].ends_with("math") && programs[1].ends_with("other"),
+            "{programs:?}"
+        );
         // A whole package runs every test of it.
         let runner = runner::by_id("go").expect("a runner");
         let Ok(Launch::Config(all)) = launch_for_cases(runner, folder.path(), &cases, true, false)

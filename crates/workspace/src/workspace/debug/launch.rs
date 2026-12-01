@@ -453,6 +453,7 @@ impl Workspace {
                         .await;
                     let _ = this.update_in(cx, |this, window, cx| match found {
                         Ok(program) => {
+                            this.debug_test_executable(&program.path);
                             let config = cargo_config(&cargo, &program, &root);
                             this.connect_adapter(config, id, window, cx);
                         }
