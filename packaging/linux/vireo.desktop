@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Vireo
+GenericName=Code Editor
+Comment=A fast code editor with a debugger, terminal and remote development
+Exec=vireo %f
+Icon=vireo
+Terminal=false
+Categories=Development;IDE;TextEditor;
+Keywords=code;editor;ide;debugger;terminal;git;
+MimeType=text/plain;text/x-csrc;text/x-c++src;text/x-python;text/x-rust;text/markdown;application/json;application/xml;application/x-shellscript;inode/directory;
+StartupNotify=true
+# Matches the application id the window is created with, which is what lets
+# a desktop tie the window to this entry and its icon.
+StartupWMClass=vireo

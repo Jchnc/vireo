@@ -1,8 +1,9 @@
 name: Release
 
 # A tag `v<version>` builds the release and publishes it: the portable zip, the
-# installer, SHA256SUMS.txt and, when the signing key is configured, the signed
-# update feed (feed.json). See "Releasing" in CONTRIBUTING.md.
+# installer, the Linux archive, SHA256SUMS.txt and, when the signing key is
+# configured, the signed update feed (feed.json). See "Releasing" in
+# CONTRIBUTING.md.
 on:
   push:
     tags: ['v*']
@@ -20,17 +21,14 @@ env:
   CARGO_NET_RETRY: 10
 
 jobs:
-  build:
-    name: Build
-    runs-on: windows-latest
-    timeout-minutes: 120
+  # What the tag says, checked once for every build below.
+  tag:
+    name: Tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
-      signed: ${{ steps.signing.outputs.signed }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,6 +74,21 @@ jobs:
             *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
           esac
 
+  build:
+    name: Build
+    needs: tag
+    runs-on: windows-latest
+    timeout-minutes: 120
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       # The toolchain is the one rust-toolchain.toml pins.
       - name: Install the toolchain
         run: |
@@ -107,8 +120,10 @@ jobs:
       - name: Write the release notes
         env:
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ steps.tag.outputs.version }}
+          VERSION: ${{ needs.tag.outputs.version }}
         run: |
+          # The checkout keeps only a reference to the commit, not the message.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           notes="$(cygpath -u "$RUNNER_TEMP")/release-notes.md"
           {
             git for-each-ref "refs/tags/$TAG" --format='%(contents)'
@@ -145,7 +160,7 @@ jobs:
       - name: Build
         env:
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ steps.tag.outputs.version }}
+          VERSION: ${{ needs.tag.outputs.version }}
           SIGNED: ${{ steps.signing.outputs.signed }}
           VIREO_UPDATE_PUBLIC_KEY: ${{ vars.VIREO_UPDATE_PUBLIC_KEY }}
         run: |
@@ -169,7 +184,7 @@ jobs:
 
       - name: Check what was built
         env:
-          VERSION: ${{ steps.tag.outputs.version }}
+          VERSION: ${{ needs.tag.outputs.version }}
           SIGNED: ${{ steps.signing.outputs.signed }}
         shell: pwsh
         run: |
@@ -209,11 +224,96 @@ jobs:
           name: notes
           path: ${{ env.NOTES }}
 
+  # The Linux archive. It is built on the oldest runner image there is: a program
+  # needs the C library of the machine that built it, or a newer one.
+  linux:
+    name: Build (Linux)
+    needs: tag
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      # Fontconfig is opened when the program runs, so it is not linked.
+      RUST_FONTCONFIG_DLOPEN: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version --verbose
+
+      - name: Install the Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev             libwayland-dev libfontconfig-dev pkg-config cmake
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+          cache-on-failure: true
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.2
+
+      # Linux does not update itself yet, so there is no feed to sign and this
+      # job gets no key. With the public key configured, the program looks at
+      # the feed of the Windows build all the same and tells of a newer version.
+      - name: Build
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+          VIREO_UPDATE_PUBLIC_KEY: ${{ vars.VIREO_UPDATE_PUBLIC_KEY }}
+        run: |
+          if [ -n "$VIREO_UPDATE_PUBLIC_KEY" ]; then
+            export VIREO_UPDATE_FEED_URL="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/feed.json"
+          else
+            unset VIREO_UPDATE_PUBLIC_KEY
+          fi
+          cargo xtask dist --version "$VERSION"
+
+      - name: Check what was built
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          dist=target/dist
+          archive="$dist/Vireo-$VERSION-x86_64-linux.tar.gz"
+          for file in "$archive" "$dist/SHA256SUMS.txt"; do
+            [ -f "$file" ] || { echo "::error::$file was not built"; exit 1; }
+          done
+
+          # The program of the archive says the version of the tag, and the
+          # script that installs it puts everything in place.
+          unpacked="$RUNNER_TEMP/unpacked"
+          mkdir "$unpacked"
+          tar -xzf "$archive" -C "$unpacked"
+          folder="$unpacked/Vireo-$VERSION-x86_64-linux"
+          said="$("$folder/vireo" --version)"
+          if [ "$said" != "Vireo $VERSION" ]; then
+            echo "::error::vireo --version says '$said', not 'Vireo $VERSION'"
+            exit 1
+          fi
+          HOME="$RUNNER_TEMP/home" "$folder/install.sh"
+          test -x "$RUNNER_TEMP/home/.local/bin/vireo"
+          test -f "$RUNNER_TEMP/home/.local/share/applications/vireo.desktop"
+          test -f "$RUNNER_TEMP/home/.local/share/icons/hicolor/256x256/apps/vireo.png"
+          cat "$dist/SHA256SUMS.txt"
+
+      - name: Upload what was built
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          if-no-files-found: error
+          path: |
+            target/dist/Vireo-*-linux.tar.gz
+            target/dist/SHA256SUMS.txt
+          compression-level: 0
+
   # Publishing is its own job: it holds the right to write to the repository,
   # which the job that runs the build, and has the signing key, does not.
   publish:
     name: Publish
-    needs: build
+    needs: [tag, build, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -228,13 +328,23 @@ jobs:
           path: release
       - uses: actions/download-artifact@v4
         with:
+          name: release-linux
+          path: release-linux
+      - uses: actions/download-artifact@v4
+        with:
           name: notes
           path: notes
 
+      # One release, one list of checksums.
+      - name: Gather the files
+        run: |
+          cp release-linux/Vireo-*-linux.tar.gz release/
+          cat release-linux/SHA256SUMS.txt >> release/SHA256SUMS.txt
+
       - name: Create the release
         env:
-          PRERELEASE: ${{ needs.build.outputs.prerelease }}
-          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.tag.outputs.prerelease }}
+          VERSION: ${{ needs.tag.outputs.version }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # The job ran before: replace what it published.
@@ -250,7 +360,7 @@ jobs:
       - name: Summary
         env:
           SIGNED: ${{ needs.build.outputs.signed }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.tag.outputs.version }}
         run: |
           {
             echo "## Vireo $VERSION"

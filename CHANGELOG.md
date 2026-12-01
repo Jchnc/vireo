@@ -6,6 +6,16 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Linux (x86_64, X11 and Wayland) as a preview. `cargo xtask dist` builds `Vireo-<version>-x86_64-linux.tar.gz` with the program, a desktop entry, icons and an `install.sh`, and the release workflow publishes it beside the Windows files. Linux does not update itself: it tells you when a newer version is out. The browser tab and the web pages of extensions are not available there yet. See [Linux](docs/user-guide.md#linux).
+- Fonts of drawings and turned text are found through fontconfig on Unix.
+
+### Changed
+
+- A test run that is stopped, an extension's `process.run` that times out and a debug adapter that has to be killed now end the programs they started as well, on Unix.
+- CI also builds, lints and tests on Ubuntu; it does not hold up the `CI` check yet.
+
 ## [0.29.0] - 2026-12-01
 
 The extension platform, and a large set of tools built into the editor.

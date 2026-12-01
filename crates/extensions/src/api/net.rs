@@ -221,12 +221,7 @@ fn execute(
     if let Some(cwd) = cwd {
         process.current_dir(cwd);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        // Keeps a console from flashing for each program.
-        process.creation_flags(0x0800_0000);
-    }
+    vireo_platform::process::background(&mut process);
     let mut child = process
         .spawn()
         .map_err(|error| format!("cannot start `{command}`: {error}"))?;
@@ -252,7 +247,7 @@ fn execute(
         match child.try_wait().map_err(|error| error.to_string())? {
             Some(status) => break status,
             None if Instant::now() >= deadline => {
-                let _ = child.kill();
+                let _ = vireo_platform::process::kill_tree(&mut child);
                 let _ = child.wait();
                 return Err(format!(
                     "`{command}` did not finish in {} seconds and was stopped",

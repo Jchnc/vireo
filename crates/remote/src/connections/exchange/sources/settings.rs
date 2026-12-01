@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Value {
     Text(String),
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only the registry of Windows holds numbers")
+    )]
     Number(u32),
 }
 

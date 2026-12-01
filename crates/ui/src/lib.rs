@@ -92,11 +92,18 @@ fn popover_shadow(strength: f32, cx: &App) -> Vec<gpui_kit::BoxShadow> {
 /// The handle of the operating system's window behind `window`, as the
 /// number the platform names it by: the `HWND` on Windows. `None` where
 /// the window has no such handle.
+#[cfg(windows)]
 pub fn native_window(window: &gpui_kit::Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        #[cfg(windows)]
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
         _ => None,
     }
+}
+
+/// The handle of the operating system's window behind `window`: only Windows has one that is
+/// a number.
+#[cfg(not(windows))]
+pub fn native_window(_window: &gpui_kit::Window) -> Option<isize> {
+    None
 }

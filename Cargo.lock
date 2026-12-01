@@ -10010,6 +10010,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10039,7 +10049,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -11099,6 +11109,7 @@ dependencies = [
  "tracing",
  "vireo-jvm",
  "vireo-lsp",
+ "vireo-platform",
  "which",
 ]
 
@@ -11161,6 +11172,7 @@ dependencies = [
  "vireo-fs",
  "vireo-git",
  "vireo-language",
+ "vireo-platform",
  "zip",
 ]
 
@@ -11323,6 +11335,7 @@ dependencies = [
 name = "vireo-platform"
 version = "0.29.0"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -13082,8 +13095,10 @@ name = "xtask"
 version = "0.29.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "resvg 0.46.0",
  "serde_json",
+ "tar",
  "tempfile",
  "vireo-update",
  "zip",

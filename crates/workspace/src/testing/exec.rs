@@ -16,10 +16,6 @@ const POLL: Duration = Duration::from_millis(40);
 /// Builds of a first listing are slow, so this is generous.
 pub(crate) const LIST_LIMIT: Duration = Duration::from_secs(300);
 
-/// `CREATE_NO_WINDOW`: keeps a console from flashing for each tool.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// The most of the error output kept, from its end.
 const STDERR_KEEP: usize = 4000;
 
@@ -95,11 +91,7 @@ pub(crate) fn capture_with(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    vireo_platform::process::background(&mut command);
     let mut child = command
         .spawn()
         .map_err(|err| Error::Failed(format!("{program} could not start: {err}")))?;
@@ -109,12 +101,12 @@ pub(crate) fn capture_with(
     let started = Instant::now();
     let status = loop {
         if stop.load(Ordering::Relaxed) {
-            let _ = child.kill();
+            let _ = vireo_platform::process::kill_tree(&mut child);
             let _ = child.wait();
             return Err(Error::Failed("Stopped".to_owned()));
         }
         if options.limit.is_some_and(|limit| started.elapsed() > limit) {
-            let _ = child.kill();
+            let _ = vireo_platform::process::kill_tree(&mut child);
             let _ = child.wait();
             return Err(Error::Failed(format!(
                 "{program} took too long to finish, so it was stopped."

@@ -1,12 +1,16 @@
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use vireo_fs::{ChangeBatch, ChangeKind, PathChange};
+
+use crate::walk;
 
 /// Quiet time after the last event before a batch is delivered.
 const QUIET_PERIOD: Duration = Duration::from_millis(75);
@@ -29,12 +33,42 @@ enum Message {
     Stop,
 }
 
+/// How the folders of a project are watched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Strategy {
+    /// One recursive watch of the root, which Windows and macOS provide themselves.
+    Native,
+    /// A watch for each folder that is not ignored, added as folders appear. Linux has no
+    /// recursive watch, so notify makes one for every folder below the root, `node_modules` and
+    /// `target` among them, which in a large project uses up the watches a user is allowed.
+    PerFolder,
+}
+
+impl Strategy {
+    const fn of_platform() -> Self {
+        if cfg!(target_os = "linux") {
+            Self::PerFolder
+        } else {
+            Self::Native
+        }
+    }
+}
+
+type SharedWatcher = Arc<Mutex<RecommendedWatcher>>;
+
+fn locked(watcher: &Mutex<RecommendedWatcher>) -> MutexGuard<'_, RecommendedWatcher> {
+    // A watcher that a panic left locked is still one that can be asked to watch.
+    watcher
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Watches a project directory recursively and reports batches of changes.
 ///
 /// Dropping the watcher stops it and its background thread; a batch that is
 /// still being collected is discarded.
 pub struct ProjectWatcher {
-    _watcher: RecommendedWatcher,
+    _watcher: SharedWatcher,
     stop: mpsc::Sender<Message>,
 }
 
@@ -49,7 +83,12 @@ impl ProjectWatcher {
         root: &Path,
         on_changes: impl Fn(Vec<PathChange>) + Send + 'static,
     ) -> Result<Self, WatchError> {
-        Self::start(root, RecursiveMode::Recursive, on_changes)
+        Self::start(
+            root,
+            RecursiveMode::Recursive,
+            Strategy::of_platform(),
+            on_changes,
+        )
     }
 
     /// Starts watching the files directly in `dir`, and not those in the folders below it: for
@@ -59,12 +98,18 @@ impl ProjectWatcher {
         dir: &Path,
         on_changes: impl Fn(Vec<PathChange>) + Send + 'static,
     ) -> Result<Self, WatchError> {
-        Self::start(dir, RecursiveMode::NonRecursive, on_changes)
+        Self::start(
+            dir,
+            RecursiveMode::NonRecursive,
+            Strategy::of_platform(),
+            on_changes,
+        )
     }
 
     fn start(
         root: &Path,
         mode: RecursiveMode,
+        strategy: Strategy,
         on_changes: impl Fn(Vec<PathChange>) + Send + 'static,
     ) -> Result<Self, WatchError> {
         let (tx, rx) = mpsc::channel::<Message>();
@@ -76,12 +121,25 @@ impl ProjectWatcher {
                 }
                 Err(err) => tracing::warn!(%err, "project watcher error"),
             })?;
-        watcher.watch(root, mode)?;
+        let per_folder = mode == RecursiveMode::Recursive && strategy == Strategy::PerFolder;
+        watcher.watch(
+            root,
+            if per_folder {
+                RecursiveMode::NonRecursive
+            } else {
+                mode
+            },
+        )?;
+        let watcher = Arc::new(Mutex::new(watcher));
+        if per_folder {
+            attach(&watcher, root, root);
+        }
 
         let root = root.to_path_buf();
+        let following = per_folder.then(|| Arc::clone(&watcher));
         thread::Builder::new()
             .name("project-watcher".into())
-            .spawn(move || run(&root, &rx, &on_changes))?;
+            .spawn(move || run(&root, &rx, &on_changes, following.as_ref()))?;
 
         Ok(Self {
             _watcher: watcher,
@@ -96,7 +154,68 @@ impl Drop for ProjectWatcher {
     }
 }
 
-fn run(root: &Path, rx: &mpsc::Receiver<Message>, on_changes: &impl Fn(Vec<PathChange>)) {
+/// Watches the folders of `within`, a folder of `root`, that the project's ignore rules do not
+/// leave out, and gives back everything that is in it, which a folder that just appeared may
+/// have had put in before it was watched. The rules are read from `root`, so a new `target`
+/// is as ignored as the one that was there at the start.
+fn attach(watcher: &Mutex<RecommendedWatcher>, root: &Path, within: &Path) -> Vec<PathBuf> {
+    let toward = within.to_path_buf();
+    let walk = walk::builder(root, move |entry| {
+        entry.path().starts_with(&toward) || toward.starts_with(entry.path())
+    })
+    .build();
+    let mut found = Vec::new();
+    let (mut failed, mut reason) = (0_usize, None);
+    for entry in walk.flatten() {
+        let path = entry.path();
+        if !path.starts_with(within) {
+            continue;
+        }
+        if entry.file_type().is_some_and(|kind| kind.is_dir())
+            && let Err(err) = locked(watcher).watch(path, RecursiveMode::NonRecursive)
+        {
+            failed += 1;
+            reason = Some(err);
+        }
+        if path != within {
+            found.push(path.to_path_buf());
+        }
+    }
+    if let Some(err) = reason {
+        tracing::warn!(
+            folders = failed,
+            %err,
+            "some folders are not watched; the system may allow no more watches"
+        );
+    }
+    found
+}
+
+/// The folders an event says came into being, by being made or moved in.
+fn new_folders(event: &Event) -> Vec<PathBuf> {
+    let paths = match event.kind {
+        EventKind::Create(_)
+        | EventKind::Modify(ModifyKind::Name(RenameMode::To | RenameMode::Any)) => {
+            event.paths.as_slice()
+        }
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+            event.paths.get(1..).unwrap_or_default()
+        }
+        _ => return Vec::new(),
+    };
+    paths
+        .iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+        .cloned()
+        .collect()
+}
+
+fn run(
+    root: &Path,
+    rx: &mpsc::Receiver<Message>,
+    on_changes: &impl Fn(Vec<PathChange>),
+    following: Option<&SharedWatcher>,
+) {
     let mut pending = Coalescer::default();
     let mut batch_started: Option<Instant> = None;
 
@@ -111,6 +230,13 @@ fn run(root: &Path, rx: &mpsc::Receiver<Message>, on_changes: &impl Fn(Vec<PathC
 
         match received {
             Ok(Message::Event(event)) => {
+                if let Some(watcher) = following {
+                    for folder in new_folders(&event) {
+                        for path in attach(watcher, root, &folder) {
+                            pending.record(path, ChangeKind::Created);
+                        }
+                    }
+                }
                 pending.absorb(root, &event);
                 batch_started = if pending.is_empty() {
                     None
@@ -479,6 +605,129 @@ mod tests {
             )
         });
         assert!(seen.iter().all(|path| !is_inside_git(root, path)));
+    }
+
+    /// A watcher that watches by folder, as Linux's does, whatever system this is.
+    fn per_folder(
+        root: &Path,
+        tx: mpsc::Sender<Vec<PathChange>>,
+    ) -> Result<ProjectWatcher, WatchError> {
+        ProjectWatcher::start(
+            root,
+            RecursiveMode::Recursive,
+            Strategy::PerFolder,
+            move |batch| {
+                let _ = tx.send(batch);
+            },
+        )
+    }
+
+    #[test]
+    fn a_watcher_by_folder_reports_the_files_of_folders_made_after_it_started() {
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("old").join("inner")).expect("create dirs");
+        let (tx, rx) = mpsc::channel();
+        let _watcher = per_folder(root, tx).expect("watcher starts");
+        let old = root.join("old").join("inner").join("a.txt");
+        let fresh = root.join("fresh").join("deeper").join("b.txt");
+
+        fs::write(&old, "x").expect("write");
+        wait_for(&rx, |batch| {
+            has(batch, &old, &[ChangeKind::Created, ChangeKind::Modified])
+        });
+
+        // The file is written as soon as its folders are made, before the watcher can have
+        // attached to them: it is found by looking inside the new folder.
+        fs::create_dir_all(fresh.parent().expect("a folder")).expect("create dirs");
+        fs::write(&fresh, "x").expect("write");
+        wait_for(&rx, |batch| {
+            has(batch, &fresh, &[ChangeKind::Created, ChangeKind::Modified])
+        });
+
+        fs::write(&fresh, "changed, and longer").expect("rewrite");
+        wait_for(&rx, |batch| has(batch, &fresh, &[ChangeKind::Modified]));
+    }
+
+    #[test]
+    fn a_watcher_by_folder_leaves_ignored_folders_alone() {
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), "skipped/\n").expect("write");
+        fs::create_dir_all(root.join("skipped").join("deep")).expect("create dirs");
+        fs::create_dir(root.join("kept")).expect("create dir");
+        let (tx, rx) = mpsc::channel();
+        let _watcher = per_folder(root, tx).expect("watcher starts");
+        let hidden = root.join("skipped").join("deep").join("a.txt");
+        let seen_file = root.join("kept").join("b.txt");
+
+        fs::write(&hidden, "x").expect("write");
+        fs::write(&seen_file, "x").expect("write");
+
+        let mut seen = Vec::new();
+        wait_for(&rx, |batch| {
+            seen.extend(batch.iter().map(|change| change.path.clone()));
+            has(
+                batch,
+                &seen_file,
+                &[ChangeKind::Created, ChangeKind::Modified],
+            )
+        });
+        assert!(!seen.contains(&hidden), "{seen:?}");
+    }
+
+    #[test]
+    fn a_watcher_by_folder_does_not_watch_an_ignored_folder_that_appears() {
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), "target/\n").expect("write");
+        let (tx, rx) = mpsc::channel();
+        let _watcher = per_folder(root, tx).expect("watcher starts");
+        let ignored = root.join("target").join("out.txt");
+        let seen_file = root.join("here.txt");
+
+        fs::create_dir(root.join("target")).expect("create dir");
+        // Long enough for the watcher to have looked at the new folder.
+        thread::sleep(Duration::from_millis(400));
+        fs::write(&ignored, "x").expect("write");
+        fs::write(&seen_file, "x").expect("write");
+
+        let mut seen = Vec::new();
+        wait_for(&rx, |batch| {
+            seen.extend(batch.iter().map(|change| change.path.clone()));
+            has(
+                batch,
+                &seen_file,
+                &[ChangeKind::Created, ChangeKind::Modified],
+            )
+        });
+        assert!(!seen.contains(&ignored), "{seen:?}");
+    }
+
+    #[test]
+    fn folders_come_from_events_of_making_and_moving_in() {
+        let dir = TempDir::new().expect("temp dir");
+        let folder = dir.path().join("new");
+        let file = dir.path().join("file.txt");
+        let gone = dir.path().join("gone");
+        fs::create_dir(&folder).expect("create dir");
+        fs::write(&file, "x").expect("write");
+
+        let made = event(EventKind::Create(CreateKind::Folder), &[&folder, &file]);
+        assert_eq!(new_folders(&made), std::slice::from_ref(&folder));
+        let moved_in = event(
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            &[&gone, &folder],
+        );
+        assert_eq!(new_folders(&moved_in), std::slice::from_ref(&folder));
+        // The folder it left is not new, and neither is a change of data or one that removes.
+        let moved_out = event(
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            &[&folder],
+        );
+        assert_eq!(new_folders(&moved_out), Vec::<PathBuf>::new());
+        let removed = event(EventKind::Remove(RemoveKind::Folder), &[&gone]);
+        assert_eq!(new_folders(&removed), Vec::<PathBuf>::new());
     }
 
     #[test]

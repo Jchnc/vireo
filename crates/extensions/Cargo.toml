@@ -26,6 +26,7 @@ vireo-editor-core.workspace = true
 vireo-fs.workspace = true
 vireo-git.workspace = true
 vireo-language.workspace = true
+vireo-platform.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
