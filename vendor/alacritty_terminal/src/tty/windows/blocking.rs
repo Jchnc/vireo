@@ -118,6 +118,12 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
         *interest = None;
     }
 
+    /// Whether the source has ended: the thread that reads it is done, which it is at the end of
+    /// the stream and when reading fails. What it read may still be waiting in the pipe.
+    pub fn is_closed(&self) -> bool {
+        self.pipe.is_closed()
+    }
+
     /// Try to read from the reader.
     pub fn try_read(&mut self, buf: &mut [u8]) -> usize {
         let waker = Waker::from(self.interest.clone());
