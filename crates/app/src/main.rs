@@ -263,14 +263,33 @@ fn record_crashes() {
             "Vireo {} panicked on thread '{}'
 {info}
 
-{backtrace}",
+{backtrace}{}",
             vireo_update::VERSION,
-            thread.name().unwrap_or("<unnamed>")
+            thread.name().unwrap_or("<unnamed>"),
+            symbols_note(symbols_present(), vireo_update::VERSION)
         );
         error!("{info}");
         diagnostics::record_crash(&report);
         default(info);
     }));
+}
+
+/// Whether `vireo.pdb`, which names the frames of a backtrace, is beside the program.
+fn symbols_present() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.with_extension("pdb").is_file())
+}
+
+/// What the end of a crash report says when the symbols are missing: where to get them. Nothing
+/// when they are there.
+fn symbols_note(present: bool, version: &str) -> String {
+    if present {
+        return String::new();
+    }
+    format!(
+        "
+The frames above have no names because vireo.pdb is not beside vireo.exe. Download          Vireo-{version}-x64-symbols.zip from the release of this version and unpack vireo.pdb          next to vireo.exe to read them.
+"
+    )
 }
 
 fn init_tracing() {
@@ -299,5 +318,13 @@ mod tests {
         assert!(!asks_for_version(&args(&[])));
         assert!(!asks_for_version(&args(&["--version", "notes.md"])));
         assert!(!asks_for_version(&args(&["ext", "--version"])));
+    }
+
+    #[test]
+    fn a_crash_without_symbols_says_where_to_get_them() {
+        assert_eq!(symbols_note(true, "0.29.0"), "");
+        let note = symbols_note(false, "0.29.0");
+        assert!(note.contains("Vireo-0.29.0-x64-symbols.zip"), "{note}");
+        assert!(note.contains("next to vireo.exe"), "{note}");
     }
 }

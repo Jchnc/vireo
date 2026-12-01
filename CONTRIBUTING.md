@@ -50,7 +50,7 @@ build(repo): pin rust toolchain to 1.99.1
 
 ## Releasing
 
-A release is a tag. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds with `cargo xtask dist`, and publishes a GitHub Release with the portable zip, the installer, `SHA256SUMS.txt` and, when signing is set up, the signed update feed `feed.json`. The text of the release is the message of the tag followed by the section of that version in `CHANGELOG.md`. Only a tag on `main` is released, and the workflow checks that the tag is annotated, that its version is the one in `[workspace.package]` of `Cargo.toml`, and that the changelog has a section for it.
+A release is a tag. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds with `cargo xtask dist`, and publishes a GitHub Release with the portable zip, the installer, the symbols zip (`vireo.pdb`, for reading crash logs), `SHA256SUMS.txt` and, when signing is set up, the signed update feed `feed.json`. The text of the release is the message of the tag followed by the section of that version in `CHANGELOG.md`. Only a tag on `main` is released, and the workflow checks that the tag is annotated, that its version is the one in `[workspace.package]` of `Cargo.toml`, and that the changelog has a section for it.
 
 ### Once: the signing key
 

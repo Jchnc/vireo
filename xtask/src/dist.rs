@@ -10,6 +10,7 @@
 //! ```text
 //! Vireo-0.29.0-x64-portable.zip
 //! Vireo-Setup-0.29.0-x64.exe
+//! Vireo-0.29.0-x64-symbols.zip   (vireo.pdb, which names the frames of crash.log)
 //! SHA256SUMS.txt
 //! feed.json                      (with --sign-key)
 //! ```
@@ -108,6 +109,10 @@ fn portable_name(version: &Version) -> String {
     format!("Vireo-{version}-{}-portable.zip", arch_name())
 }
 
+fn symbols_name(version: &Version) -> String {
+    format!("Vireo-{version}-{}-symbols.zip", arch_name())
+}
+
 fn installer_stem(version: &Version) -> String {
     format!("Vireo-Setup-{version}-{}", arch_name())
 }
@@ -146,11 +151,6 @@ pub fn run(
     let built = build(root, target, version)?;
     let exe = stage.join("vireo.exe");
     fs::copy(&built, &exe).with_context(|| format!("could not copy {}", built.display()))?;
-    // The symbols the crash log's backtraces are read with; they match the program by an id in
-    // it, which embedding the manifest leaves alone.
-    let symbols = built.with_extension("pdb");
-    fs::copy(&symbols, stage.join("vireo.pdb"))
-        .with_context(|| format!("could not copy {}", symbols.display()))?;
     embed_manifest(root, &exe)?;
     verify_program(&exe)?;
     licenses(root, &stage)?;
@@ -166,7 +166,19 @@ pub fn run(
         Some(path) => artifacts.push((AssetKind::Installer, path)),
         None => println!("-- no installer was made"),
     }
-    write_checksums(&dist, &artifacts)?;
+    // The symbols the crash log's backtraces are read with. They are 150 MB, so they are a file
+    // of their own that whoever reads a crash log fetches, not part of what everybody downloads.
+    // They match the program by an id in it, which embedding the manifest leaves alone.
+    let symbols = symbols_zip(
+        &dist.join(symbols_name(version)),
+        &built.with_extension("pdb"),
+    )?;
+    let listed: Vec<PathBuf> = artifacts
+        .iter()
+        .map(|(_, path)| path.clone())
+        .chain([symbols])
+        .collect();
+    write_checksums(&dist, &listed)?;
     match &keys {
         Some(keys) => write_feed(&dist, &options, &artifacts, keys)?,
         None => println!(
@@ -296,7 +308,6 @@ fn portable_zip(zip: &Path, stage: &Path) -> Result<PathBuf> {
     let mut entries = Vec::new();
     for name in [
         "vireo.exe",
-        "vireo.pdb",
         "LICENSE-MIT",
         "LICENSE-APACHE",
         "THIRD-PARTY-LICENSES.html",
@@ -309,6 +320,22 @@ fn portable_zip(zip: &Path, stage: &Path) -> Result<PathBuf> {
     ));
     entries.push(("README.txt".to_owned(), PORTABLE_README.as_bytes().to_vec()));
     write_zip(zip, &entries)?;
+    Ok(zip.to_path_buf())
+}
+
+/// Zips the symbols of the program, `pdb`, under the name the program looks for them by.
+fn symbols_zip(zip: &Path, pdb: &Path) -> Result<PathBuf> {
+    println!(
+        "-- {}",
+        zip.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let bytes = fs::read(pdb).with_context(|| {
+        format!(
+            "could not read {}; the release is built with debug = \"line-tables-only\"",
+            pdb.display()
+        )
+    })?;
+    write_zip(zip, &[("vireo.pdb".to_owned(), bytes)])?;
     Ok(zip.to_path_buf())
 }
 
@@ -372,9 +399,9 @@ fn installer(
     Ok(Some(dist.join(format!("{stem}.exe"))))
 }
 
-fn write_checksums(dist: &Path, artifacts: &[(AssetKind, PathBuf)]) -> Result<()> {
+fn write_checksums(dist: &Path, files: &[PathBuf]) -> Result<()> {
     let mut text = String::new();
-    for (_, path) in artifacts {
+    for path in files {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         writeln!(text, "{}  {name}", sha256_file(path)?)?;
     }
@@ -575,6 +602,8 @@ mod tests {
         let version: Version = "0.29.0".parse().expect("a version");
         assert!(portable_name(&version).starts_with("Vireo-0.29.0-"));
         assert!(portable_name(&version).ends_with("-portable.zip"));
+        assert!(symbols_name(&version).starts_with("Vireo-0.29.0-"));
+        assert!(symbols_name(&version).ends_with("-symbols.zip"));
         assert!(installer_stem(&version).starts_with("Vireo-Setup-0.29.0-"));
     }
 
@@ -632,6 +661,24 @@ mod tests {
         // The text of the feed is one this build of the updater reads.
         let text = serde_json::to_string(&feed).expect("text");
         assert_eq!(Feed::parse(&text).expect("a feed"), feed);
+    }
+
+    #[test]
+    fn the_symbols_are_zipped_under_the_name_the_program_looks_for() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let pdb = dir.path().join("vireo.pdb");
+        fs::write(&pdb, [7, 8, 9]).expect("symbols");
+        let zip = symbols_zip(&dir.path().join("symbols.zip"), &pdb).expect("a zip");
+        let mut archive = zip::ZipArchive::new(File::open(zip).expect("a file")).expect("a zip");
+        let mut bytes = Vec::new();
+        std::io::copy(
+            &mut archive.by_name("vireo.pdb").expect("an entry"),
+            &mut bytes,
+        )
+        .expect("bytes");
+        assert_eq!(bytes, [7, 8, 9]);
+        let missing = symbols_zip(&dir.path().join("none.zip"), &dir.path().join("none.pdb"));
+        assert!(missing.is_err());
     }
 
     #[test]

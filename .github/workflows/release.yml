@@ -174,7 +174,7 @@ jobs:
         shell: pwsh
         run: |
           $dist = "target/dist"
-          $expected = @("Vireo-$env:VERSION-x64-portable.zip", "Vireo-Setup-$env:VERSION-x64.exe", "SHA256SUMS.txt")
+          $expected = @("Vireo-$env:VERSION-x64-portable.zip", "Vireo-Setup-$env:VERSION-x64.exe", "Vireo-$env:VERSION-x64-symbols.zip", "SHA256SUMS.txt")
           if ($env:SIGNED -eq "true") { $expected += "feed.json" }
           foreach ($name in $expected) {
             if (-not (Test-Path "$dist/$name")) { throw "$name was not built" }
@@ -199,6 +199,7 @@ jobs:
           path: |
             target/dist/Vireo-*-portable.zip
             target/dist/Vireo-Setup-*.exe
+            target/dist/Vireo-*-symbols.zip
             target/dist/SHA256SUMS.txt
             target/dist/feed.json
           compression-level: 0

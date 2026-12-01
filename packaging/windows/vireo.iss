@@ -78,7 +78,6 @@ Name: "associate"; Description: "&Offer Vireo for common text and source files (
 
 [Files]
 Source: "{#SourceDir}\vireo.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\vireo.pdb"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD-PARTY-LICENSES.html"; DestDir: "{app}"; Flags: ignoreversion
