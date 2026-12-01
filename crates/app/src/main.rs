@@ -138,7 +138,7 @@ fn main() -> Result<()> {
     // The adapters of the debugger end with the application, however it quit.
     vireo_workspace::end_debug_adapters();
     if !print_startup_only {
-        diagnostics::record_session(&diagnostics::exit_event(started.elapsed().as_secs()));
+        diagnostics::record_exit(started.elapsed().as_secs());
     }
     Ok(())
 }

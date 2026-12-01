@@ -36,6 +36,22 @@ pub fn watch_fatal_errors() {
     }
 }
 
+/// Writes the end of a run that ended on its own: the line in the sessions log, and the removal
+/// of the crash log if nothing was written to it, which [`watch_fatal_errors`] had to create to
+/// have a file to write to when the process is going down.
+pub fn record_exit(seconds: u64) {
+    if let Some(dir) = crate::config_dir() {
+        remove_if_empty(&dir.join(CRASH_LOG));
+    }
+    record_session(&exit_event(seconds));
+}
+
+fn remove_if_empty(path: &Path) {
+    if fs::metadata(path).is_ok_and(|metadata| metadata.len() == 0) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// Adds one line, `<time> pid=<pid> <event>`, to the sessions log.
 pub fn record_session(event: &str) {
     let line = format!(
@@ -98,7 +114,7 @@ pub fn start_event(version: &str, new_instance: bool) -> String {
 }
 
 /// The text of the sessions log's line for the end of a run that had been going for `seconds`.
-pub fn exit_event(seconds: u64) -> String {
+fn exit_event(seconds: u64) -> String {
     format!("{EXIT} after {seconds} s")
 }
 
@@ -210,6 +226,18 @@ mod tests {
         assert_eq!(unfinished_run(ended), None);
         let beside = "t pid=7 start new-instance 0.1.0\n";
         assert_eq!(unfinished_run(beside), None);
+    }
+
+    #[test]
+    fn a_crash_log_nothing_was_written_to_is_removed_and_one_with_a_crash_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (empty, written) = (dir.path().join("empty"), dir.path().join("written"));
+        fs::write(&empty, "").unwrap();
+        fs::write(&written, "== crash").unwrap();
+        remove_if_empty(&empty);
+        remove_if_empty(&written);
+        assert!(!empty.exists());
+        assert!(written.exists());
     }
 
     #[test]
