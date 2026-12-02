@@ -43,6 +43,16 @@ impl Fixture {
 
     /// Lists the release in the feed, describing `described`, and serves `served`.
     fn publish(&self, described: &[u8], served: Served) {
+        self.publish_as(AssetKind::Installer, described, served);
+    }
+
+    /// [`Self::publish`] for a file of `kind`.
+    fn publish_as(&self, kind: AssetKind, described: &[u8], served: Served) {
+        self.publish_signed(kind, kind, described, served);
+    }
+
+    /// [`Self::publish`] for a file that is signed as one kind and listed as another.
+    fn publish_signed(&self, signed: AssetKind, kind: AssetKind, described: &[u8], served: Served) {
         let dir = self.dir.path().join("digest-source");
         fs::write(&dir, described).expect("a file");
         let sha256 = sha256_file(&dir).expect("a digest");
@@ -50,7 +60,7 @@ impl Fixture {
         let signature = self.keys.sign(&Subject {
             version: &version,
             platform: &platform(),
-            kind: AssetKind::Installer,
+            kind: signed,
             sha256: &sha256,
         });
         let feed = Feed {
@@ -63,7 +73,7 @@ impl Fixture {
                     notes_url: None,
                     assets: vec![Asset {
                         platform: platform(),
-                        kind: AssetKind::Installer,
+                        kind,
                         url: format!("files/{FILE_NAME}"),
                         size: described.len() as u64,
                         sha256,
@@ -87,11 +97,15 @@ impl Fixture {
     }
 
     fn updater(&self, current: &str, key: bool) -> Updater {
+        self.updater_of(Flavor::Installed, current, key)
+    }
+
+    fn updater_of(&self, flavor: Flavor, current: &str, key: bool) -> Updater {
         Updater::new(Config {
             feed_url: self.server.url("feed.json"),
             channel: Channel::Stable,
             current: current.parse().expect("a version"),
-            flavor: Flavor::Installed,
+            flavor,
             key: key.then(|| self.keys.public()),
         })
     }
@@ -183,6 +197,75 @@ fn a_download_is_checked_and_kept() {
             .with_file_name(format!("{FILE_NAME}.part"))
             .exists()
     );
+}
+
+/// A copy of each flavor is offered the kind of file that suits it, and only that.
+#[test]
+fn a_copy_is_offered_the_kind_of_file_that_suits_how_it_was_installed() {
+    let fixture = Fixture::new();
+    let cases: [(AssetKind, &[Flavor]); 3] = [
+        (
+            AssetKind::Archive,
+            &[Flavor::Archive, Flavor::Manual(AssetKind::Archive)],
+        ),
+        (AssetKind::Package, &[Flavor::Manual(AssetKind::Package)]),
+        (
+            AssetKind::Bundle,
+            &[Flavor::Bundle, Flavor::Manual(AssetKind::Bundle)],
+        ),
+    ];
+    for (kind, flavors) in cases {
+        fixture.publish_as(kind, &fixture.body, Served::new(fixture.body.clone()));
+        for flavor in flavors {
+            let update = fixture
+                .updater_of(*flavor, "0.28.0", true)
+                .check()
+                .expect("a feed")
+                .expect("an update");
+            assert_eq!(update.asset.map(|asset| asset.kind), Some(kind));
+        }
+        // A copy that is installed another way has no file in this release.
+        let other = fixture
+            .updater_of(Flavor::Portable, "0.28.0", true)
+            .check()
+            .expect("a feed")
+            .expect("an update");
+        assert_eq!(other.asset, None, "{kind}");
+    }
+}
+
+/// What a copy that is handed its update downloads is checked like any other, and comes
+/// with the command that installs it.
+#[test]
+fn a_package_is_downloaded_checked_and_comes_with_its_command() {
+    let fixture = Fixture::new();
+    fixture.publish_as(
+        AssetKind::Package,
+        &fixture.body,
+        Served::new(fixture.body.clone()),
+    );
+    let updater = fixture.updater_of(Flavor::Manual(AssetKind::Package), "0.28.0", true);
+    let downloaded = fetch(&fixture, &updater).expect("a download");
+    assert_eq!(downloaded.kind, AssetKind::Package);
+    assert_eq!(fs::read(&downloaded.path).expect("the file"), fixture.body);
+    let command = downloaded.install_command().expect("a command");
+    assert!(command.starts_with("sudo apt install "), "{command}");
+    assert!(command.contains(FILE_NAME), "{command}");
+}
+
+/// The signature covers the kind: a file listed as another kind than it was signed as is
+/// refused, so a package cannot be passed off as an archive.
+#[test]
+fn a_file_cannot_be_passed_off_as_another_kind() {
+    let fixture = Fixture::new();
+    fixture.publish_signed(
+        AssetKind::Installer,
+        AssetKind::Package,
+        &fixture.body,
+        Served::new(fixture.body.clone()),
+    );
+    let updater = fixture.updater_of(Flavor::Manual(AssetKind::Package), "0.28.0", true);
+    assert!(matches!(fetch(&fixture, &updater), Err(Error::Signature)));
 }
 
 #[test]

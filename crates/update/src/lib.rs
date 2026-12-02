@@ -5,8 +5,11 @@
 //! [`feed`]). A download is only trusted when its SHA-256 digest matches the
 //! feed's and its Ed25519 signature checks against the public key compiled
 //! into Vireo (see [`signature`]). A copy installed by the installer is
-//! updated by running the new installer silently; a portable copy has its
-//! files swapped by a helper that runs once Vireo has quit (see [`swap`]).
+//! updated by running the new installer silently; a portable copy, a Linux
+//! copy that `install.sh` put in place and a macOS application have their
+//! files swapped by a helper that runs once Vireo has quit (see [`swap`]). A
+//! copy that its user may not write, such as the `.deb`'s, is handed the
+//! verified file to install with the system's own tools (see [`handoff`]).
 
 #![warn(missing_docs)]
 
@@ -15,12 +18,15 @@ pub mod digest;
 pub mod download;
 pub mod error;
 pub mod feed;
+#[cfg(feature = "http")]
+pub mod handoff;
 mod hex;
 pub mod install;
 pub mod signature;
 pub mod swap;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod unpack;
 #[cfg(feature = "http")]
 mod updater;
 
@@ -52,7 +58,7 @@ pub use digest::sha256_file;
 pub use download::Progress;
 pub use error::{Error, Result};
 pub use feed::{Asset, AssetKind, Channel, Feed, Release, Update, platform};
-pub use install::{Flavor, PORTABLE_MARKER};
+pub use install::{Flavor, PACKAGED_BY, PACKAGED_BY_ARCHIVE, PACKAGED_BY_DEB, PORTABLE_MARKER};
 pub use semver::Version;
 pub use signature::{KeyPair, PublicKey, Subject, trusted_public_key};
 pub use swap::{SwapPlan, clear_leftovers, run_helper};

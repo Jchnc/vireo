@@ -1,13 +1,18 @@
-//! Replacing the files of a portable Vireo with those of a newer one.
+//! Replacing the files of a copy of Vireo with those of a newer one: the
+//! files of a portable copy on Windows, the program of a copy that
+//! `install.sh` put in place on Linux, the bundle of an application on macOS.
 //!
 //! The new files are unpacked beside the old ones first. The swap itself is
-//! a plan of renames: each file that is there is moved out of the way to a
-//! backup, and the new one is moved in. If any step fails the steps taken
-//! are undone, so a copy is never left half old and half new. A small helper
-//! runs the plan once Vireo has quit, and starts Vireo again afterwards.
+//! a plan of moves: each file or folder that is there is kept aside as a
+//! backup, and the new one is moved in. On Unix the backup is another name
+//! for the old file, so that the new one replaces it in a single move, and a
+//! program that is running goes on from its old file. If any step fails the
+//! steps taken are undone, so a copy is never left half old and half new. A
+//! small helper runs the plan once Vireo has quit, and starts Vireo again
+//! afterwards.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use crate::error::{Context as _, Error, Result};
+use crate::unpack;
 
 /// The argument that makes the program run the plan in the file after it,
 /// instead of opening a window.
@@ -28,8 +34,31 @@ const BACKUP_SUFFIX: &str = ".vireo-old";
 /// The folder inside the copy where an update is unpacked.
 const STAGING_DIR: &str = ".vireo-update";
 
+/// The folder of the staging folder where a zip is unpacked before its
+/// application is picked out of it.
+const UNPACKED_DIR: &str = "unpacked";
+
+/// The name of the program in the archive of a Linux release.
+const ARCHIVE_PROGRAM: &str = "vireo";
+
+/// What opens an application on macOS, and starts it again once it has quit.
+const OPEN: &str = "/usr/bin/open";
+
 /// How long the helper waits for Vireo to let go of its program.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What the unpacked files are moved as.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Units {
+    /// Each file below the staged folder, at its place in the copy: files
+    /// the copy has and the update does not are left alone.
+    #[default]
+    Files,
+    /// Each file or folder directly in the staged folder, whole: a folder
+    /// replaces the one of its name altogether.
+    Entries,
+}
 
 /// What the helper does, written to a file for it to read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,8 +67,18 @@ pub struct SwapPlan {
     pub install_dir: PathBuf,
     /// Where the new files are, in the layout of the copy.
     pub staged_dir: PathBuf,
+    /// How the staged files are moved.
+    #[serde(default)]
+    pub units: Units,
+    /// The program that has to have quit before the swap; the one that is
+    /// started again when this is not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<PathBuf>,
     /// The program to start when it is done.
     pub relaunch: PathBuf,
+    /// The arguments it is started with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relaunch_args: Vec<PathBuf>,
     /// Where to write what went wrong, if anything did.
     pub log: Option<PathBuf>,
 }
@@ -47,7 +86,7 @@ pub struct SwapPlan {
 /// One move of the swap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// Moves a file of the old copy out of the way.
+    /// Keeps a file or folder of the old copy aside.
     Backup {
         /// The file.
         from: PathBuf,
@@ -65,22 +104,16 @@ pub enum Step {
 
 impl SwapPlan {
     /// Unpacks the zip at `zip` beside the copy in `install_dir`, whose
-    /// program is `exe`, and plans the swap.
+    /// program is `exe`, and plans the swap of its files.
     pub fn prepare(
         zip: &Path,
         install_dir: &Path,
         exe: &Path,
         log: Option<PathBuf>,
     ) -> Result<Self> {
-        let staged_dir = install_dir.join(STAGING_DIR);
-        if staged_dir.exists() {
-            fs::remove_dir_all(&staged_dir)
-                .context(|| format!("could not clear {}", staged_dir.display()))?;
-        }
-        unpack(zip, &staged_dir)?;
-        let name = exe
-            .file_name()
-            .ok_or_else(|| Error::Unsupported("the program has no name".into()))?;
+        let staged_dir = fresh_staging(install_dir)?;
+        unpack::unzip(zip, &staged_dir)?;
+        let name = file_name_of(exe)?;
         if !staged_dir.join(name).is_file() {
             return Err(Error::Archive(format!(
                 "it has no {}",
@@ -90,50 +123,114 @@ impl SwapPlan {
         Ok(Self {
             install_dir: install_dir.to_path_buf(),
             staged_dir,
+            units: Units::Files,
+            running: None,
             relaunch: install_dir.join(name),
+            relaunch_args: Vec::new(),
+            log,
+        })
+    }
+
+    /// Takes the program of the Linux archive at `archive` and plans the
+    /// swap of the program `exe`, which is the copy `install.sh` put in
+    /// place, for it. Nothing else of the copy is touched.
+    pub fn prepare_archive(archive: &Path, exe: &Path, log: Option<PathBuf>) -> Result<Self> {
+        let install_dir = parent_of(exe)?;
+        let name = file_name_of(exe)?;
+        let staged_dir = fresh_staging(install_dir)?;
+        unpack::untar_program(archive, ARCHIVE_PROGRAM, &staged_dir.join(name))?;
+        Ok(Self {
+            install_dir: install_dir.to_path_buf(),
+            staged_dir,
+            units: Units::Files,
+            running: None,
+            relaunch: exe.to_path_buf(),
+            relaunch_args: Vec::new(),
+            log,
+        })
+    }
+
+    /// Unpacks the zip of a macOS release at `zip`, takes the application
+    /// out of it and plans the swap of the bundle `bundle`, which holds the
+    /// running program `exe`, for it. The new application takes the name of
+    /// the old, and starts again as a new instance.
+    pub fn prepare_bundle(
+        zip: &Path,
+        bundle: &Path,
+        exe: &Path,
+        log: Option<PathBuf>,
+    ) -> Result<Self> {
+        let install_dir = parent_of(bundle)?;
+        let name = file_name_of(bundle)?;
+        let program = exe
+            .strip_prefix(bundle)
+            .map_err(|_| Error::Unsupported("the program is not inside its application".into()))?;
+        let staged_dir = fresh_staging(install_dir)?;
+        let unpacked = staged_dir.join(UNPACKED_DIR);
+        unpack::unzip(zip, &unpacked)?;
+        let app = the_application_in(&unpacked)?;
+        let new_program = app.join(program);
+        if !new_program.is_file() {
+            return Err(Error::Archive(format!("it has no {}", program.display())));
+        }
+        unpack::make_program(&new_program)?;
+        let placed = staged_dir.join(name);
+        fs::rename(&app, &placed).context(|| format!("could not prepare {}", placed.display()))?;
+        fs::remove_dir_all(&unpacked)
+            .context(|| format!("could not clear {}", unpacked.display()))?;
+        Ok(Self {
+            install_dir: install_dir.to_path_buf(),
+            staged_dir,
+            units: Units::Entries,
+            running: Some(exe.to_path_buf()),
+            relaunch: PathBuf::from(OPEN),
+            relaunch_args: vec![PathBuf::from("-n"), bundle.to_path_buf()],
             log,
         })
     }
 
     /// The moves that make the copy the new one: for each new file, the old
-    /// file of its place if there is one is backed up, and the new one placed.
+    /// file of its place if there is one is kept aside, and the new one placed.
     pub fn steps(&self) -> Result<Vec<Step>> {
         let mut steps = Vec::new();
-        for file in files_below(&self.staged_dir)? {
-            let relative = file.strip_prefix(&self.staged_dir).unwrap_or(&file);
+        for unit in self.moved()? {
+            let relative = unit.strip_prefix(&self.staged_dir).unwrap_or(&unit);
             let target = self.install_dir.join(relative);
-            if target.is_file() {
+            let present = match self.units {
+                Units::Files => target.is_file(),
+                Units::Entries => fs::symlink_metadata(&target).is_ok(),
+            };
+            if present {
                 steps.push(Step::Backup {
                     to: backup_of(&target),
                     from: target.clone(),
                 });
             }
             steps.push(Step::Place {
-                from: file,
+                from: unit,
                 to: target,
             });
         }
         Ok(steps)
     }
 
+    /// What is moved, in a stable order.
+    fn moved(&self) -> Result<Vec<PathBuf>> {
+        match self.units {
+            Units::Files => files_below(&self.staged_dir),
+            Units::Entries => entries_of(&self.staged_dir),
+        }
+    }
+
     /// Makes the swap, or leaves the copy as it was if any move fails; then
     /// removes the backups and the unpacked files.
     pub fn run(&self) -> Result<()> {
         let steps = self.steps()?;
-        let mut done: Vec<&Step> = Vec::new();
-        for step in &steps {
-            if let Err(err) = step.apply() {
-                for step in done.iter().rev() {
-                    step.undo();
-                }
-                return Err(err);
-            }
-            done.push(step);
-        }
+        apply_all(&steps)?;
         for step in &steps {
             if let Step::Backup { to, .. } = step {
                 // Left behind, a backup is cleared at the next start.
-                let _ = fs::remove_file(to);
+                let _ = remove_any(to);
             }
         }
         let _ = fs::remove_dir_all(&self.staged_dir);
@@ -141,14 +238,27 @@ impl SwapPlan {
     }
 }
 
+/// Makes the moves in order, and takes back those made if one fails.
+fn apply_all(steps: &[Step]) -> Result<()> {
+    let mut done: Vec<&Step> = Vec::new();
+    for step in steps {
+        if let Err(err) = step.apply() {
+            for step in done.iter().rev() {
+                step.undo();
+            }
+            return Err(err);
+        }
+        done.push(step);
+    }
+    Ok(())
+}
+
 impl Step {
     fn apply(&self) -> Result<()> {
         match self {
             Self::Backup { from, to } => {
-                if to.exists() {
-                    fs::remove_file(to).context(|| format!("could not clear {}", to.display()))?;
-                }
-                fs::rename(from, to).context(|| format!("could not move {} aside", from.display()))
+                remove_any(to).context(|| format!("could not clear {}", to.display()))?;
+                keep_aside(from, to).context(|| format!("could not move {} aside", from.display()))
             }
             Self::Place { from, to } => {
                 if let Some(dir) = to.parent() {
@@ -162,11 +272,36 @@ impl Step {
 
     /// Puts back what this step moved, as far as that is possible.
     fn undo(&self) {
-        let (Self::Backup { from, to } | Self::Place { from, to }) = self;
-        let moved = fs::rename(to, from);
+        let moved = match self {
+            // A file that is still in its place was only linked: what waits
+            // beside it is just removed.
+            Self::Backup { from, to } if from.exists() => remove_any(to),
+            Self::Backup { from, to } | Self::Place { from, to } => fs::rename(to, from),
+        };
         if let Err(err) = moved {
             warn!("could not undo {self:?}: {err}");
         }
+    }
+}
+
+/// Keeps `from` at `to`. A file on Unix gets a second name there instead of
+/// being moved, which leaves it where it is for the new file to replace in a
+/// single move; where that cannot be, it is moved.
+fn keep_aside(from: &Path, to: &Path) -> io::Result<()> {
+    if cfg!(unix) && from.is_file() && fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::rename(from, to)
+}
+
+/// Removes a file, a link or a folder with what is in it; nothing at the
+/// path is not a failure.
+fn remove_any(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -176,17 +311,59 @@ fn backup_of(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn parent_of(path: &Path) -> Result<&Path> {
+    path.parent()
+        .ok_or_else(|| Error::Unsupported(format!("{} has no folder", path.display())))
+}
+
+fn file_name_of(path: &Path) -> Result<&std::ffi::OsStr> {
+    path.file_name()
+        .ok_or_else(|| Error::Unsupported(format!("{} has no name", path.display())))
+}
+
+/// The empty staging folder of the copy in `install_dir`, which is not made
+/// until something is unpacked into it.
+fn fresh_staging(install_dir: &Path) -> Result<PathBuf> {
+    let staged_dir = install_dir.join(STAGING_DIR);
+    if staged_dir.exists() {
+        fs::remove_dir_all(&staged_dir)
+            .context(|| format!("could not clear {}", staged_dir.display()))?;
+    }
+    Ok(staged_dir)
+}
+
+/// The one application, a folder named `….app`, that `dir` holds.
+fn the_application_in(dir: &Path) -> Result<PathBuf> {
+    let mut apps = entries_of(dir)?
+        .into_iter()
+        .filter(|path| path.is_dir() && path.extension().is_some_and(|ext| ext == "app"));
+    match (apps.next(), apps.next()) {
+        (Some(app), None) => Ok(app),
+        (None, _) => Err(Error::Archive("it has no application".into())),
+        (Some(_), Some(_)) => Err(Error::Archive("it has more than one application".into())),
+    }
+}
+
+/// What is directly in `dir`, in a stable order.
+fn entries_of(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).context(|| format!("could not read {}", dir.display()))? {
+        entries.push(
+            entry
+                .context(|| format!("could not read {}", dir.display()))?
+                .path(),
+        );
+    }
+    entries.sort();
+    Ok(entries)
+}
+
 /// The files below `dir`, in a stable order.
 fn files_below(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(folder) = pending.pop() {
-        let entries =
-            fs::read_dir(&folder).context(|| format!("could not read {}", folder.display()))?;
-        for entry in entries {
-            let path = entry
-                .context(|| format!("could not read {}", folder.display()))?
-                .path();
+        for path in entries_of(&folder)? {
             if path.is_dir() {
                 pending.push(path);
             } else {
@@ -198,37 +375,6 @@ fn files_below(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Unpacks the zip into `dest`, refusing entries that would land outside it.
-fn unpack(zip: &Path, dest: &Path) -> Result<()> {
-    let file = File::open(zip).context(|| format!("could not read {}", zip.display()))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|err| Error::Archive(err.to_string()))?;
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|err| Error::Archive(err.to_string()))?;
-        let Some(relative) = entry.enclosed_name() else {
-            return Err(Error::Archive(format!(
-                "{:?} would be written outside the folder",
-                entry.name()
-            )));
-        };
-        let target = dest.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&target)
-                .context(|| format!("could not create {}", target.display()))?;
-            continue;
-        }
-        if let Some(dir) = target.parent() {
-            fs::create_dir_all(dir).context(|| format!("could not create {}", dir.display()))?;
-        }
-        let mut out =
-            File::create(&target).context(|| format!("could not write {}", target.display()))?;
-        io::copy(&mut entry, &mut out)
-            .context(|| format!("could not unpack {}", target.display()))?;
-    }
-    Ok(())
-}
-
 /// Removes what an update that was cut short left in `install_dir`: backups
 /// and unpacked files. Call it as Vireo starts.
 pub fn clear_leftovers(install_dir: &Path) {
@@ -238,7 +384,7 @@ pub fn clear_leftovers(install_dir: &Path) {
     };
     for path in entries.flatten().map(|entry| entry.path()) {
         if path.to_string_lossy().ends_with(BACKUP_SUFFIX) {
-            let _ = fs::remove_file(path);
+            let _ = remove_any(&path);
         }
     }
 }
@@ -251,7 +397,7 @@ pub fn spawn_helper(plan: &SwapPlan, current_exe: &Path) -> Result<()> {
     fs::create_dir_all(&dir).context(|| format!("could not create {}", dir.display()))?;
     clear_helpers(&dir);
     let id = std::process::id();
-    let helper = dir.join(format!("vireo-update-{id}.exe"));
+    let helper = dir.join(format!("vireo-update-{id}{}", std::env::consts::EXE_SUFFIX));
     fs::copy(current_exe, &helper)
         .context(|| format!("could not copy {} for the update", current_exe.display()))?;
     let plan_file = dir.join(format!("plan-{id}.json"));
@@ -294,8 +440,13 @@ pub(crate) fn detach(command: &mut Command) {
     command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
 }
 
+/// Lets the child outlive this process, in a process group of its own so
+/// that a terminal that closes does not take it along.
 #[cfg(not(windows))]
-pub(crate) fn detach(_: &mut Command) {}
+pub(crate) fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    command.process_group(0);
+}
 
 /// Runs the plan of the file in `args` when they ask for it, which is what
 /// the program does instead of opening a window; the exit code to end with.
@@ -318,7 +469,7 @@ pub fn run_helper(args: &[OsString]) -> Option<i32> {
             return Some(1);
         }
     };
-    wait_until_free(&plan.relaunch);
+    wait_until_free(plan.running.as_ref().unwrap_or(&plan.relaunch));
     let outcome = plan.run();
     if let Err(err) = &outcome {
         warn!("the update failed: {err}");
@@ -328,6 +479,7 @@ pub fn run_helper(args: &[OsString]) -> Option<i32> {
     }
     // Whether it worked or not, the user gets their editor back.
     let mut command = Command::new(&plan.relaunch);
+    command.args(&plan.relaunch_args);
     detach(&mut command);
     if let Err(err) = command.spawn() {
         warn!("could not start {}: {err}", plan.relaunch.display());
@@ -350,6 +502,7 @@ fn wait_until_free(program: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io::Write as _;
 
     use super::*;
@@ -362,6 +515,25 @@ mod tests {
             writer.write_all(text.as_bytes()).expect("a body");
         }
         writer.finish().expect("a finished zip");
+    }
+
+    fn make_tar_gz(path: &Path, files: &[(&str, &str)]) {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            File::create(path).expect("a file"),
+            flate2::Compression::fast(),
+        ));
+        for (name, text) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(text.len() as u64);
+            header.set_mode(0o644);
+            header.set_entry_type(tar::EntryType::Regular);
+            tar.append_data(&mut header, name, text.as_bytes())
+                .expect("an entry");
+        }
+        tar.into_inner()
+            .expect("an encoder")
+            .finish()
+            .expect("a finished archive");
     }
 
     fn copy(dir: &Path, files: &[(&str, &str)]) {
@@ -491,11 +663,242 @@ mod tests {
     }
 
     #[test]
+    fn a_linux_copy_gets_only_the_program_of_the_archive() {
+        let root = tempfile::tempdir().expect("a folder");
+        let bin = root.path().join("bin");
+        copy(&bin, &[("vireo", "old"), ("other-tool", "mine")]);
+        let archive = root.path().join("new.tar.gz");
+        make_tar_gz(
+            &archive,
+            &[
+                ("Vireo-0.30.0-x86_64-linux/vireo", "new"),
+                ("Vireo-0.30.0-x86_64-linux/install.sh", "script"),
+                ("Vireo-0.30.0-x86_64-linux/share/vireo.desktop", "entry"),
+            ],
+        );
+        let exe = bin.join("vireo");
+        let plan = SwapPlan::prepare_archive(&archive, &exe, None).expect("a plan");
+        assert_eq!(plan.relaunch, exe);
+        assert_eq!(plan.running, None);
+        plan.run().expect("a swap");
+        assert_eq!(read(&exe), "new");
+        assert_eq!(read(&bin.join("other-tool")), "mine");
+        let names: Vec<String> = fs::read_dir(&bin)
+            .expect("a folder")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into()
+            })
+            .collect();
+        assert_eq!(names.len(), 2, "no backup or staging is left: {names:?}");
+    }
+
+    #[test]
+    fn a_failed_program_swap_puts_the_old_program_back() {
+        let root = tempfile::tempdir().expect("a folder");
+        let bin = root.path().join("bin");
+        copy(&bin, &[("vireo", "old")]);
+        let archive = root.path().join("new.tar.gz");
+        make_tar_gz(&archive, &[("Vireo-0.30.0/vireo", "new")]);
+        let exe = bin.join("vireo");
+        let plan = SwapPlan::prepare_archive(&archive, &exe, None).expect("a plan");
+        let mut steps = plan.steps().expect("steps");
+        // The program is in place when a later move fails.
+        steps.push(Step::Place {
+            from: plan.staged_dir.join("missing"),
+            to: bin.join("missing"),
+        });
+        assert!(apply_all(&steps).is_err());
+        assert_eq!(read(&exe), "old");
+        assert!(!bin.join("vireo.vireo-old").exists());
+        assert_eq!(read(&plan.staged_dir.join("vireo")), "new");
+    }
+
+    #[test]
+    fn an_archive_without_the_program_changes_nothing() {
+        let root = tempfile::tempdir().expect("a folder");
+        let bin = root.path().join("bin");
+        copy(&bin, &[("vireo", "old")]);
+        let archive = root.path().join("new.tar.gz");
+        make_tar_gz(&archive, &[("Vireo-0.30.0/README.txt", "hi")]);
+        let result = SwapPlan::prepare_archive(&archive, &bin.join("vireo"), None);
+        assert!(matches!(result, Err(Error::Archive(_))));
+        assert_eq!(read(&bin.join("vireo")), "old");
+    }
+
+    /// A program that is running goes on from the file it was started from,
+    /// and the one that takes its place is a program that can be run.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_program_is_replaced_in_one_move_and_keeps_its_old_file() {
+        use std::io::Read as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("a folder");
+        let bin = root.path().join("bin");
+        copy(&bin, &[("vireo", "old")]);
+        let archive = root.path().join("new.tar.gz");
+        make_tar_gz(&archive, &[("Vireo-0.30.0/vireo", "new")]);
+        let exe = bin.join("vireo");
+        let mut running = File::open(&exe).expect("the program");
+        let plan = SwapPlan::prepare_archive(&archive, &exe, None).expect("a plan");
+        let steps = plan.steps().expect("steps");
+        assert!(matches!(steps[0], Step::Backup { .. }));
+        plan.run().expect("a swap");
+        let mut text = String::new();
+        running.read_to_string(&mut text).expect("the old file");
+        assert_eq!(text, "old");
+        assert_eq!(read(&exe), "new");
+        let mode = fs::metadata(&exe).expect("a file").permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    /// A macOS zip: the application, and a README beside it.
+    fn bundle_zip(path: &Path, version: &str) {
+        make_zip(
+            path,
+            &[
+                ("Vireo.app/Contents/MacOS/vireo", version),
+                ("Vireo.app/Contents/Info.plist", version),
+                ("README.txt", "how to open it"),
+            ],
+        );
+    }
+
+    struct Applications {
+        _root: tempfile::TempDir,
+        folder: PathBuf,
+        bundle: PathBuf,
+        exe: PathBuf,
+        zip: PathBuf,
+    }
+
+    fn applications(bundle_name: &str) -> Applications {
+        let root = tempfile::tempdir().expect("a folder");
+        let folder = root.path().join("Applications");
+        let bundle = folder.join(bundle_name);
+        copy(
+            &bundle,
+            &[
+                ("Contents/MacOS/vireo", "old"),
+                ("Contents/Info.plist", "old"),
+                ("Contents/Resources/old-only.txt", "old"),
+            ],
+        );
+        copy(&folder, &[("Other.app/Contents/Info.plist", "other")]);
+        let zip = root.path().join("new.zip");
+        bundle_zip(&zip, "new");
+        Applications {
+            exe: bundle.join("Contents/MacOS/vireo"),
+            _root: root,
+            folder,
+            bundle,
+            zip,
+        }
+    }
+
+    #[test]
+    fn a_bundle_is_replaced_whole_and_keeps_the_name_it_had() {
+        let apps = applications("Vireo Work.app");
+        let plan =
+            SwapPlan::prepare_bundle(&apps.zip, &apps.bundle, &apps.exe, None).expect("a plan");
+        assert_eq!(plan.units, Units::Entries);
+        assert_eq!(plan.running.as_deref(), Some(apps.exe.as_path()));
+        assert_eq!(plan.relaunch_args.last(), Some(&apps.bundle));
+        assert_eq!(
+            plan.steps().expect("steps"),
+            [
+                Step::Backup {
+                    from: apps.bundle.clone(),
+                    to: apps.folder.join("Vireo Work.app.vireo-old"),
+                },
+                Step::Place {
+                    from: plan.staged_dir.join("Vireo Work.app"),
+                    to: apps.bundle.clone(),
+                },
+            ],
+            "the README of the zip stays out of the folder"
+        );
+        plan.run().expect("a swap");
+        assert_eq!(read(&apps.exe), "new");
+        assert!(!apps.bundle.join("Contents/Resources/old-only.txt").exists());
+        assert_eq!(
+            read(&apps.folder.join("Other.app/Contents/Info.plist")),
+            "other"
+        );
+        let names: Vec<_> = fs::read_dir(&apps.folder)
+            .expect("a folder")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names.len(), 2, "no backup or staging is left: {names:?}");
+    }
+
+    #[test]
+    fn a_failed_bundle_swap_brings_the_old_application_back() {
+        let apps = applications("Vireo.app");
+        let plan =
+            SwapPlan::prepare_bundle(&apps.zip, &apps.bundle, &apps.exe, None).expect("a plan");
+        let mut steps = plan.steps().expect("steps");
+        // A last move whose file is not there fails after the application is in.
+        steps.push(Step::Place {
+            from: plan.staged_dir.join("missing"),
+            to: apps.folder.join("missing"),
+        });
+        assert!(apply_all(&steps).is_err());
+        assert_eq!(read(&apps.exe), "old");
+        assert!(apps.bundle.join("Contents/Resources/old-only.txt").exists());
+        assert!(!apps.folder.join("Vireo.app.vireo-old").exists());
+        assert!(plan.staged_dir.join("Vireo.app").is_dir());
+    }
+
+    #[test]
+    fn a_zip_that_is_not_the_application_is_refused() {
+        let apps = applications("Vireo.app");
+        let prepare = |files: &[(&str, &str)]| {
+            make_zip(&apps.zip, files);
+            SwapPlan::prepare_bundle(&apps.zip, &apps.bundle, &apps.exe, None)
+        };
+        assert!(matches!(
+            prepare(&[("README.txt", "hi")]),
+            Err(Error::Archive(_))
+        ));
+        assert!(matches!(
+            prepare(&[("Vireo.app/Contents/Info.plist", "x")]),
+            Err(Error::Archive(_))
+        ));
+        assert!(matches!(
+            prepare(&[
+                ("A.app/Contents/MacOS/vireo", "x"),
+                ("B.app/Contents/MacOS/vireo", "x"),
+            ]),
+            Err(Error::Archive(_))
+        ));
+        assert_eq!(read(&apps.exe), "old");
+        let elsewhere = apps.folder.join("vireo");
+        assert!(matches!(
+            SwapPlan::prepare_bundle(&apps.zip, &apps.bundle, &elsewhere, None),
+            Err(Error::Unsupported(_))
+        ));
+    }
+
+    #[test]
     fn a_plan_survives_the_file_it_travels_in() {
         let plan = SwapPlan {
             install_dir: PathBuf::from("C:/Apps/Vireo"),
             staged_dir: PathBuf::from("C:/Apps/Vireo/.vireo-update"),
+            units: Units::Entries,
+            running: Some(PathBuf::from("C:/Apps/Vireo/vireo.exe")),
             relaunch: PathBuf::from("C:/Apps/Vireo/vireo.exe"),
+            relaunch_args: vec![PathBuf::from("-n")],
             log: Some(PathBuf::from("C:/Users/me/update.log")),
         };
         let text = serde_json::to_string(&plan).expect("text");
@@ -506,15 +909,31 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_that_says_only_what_the_first_helpers_knew_is_read() {
+        let text = r#"{
+            "install_dir": "C:/Apps/Vireo",
+            "staged_dir": "C:/Apps/Vireo/.vireo-update",
+            "relaunch": "C:/Apps/Vireo/vireo.exe",
+            "log": null
+        }"#;
+        let plan: SwapPlan = serde_json::from_str(text).expect("a plan");
+        assert_eq!(plan.units, Units::Files);
+        assert_eq!(plan.running, None);
+        assert_eq!(plan.relaunch_args, Vec::<PathBuf>::new());
+    }
+
+    #[test]
     fn leftovers_are_cleared() {
         let setup = setup(
             &[("vireo.exe", "x"), ("vireo.exe.vireo-old", "o")],
             &[("vireo.exe", "n")],
         );
+        copy(&setup.install, &[("Vireo.app.vireo-old/Contents/a", "o")]);
         fs::create_dir_all(setup.install.join(STAGING_DIR)).expect("a folder");
         clear_leftovers(&setup.install);
         assert!(setup.install.join("vireo.exe").exists());
         assert!(!setup.install.join("vireo.exe.vireo-old").exists());
+        assert!(!setup.install.join("Vireo.app.vireo-old").exists());
         assert!(!setup.install.join(STAGING_DIR).exists());
     }
 
