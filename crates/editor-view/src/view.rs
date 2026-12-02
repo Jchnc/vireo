@@ -841,6 +841,24 @@ impl EditorView {
         })
     }
 
+    /// Puts the whole file, `loaded`, in the place of the start of it that the view was made
+    /// from, as [`Editor::finish_loading`] does; what is on screen stays where it is. Returns
+    /// whether the text changed.
+    pub fn finish_loading(
+        &mut self,
+        loaded: Buffer,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.run(false, window, cx, |editor| editor.finish_loading(loaded))
+    }
+
+    /// Whether the view shows only the start of a file that is still being read, and so cannot
+    /// be edited or saved yet.
+    pub fn is_loading(&self) -> bool {
+        self.editor.buffer().is_partial()
+    }
+
     /// Selects `range` (byte offsets, clamped to the text) and scrolls it
     /// into view.
     pub fn select_range(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
