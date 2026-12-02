@@ -14,8 +14,18 @@ use serde_json::Value;
 
 use crate::Error;
 
-/// How long a configuration may take to say what it holds.
-const TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a configuration may take to say what it holds. Node's own start is part of it, and
+/// the first start on a machine that has not run Node lately (a scanner reading it, a cold disk)
+/// takes several seconds; a configuration that still has not answered after this long is
+/// stuck, and formatting goes on without waiting for it.
+#[cfg(not(test))]
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The tests start a Node for each of them at once, on machines that are busy with the build
+/// that made them, which can be many times as slow as one a person sits at. The limit itself is
+/// tried by a test that gives its own.
+#[cfg(test)]
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most a configuration may answer with, in bytes.
 const MAX_ANSWER: u64 = 1 << 20;

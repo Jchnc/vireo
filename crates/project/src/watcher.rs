@@ -372,6 +372,15 @@ mod tests {
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
+    /// What the rewrite of a file that was made a moment before is reported as. `FSEvents` goes on
+    /// saying that a file was created for a while after it was, whatever is done to it since, so
+    /// there it is a creation that was changed; the file is as much in need of a look.
+    const REWRITTEN: &[ChangeKind] = if cfg!(target_os = "macos") {
+        &[ChangeKind::Created, ChangeKind::Modified]
+    } else {
+        &[ChangeKind::Modified]
+    };
+
     fn event(kind: EventKind, paths: &[&Path]) -> Event {
         let mut event = Event::new(kind);
         for path in paths {
@@ -402,6 +411,12 @@ mod tests {
                 return batch;
             }
         }
+    }
+
+    /// Takes in the batches that are still coming for what was done before, so that the one
+    /// waited for next is for what is done next.
+    fn settle(rx: &mpsc::Receiver<Vec<PathChange>>) {
+        while rx.recv_timeout(Duration::from_millis(700)).is_ok() {}
     }
 
     fn has(batch: &[PathChange], path: &Path, kinds: &[ChangeKind]) -> bool {
@@ -549,8 +564,9 @@ mod tests {
             has(batch, &file, &[ChangeKind::Created, ChangeKind::Modified])
         });
 
+        settle(&rx);
         fs::write(&file, "two, longer").expect("rewrite");
-        wait_for(&rx, |batch| has(batch, &file, &[ChangeKind::Modified]));
+        wait_for(&rx, |batch| has(batch, &file, REWRITTEN));
 
         fs::remove_file(&file).expect("remove");
         wait_for(&rx, |batch| has(batch, &file, &[ChangeKind::Removed]));
@@ -645,8 +661,9 @@ mod tests {
             has(batch, &fresh, &[ChangeKind::Created, ChangeKind::Modified])
         });
 
+        settle(&rx);
         fs::write(&fresh, "changed, and longer").expect("rewrite");
-        wait_for(&rx, |batch| has(batch, &fresh, &[ChangeKind::Modified]));
+        wait_for(&rx, |batch| has(batch, &fresh, REWRITTEN));
     }
 
     #[test]
