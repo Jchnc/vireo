@@ -244,13 +244,13 @@ fn relative_path(dir: &Path, target: &Path) -> Option<String> {
 }
 
 /// A part of a path. Parts are the same when they differ only in case on
-/// Windows, where file names are.
+/// Windows and macOS, where file names are.
 #[derive(Debug, Clone, Copy)]
 struct Part<'a>(&'a OsStr);
 
 impl PartialEq for Part<'_> {
     fn eq(&self, other: &Self) -> bool {
-        if cfg!(windows) {
+        if vireo_platform::PATHS_IGNORE_CASE {
             self.0.eq_ignore_ascii_case(other.0)
         } else {
             self.0 == other.0

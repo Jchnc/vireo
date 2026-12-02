@@ -16,6 +16,7 @@ tiny-skia.workspace = true
 tracing.workspace = true
 ttf-parser.workspace = true
 vireo-fs.workspace = true
+vireo-platform.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

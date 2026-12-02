@@ -56,9 +56,9 @@ pub(crate) enum Resolved {
     Invalid,
 }
 
-/// Whether two folder names are the same one: Windows does not tell `Work` from `work`.
+/// Whether two folder names are the same one: Windows and macOS do not tell `Work` from `work`.
 fn same_folder(a: &str, b: &str) -> bool {
-    if cfg!(windows) {
+    if vireo_platform::PATHS_IGNORE_CASE {
         a.eq_ignore_ascii_case(b)
     } else {
         a == b
