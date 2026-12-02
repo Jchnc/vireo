@@ -44,10 +44,16 @@ impl Location {
 
     /// The location a link of something at `self` points to: absolute links
     /// stand for themselves, others are relative to the folder `self` is in.
+    /// A registry on the web cannot send anyone to a file of this computer.
     pub fn join(&self, link: &str) -> Result<Self> {
         let link = link.trim();
         if scheme_of(link).is_some() {
-            return Self::parse(link);
+            return match (self, Self::parse(link)?) {
+                (Self::Web(_), Self::Disk(_)) => Err(Error::Address(format!(
+                    "the link `{link}` of the registry is a file of this computer"
+                ))),
+                (_, target) => Ok(target),
+            };
         }
         match self {
             Self::Web(base) => {
