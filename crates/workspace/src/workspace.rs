@@ -85,6 +85,7 @@ mod search_index;
 mod search_replace;
 mod sections;
 mod settings_tab;
+mod shell_command;
 mod shortcuts_tab;
 mod sidebar;
 mod snippets;
@@ -1756,9 +1757,21 @@ impl Workspace {
             .on_mouse_move(cx.listener(Self::resize_tab_list))
     }
 
+    /// Handlers of the commands about the application itself: what it is, its updates and the
+    /// command it puts in a terminal.
+    fn application_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(Self::show_about))
+            .on_action(cx.listener(Self::check_for_updates))
+            .on_action(cx.listener(Self::restart_to_update))
+            .on_action(cx.listener(Self::show_update))
+            .on_action(cx.listener(Self::install_shell_command))
+            .on_action(cx.listener(Self::uninstall_shell_command))
+    }
+
     /// Handlers of the workspace's own commands.
     fn workbench_actions(root: Div, cx: &mut Context<Self>) -> Div {
-        root.on_action(cx.listener(Self::new_file))
+        Self::application_actions(root, cx)
+            .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::trust_folder))
             .on_action(cx.listener(Self::keep_restricted))
             .on_action(cx.listener(Self::manage_trust))
@@ -1787,10 +1800,6 @@ impl Workspace {
             .on_action(cx.listener(Self::toggle_minimap))
             .on_action(cx.listener(Self::toggle_sticky_scroll))
             .on_action(cx.listener(Self::exit))
-            .on_action(cx.listener(Self::show_about))
-            .on_action(cx.listener(Self::check_for_updates))
-            .on_action(cx.listener(Self::restart_to_update))
-            .on_action(cx.listener(Self::show_update))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::new_browser_tab))
             .on_action(cx.listener(Self::open_in_browser))

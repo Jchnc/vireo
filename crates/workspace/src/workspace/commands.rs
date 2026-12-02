@@ -24,17 +24,17 @@ use crate::actions::{
     GitStashKeepIndex, GitStashPop, GitStashShowChanges, GitStashStaged, GitSync, GoToFile,
     GoToLine, GoToSymbolInFile, GoToSymbolInWorkspace, ImportRemoteConnections,
     ImportRequestFromCurl, InsertSnippet, InstallExtensionFromFile, InstallExtensionFromFolder,
-    KeepSelectionInKeychain, ManageTrust, NavigateBack, NavigateForward, NewBrowserTab,
-    NewExtension, NewFile, NewRemoteConnection, NewRequestTab, NewScratchDrawing, NewScratchNote,
-    NewScratchTodoList, NewTerminal, NewWindow, NextProblem, NextTab, Open, OpenChanges,
-    OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson, OpenInBrowser,
-    OpenKeybindingsFile, OpenSettings, OpenSettingsJson, OpenWebPanelDevTools, OpenWith,
-    OpenWorkspaceFile, PauseDebugging, PreviousProblem, PreviousTab, RandomAccent, RefreshExplorer,
-    RefreshTests, ReloadExtensions, RemoteDisconnect, RemoteOpenFolder, RemoteReconnect,
-    RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetAccent, ResetZoom, RestartDebugging,
-    RestartLanguageServers, RestartTask, RestartToUpdate, RevealActiveFile, RunAllTests,
-    RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs, SaveWorkspaceAs,
-    SelectIconTheme, SelectIndentation, SelectLanguage, SelectLaunchConfiguration,
+    InstallShellCommand, KeepSelectionInKeychain, ManageTrust, NavigateBack, NavigateForward,
+    NewBrowserTab, NewExtension, NewFile, NewRemoteConnection, NewRequestTab, NewScratchDrawing,
+    NewScratchNote, NewScratchTodoList, NewTerminal, NewWindow, NextProblem, NextTab, Open,
+    OpenChanges, OpenExtensionsFolder, OpenFolder, OpenFolderInNewWindow, OpenFolderSettingsJson,
+    OpenInBrowser, OpenKeybindingsFile, OpenSettings, OpenSettingsJson, OpenWebPanelDevTools,
+    OpenWith, OpenWorkspaceFile, PauseDebugging, PreviousProblem, PreviousTab, RandomAccent,
+    RefreshExplorer, RefreshTests, ReloadExtensions, RemoteDisconnect, RemoteOpenFolder,
+    RemoteReconnect, RemoveAllBreakpoints, RemoveFolderFromWorkspace, ResetAccent, ResetZoom,
+    RestartDebugging, RestartLanguageServers, RestartTask, RestartToUpdate, RevealActiveFile,
+    RunAllTests, RunBuildTask, RunFailedTests, RunTask, RunTestTask, Save, SaveAll, SaveAs,
+    SaveWorkspaceAs, SelectIconTheme, SelectIndentation, SelectLanguage, SelectLaunchConfiguration,
     SelectLineEnding, SelectTheme, SendRequest, ShowAbout, ShowCommitGraph, ShowDebug,
     ShowExplorer, ShowExtensions, ShowKeybindings, ShowLocalHistory, ShowOnboarding, ShowRemote,
     ShowReplace, ShowRequests, ShowRestrictions, ShowRunningExtensions, ShowScratchpad, ShowSearch,
@@ -43,7 +43,7 @@ use crate::actions::{
     ToggleBreakpoint, ToggleDebugConsole, ToggleEnvValues, ToggleInlayHints, ToggleMaximizedPanel,
     ToggleMinimap, TogglePerformanceOverlay, TogglePreview, ToggleProblems, ToggleSidebar,
     ToggleStickyScroll, ToggleTerminal, ToggleTestWatch, ToggleWordWrap, TrustFolder,
-    ViewFileHistory, ZoomIn, ZoomOut,
+    UninstallShellCommand, ViewFileHistory, ZoomIn, ZoomOut,
 };
 use crate::actions::{
     ClearAllBookmarks, ClearFileBookmarks, EditBookmarkLabel, GoToBookmark, NextBookmark,
@@ -110,6 +110,7 @@ fn commands() -> Vec<Command> {
     [
         code_commands(),
         workbench_commands(),
+        shell_commands(),
         extension_commands(),
         remote_commands(),
         merge_commands(),
@@ -125,6 +126,24 @@ fn commands() -> Vec<Command> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// The `vireo` command of a terminal, on the system whose applications no terminal knows.
+fn shell_commands() -> Vec<Command> {
+    if cfg!(target_os = "macos") {
+        vec![
+            command!(
+                "Shell Command: Install 'vireo' in PATH",
+                InstallShellCommand
+            ),
+            command!(
+                "Shell Command: Uninstall 'vireo' from PATH",
+                UninstallShellCommand
+            ),
+        ]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Files, navigation, folding and language features.
@@ -1164,6 +1183,25 @@ mod tests {
             assert!(builtin_action(builtin.id).is_some(), "{}", builtin.id);
         }
         assert!(builtin_action("vireo.file.explode").is_none());
+    }
+
+    #[test]
+    fn the_terminal_command_is_offered_where_applications_are_bundles() {
+        let labels: Vec<_> = shell_commands()
+            .iter()
+            .map(|command| command.label)
+            .collect();
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                labels,
+                [
+                    "Shell Command: Install 'vireo' in PATH",
+                    "Shell Command: Uninstall 'vireo' from PATH"
+                ]
+            );
+        } else {
+            assert_eq!(labels, Vec::<&str>::new());
+        }
     }
 
     #[test]
