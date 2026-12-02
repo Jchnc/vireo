@@ -36,6 +36,19 @@ pub(super) struct Stats {
     unreported: VecDeque<Duration>,
     /// The longest key wait since the last report.
     unreported_key: Option<Duration>,
+    /// Every frame and key since [`Stats::start_capture`], for a scripted run.
+    capture: Option<Capture>,
+}
+
+/// Every frame and key a scripted run saw between two points, in the order they came.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Capture {
+    /// The time each frame took to build and paint.
+    pub frames: Vec<Duration>,
+    /// From each keystroke to the end of the frame that showed it.
+    pub keys: Vec<Duration>,
+    /// Frames that drew an editor.
+    pub editor_frames: usize,
 }
 
 /// What the frames since the last report were like.
@@ -71,9 +84,18 @@ impl Stats {
             let time = now.saturating_duration_since(started);
             push(&mut self.frames, FRAMES, time);
             push(&mut self.unreported, REPORTED_FRAMES, time);
+            if let Some(capture) = &mut self.capture {
+                capture.frames.push(time);
+                capture.editor_frames += usize::from(!editor.is_zero());
+            }
         }
         for pressed in self.pending.drain(..) {
             let latency = now.saturating_duration_since(pressed);
+            // A scripted run types keys that all change the text, so a late frame is theirs,
+            // and is exactly what it looks for.
+            if let Some(capture) = &mut self.capture {
+                capture.keys.push(latency);
+            }
             if latency <= MAX_KEY_LATENCY {
                 push(&mut self.keys, KEYS, latency);
                 self.unreported_key = self.unreported_key.max(Some(latency));
@@ -82,6 +104,23 @@ impl Stats {
         if !editor.is_zero() {
             self.editor = Some(editor);
         }
+    }
+
+    /// Starts keeping every frame and key from now on, forgetting what an earlier capture held.
+    pub(super) fn start_capture(&mut self) {
+        self.capture = Some(Capture::default());
+    }
+
+    /// The frames with an editor in them that the running capture has kept.
+    pub(super) fn captured_editor_frames(&self) -> usize {
+        self.capture
+            .as_ref()
+            .map_or(0, |capture| capture.editor_frames)
+    }
+
+    /// Stops keeping them and hands back what was kept; nothing when no capture was started.
+    pub(super) fn finish_capture(&mut self) -> Capture {
+        self.capture.take().unwrap_or_default()
     }
 
     /// The frames painted since the last report, which starts over. `None`
@@ -224,6 +263,23 @@ mod tests {
         stats.key_pressed(clock + ms(6_000));
         frame(&mut stats, clock, 6_001, 4);
         assert_eq!(stats.take_report().and_then(|r| r.worst_key), Some(ms(5)));
+    }
+
+    #[test]
+    fn a_capture_keeps_everything_between_its_start_and_its_end() {
+        let (mut stats, clock) = (Stats::default(), Instant::now());
+        frame(&mut stats, clock, 0, 2);
+        stats.start_capture();
+        stats.key_pressed(clock + ms(100));
+        stats.frame_started(clock + ms(101));
+        stats.frame_painted(clock + ms(104), ms(1));
+        frame(&mut stats, clock, 200, 5);
+        let capture = stats.finish_capture();
+        assert_eq!(capture.frames, [ms(3), ms(5)]);
+        assert_eq!(capture.keys, [ms(4)]);
+        assert_eq!(capture.editor_frames, 1);
+        frame(&mut stats, clock, 300, 6);
+        assert_eq!(stats.finish_capture(), Capture::default());
     }
 
     #[test]

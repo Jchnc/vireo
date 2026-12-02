@@ -126,6 +126,8 @@ fn main() -> Result<()> {
                 );
                 themes.watch(cx);
                 vireo_workspace::load_extensions(cx);
+                // Only when started by `cargo xtask perf`.
+                vireo_workspace::run_perf_script(cx);
             });
         });
     });

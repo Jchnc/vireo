@@ -30,6 +30,7 @@ use crate::workspace::Workspace;
 
 mod stats;
 
+pub(crate) use stats::Capture;
 use stats::Stats;
 use vireo_ui::zoom::zoomed;
 
@@ -178,6 +179,22 @@ impl PerfOverlay {
                 report.worst_key.map_or(-1.0, millis),
             );
         }
+    }
+
+    /// Starts keeping every frame and key from now on, for a scripted run that measures a stretch
+    /// of work; [`PerfOverlay::finish_capture`] hands them over.
+    pub(crate) fn start_capture(&self) {
+        self.stats.borrow_mut().start_capture();
+    }
+
+    /// Everything seen since [`PerfOverlay::start_capture`].
+    pub(crate) fn finish_capture(&self) -> Capture {
+        self.stats.borrow_mut().finish_capture()
+    }
+
+    /// How many frames that drew an editor the capture has seen so far.
+    pub(crate) fn captured_editor_frames(&self) -> usize {
+        self.stats.borrow().captured_editor_frames()
     }
 
     /// A frame is about to be built.
