@@ -73,6 +73,9 @@ struct Server {
     started: Instant,
     /// How it was started for a folder that was not trusted, which changes when the folder is.
     standing: Standing,
+    /// The folder whose trust decided that, which for a file outside the folders of the window is
+    /// the folder the file is in.
+    folder: PathBuf,
 }
 
 /// How a server was started with respect to the trust of its folder.
@@ -104,6 +107,8 @@ struct Held {
     /// The server's name.
     server: String,
     reason: String,
+    /// The folder whose trust held it back.
+    folder: PathBuf,
 }
 
 /// What limits a language server in a folder that is not trusted, for the status bar.
@@ -383,6 +388,7 @@ impl Workspace {
                 let held = Held {
                     server: config.name.clone(),
                     reason,
+                    folder: root.to_path_buf(),
                 };
                 self.lsp.held.insert(key, held);
                 cx.notify();
@@ -433,6 +439,7 @@ impl Workspace {
                         remote: vireo_remote::is_remote_path(root),
                         started: Instant::now(),
                         standing,
+                        folder: root.to_path_buf(),
                     },
                 );
                 cx.notify();
@@ -1636,12 +1643,12 @@ impl Workspace {
     /// folder. Those servers are to be started again.
     pub(super) fn servers_follow_trust(&self, cx: &App) -> bool {
         let trusted = |root: &Path| crate::trust::standing(cx, root).is_trusted();
-        self.lsp.held.keys().any(|key| trusted(&key.root))
+        self.lsp.held.values().any(|held| trusted(&held.folder))
             || self
                 .lsp
                 .servers
-                .iter()
-                .any(|(key, server)| server.standing.is_stale(trusted(&key.root)))
+                .values()
+                .any(|server| server.standing.is_stale(trusted(&server.folder)))
     }
 
     /// The status bar's summary: the counts are those of the last listing,
