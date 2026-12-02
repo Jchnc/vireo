@@ -125,6 +125,14 @@ enum Load {
     Failed(String),
 }
 
+/// Whether git runs a repository's hooks and the programs its configuration names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hooks {
+    Run,
+    /// The folder is restricted: git runs without them.
+    Off,
+}
+
 pub(crate) struct ScmPanel {
     root: Option<PathBuf>,
     /// How much of what a discard throws away is kept, as the window's
@@ -143,6 +151,9 @@ pub(crate) struct ScmPanel {
     placeholder: String,
     amend: bool,
     busy: bool,
+    /// Whether git runs the repository's hooks and the programs its configuration names, which a
+    /// restricted folder does not.
+    hooks: Hooks,
     /// The checked out branch and how it stands against its upstream.
     branch: Option<BranchSummary>,
     /// The last commit, which a clean working tree shows.
@@ -229,6 +240,7 @@ impl ScmPanel {
             placeholder: composer::message_placeholder(false),
             amend: false,
             busy: false,
+            hooks: Hooks::Run,
             branch: None,
             head: None,
             collapsed: HashSet::new(),
@@ -249,6 +261,16 @@ impl ScmPanel {
     /// Keeps what a discard throws away within `limits`.
     pub(crate) fn set_history(&mut self, limits: Option<local_history::Limits>) {
         self.history = limits;
+    }
+
+    /// Says whether the folder is restricted, for the line in the commit box that tells git runs
+    /// without the repository's hooks.
+    pub(crate) fn set_restricted(&mut self, restricted: bool, cx: &mut Context<Self>) {
+        let hooks = if restricted { Hooks::Off } else { Hooks::Run };
+        if self.hooks != hooks {
+            self.hooks = hooks;
+            cx.notify();
+        }
     }
 
     /// Shows the repository of `root`, or nothing for `None`.

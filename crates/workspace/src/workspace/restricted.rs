@@ -295,6 +295,10 @@ impl Workspace {
                 .tests
                 .panel
                 .update(cx, |panel, cx| panel.set_restricted(off, cx));
+            project
+                .scm
+                .panel
+                .update(cx, |panel, cx| panel.set_restricted(off, cx));
         }
         cx.notify();
     }

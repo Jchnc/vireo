@@ -425,7 +425,7 @@ fn restricted_item(cx: &App) -> impl IntoElement + use<> {
         .child("Restricted")
         .tooltip(
             Tip::new("Restricted mode").detail(
-                "Tasks, debugging, tests and project tools are off. Click to manage trust.",
+                "Tasks, debugging, tests and project tools are off, language servers run in a safe mode and git runs without hooks. Click to manage trust.",
             ),
         )
         .on_click(|_, window, cx| {

@@ -31,17 +31,23 @@ pub enum Limit {
     Tests,
     /// The formatters and the configuration a project brings along.
     Tools,
+    /// The build scripts, plugins and interpreters a language server would take from the folder.
+    Servers,
+    /// The hooks and the programs a repository's configuration names.
+    Git,
     /// Extensions loaded from a folder under development.
     Extensions,
 }
 
 impl Limit {
     /// Every limit, in the order the explanation lists them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Tasks,
         Self::Debugging,
         Self::Tests,
         Self::Tools,
+        Self::Servers,
+        Self::Git,
         Self::Extensions,
     ];
 
@@ -52,6 +58,8 @@ impl Limit {
             Self::Debugging => "Debug sessions and the tasks they start",
             Self::Tests => "Test discovery and test runs",
             Self::Tools => "Prettier and Biome from node_modules",
+            Self::Servers => "Build scripts, plugins and interpreters of language servers",
+            Self::Git => "Git hooks and the programs a repository configures",
             Self::Extensions => "Extensions loaded from the folder",
         }
     }
@@ -63,6 +71,12 @@ impl Limit {
             Self::Debugging => "Restricted mode: trust this folder to debug it.",
             Self::Tests => "Restricted mode: trust this folder to run its tests.",
             Self::Tools => "Restricted mode: trust this folder to use the tools it installs.",
+            Self::Servers => {
+                "Restricted mode: language servers run without this folder's build scripts and plugins until you trust it."
+            }
+            Self::Git => {
+                "Restricted mode: git runs without this repository's hooks and configured programs until you trust the folder."
+            }
             Self::Extensions => "Restricted mode: trust this folder to load extensions from it.",
         }
     }
