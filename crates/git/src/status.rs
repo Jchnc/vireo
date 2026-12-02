@@ -5,6 +5,7 @@ use gix::bstr::BStr;
 use gix::status::{Item, UntrackedFiles, index_worktree};
 
 use crate::error::GitError;
+use crate::guard;
 use crate::repository::Repository;
 
 /// State of a path relative to `HEAD` and the index.
@@ -126,7 +127,10 @@ impl Repository {
         let Some(inner) = self.local() else {
             return self.remote_status();
         };
-        let platform = inner
+        let guarded = guard::without_local_filters(inner, self.workdir())?;
+        let platform = guarded
+            .as_ref()
+            .unwrap_or(inner)
             .status(gix::progress::Discard)
             .map_err(|e| GitError::backend(&e))?
             .untracked_files(UntrackedFiles::Files)

@@ -425,7 +425,7 @@ Servers on a host are limited the same way; what a host's project holds cannot b
 
 ### Git while restricted
 
-Committing from Vireo runs the repository's hooks (`.git/hooks`, `core.hooksPath`), and a repository's configuration can name other programs. In a restricted folder git is run with those switched off by options on the command line, which win over every configuration file: no hooks, no `core.fsmonitor`, and each program the repository's own configuration names (`core.sshCommand`, a signing program, credential helpers, filter drivers such as Git LFS's, merge drivers) goes back to what your own git configuration says about it, or else to a harmless one. The commit box says "Hooks and git programs are off". A repository on a host gets the options that hold for every repository: no hooks and no `core.fsmonitor`.
+Committing from Vireo runs the repository's hooks (`.git/hooks`, `core.hooksPath`), and a repository's configuration can name other programs. In a restricted folder git is run with those switched off by options on the command line, which win over every configuration file: no hooks, no `core.fsmonitor`, and each program the repository's own configuration names (`core.sshCommand`, a signing program, credential helpers, filter drivers such as Git LFS's, merge drivers) goes back to what your own git configuration says about it, or else to a harmless one. The commit box says "Hooks and git programs are off". A repository on a host gets the options that hold for every repository: no hooks and no `core.fsmonitor`. Reading the status of the repository, which compares files with the index, does not run the filters the repository's own configuration defines either; the filters of your own configuration still apply.
 
 ### Settings of a folder
 

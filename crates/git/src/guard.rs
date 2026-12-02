@@ -7,12 +7,15 @@
 //! overridden on the command line, which wins over every configuration file.
 //!
 //! Which folders are restricted is the application's to say, through [`restrict_where`]; until
-//! it does nothing is restricted. Reading a repository with gix runs none of this and is not
-//! affected.
+//! it does nothing is restricted. Reading a repository with gix starts no program, except that
+//! its status runs the filters of the repository to compare files with the index, so there
+//! [`without_local_filters`] leaves the repository's own filters out.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+
+use crate::error::GitError;
 
 /// Whether a folder is restricted.
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -215,6 +218,41 @@ pub(crate) fn overrides(entries: &[Entry], hooks: &str) -> Vec<(String, String)>
         }
     }
     all
+}
+
+/// The repository as gix reads it, for a folder that is restricted: a copy that knows none of the
+/// filters the repository's own configuration defines, or `None` when the folder is not
+/// restricted and `repo` is read as it is. gix runs the `clean` and `smudge` programs of a
+/// filter, and a driver process, to compare a file with the index, so reading the status would
+/// start whatever the configuration names. The filters of the user's own configuration stay, and
+/// with them what the user relies on, such as a repository that stores large files elsewhere.
+pub(crate) fn without_local_filters(
+    repo: &gix::Repository,
+    folder: &Path,
+) -> Result<Option<gix::Repository>, GitError> {
+    if !is_restricted(folder) {
+        return Ok(None);
+    }
+    let mut copy = repo.clone();
+    let mut snapshot = copy.config_snapshot_mut();
+    let ours: Vec<_> = snapshot
+        .sections_and_ids()
+        .filter(|(section, _)| {
+            section.header().name().eq_ignore_ascii_case(b"filter")
+                && matches!(
+                    section.meta().source,
+                    gix::config::Source::Local | gix::config::Source::Worktree
+                )
+        })
+        .map(|(_, id)| id)
+        .collect();
+    for id in ours {
+        snapshot.remove_section_by_id(id);
+    }
+    // A configuration that cannot be put back together fails the read: using the repository as it
+    // is would run the filters.
+    snapshot.commit().map_err(|e| GitError::backend(&e))?;
+    Ok(Some(copy))
 }
 
 /// The settings of the repository that holds `folder`, with where each one comes from. Empty
@@ -457,6 +495,56 @@ touch hook-ran
         );
         repo.stage(&[sb.at("b.txt")]).expect("staged");
         assert!(sb.at("filter-ran").exists(), "the filter is a working one");
+    }
+
+    /// A repository with a committed `a.txt` that has since been changed to another content of
+    /// the same size, with a filter that leaves a file behind when it runs on `*.txt`.
+    fn with_changed_file_and_filter() -> Option<Sandbox> {
+        let sb = Sandbox::new(true)?;
+        sb.commit_files(&[("a.txt", "a\n")]);
+        sb.git(&["config", "filter.mark.clean", "touch filter-ran && cat"]);
+        sb.git(&["config", "filter.mark.smudge", "touch smudge-ran && cat"]);
+        sb.write(".gitattributes", "*.txt filter=mark\n");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        sb.write("a.txt", "b\n");
+        Some(sb)
+    }
+
+    #[test]
+    fn reading_the_status_runs_no_filter_the_repository_names() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sb) = with_changed_file_and_filter() else {
+            return;
+        };
+        let folder = sb.at(".");
+        restrict_where(move |asked| asked.starts_with(&folder));
+        let status = sb.repo().status().expect("status");
+        assert!(!status.is_empty(), "the change is seen");
+        for marker in ["filter-ran", "smudge-ran"] {
+            assert!(
+                !sb.at(marker).exists(),
+                "{marker}: a filter ran for a status read in a restricted folder"
+            );
+        }
+        restrict_where(|_| false);
+        sb.repo().status().expect("status");
+        assert!(sb.at("filter-ran").exists(), "the filter is a working one");
+    }
+
+    #[test]
+    fn a_required_filter_with_a_driver_process_does_not_fail_a_restricted_status() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sb) = with_changed_file_and_filter() else {
+            return;
+        };
+        sb.git(&["config", "filter.mark.process", "touch process-ran"]);
+        sb.git(&["config", "filter.mark.required", "true"]);
+        let folder = sb.at(".");
+        restrict_where(move |asked| asked.starts_with(&folder));
+        let status = sb.repo().status().expect("status");
+        restrict_where(|_| false);
+        assert!(!status.is_empty(), "the change is seen");
+        assert!(!sb.at("process-ran").exists(), "a driver process started");
     }
 
     #[test]
