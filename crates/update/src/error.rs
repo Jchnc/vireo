@@ -44,6 +44,9 @@ pub enum Error {
     /// This kind of install cannot be updated by Vireo itself.
     #[error("this copy of Vireo cannot update itself: {0}")]
     Unsupported(String),
+    /// The installer of the system or of Vireo did not finish.
+    #[error("the installation did not finish: {0}")]
+    Install(String),
     /// The zip of a portable build is damaged or unsafe to unpack.
     #[error("the archive cannot be unpacked: {0}")]
     Archive(String),

@@ -2,7 +2,7 @@
 //!
 //! ```json
 //! {
-//!   "schema": 1,
+//!   "schema": 2,
 //!   "releases": [
 //!     {
 //!       "version": "0.29.0",
@@ -39,8 +39,25 @@ use url::Url;
 
 use crate::error::{Error, Result};
 
-/// The newest layout of the feed this build reads.
-pub const SCHEMA: u32 = 1;
+/// The newest layout of the feed this build reads and writes.
+pub const SCHEMA: u32 = 2;
+
+/// The oldest layout of the feed this build still reads: the one Vireo 0.29.0
+/// wrote, which a feed of the user's own may still be in.
+pub const OLDEST_SCHEMA: u32 = 1;
+
+/// The file of the feed that lists the files of every system, in layout
+/// [`SCHEMA`]. Builds look for it beside the release; a later layout gets a
+/// file name of its own, so that the older files go on being published.
+pub const FEED_FILE: &str = "feed-2.json";
+
+/// The file Vireo 0.29.0 looks for, which every release publishes still. It
+/// lists only the kinds of file that version knows (see
+/// [`AssetKind::in_legacy_feed`]), in layout [`OLDEST_SCHEMA`]. Copies of that
+/// version are in the wild and cannot be changed, so this file must never stop
+/// being readable by them: see "Never break an older copy's feed" in
+/// CONTRIBUTING.md.
+pub const LEGACY_FEED_FILE: &str = "feed.json";
 
 /// Which releases a person wants to hear about, as the `update.channel`
 /// setting names it.
@@ -96,6 +113,13 @@ impl AssetKind {
             Self::Bundle => "bundle",
             Self::Package => "package",
         }
+    }
+
+    /// Whether Vireo 0.29.0, which fails to read a feed that lists any other
+    /// kind of file, understands it. Only these are written to
+    /// [`LEGACY_FEED_FILE`].
+    pub fn in_legacy_feed(self) -> bool {
+        matches!(self, Self::Installer | Self::Portable)
     }
 }
 
@@ -193,15 +217,40 @@ pub fn platform() -> String {
 
 impl Feed {
     /// Reads a feed, refusing one of a layout this build does not know.
+    /// Fields, kinds of file and systems that this build has never heard of
+    /// are left out rather than refused, so that a feed can grow without
+    /// breaking the copies that read it.
     pub fn parse(text: &str) -> Result<Self> {
         let feed: Self = serde_json::from_str(text).map_err(|err| Error::Feed(err.to_string()))?;
-        if feed.schema != SCHEMA {
+        if !(OLDEST_SCHEMA..=SCHEMA).contains(&feed.schema) {
             return Err(Error::Feed(format!(
-                "its layout is version {}, and this Vireo reads version {SCHEMA}",
+                "its layout is version {}, and this Vireo reads versions {OLDEST_SCHEMA} to {SCHEMA}",
                 feed.schema
             )));
         }
         Ok(feed)
+    }
+
+    /// The feed as Vireo 0.29.0 reads it: layout [`OLDEST_SCHEMA`] and only
+    /// the files of the kinds that version knows.
+    #[must_use]
+    pub fn legacy(&self) -> Self {
+        Self {
+            schema: OLDEST_SCHEMA,
+            releases: self
+                .releases
+                .iter()
+                .map(|release| Release {
+                    assets: release
+                        .assets
+                        .iter()
+                        .filter(|asset| asset.kind.in_legacy_feed())
+                        .cloned()
+                        .collect(),
+                    ..release.clone()
+                })
+                .collect(),
+        }
     }
 
     /// The newest release of `channel` that is newer than `current`, with
@@ -557,8 +606,61 @@ mod tests {
     #[test]
     fn refuses_what_is_not_a_feed() {
         assert!(Feed::parse("<html>").is_err());
-        assert!(Feed::parse(r#"{"schema": 2, "releases": []}"#).is_err());
+        assert!(Feed::parse(r#"{"schema": 3, "releases": []}"#).is_err());
+        assert!(Feed::parse(r#"{"schema": 0, "releases": []}"#).is_err());
         assert!(Feed::parse(r#"{"releases": []}"#).is_err());
-        assert!(Feed::parse(r#"{"schema": 1, "releases": [{"version": "latest"}]}"#).is_err());
+        assert!(Feed::parse(r#"{"schema": 2, "releases": [{"version": "latest"}]}"#).is_err());
+    }
+
+    #[test]
+    fn the_layout_of_the_first_release_is_still_read() {
+        let text = r#"{"schema": 1, "releases": [{"version": "0.29.0", "assets": []}]}"#;
+        assert_eq!(Feed::parse(text).expect("a feed").schema, 1);
+    }
+
+    #[test]
+    fn what_a_later_version_adds_is_ignored_wherever_it_is() {
+        let text = r#"{
+            "schema": 2,
+            "channel_hint": {"stable": true},
+            "releases": [{
+                "version": "0.31.0",
+                "yanked": false,
+                "assets": [
+                    {"platform": "freebsd-x86_64", "kind": "archive", "url": "a.tgz",
+                     "size": 1, "sha256": "ab", "signature": "cd", "mirrors": ["x"]},
+                    {"platform": "linux-riscv64", "kind": "delta", "url": "d",
+                     "size": 1, "sha256": "ab", "signature": "cd"},
+                    {"platform": "windows-x86_64", "kind": "installer", "url": "i.exe",
+                     "size": 1, "sha256": "ab", "signature": "cd", "min_os": "11"}
+                ]
+            }]
+        }"#;
+        let feed = Feed::parse(text).expect("a feed");
+        let assets = &feed.releases[0].assets;
+        // The unknown platform is kept, since it only never matches; the
+        // unknown kind is dropped; the unknown field changes nothing.
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets[1].kind, AssetKind::Installer);
+    }
+
+    #[test]
+    fn the_legacy_feed_lists_only_what_version_0_29_0_reads() {
+        let legacy = every_platform().legacy();
+        assert_eq!(legacy.schema, OLDEST_SCHEMA);
+        let kinds: Vec<_> = legacy.releases[0]
+            .assets
+            .iter()
+            .map(|asset| asset.kind)
+            .collect();
+        assert_eq!(kinds, [AssetKind::Installer, AssetKind::Portable]);
+        // The release, its notes and its version are the same.
+        assert_eq!(
+            legacy.releases[0].version,
+            every_platform().releases[0].version
+        );
+        // A newer build still reads it.
+        let text = serde_json::to_string(&legacy).expect("text");
+        assert_eq!(Feed::parse(&text).expect("a feed"), legacy);
     }
 }

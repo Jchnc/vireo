@@ -17,7 +17,7 @@
 //! Vireo-0.29.0-x64-symbols.zip   (vireo.pdb, which names the frames of crash.log)
 //! SHA256SUMS.txt
 //! assets-windows-x86_64.json     (what the update feed is made from)
-//! feed.json                      (with --sign-key)
+//! feed-2.json, feed.json          (with --sign-key)
 //! ```
 //!
 //! On Linux it makes an archive and a Debian package and their checksums, see [`linux`], and on
@@ -46,6 +46,10 @@ mod macos;
 /// The variable that sets the version a build reports, in the program, in
 /// its version resource and in the names of the files.
 const VERSION_VAR: &str = vireo_update::VERSION_VAR;
+
+/// Gives the installer an identity of its own, so that a copy made to test updates never
+/// replaces or removes a Vireo that is installed for real. Only for testing.
+const TEST_ID_VAR: &str = "VIREO_INSTALLER_TEST_ID";
 
 /// Makes the program a window application instead of a console one.
 const GUI_VAR: &str = "VIREO_GUI_SUBSYSTEM";
@@ -374,8 +378,13 @@ fn installer(
     println!("-- {stem}.exe");
     let windows = root.join("packaging").join("windows");
     let [major, minor, patch] = [version.major, version.minor, version.patch];
-    let status = Command::new(iscc)
-        .arg("/Q")
+    let mut command = Command::new(iscc);
+    command.arg("/Q");
+    // An installer for testing updates has an identity of its own.
+    if let Some(id) = env::var(TEST_ID_VAR).ok().filter(|id| !id.is_empty()) {
+        command.arg(format!("/DTestId={id}"));
+    }
+    let status = command
         .arg(format!("/DAppVersion={version}"))
         .arg(format!("/DNumericVersion={major}.{minor}.{patch}.0"))
         .arg(format!("/DSourceDir={}", stage.display()))

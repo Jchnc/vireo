@@ -545,6 +545,8 @@ impl Workspace {
                 Self::load_recent_folders(cx);
                 // Other programs may have changed files that are not watched.
                 this.reload_changed_files(window, cx);
+                // A while away is a while in which a release may have come out.
+                crate::updates::window_activated(cx);
             } else {
                 this.save_all_on_blur(window, cx);
             }

@@ -1,14 +1,19 @@
 //! Updating Vireo from inside its windows.
 //!
 //! One [`Updates`] model is shared by every window. It looks at the feed
-//! shortly after start and every few hours, downloads what it finds in the
-//! background, and tells the windows through events and its status, which
-//! they draw as a pill in the title bar and a toast. Nothing is installed
-//! until someone asks: "Restart to Update" quits Vireo, which hands the
-//! files to the installer or the helper that swaps them in, and starts the
-//! new version. A copy that may not change its own files, such as the one a
-//! `.deb` installed, is given the checked download to install with the tools
-//! of the system instead, and goes on running.
+//! shortly after start, every few hours while Vireo stays open and when a
+//! window comes back to the front after a long while, downloads what it finds
+//! in the background, and tells the windows through events and its status,
+//! which they draw as a pill in the title bar and a toast. Nothing is installed
+//! until someone asks: "Restart to Update" quits Vireo, which hands the files
+//! to the installer, the system's package tools or the helper that swaps them
+//! in, and starts the new version. Whether that worked or not Vireo comes
+//! back, and a failure is told at the next start.
+//!
+//! The toast of a ready update is shown once when the download ends, and again
+//! at the next start and once a day for as long as it waits: never more often.
+//! What fails by itself, such as a download that broke, is only said by the pill
+//! until a person looks, and then with a button to try again.
 
 pub(crate) mod notes;
 
@@ -16,7 +21,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -36,18 +41,25 @@ use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::toast::Toast;
 use vireo_ui::zoom::zoomed;
 use vireo_update::{
-    AssetKind, Channel, Config, Downloaded, Flavor, Install, Progress, Update, Updater,
-    current_version, default_feed_url, trusted_public_key,
+    Config, Downloaded, Flavor, Install, Progress, Update, Updater, advice, current_version,
+    default_feed_url, trusted_public_key,
 };
 
-use crate::actions::{RestartToUpdate, ShowUpdate};
+use crate::actions::ShowUpdate;
 use crate::settings::settings;
 
-/// How long after start the first check waits, so it never competes with
-/// opening the window.
+/// How long after the start of Vireo, and after a failed update was told of,
+/// the first check waits, so it never competes with opening the window.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
+/// How long after start a failed update of the last run is told of.
+const FAILURE_TOLD_AFTER: Duration = Duration::from_secs(4);
+/// How often the model looks at the clock: a laptop that slept is behind
+/// the timers of a program that was running.
+const TICK_EVERY: Duration = Duration::from_mins(30);
 /// How long between checks of a Vireo that stays open.
 const CHECK_EVERY: Duration = Duration::from_hours(6);
+/// How long a ready update waits before its toast is shown again.
+const OFFER_EVERY: Duration = Duration::from_hours(24);
 
 /// Where an update is.
 #[derive(Debug, Clone)]
@@ -67,6 +79,9 @@ pub(crate) enum Status {
     Available(Arc<Update>),
     /// A newer version is downloaded, checked, and waits for a restart.
     Ready(Arc<Ready>),
+    /// An update did not work: its download broke, or the last run could not
+    /// finish installing it. Looking again is how it is tried again.
+    Failed(Arc<str>),
 }
 
 /// An update that is downloaded and checked.
@@ -83,8 +98,9 @@ pub(crate) enum Event {
     UpToDate,
     /// A check somebody asked for cannot be made, and why.
     Unconfigured(String),
-    /// Something went wrong; only said of what somebody asked for.
-    Failed(String),
+    /// Something went wrong, and what; `retry` says whether looking again may
+    /// help.
+    Failed { message: String, retry: bool },
     /// A newer version, which this copy does not install itself, exists.
     Found(Arc<Update>),
     /// A newer version is downloaded and waits for a restart.
@@ -98,6 +114,10 @@ pub(crate) struct Updates {
     /// The check or download in progress; dropping it ends it.
     work: Task<()>,
     cancel: Arc<AtomicBool>,
+    /// When the feed was last asked, by a person or by the clock.
+    last_checked: Option<SystemTime>,
+    /// When the toast of a ready update was last shown.
+    last_offered: Option<SystemTime>,
 }
 
 impl EventEmitter<Event> for Updates {}
@@ -107,6 +127,11 @@ struct Shared(Entity<Updates>);
 
 impl Global for Shared {}
 
+/// Where a failed update says why, for the next start to tell.
+pub(crate) fn log_path() -> Option<PathBuf> {
+    vireo_platform::config_dir().map(|dir| dir.join("update.log"))
+}
+
 /// Creates the model and starts looking for updates. Call once at startup.
 pub(crate) fn init(cx: &mut App) {
     let updates = cx.new(|_| Updates {
@@ -114,6 +139,8 @@ pub(crate) fn init(cx: &mut App) {
         flavor: Flavor::current(),
         work: Task::ready(()),
         cancel: Arc::new(AtomicBool::new(false)),
+        last_checked: None,
+        last_offered: None,
     });
     cx.set_global(Shared(updates.clone()));
     if let Some(dir) = std::env::current_exe()
@@ -124,11 +151,25 @@ pub(crate) fn init(cx: &mut App) {
         cx.background_spawn(async move { vireo_update::clear_leftovers(&dir) })
             .detach();
     }
+    // The files that brought this version here.
+    cx.background_spawn(async {
+        vireo_update::clear_old_downloads(&vireo_update::download_dir(), &current_version());
+    })
+    .detach();
     cx.spawn(async move |cx| {
+        cx.background_executor().timer(FAILURE_TOLD_AFTER).await;
+        let failure = cx
+            .background_spawn(
+                async move { log_path().and_then(|log| vireo_update::take_failure(&log)) },
+            )
+            .await;
+        if let Some(failure) = failure {
+            updates.update(cx, |updates, cx| updates.last_run_failed(&failure, cx));
+        }
         cx.background_executor().timer(FIRST_CHECK_AFTER).await;
         loop {
-            updates.update(cx, |updates, cx| updates.check(false, cx));
-            cx.background_executor().timer(CHECK_EVERY).await;
+            updates.update(cx, Updates::tick);
+            cx.background_executor().timer(TICK_EVERY).await;
         }
     })
     .detach();
@@ -137,6 +178,14 @@ pub(crate) fn init(cx: &mut App) {
 /// The model, unless the application started without one.
 pub(crate) fn shared(cx: &App) -> Option<Entity<Updates>> {
     cx.try_global::<Shared>().map(|shared| shared.0.clone())
+}
+
+/// A window came to the front: a laptop that was asleep for hours did not
+/// tick, so this is the moment to look at the clock again.
+pub(crate) fn window_activated(cx: &mut App) {
+    if let Some(updates) = shared(cx) {
+        updates.update(cx, Updates::tick);
+    }
 }
 
 /// Whether an update is downloaded and waits for a restart. One that the
@@ -156,13 +205,8 @@ fn flavor(cx: &App) -> Flavor {
 /// What `settings` and this build say about where to look.
 fn config(flavor: Flavor, cx: &App) -> Config {
     let update = settings(cx).update;
-    let feed_url = match update.feed_url.trim() {
-        "" => default_feed_url().unwrap_or_default().to_owned(),
-        // The password of the address is in the keychain, not in the file.
-        url => crate::settings::secrets::reveal(url),
-    };
     Config {
-        feed_url,
+        feed_url: feed_url(&update),
         channel: update.channel,
         current: current_version(),
         flavor,
@@ -170,24 +214,57 @@ fn config(flavor: Flavor, cx: &App) -> Config {
     }
 }
 
-/// Why a check cannot be made, for the settings that stop it.
-fn unconfigured(config: &Config) -> Option<String> {
-    if config.channel == Channel::Off {
-        Some("Updates are turned off. Set update.channel to stable or preview in the settings to look for them.".to_owned())
-    } else if config.feed_url.trim().is_empty() {
-        Some("This copy of Vireo has no address to look for updates at. Set update.feed_url in the settings.".to_owned())
-    } else {
-        None
+/// Where the feed is: the setting, or else the address built into Vireo.
+fn feed_url(update: &crate::settings::UpdateSettings) -> String {
+    match update.feed_url.trim() {
+        "" => default_feed_url().unwrap_or_default().to_owned(),
+        // The password of the address is in the keychain, not in the file.
+        url => crate::settings::secrets::reveal(url),
     }
 }
 
-/// Where downloads wait; the same folder every time, so a download that
-/// was cut short is continued.
-fn download_dir() -> PathBuf {
-    std::env::temp_dir().join("vireo-update")
+/// What `vireo update` starts from: the settings file, without a window.
+pub(crate) fn command_line_defaults() -> vireo_update::cli::Defaults {
+    let update = crate::settings::settings_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| crate::Settings::parse(&text).ok())
+        .unwrap_or_default()
+        .update;
+    vireo_update::cli::Defaults {
+        feed_url: feed_url(&update),
+        channel: update.channel,
+        log: log_path(),
+    }
+}
+
+/// Whether `every` has passed since `last`. A clock that was set back counts as
+/// time passed, so that nothing waits for years.
+fn is_due(last: Option<SystemTime>, now: SystemTime, every: Duration) -> bool {
+    last.is_none_or(|last| now.duration_since(last).is_ok_and(|passed| passed >= every))
+        || last.is_some_and(|last| last > now)
 }
 
 impl Updates {
+    /// What the clock asks for: a look at the feed when the last one is long
+    /// ago, and the toast of a ready update again when it was shown a day ago.
+    pub(crate) fn tick(&mut self, cx: &mut Context<Self>) {
+        let now = SystemTime::now();
+        match &self.status {
+            Status::Ready(ready) => {
+                if is_due(self.last_offered, now, OFFER_EVERY) {
+                    cx.emit(Event::Ready(ready.clone()));
+                }
+            }
+            Status::Idle | Status::Failed(_) => {
+                if is_due(self.last_checked, now, CHECK_EVERY) {
+                    self.check(false, cx);
+                }
+            }
+            // What was found and is not installed by this copy is not found again.
+            Status::Available(_) | Status::Checking | Status::Downloading { .. } => {}
+        }
+    }
+
     /// Looks for a newer version and, finding one this copy installs by
     /// itself, downloads it. `manual` is a person's request, which is answered
     /// whatever the outcome; an automatic check keeps quiet unless it finds
@@ -207,16 +284,17 @@ impl Updates {
                 }
                 return;
             }
-            Status::Idle => {}
+            Status::Idle | Status::Failed(_) => {}
         }
         let config = config(self.flavor, cx);
-        if let Some(reason) = unconfigured(&config) {
+        if let Some(reason) = config.unconfigured() {
             if manual {
                 cx.emit(Event::Unconfigured(reason));
             }
             return;
         }
         self.status = Status::Checking;
+        self.last_checked = Some(SystemTime::now());
         cx.notify();
         self.work = cx.spawn(async move |this, cx| {
             let updater = Arc::new(Updater::new(config));
@@ -227,9 +305,17 @@ impl Updates {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match found {
-                Ok(Some(update)) => this.found(update, updater, cx),
+                Ok(Some(update)) => this.found(update, &updater, manual, cx),
                 Ok(None) => this.finish(manual.then_some(Event::UpToDate), cx),
-                Err(err) => this.finish(manual.then(|| Event::Failed(err.to_string())), cx),
+                // A feed that cannot be reached is nothing to nag about; a
+                // person who asked is told.
+                Err(err) => this.finish(
+                    manual.then(|| Event::Failed {
+                        message: err.to_string(),
+                        retry: false,
+                    }),
+                    cx,
+                ),
             });
         });
     }
@@ -243,9 +329,30 @@ impl Updates {
         }
     }
 
+    /// The last run began an update that did not finish: the old version
+    /// runs, and the person is told why.
+    fn last_run_failed(&mut self, failure: &str, cx: &mut Context<Self>) {
+        tracing::warn!("the last update did not finish: {failure}");
+        let message = format!(
+            "The last update could not be finished: {failure}. The version you had is the one running."
+        );
+        self.status = Status::Failed(message.as_str().into());
+        cx.notify();
+        cx.emit(Event::Failed {
+            message,
+            retry: true,
+        });
+    }
+
     /// Starts downloading `update`, or only tells of it when this copy cannot
     /// install it.
-    fn found(&mut self, update: Update, updater: Arc<Updater>, cx: &mut Context<Self>) {
+    fn found(
+        &mut self,
+        update: Update,
+        updater: &Arc<Updater>,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
         let update = Arc::new(update);
         if self.flavor.asset_kind().is_none() || update.asset.is_none() {
             self.status = Status::Available(update.clone());
@@ -259,14 +366,20 @@ impl Updates {
         };
         cx.notify();
         let cancel = self.cancel.clone();
+        let updater = updater.clone();
         let (sender, mut receiver) = mpsc::unbounded::<Progress>();
         self.work = cx.spawn(async move |this, cx| {
             let work = cx.background_spawn({
                 let update = update.clone();
                 async move {
-                    updater.download(&update, &download_dir(), &cancel, move |progress| {
-                        let _ = sender.unbounded_send(progress);
-                    })
+                    updater.download(
+                        &update,
+                        &vireo_update::download_dir(),
+                        &cancel,
+                        move |progress| {
+                            let _ = sender.unbounded_send(progress);
+                        },
+                    )
                 }
             });
             // The sender goes with the download, which ends this loop.
@@ -285,10 +398,22 @@ impl Updates {
                     cx.notify();
                     cx.emit(Event::Ready(ready));
                 }
-                // A download that failed is tried again at the next check.
+                // A download that failed is tried again at the next check; the
+                // pill says so, and a toast only when a person was waiting.
                 Err(err) => {
                     tracing::warn!("the update could not be downloaded: {err}");
-                    this.finish(Some(Event::Failed(err.to_string())), cx);
+                    let message = format!(
+                        "Vireo {} could not be downloaded: {err}.",
+                        update.release.version
+                    );
+                    this.status = Status::Failed(message.as_str().into());
+                    cx.notify();
+                    if manual {
+                        cx.emit(Event::Failed {
+                            message,
+                            retry: true,
+                        });
+                    }
                 }
             });
         });
@@ -302,6 +427,11 @@ impl Updates {
             cx.notify();
         }
     }
+
+    /// Notes that the toast of the ready update was shown.
+    fn offered(&mut self) {
+        self.last_offered = Some(SystemTime::now());
+    }
 }
 
 /// How much of the file has arrived, in whole percent.
@@ -313,25 +443,21 @@ fn percent(progress: Progress) -> u8 {
 }
 
 /// Quits Vireo, windows asking about their unsaved files first, and hands the
-/// update over to what installs it. A copy that does not replace itself shows
-/// the download to the system instead and goes on. Without an update that
-/// waits, nothing happens.
+/// update over to what installs it. Without an update that waits, or for a
+/// copy that installs nothing itself, nothing happens.
 pub(crate) fn restart_to_update(cx: &mut App) {
     let Some(updates) = shared(cx) else { return };
     let Status::Ready(ready) = updates.read(cx).status.clone() else {
         return;
     };
     if !updates.read(cx).flavor.replaces_itself() {
-        hand_over(&ready, cx);
         return;
     }
     crate::windows::quit_then(
         cx,
         Rc::new(move |cx| {
-            let install = Install {
-                exe: std::env::current_exe().unwrap_or_default(),
-                log: vireo_platform::config_dir().map(|dir| dir.join("update.log")),
-            };
+            let install =
+                Install::after_quit(std::env::current_exe().unwrap_or_default(), log_path());
             match ready.downloaded.apply(&install) {
                 Ok(()) => {
                     crate::persist::flush();
@@ -339,27 +465,19 @@ pub(crate) fn restart_to_update(cx: &mut App) {
                 }
                 Err(err) => {
                     tracing::warn!("the update could not be applied: {err}");
-                    updates.update(cx, |_, cx| cx.emit(Event::Failed(err.to_string())));
+                    updates.update(cx, |_, cx| {
+                        cx.emit(Event::Failed {
+                            message: format!(
+                                "Vireo {} could not be installed: {err}.",
+                                ready.update.release.version
+                            ),
+                            retry: false,
+                        });
+                    });
                 }
             }
         }),
     );
-}
-
-/// Shows the download to the system, which installs it: a package opens in
-/// the software installer. When that cannot be done the toast says how to
-/// install it by hand.
-fn hand_over(ready: &Ready, cx: &mut App) {
-    let Err(err) = ready.downloaded.hand_over() else {
-        return;
-    };
-    tracing::warn!("the update could not be shown to the system: {err}");
-    let Some(updates) = shared(cx) else { return };
-    let message = match ready.downloaded.install_command() {
-        Some(command) => format!("{err}. To install it yourself, run: {command}"),
-        None => err.to_string(),
-    };
-    updates.update(cx, |_, cx| cx.emit(Event::Failed(message)));
 }
 
 /// The toasts a window shows for `event`; the pill keeps the news
@@ -372,38 +490,70 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
         ))
         .title("You're up to date"),
         Event::Unconfigured(reason) => Toast::info(reason.clone()).title("Updates"),
-        Event::Failed(reason) => Toast::error(reason.clone()).title("The update did not work"),
+        Event::Failed { message, retry } => failed_toast(message, *retry),
         Event::Found(update) => {
             let release = update.release.clone();
-            Toast::info(format!(
-                "Vireo {} is out. {}",
-                update.release.version,
-                available_note(flavor(cx), update)
-            ))
-            .title("Update available")
-            .action("Release Notes", ButtonKind::Primary, move |window, cx| {
-                notes::show(&release, window, cx);
-            })
-            .action("Later", ButtonKind::Ghost, |_, _| {})
+            let exe = std::env::current_exe().unwrap_or_default();
+            Toast::info(advice::why_not_automatic(flavor(cx), update, &exe))
+                .title(format!("Vireo {} is out", update.release.version))
+                .action("Release Notes", ButtonKind::Primary, move |window, cx| {
+                    notes::show(&release, window, cx);
+                })
+                .action("Later", ButtonKind::Ghost, |_, _| {})
         }
-        Event::Ready(ready) if flavor(cx).replaces_itself() => {
-            let release = ready.update.release.clone();
-            Toast::info(format!(
-                "Vireo {} is downloaded and ready to install.",
-                ready.update.release.version
-            ))
-            .title("Update available")
-            .action("Restart to Update", ButtonKind::Primary, |window, cx| {
-                window.dispatch_action(RestartToUpdate.boxed_clone(), cx);
-            })
-            .action("Later", ButtonKind::Ghost, |_, _| {})
-            .action("Release Notes", ButtonKind::Ghost, move |window, cx| {
-                notes::show(&release, window, cx);
-            })
+        Event::Ready(ready) => {
+            if let Some(updates) = shared(cx) {
+                updates.update(cx, |updates, _| updates.offered());
+            }
+            if flavor(cx).replaces_itself() {
+                ready_toast(ready, flavor(cx))
+            } else {
+                manual_toast(ready)
+            }
         }
-        Event::Ready(ready) => manual_toast(ready),
     };
     window.push_notification(toast.replacing::<UpdateToast>(), cx);
+}
+
+/// The toast of an update that is downloaded, checked and waits: the
+/// buttons that restart into it, put it off, or tell what it brings.
+fn ready_toast(ready: &Arc<Ready>, flavor: Flavor) -> Toast {
+    let release = ready.update.release.clone();
+    let permission = if flavor == Flavor::Package {
+        " Your system will ask for permission to install it."
+    } else {
+        ""
+    };
+    Toast::info(format!(
+        "Restart to finish updating. Vireo asks about unsaved files first.{permission}"
+    ))
+    .title(format!("Vireo {} is ready", ready.update.release.version))
+    // Called, not dispatched as an action: an action goes to whatever has
+    // the focus, which is nothing until the window has been clicked.
+    .action("Restart to Update", ButtonKind::Primary, |_, cx| {
+        cx.defer(restart_to_update);
+    })
+    .action("Later", ButtonKind::Ghost, |_, _| {})
+    .action("Release Notes", ButtonKind::Ghost, move |window, cx| {
+        notes::show(&release, window, cx);
+    })
+}
+
+/// The toast of something that went wrong, with the button that tries again
+/// when that may help.
+fn failed_toast(message: &str, retry: bool) -> Toast {
+    let toast = Toast::error(message.to_owned()).title("The update did not work");
+    if retry {
+        toast
+            .action("Retry", ButtonKind::Primary, |_, cx| {
+                if let Some(updates) = shared(cx) {
+                    updates.update(cx, |updates, cx| updates.check(true, cx));
+                }
+            })
+            .action("Later", ButtonKind::Ghost, |_, _| {})
+    } else {
+        toast
+    }
 }
 
 /// The toast of an update that is downloaded and checked, and that the person
@@ -411,72 +561,18 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
 fn manual_toast(ready: &Arc<Ready>) -> Toast {
     let release = ready.update.release.clone();
     let kind = ready.downloaded.kind;
-    let mut toast = Toast::info(manual_message(
-        &ready.update.release.version.to_string(),
-        kind,
-    ))
-    .title("Update available");
-    if let Some(label) = open_label(kind) {
-        let downloaded = ready.clone();
-        toast = toast.action(label, ButtonKind::Primary, move |_, cx| {
-            hand_over(&downloaded, cx);
-        });
-    }
+    let mut toast = Toast::info(advice::manual_steps(kind)).title(format!(
+        "Vireo {} is downloaded",
+        ready.update.release.version
+    ));
     if let Some(command) = ready.downloaded.install_command() {
-        // The command is the way to go when nothing opens the file.
-        let kind = if open_label(kind).is_some() {
-            ButtonKind::Ghost
-        } else {
-            ButtonKind::Primary
-        };
-        toast = toast.action("Copy Command", kind, move |_, cx| {
+        toast = toast.action("Copy Command", ButtonKind::Primary, move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
         });
     }
     toast.action("Release Notes", ButtonKind::Ghost, move |window, cx| {
         notes::show(&release, window, cx);
     })
-}
-
-/// What the toast says of a download that the person installs.
-fn manual_message(version: &str, kind: AssetKind) -> String {
-    let how = match kind {
-        AssetKind::Package => {
-            "Open it with your software installer to update, then start Vireo again."
-        }
-        AssetKind::Archive => {
-            "Install it with the command that Copy Command puts on the clipboard, then start Vireo again."
-        }
-        AssetKind::Bundle => {
-            "This copy is in a folder that Vireo may not change: unzip it, drag the new Vireo over this one in the same folder, and start it again."
-        }
-        AssetKind::Installer | AssetKind::Portable => "Install it, then start Vireo again.",
-    };
-    format!("Vireo {version} is downloaded and checked. {how}")
-}
-
-/// The button that shows the download to the system, for the kinds of file
-/// that the system opens.
-fn open_label(kind: AssetKind) -> Option<&'static str> {
-    match kind {
-        AssetKind::Package => Some("Open Installer"),
-        AssetKind::Bundle => Some("Show in Finder"),
-        AssetKind::Installer | AssetKind::Portable | AssetKind::Archive => None,
-    }
-}
-
-/// Why a copy that finds an update leaves it to the person to install.
-fn available_note(flavor: Flavor, update: &Update) -> &'static str {
-    if flavor.asset_kind().is_some() && update.asset.is_none() {
-        return "The release has no download for this computer yet. See its notes.";
-    }
-    if cfg!(windows) {
-        "This copy was not installed by Vireo's installer, so it does not update itself."
-    } else if cfg!(target_os = "macos") {
-        "This copy is not an installed application, so it does not update itself: download the new version from its release page."
-    } else {
-        "This copy was not put in place by Vireo's install script or its package, so it does not update itself: download the new version from its release page."
-    }
 }
 
 /// Names the toast of an update, so that a newer one replaces it.
@@ -489,6 +585,10 @@ pub(crate) fn show_update(window: &mut Window, cx: &mut App) {
     let event = match updates.read(cx).status.clone() {
         Status::Ready(ready) => Event::Ready(ready),
         Status::Available(update) => Event::Found(update),
+        Status::Failed(message) => Event::Failed {
+            message: message.to_string(),
+            retry: true,
+        },
         Status::Idle | Status::Checking | Status::Downloading { .. } => return,
     };
     announce(&event, window, cx);
@@ -497,35 +597,53 @@ pub(crate) fn show_update(window: &mut Window, cx: &mut App) {
 /// The pill in the title bar that tells of an update, if there is news.
 pub(crate) fn pill(cx: &App) -> Option<AnyElement> {
     let status = shared(cx)?.read(cx).status.clone();
-    let (label, tip, clickable) = match &status {
+    let colors = &cx.vireo_theme().colors;
+    let (label, tip, clickable, tone) = match &status {
         Status::Idle | Status::Checking => return None,
         Status::Downloading { update, percent } => (
             percent.map_or_else(
-                || "Updating…".to_owned(),
-                |percent| format!("Updating… {percent}%"),
+                || "Downloading…".to_owned(),
+                |percent| format!("Downloading… {percent}%"),
             ),
             Tip::new(format!("Downloading Vireo {}", update.release.version)),
             false,
+            colors.accent,
         ),
         Status::Available(update) => (
             "Update available".to_owned(),
             Tip::new(format!("Vireo {} is out", update.release.version))
                 .detail("Click to read what is new"),
             true,
+            colors.accent,
         ),
-        Status::Ready(ready) => (
-            "Update available".to_owned(),
-            Tip::new(format!("Vireo {} is ready", ready.update.release.version)).detail(
-                if flavor(cx).replaces_itself() {
-                    "Click to restart and update, or read what is new"
+        Status::Ready(ready) => {
+            let restarts = flavor(cx).replaces_itself();
+            (
+                if restarts {
+                    "Restart to update"
                 } else {
-                    "Click to install it, or read what is new"
-                },
-            ),
+                    "Update ready"
+                }
+                .to_owned(),
+                Tip::new(format!("Vireo {} is ready", ready.update.release.version)).detail(
+                    if restarts {
+                        "Click to restart and update, or read what is new"
+                    } else {
+                        "Click to see how to install it"
+                    },
+                ),
+                true,
+                colors.accent,
+            )
+        }
+        Status::Failed(message) => (
+            "Update failed".to_owned(),
+            Tip::new("The update did not work").detail(message.to_string()),
             true,
+            colors.error,
         ),
     };
-    let tone = Hsla::from(color(cx.vireo_theme().colors.accent));
+    let tone = Hsla::from(color(tone));
     let pill = h_flex()
         .id("update-pill")
         .flex_none()
@@ -541,7 +659,13 @@ pub(crate) fn pill(cx: &App) -> Option<AnyElement> {
         .text_size(zoomed(11.5))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
-        .child(Icon::new(IconName::Download).size(zoomed(12.0)))
+        .child(
+            Icon::new(match status {
+                Status::Failed(_) => IconName::TriangleAlert,
+                _ => IconName::Download,
+            })
+            .size(zoomed(12.0)),
+        )
         .child(div().child(label))
         .when(clickable, |pill| {
             pill.cursor_pointer()
@@ -555,6 +679,8 @@ pub(crate) fn pill(cx: &App) -> Option<AnyElement> {
 
 #[cfg(test)]
 mod tests {
+    use vireo_update::Channel;
+
     use super::*;
 
     #[test]
@@ -568,47 +694,23 @@ mod tests {
         assert_eq!(at(5, 0), 0);
     }
 
-    fn update_with(asset: bool) -> Update {
-        let release = vireo_update::Release {
-            version: "0.30.0".parse().expect("a version"),
-            date: None,
-            notes: String::new(),
-            notes_url: None,
-            assets: Vec::new(),
-        };
-        let asset = asset.then(|| vireo_update::Asset {
-            platform: vireo_update::platform(),
-            kind: AssetKind::Package,
-            url: "https://updates.example.org/vireo.deb".into(),
-            size: 1,
-            sha256: "00".into(),
-            signature: "00".into(),
-        });
-        Update { release, asset }
-    }
-
     #[test]
-    fn what_the_person_installs_is_told_how() {
-        let said = |kind| manual_message("0.30.0", kind);
-        assert!(said(AssetKind::Package).starts_with("Vireo 0.30.0 is downloaded and checked."));
-        assert!(said(AssetKind::Package).contains("software installer"));
-        assert!(said(AssetKind::Archive).contains("Copy Command"));
-        assert!(said(AssetKind::Bundle).contains("drag the new Vireo"));
-    }
-
-    #[test]
-    fn only_what_the_system_opens_has_a_button_that_opens_it() {
-        assert_eq!(open_label(AssetKind::Package), Some("Open Installer"));
-        assert_eq!(open_label(AssetKind::Bundle), Some("Show in Finder"));
-        assert_eq!(open_label(AssetKind::Archive), None);
-    }
-
-    #[test]
-    fn a_missing_download_is_not_blamed_on_the_copy() {
-        let manual = Flavor::Manual(AssetKind::Package);
-        assert!(available_note(manual, &update_with(false)).contains("no download"));
-        assert!(!available_note(manual, &update_with(true)).contains("no download"));
-        assert!(available_note(Flavor::Unmanaged, &update_with(false)).contains("does not update"));
+    fn the_clock_decides_when_to_look_and_when_to_offer_again() {
+        let now = SystemTime::now();
+        let ago = |hours: u64| Some(now - Duration::from_hours(hours));
+        // Never looked, or looked long ago: it is time.
+        assert!(is_due(None, now, CHECK_EVERY));
+        assert!(is_due(ago(7), now, CHECK_EVERY));
+        assert!(!is_due(ago(2), now, CHECK_EVERY));
+        // A toast that was shown today is not shown again today.
+        assert!(!is_due(ago(23), now, OFFER_EVERY));
+        assert!(is_due(ago(25), now, OFFER_EVERY));
+        // A clock that was set back does not make the wait last for years.
+        assert!(is_due(
+            Some(now + Duration::from_hours(48)),
+            now,
+            CHECK_EVERY
+        ));
     }
 
     #[test]
@@ -620,10 +722,18 @@ mod tests {
             flavor: Flavor::Portable,
             key: None,
         };
-        assert!(unconfigured(&config).is_some_and(|reason| reason.contains("update.feed_url")));
-        config.feed_url = "https://updates.example.org/feed.json".into();
-        assert_eq!(unconfigured(&config), None);
+        assert!(
+            config
+                .unconfigured()
+                .is_some_and(|reason| reason.contains("update.feed_url"))
+        );
+        config.feed_url = "https://updates.example.org/feed-2.json".into();
+        assert_eq!(config.unconfigured(), None);
         config.channel = Channel::Off;
-        assert!(unconfigured(&config).is_some_and(|reason| reason.contains("update.channel")));
+        assert!(
+            config
+                .unconfigured()
+                .is_some_and(|reason| reason.contains("update.channel"))
+        );
     }
 }

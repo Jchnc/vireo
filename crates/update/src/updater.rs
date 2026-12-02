@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use semver::Version;
 use tracing::info;
@@ -18,16 +19,16 @@ use crate::feed::{Asset, AssetKind, Channel, Feed, Target, Update, platform};
 use crate::handoff;
 use crate::install::{Flavor, bundle_of};
 use crate::signature::{PublicKey, Subject};
-use crate::swap::{self, SwapPlan};
+use crate::swap::{self, Program, SwapPlan};
 
-/// The arguments the installer is run with: no windows, no questions, no
-/// restart of the machine, and a new Vireo when it is done.
-const INSTALLER_ARGS: [&str; 4] = [
-    "/VERYSILENT",
-    "/SUPPRESSMSGBOXES",
-    "/NORESTART",
-    "/RELAUNCH=1",
-];
+/// The arguments the installer is run with: no windows, no questions and no
+/// restart of the machine. The helper that runs it starts Vireo again, so the
+/// installer is not asked to.
+const INSTALLER_ARGS: [&str; 3] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
+
+/// How long the new program has to say its version before it is trusted with
+/// the place of the old one.
+const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What an update needs to know about the copy that asks for it.
 #[derive(Debug, Clone)]
@@ -47,7 +48,18 @@ pub struct Config {
 impl Config {
     /// Whether there is anywhere to look for updates.
     pub fn enabled(&self) -> bool {
-        self.channel != Channel::Off && !self.feed_url.trim().is_empty()
+        self.unconfigured().is_none()
+    }
+
+    /// Why a check cannot be made, for the settings that stop it.
+    pub fn unconfigured(&self) -> Option<String> {
+        if self.channel == Channel::Off {
+            Some("Updates are turned off. Set update.channel to stable or preview in the settings to look for them.".to_owned())
+        } else if self.feed_url.trim().is_empty() {
+            Some("This copy of Vireo has no address to look for updates at. Set update.feed_url in the settings.".to_owned())
+        } else {
+            None
+        }
     }
 }
 
@@ -68,6 +80,19 @@ pub struct Downloaded {
     pub path: PathBuf,
 }
 
+/// When an update is put in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// By a helper once this program has quit, which starts it again: what a
+    /// window does, since the program is in use while it runs.
+    AfterQuit,
+    /// Now, before [`Downloaded::apply`] returns, without starting anything
+    /// again: what a command in a terminal does, so that it can say how it
+    /// ended. Where a running program cannot be replaced, Windows, this is the
+    /// same as `AfterQuit` without the restart.
+    Now,
+}
+
 /// Where a copy of Vireo is, and where it keeps a log.
 #[derive(Debug, Clone)]
 pub struct Install {
@@ -75,6 +100,28 @@ pub struct Install {
     pub exe: PathBuf,
     /// Where a failed update says why.
     pub log: Option<PathBuf>,
+    /// When the update is put in place.
+    pub mode: Mode,
+}
+
+impl Install {
+    /// The copy whose program is `exe`, updated by a helper once it has quit.
+    pub fn after_quit(exe: PathBuf, log: Option<PathBuf>) -> Self {
+        Self {
+            exe,
+            log,
+            mode: Mode::AfterQuit,
+        }
+    }
+
+    /// The copy whose program is `exe`, updated from a command line.
+    pub fn from_command_line(exe: PathBuf, log: Option<PathBuf>) -> Self {
+        Self {
+            exe,
+            log,
+            mode: Mode::Now,
+        }
+    }
 }
 
 impl Updater {
@@ -192,48 +239,82 @@ fn file_name(url: &Url) -> String {
 }
 
 impl Downloaded {
-    /// Applies the update by what its file is, and leaves the rest to a
-    /// process that outlives this one: Vireo should quit right after. Only a
-    /// copy that [replaces itself](Flavor::replaces_itself) calls this.
+    /// Applies the update by what its file is. With [`Mode::AfterQuit`] the
+    /// work is left to a process that outlives this one, and Vireo should quit
+    /// right after: it is started again when the work is done, whether it
+    /// worked or not.
     ///
-    /// An installer is run silently and starts Vireo when it is done. The
-    /// files of a portable zip, the program of a Linux archive and the
-    /// application of a macOS zip are unpacked beside the ones they replace,
-    /// and a helper swaps them in once the program has quit, and starts it
-    /// again.
+    /// An installer is run silently. The files of a portable zip, the
+    /// program of a Linux archive and the application of a macOS zip are
+    /// unpacked beside the ones they replace, and the new program has to say
+    /// its version before anything is swapped, so that a download that does
+    /// not run never replaces one that does. A package is installed by the
+    /// tools of the system, with the right to that which they ask for.
+    ///
+    /// Whatever fails leaves the copy as it was.
     pub fn apply(&self, install: &Install) -> Result<()> {
+        let mut plan = self.plan(install)?;
+        plan.restart = install.mode == Mode::AfterQuit;
+        let now = install.mode == Mode::Now && cfg!(unix);
+        if now {
+            plan.execute()
+        } else {
+            swap::spawn_helper(&plan, &install.exe)
+        }
+    }
+
+    /// What has to be done to put the file in place.
+    fn plan(&self, install: &Install) -> Result<SwapPlan> {
         let exe = &install.exe;
         let log = install.log.clone();
-        let plan = match self.kind {
-            AssetKind::Installer => return launch_installer(&self.path),
+        let (plan, staged) = match self.kind {
+            AssetKind::Installer => {
+                let program = Program {
+                    path: self.path.clone(),
+                    args: INSTALLER_ARGS.map(str::to_owned).to_vec(),
+                };
+                return SwapPlan::run_command(program, exe, log);
+            }
             AssetKind::Portable => {
                 let dir = exe
                     .parent()
                     .ok_or_else(|| Error::Unsupported("the program has no folder".into()))?;
-                SwapPlan::prepare(&self.path, dir, exe, log)?
+                let plan = SwapPlan::prepare(&self.path, dir, exe, log)?;
+                let staged = plan.staged_dir.join(exe.file_name().unwrap_or_default());
+                (plan, staged)
             }
-            AssetKind::Archive => SwapPlan::prepare_archive(&self.path, exe, log)?,
+            AssetKind::Archive => {
+                let plan = SwapPlan::prepare_archive(&self.path, exe, log)?;
+                let staged = plan.staged_dir.join(exe.file_name().unwrap_or_default());
+                (plan, staged)
+            }
             AssetKind::Bundle => {
                 let bundle = bundle_of(exe).ok_or_else(|| {
                     Error::Unsupported("the program is not inside an application".into())
                 })?;
-                SwapPlan::prepare_bundle(&self.path, &bundle, exe, log)?
+                let plan = SwapPlan::prepare_bundle(&self.path, &bundle, exe, log)?;
+                let inside = exe.strip_prefix(&bundle).unwrap_or(exe);
+                let staged = plan
+                    .staged_dir
+                    .join(bundle.file_name().unwrap_or_default())
+                    .join(inside);
+                (plan, staged)
             }
             AssetKind::Package => {
-                return Err(Error::Unsupported(
-                    "a package is installed by the system, not by Vireo".into(),
-                ));
+                let privilege = handoff::privilege().ok_or_else(|| {
+                    Error::Unsupported(
+                        "there is no way to ask for the right to install a package here".into(),
+                    )
+                })?;
+                let program = handoff::package_install(&privilege, &self.path);
+                return SwapPlan::run_command(program, exe, log);
             }
         };
-        swap::spawn_helper(&plan, exe)
-    }
-
-    /// Shows the file to the system, for a copy that does not replace itself:
-    /// a package opens in the software installer, which asks for what it
-    /// needs, and a zip of the application is shown in Finder. Vireo goes on
-    /// running.
-    pub fn hand_over(&self) -> Result<()> {
-        handoff::open(self.kind, &self.path)
+        if let Err(err) = check_program(&staged, &self.version) {
+            let _ = fs::remove_dir_all(&plan.staged_dir);
+            return Err(err);
+        }
+        Ok(plan)
     }
 
     /// The command that installs the file from a terminal, for the person to
@@ -243,19 +324,45 @@ impl Downloaded {
     }
 }
 
-/// Runs the installer so that it outlives Vireo.
-fn launch_installer(installer: &Path) -> Result<()> {
-    let mut command = Command::new(installer);
-    command
-        .args(INSTALLER_ARGS)
+/// Starts `program` to see that it runs and is the version it should be.
+fn check_program(program: &Path, version: &Version) -> Result<()> {
+    let wrong = |what: String| Error::Install(format!("the new version cannot be used: {what}"));
+    let mut child = Command::new(program)
+        .arg("--version")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    swap::detach(&mut command);
-    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
-        .map(drop)
-        .context(|| format!("could not start {}", installer.display()))
+        .map_err(|err| wrong(format!("{} does not start: {err}", program.display())))?;
+    let begun = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if begun.elapsed() < VERSION_CHECK_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(wrong("it did not answer in time".into()));
+            }
+            Err(err) => return Err(wrong(err.to_string())),
+        }
+    };
+    let said = {
+        let mut said = String::new();
+        if let Some(mut out) = child.stdout.take() {
+            let _ = std::io::Read::read_to_string(&mut out, &mut said);
+        }
+        said.trim().to_owned()
+    };
+    let expected = format!("Vireo {version}");
+    if !status.success() || said != expected {
+        return Err(wrong(format!(
+            "it says {said:?} and ended with {status}, not {expected:?}"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

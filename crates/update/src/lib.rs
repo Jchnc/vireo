@@ -8,17 +8,21 @@
 //! updated by running the new installer silently; a portable copy, a Linux
 //! copy that `install.sh` put in place and a macOS application have their
 //! files swapped by a helper that runs once Vireo has quit (see [`swap`]). A
-//! copy that its user may not write, such as the `.deb`'s, is handed the
-//! verified file to install with the system's own tools (see [`handoff`]).
+//! `.deb`'s copy, whose files belong to the system, has the package installed
+//! by the system's own tools, which ask for the right to (see [`handoff`]).
+//! Whichever it is, the helper that does the work starts Vireo again whether
+//! the update worked or not, and a failure is told at the next start.
 
 #![warn(missing_docs)]
 
+pub mod advice;
+#[cfg(feature = "http")]
+pub mod cli;
 pub mod digest;
 #[cfg(feature = "http")]
 pub mod download;
 pub mod error;
 pub mod feed;
-#[cfg(feature = "http")]
 pub mod handoff;
 mod hex;
 pub mod install;
@@ -36,6 +40,12 @@ pub const VERSION_VAR: &str = "VIREO_VERSION";
 
 /// The variable that holds the address of the feed built into Vireo.
 pub const FEED_URL_VAR: &str = "VIREO_UPDATE_FEED_URL";
+
+/// Where downloads wait; the same folder every time, so a download that was
+/// cut short is continued.
+pub fn download_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("vireo-update")
+}
 
 /// The version of this build, as text.
 pub const VERSION: &str = match option_env!("VIREO_VERSION") {
@@ -61,6 +71,6 @@ pub use feed::{Asset, AssetKind, Channel, Feed, Release, Update, platform};
 pub use install::{Flavor, PACKAGED_BY, PACKAGED_BY_ARCHIVE, PACKAGED_BY_DEB, PORTABLE_MARKER};
 pub use semver::Version;
 pub use signature::{KeyPair, PublicKey, Subject, trusted_public_key};
-pub use swap::{SwapPlan, clear_leftovers, run_helper};
+pub use swap::{Program, SwapPlan, clear_leftovers, clear_old_downloads, run_helper, take_failure};
 #[cfg(feature = "http")]
-pub use updater::{Config, Downloaded, Install, Updater};
+pub use updater::{Config, Downloaded, Install, Mode, Updater};
