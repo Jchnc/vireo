@@ -13,8 +13,9 @@ use std::sync::Arc;
 use image::{Frame as TextureFrame, RgbaImage};
 use vireo_ui::gpui::{
     App, Bounds, Corners, CursorStyle, DispatchPhase, FocusHandle, Hitbox, HitboxBehavior,
-    KeyDownEvent, KeyUpEvent, Modifiers as Held, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NavigationDirection, Pixels, Point, RenderImage, ScrollEvent, Window, px, size,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers as Held, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, RenderImage, ScrollEvent,
+    Window, px, size,
 };
 use vireo_webview::{Button, Cursor, Frame, Layout, Modifiers, Pointer, Rect, WebView};
 
@@ -109,6 +110,7 @@ impl Surface {
         let Some(frame) = self.webview.take_frame() else {
             return;
         };
+        let start = std::time::Instant::now();
         let Some(texture) = texture_of(frame) else {
             return;
         };
@@ -116,6 +118,7 @@ impl Surface {
         if let Some(old) = old {
             let _ = window.drop_image(old);
         }
+        tracing::trace!("web frame: taken in {:?}", start.elapsed());
     }
 
     /// Lets go of the picture, which the renderer keeps a texture of while it is kept.
@@ -263,14 +266,38 @@ impl Surface {
 
     /// Lets the page hear a key go down. Whether it has a use for it: a key that is only a
     /// modifier, or that has no name, is left to the interface.
-    pub(crate) fn key_down(&self, event: &KeyDownEvent) -> bool {
+    pub(crate) fn key_down(&self, event: &KeyDownEvent, cx: &mut App) -> bool {
         let stroke = &event.keystroke;
+        if self.edit(stroke, cx) {
+            return true;
+        }
         self.webview.key(
             &stroke.key,
             stroke.key_char.as_deref(),
             true,
             modifiers_of(stroke.modifiers),
         )
+    }
+
+    /// Moves text between the page and the clipboard when the keys say to. The clipboard is the
+    /// interface's, as a session may give none to a window that has no focus. Whether the stroke
+    /// was one of those.
+    fn edit(&self, stroke: &Keystroke, cx: &mut App) -> bool {
+        let modifiers = stroke.modifiers;
+        if !modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform {
+            return false;
+        }
+        match stroke.key.as_str() {
+            "c" => self.webview.copy(false),
+            "x" => self.webview.copy(true),
+            "v" => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.webview.paste(&text);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Lets the page hear a key come up.

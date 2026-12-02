@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use futures::channel::mpsc::UnboundedSender;
 
 use super::api::{Api, Callback, Ptr, Rgba};
+use super::helper;
 use super::picture::on_damage;
 use crate::engine::serve::{Answer, answer_for, navigable, panel_may_open, served_headers};
 use crate::engine::{Event, Frame, Options, PANEL_SCHEME, Panel};
@@ -133,6 +134,7 @@ pub(super) fn create(api: &'static Api, page: &Arc<Page>, options: &Options) {
     // SAFETY: on the GTK thread, with the libraries loaded and GTK initialized.
     let (view, window) = unsafe {
         let manager = (api.content_manager_new)();
+        install_helper(api, manager, page);
         if let Some(panel) = &page.panel {
             install_bridge(api, manager, page, panel);
         }
@@ -172,13 +174,12 @@ pub(super) fn create(api: &'static Api, page: &Arc<Page>, options: &Options) {
     }
 }
 
-/// Puts the bridge of a panel in every document it opens, and listens to what the page posts.
-fn install_bridge(api: &'static Api, manager: Ptr, page: &Arc<Page>, panel: &Panel) {
-    let script = cstring(&panel.script);
-    // SAFETY: on the GTK thread; the strings live through the calls, which copy them.
+/// Puts `source` in every document, as early as there is one: before the page's own scripts. It
+/// runs in the top frame only.
+fn add_user_script(api: &Api, manager: Ptr, source: &str) {
+    let script = cstring(source);
+    // SAFETY: on the GTK thread; the string lives through the calls, which copy it.
     unsafe {
-        (api.register_handler)(manager, c"vireo".as_ptr());
-        // Top frame only, and as early as there is a document: before the page's own scripts.
         let user = (api.user_script_new)(
             script.as_ptr(),
             1,
@@ -189,7 +190,23 @@ fn install_bridge(api: &'static Api, manager: Ptr, page: &Arc<Page>, panel: &Pan
         (api.add_script)(manager, user);
         (api.script_unref)(user);
     }
+}
+
+/// Puts the bridge of a panel in every document it opens, and listens to what the page posts.
+fn install_bridge(api: &'static Api, manager: Ptr, page: &Arc<Page>, panel: &Panel) {
+    // SAFETY: on the GTK thread; the name lives through the call, which copies it.
+    unsafe { (api.register_handler)(manager, c"vireo".as_ptr()) };
+    add_user_script(api, manager, &panel.script);
     connect!(api, manager, c"script-message-received::vireo", page, on_message: unsafe extern "C" fn(Ptr, Ptr, Ptr));
+}
+
+/// Puts the script that tells how the pointer should look and what is copied in every document,
+/// and listens to it.
+fn install_helper(api: &'static Api, manager: Ptr, page: &Arc<Page>) {
+    // SAFETY: as in `install_bridge`.
+    unsafe { (api.register_handler)(manager, helper::HANDLER.as_ptr()) };
+    add_user_script(api, manager, helper::SCRIPT);
+    connect!(api, manager, c"script-message-received::vireoview", page, on_helper: unsafe extern "C" fn(Ptr, Ptr, Ptr));
 }
 
 /// Opens `url`.
@@ -283,6 +300,12 @@ fn context(api: &'static Api, profile: &Path) -> Ptr {
         );
         let context = (api.context_new)(manager);
         (api.object_unref)(manager);
+        // The icons of pages are kept with the rest of the profile, where the page can be asked for
+        // its own.
+        if let Some(set_directory) = api.favicon_directory {
+            let icons = cstring(&profile.join("icons").to_string_lossy());
+            set_directory(context, icons.as_ptr());
+        }
         let handler: unsafe extern "C" fn(Ptr, Ptr) = on_request;
         let handler = std::mem::transmute::<unsafe extern "C" fn(Ptr, Ptr), Callback>(handler);
         let scheme = cstring(PANEL_SCHEME);
@@ -310,6 +333,7 @@ fn listen(api: &'static Api, page: &Arc<Page>, window: Ptr, view: Ptr) {
     connect!(api, view, c"load-changed", page, on_load_changed: unsafe extern "C" fn(Ptr, c_int, Ptr));
     connect!(api, view, c"load-failed", page, on_load_failed: unsafe extern "C" fn(Ptr, c_int, Ptr, Ptr, Ptr) -> c_int);
     connect!(api, view, c"notify::uri", page, on_uri: unsafe extern "C" fn(Ptr, Ptr, Ptr));
+    connect!(api, view, c"notify::favicon", page, on_favicon: unsafe extern "C" fn(Ptr, Ptr, Ptr));
     connect!(api, view, c"notify::title", page, on_title: unsafe extern "C" fn(Ptr, Ptr, Ptr));
     connect!(api, view, c"decide-policy", page, on_policy: unsafe extern "C" fn(Ptr, Ptr, c_int, Ptr) -> c_int);
     connect!(api, view, c"create", page, on_create: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr);
@@ -336,18 +360,48 @@ fn send_history(api: &Api, page: &Page, view: Ptr) {
 unsafe extern "C" fn on_load_changed(view: Ptr, event: c_int, data: Ptr) {
     let (api, page) = (api(), unsafe { page_of(data) });
     match event {
-        // Started.
-        0 => page.send(Event::Loading(true)),
+        // Started: the icon of the page that was is not the new page's.
+        0 => {
+            page.send(Event::Loading(true));
+            page.send(Event::Favicon(None));
+        }
         // Committed: the page is the new one, and history has moved.
         2 => send_history(api, page, view),
         // Finished.
         3 => {
             page.send(Event::Loading(false));
             send_history(api, page, view);
-            // WebKitGTK keeps the icons of pages in a database that Vireo does not ask for.
-            page.send(Event::Favicon(None));
         }
         _ => {}
+    }
+}
+
+/// Collects what cairo writes of a picture as a PNG.
+unsafe extern "C" fn collect(bytes: Ptr, data: *const u8, length: c_uint) -> c_int {
+    // SAFETY: `bytes` is the `Vec` that `on_favicon` passed, and cairo gives `length` bytes at
+    // `data`.
+    unsafe {
+        bytes
+            .cast::<Vec<u8>>()
+            .as_mut()
+            .expect("the vector of on_favicon")
+            .extend_from_slice(std::slice::from_raw_parts(data, length as usize));
+    }
+    // Cairo's status for success.
+    0
+}
+
+/// The page's icon is known, or has changed: it is sent as a PNG.
+unsafe extern "C" fn on_favicon(view: Ptr, _: Ptr, data: Ptr) {
+    let api = api();
+    let mut png: Vec<u8> = Vec::new();
+    // SAFETY: a live view, whose icon is a cairo surface it owns; the vector outlives the call.
+    let written = unsafe {
+        let icon = (api.view_favicon)(view);
+        !icon.is_null() && (api.surface_png)(icon, collect, (&raw mut png).cast()) == 0
+    };
+    if written && !png.is_empty() {
+        unsafe { page_of(data) }.send(Event::Favicon(Some(png)));
     }
 }
 
@@ -432,6 +486,23 @@ unsafe extern "C" fn on_message(_: Ptr, result: Ptr, data: Ptr) {
         let text = (api.value_string)((api.result_value)(result));
         if let Some(json) = text_of(text) {
             page_of(data).send(Event::Message(json));
+        }
+        if !text.is_null() {
+            (api.free)(text.cast());
+        }
+    }
+}
+
+/// What the script that runs in every page told: the cursor it wants, or the text that was copied.
+unsafe extern "C" fn on_helper(_: Ptr, result: Ptr, data: Ptr) {
+    let api = api();
+    // SAFETY: as in `on_message`.
+    unsafe {
+        let text = (api.value_string)((api.result_value)(result));
+        let json = text_of(text);
+        tracing::trace!("web page: said {json:?}");
+        if let Some(event) = json.and_then(|json| helper::event_of(&json)) {
+            page_of(data).send(event);
         }
         if !text.is_null() {
             (api.free)(text.cast());

@@ -23,6 +23,7 @@
 #![allow(unsafe_code)]
 
 mod api;
+mod helper;
 mod input;
 mod page;
 mod picture;
@@ -183,11 +184,10 @@ impl WebView {
         None
     }
 
-    /// Asks for a picture of the page for a dialog to stand it in for: the interface draws the page
-    /// itself, so what covers it covers a picture, and none is needed.
-    pub fn capture(&self) {
-        self.page.send(Event::Snapshot(None));
-    }
+    /// Does nothing: a dialog that covers the page is asked for a picture of it to stand in, and
+    /// the interface draws the page itself, so what covers it covers that picture and none is
+    /// needed.
+    pub fn capture(&self) {}
 
     /// Takes the page out of sight, where it was last placed.
     pub fn hide(&self) {
@@ -267,6 +267,22 @@ impl WebView {
                 input::text(api, window, &text);
             }
         });
+    }
+
+    /// Copies what is selected in the page, which arrives as [`Event::Copied`]; with `cut`, takes
+    /// it out of the page too. The page's own clipboard is not the user's, as a session without a
+    /// window that has the focus gives it none, so the interface keeps the clipboard.
+    pub fn copy(&self, cut: bool) {
+        self.run_script(&format!("window.__vireoCopy&&window.__vireoCopy({cut})"));
+    }
+
+    /// Types `text` into the page as a paste does, at once and with its line breaks.
+    pub fn paste(&self, text: &str) {
+        if let Ok(quoted) = serde_json::to_string(text) {
+            self.run_script(&format!(
+                "window.__vireoPaste&&window.__vireoPaste({quoted})"
+            ));
+        }
     }
 
     /// Makes the page believe it runs on another kind of device, or on this one again. Of a

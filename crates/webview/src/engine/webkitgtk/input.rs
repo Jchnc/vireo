@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use super::api::{
-    Api, ButtonEvent, CrossingEvent, FocusEvent, KeyEvent, KeymapKey, MotionEvent, Ptr,
+    AnyEvent, Api, ButtonEvent, CrossingEvent, FocusEvent, KeyEvent, KeymapKey, MotionEvent, Ptr,
     ScrollEvent, kind,
 };
 use crate::engine::keys::{character_keyval, keyval_of};
@@ -104,6 +104,8 @@ unsafe fn send<Event>(
     unsafe {
         let event = (api.event_new)(kind);
         fill(&mut *event.cast::<Event>());
+        // The event lets go of its window when it is freed, so it is given one more hold of it.
+        (api.object_ref)((*event.cast::<AnyEvent>()).window);
         if !device.is_null() {
             (api.event_set_device)(event, device);
             (api.event_set_source_device)(event, device);

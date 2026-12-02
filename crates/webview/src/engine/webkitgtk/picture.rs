@@ -18,9 +18,11 @@ use crate::engine::{Event, Frame};
 pub(super) unsafe extern "C" fn on_damage(window: Ptr, _: Ptr, data: Ptr) -> c_int {
     // SAFETY: as the caller promises.
     let page = unsafe { super::page::page_of(data) };
-    if let Some(frame) = read(super::page::api(), window)
-        && changed(page, &frame)
-    {
+    let start = std::time::Instant::now();
+    let frame = read(super::page::api(), window);
+    let new = frame.as_ref().is_some_and(|frame| changed(page, frame));
+    tracing::trace!("web frame: read in {:?}, new: {new}", start.elapsed());
+    if let Some(frame) = frame.filter(|_| new) {
         *page
             .picture
             .lock()

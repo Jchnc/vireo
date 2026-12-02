@@ -42,6 +42,13 @@ pub(super) mod kind {
     pub const SCROLL: c_int = 31;
 }
 
+/// What every event starts with, as `gdk/gdkevents.h` lays it out.
+#[repr(C)]
+pub(super) struct AnyEvent {
+    pub kind: c_int,
+    pub window: Ptr,
+}
+
 /// The event of a pointer's button, as `gdk/gdkevents.h` lays it out.
 #[repr(C)]
 pub(super) struct ButtonEvent {
@@ -160,6 +167,9 @@ macro_rules! table {
             pub evaluate_javascript: Option<EvaluateJavascript>,
             /// Runs a script without waiting for its result (before 2.40).
             pub run_javascript: Option<RunJavascript>,
+            /// Asks for the icons of pages to be kept in a folder (deprecated since 2.40, which
+            /// keeps them by itself; a system without it has no use for the call).
+            pub favicon_directory: Option<FaviconDirectory>,
         }
 
         impl Api {
@@ -168,6 +178,7 @@ macro_rules! table {
                     $($field: look_up(&libraries.$library, concat!($symbol, "\0"))?,)*
                     evaluate_javascript: look_up(&libraries.webkit, "webkit_web_view_evaluate_javascript\0").ok(),
                     run_javascript: look_up(&libraries.webkit, "webkit_web_view_run_javascript\0").ok(),
+                    favicon_directory: look_up(&libraries.webkit, "webkit_web_context_set_favicon_database_directory\0").ok(),
                 })
             }
         }
@@ -176,6 +187,7 @@ macro_rules! table {
 
 type EvaluateJavascript =
     unsafe extern "C" fn(Ptr, *const c_char, isize, *const c_char, *const c_char, Ptr, Ptr, Ptr);
+type FaviconDirectory = unsafe extern "C" fn(Ptr, *const c_char);
 type RunJavascript = unsafe extern "C" fn(Ptr, *const c_char, Ptr, Ptr, Ptr);
 
 table! {
@@ -188,6 +200,7 @@ table! {
     signal_connect: gobject = "g_signal_connect_data", unsafe extern "C" fn(Ptr, *const c_char, Callback, Ptr, Option<Destroy>, c_int) -> c_ulong;
     object_new: gobject = "g_object_new", unsafe extern "C" fn(c_ulong, *const c_char, ...) -> Ptr;
     object_set: gobject = "g_object_set", unsafe extern "C" fn(Ptr, *const c_char, ...);
+    object_ref: gobject = "g_object_ref", unsafe extern "C" fn(Ptr) -> Ptr;
     object_unref: gobject = "g_object_unref", unsafe extern "C" fn(Ptr);
     // GIO.
     memory_stream: gio = "g_memory_input_stream_new_from_data", unsafe extern "C" fn(Ptr, isize, Option<Destroy>) -> Ptr;
@@ -221,6 +234,7 @@ table! {
     surface_flush: cairo = "cairo_surface_flush", unsafe extern "C" fn(Ptr);
     surface_map: cairo = "cairo_surface_map_to_image", unsafe extern "C" fn(Ptr, Ptr) -> Ptr;
     surface_unmap: cairo = "cairo_surface_unmap_image", unsafe extern "C" fn(Ptr, Ptr);
+    surface_png: cairo = "cairo_surface_write_to_png_stream", unsafe extern "C" fn(Ptr, unsafe extern "C" fn(Ptr, *const u8, c_uint) -> c_int, Ptr) -> c_int;
     surface_width: cairo = "cairo_image_surface_get_width", unsafe extern "C" fn(Ptr) -> c_int;
     surface_height: cairo = "cairo_image_surface_get_height", unsafe extern "C" fn(Ptr) -> c_int;
     surface_stride: cairo = "cairo_image_surface_get_stride", unsafe extern "C" fn(Ptr) -> c_int;
@@ -228,6 +242,7 @@ table! {
     // The web view.
     data_manager_new: webkit = "webkit_website_data_manager_new", unsafe extern "C" fn(*const c_char, ...) -> Ptr;
     context_new: webkit = "webkit_web_context_new_with_website_data_manager", unsafe extern "C" fn(Ptr) -> Ptr;
+    view_favicon: webkit = "webkit_web_view_get_favicon", unsafe extern "C" fn(Ptr) -> Ptr;
     register_scheme: webkit = "webkit_web_context_register_uri_scheme", unsafe extern "C" fn(Ptr, *const c_char, Callback, Ptr, Option<Destroy>);
     security_manager: webkit = "webkit_web_context_get_security_manager", unsafe extern "C" fn(Ptr) -> Ptr;
     scheme_secure: webkit = "webkit_security_manager_register_uri_scheme_as_secure", unsafe extern "C" fn(Ptr, *const c_char);

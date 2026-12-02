@@ -16,8 +16,9 @@ use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, Styled as _, Task, Window, canvas, div,
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _, Task,
+    Window, canvas, div,
 };
 #[cfg(target_os = "linux")]
 use vireo_ui::gpui::{Div, KeyDownEvent, KeyUpEvent, Stateful};
@@ -270,6 +271,7 @@ impl WebPanel {
             Event::Focus(true) => window.focus(&self.focus, cx),
             #[cfg(target_os = "linux")]
             Event::Cursor(cursor) => self.surface.set_cursor(cursor),
+            Event::Copied(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::CloseRequested => cx.emit(WebPanelEvent::Close),
             Event::NewWindow(url) if url.starts_with("http://") || url.starts_with("https://") => {
                 vireo_ui::link::open(&url, cx);
@@ -328,7 +330,7 @@ impl WebPanel {
     fn hear_keys(panel: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         panel
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.focus.is_focused(window) && this.surface.key_down(event) {
+                if this.focus.is_focused(window) && this.surface.key_down(event, cx) {
                     cx.stop_propagation();
                 }
             }))

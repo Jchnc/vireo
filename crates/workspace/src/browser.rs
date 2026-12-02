@@ -407,7 +407,8 @@ impl BrowserView {
             // The page is painted again, which takes the picture; there is no more to do.
             #[cfg(not(target_os = "linux"))]
             Event::Cursor(_) => {}
-            Event::Frame | Event::Copied(_) => {}
+            Event::Copied(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Event::Frame => {}
         }
         cx.notify();
     }
@@ -747,7 +748,7 @@ impl Render for BrowserView {
         #[cfg(target_os = "linux")]
         let tab = tab
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.page_focus.is_focused(window) && this.surface.key_down(event) {
+                if this.page_focus.is_focused(window) && this.surface.key_down(event, cx) {
                     cx.stop_propagation();
                 }
             }))
