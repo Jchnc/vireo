@@ -308,7 +308,7 @@ impl DrawView {
                     .size(FieldSize::Small)
                     .disabled(!self.board.can_undo())
                     .tooltip("Undo")
-                    .shortcut("Ctrl+Z")
+                    .shortcut(vireo_ui::primary("Ctrl+Z"))
                     .on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))),
             )
             .child(
@@ -316,7 +316,7 @@ impl DrawView {
                     .size(FieldSize::Small)
                     .disabled(!self.board.can_redo())
                     .tooltip("Redo")
-                    .shortcut("Ctrl+Y")
+                    .shortcut(vireo_ui::primary("Ctrl+Y"))
                     .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))),
             )
     }

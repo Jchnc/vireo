@@ -233,7 +233,7 @@ impl ExtensionView {
         let Some(line) = self.line_of(id) else {
             return;
         };
-        if line.list.multiple && modifiers.control {
+        if line.list.multiple && vireo_ui::primary_held(&modifiers) {
             self.toggle_chosen(id, cx);
             return;
         }

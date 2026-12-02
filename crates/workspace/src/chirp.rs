@@ -68,19 +68,23 @@ pub(crate) fn init(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
     // Sending from anywhere in the window: from a .http file, or from a request tab.
     cx.bind_keys([KeyBinding::new(
-        "ctrl-alt-r",
+        vireo_ui::secondary!("alt-r"),
         crate::actions::SendRequest,
         Some(crate::actions::KEY_CONTEXT),
     )]);
     cx.bind_keys([
-        KeyBinding::new("ctrl-enter", crate::actions::SendRequest, context),
-        KeyBinding::new("ctrl-l", FocusAddress, context),
+        KeyBinding::new(
+            vireo_ui::secondary!("enter"),
+            crate::actions::SendRequest,
+            context,
+        ),
+        KeyBinding::new(vireo_ui::secondary!("l"), FocusAddress, context),
         KeyBinding::new("alt-d", FocusAddress, context),
         KeyBinding::new("escape", StopRequest, context),
-        KeyBinding::new("ctrl-alt-]", NextSection, context),
-        KeyBinding::new("ctrl-alt-[", PreviousSection, context),
-        KeyBinding::new("ctrl-shift-s", SaveRequestAs, context),
-        KeyBinding::new("ctrl-f", FindInResponse, context),
+        KeyBinding::new(vireo_ui::secondary!("alt-]"), NextSection, context),
+        KeyBinding::new(vireo_ui::secondary!("alt-["), PreviousSection, context),
+        KeyBinding::new(vireo_ui::secondary!("shift-s"), SaveRequestAs, context),
+        KeyBinding::new(vireo_ui::secondary!("f"), FindInResponse, context),
     ]);
     panel::init(cx);
 }

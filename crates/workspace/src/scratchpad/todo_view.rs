@@ -497,7 +497,9 @@ impl TodoView {
                             .child(
                                 chip(("todo-ref", id * 1000 + at as u64), &found.reference, state)
                                     .on_click(move |event, _, cx| {
-                                        let action = ChipAction::opening(event.modifiers().control);
+                                        let action = ChipAction::opening(vireo_ui::primary_held(
+                                            &event.modifiers(),
+                                        ));
                                         let _ = view.update(cx, |_, cx| {
                                             cx.emit(TodoEvent::Chip {
                                                 link: link.clone(),

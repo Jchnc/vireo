@@ -744,7 +744,7 @@ impl DrawView {
                 IconButton::new("draw-group", IconName::Group)
                     .size(FieldSize::Small)
                     .tooltip("Group")
-                    .shortcut("Ctrl+G")
+                    .shortcut(vireo_ui::primary("Ctrl+G"))
                     .disabled(!can_group)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.group_picked(&super::GroupPicked, window, cx);
@@ -754,7 +754,7 @@ impl DrawView {
                 IconButton::new("draw-ungroup", IconName::Ungroup)
                     .size(FieldSize::Small)
                     .tooltip("Ungroup")
-                    .shortcut("Ctrl+Shift+G")
+                    .shortcut(vireo_ui::primary("Ctrl+Shift+G"))
                     .disabled(!can_ungroup)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.ungroup_picked(&super::UngroupPicked, window, cx);
@@ -764,7 +764,7 @@ impl DrawView {
                 IconButton::new("draw-duplicate", IconName::Copy)
                     .size(FieldSize::Small)
                     .tooltip("Duplicate")
-                    .shortcut("Ctrl+D")
+                    .shortcut(vireo_ui::primary("Ctrl+D"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.duplicate(&super::Duplicate, window, cx);
                     })),

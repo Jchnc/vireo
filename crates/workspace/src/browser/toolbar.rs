@@ -113,7 +113,7 @@ impl BrowserView {
                         bar.child(
                             small("browser-responsive", Lucide::Smartphone)
                                 .tooltip("Responsive Design Mode")
-                                .shortcut("Ctrl+Shift+M")
+                                .shortcut(vireo_ui::primary("Ctrl+Shift+M"))
                                 .toggled(responsive)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_responsive(cx);

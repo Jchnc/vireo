@@ -10,6 +10,65 @@ use gpui_kit::{
     Window, div,
 };
 
+/// The keys of a binding for the primary modifier, which is Ctrl on Windows and Linux and Cmd on
+/// macOS: `secondary!("shift-p")` is `"ctrl-shift-p"` or `"cmd-shift-p"`. A binding takes a literal,
+/// which is why this is a macro and not a function.
+#[macro_export]
+macro_rules! secondary {
+    ($keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $keys)
+        } else {
+            concat!("ctrl-", $keys)
+        }
+    };
+}
+
+/// The keys of a binding that is `ctrl-k` and then the primary modifier and a key, as
+/// [`secondary!`] writes the modifier.
+#[macro_export]
+macro_rules! chord {
+    ($keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-k cmd-", $keys)
+        } else {
+            concat!("ctrl-k ctrl-", $keys)
+        }
+    };
+}
+
+/// The name of the primary modifier on this system, as a key cap is labeled.
+pub const PRIMARY_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+/// A shortcut written with Ctrl for the primary modifier, as the system calls it: `Cmd` on macOS,
+/// where the key bound with [`secondary!`] is Cmd.
+#[must_use]
+pub fn primary(text: &str) -> String {
+    spelled(text, cfg!(target_os = "macos"))
+}
+
+fn spelled(text: &str, mac: bool) -> String {
+    if mac {
+        text.replace("Ctrl", "Cmd")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Whether the primary modifier is held: Cmd on macOS, Ctrl elsewhere.
+#[must_use]
+pub fn primary_held(modifiers: &gpui_kit::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    }
+}
+
 /// How far the lip of a key cap shows below it.
 const LIP_DEPTH: f32 = 2.0;
 
@@ -107,9 +166,9 @@ fn key_name(key: &str) -> String {
         "ctrl" | "control" => "Ctrl".into(),
         "shift" => "Shift".into(),
         "alt" => "Alt".into(),
-        "cmd" => "\u{2318}".into(),
+        "cmd" => "Cmd".into(),
         _ if key.chars().count() == 1 => key.to_uppercase(),
-        // F1, Home, End and symbols such as ⌘ keep their spelling.
+        // F1, Home, End and symbols keep their spelling.
         _ => key.to_owned(),
     }
 }
@@ -186,6 +245,21 @@ mod tests {
             .into_iter()
             .map(|stroke| stroke.into_iter().map(|key| key.to_string()).collect())
             .collect()
+    }
+
+    #[test]
+    fn a_shortcut_is_spelled_with_the_primary_modifier_of_the_system() {
+        assert_eq!(spelled("Ctrl+Shift+F", true), "Cmd+Shift+F");
+        assert_eq!(spelled("Ctrl+K Ctrl+Alt+S", true), "Cmd+K Cmd+Alt+S");
+        assert_eq!(spelled("Ctrl+Shift+F", false), "Ctrl+Shift+F");
+        // What names no Ctrl stays as it is.
+        assert_eq!(spelled("Alt+Enter", true), "Alt+Enter");
+        assert!(primary("Ctrl+S").starts_with(PRIMARY_KEY));
+    }
+
+    #[test]
+    fn the_command_key_is_a_word_like_the_others() {
+        assert_eq!(keys("Cmd+Shift+P"), vec![vec!["Cmd", "Shift", "P"]]);
     }
 
     #[test]

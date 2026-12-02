@@ -369,7 +369,7 @@ fn peek_button(
     IconButton::new(id, icon)
         .size(FieldSize::Small)
         .tooltip(tooltip)
-        .shortcut(keys)
+        .shortcut(vireo_ui::primary(keys))
         .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
 }
 

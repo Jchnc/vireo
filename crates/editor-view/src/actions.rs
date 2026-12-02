@@ -2,29 +2,7 @@
 
 use vireo_ui::gpui;
 use vireo_ui::gpui::{App, KeyBinding};
-
-/// `ctrl-` on Windows and Linux, `cmd-` on macOS. `KeyBinding::new` cannot
-/// resolve the `secondary-` alias on its own.
-macro_rules! secondary {
-    ($keys:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $keys)
-        } else {
-            concat!("ctrl-", $keys)
-        }
-    };
-}
-
-/// `ctrl-k` then `ctrl-` and the key, or the same with `cmd-` on macOS.
-macro_rules! chord {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-k cmd-", $key)
-        } else {
-            concat!("ctrl-k ctrl-", $key)
-        }
-    };
-}
+use vireo_ui::{chord, secondary};
 
 pub(crate) const KEY_CONTEXT: &str = "Editor";
 /// Added to the editor's key context while its text has merge conflicts, so the keys that move

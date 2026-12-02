@@ -35,7 +35,7 @@ pub(crate) enum ChipAction {
 
 impl ChipAction {
     /// What a click opens: the file, or the file beside the others when `beside`, as the
-    /// control key asks.
+    /// primary modifier asks.
     pub(crate) fn opening(beside: bool) -> Self {
         if beside { Self::OpenSide } else { Self::Open }
     }
@@ -104,7 +104,7 @@ pub(crate) fn menu(state: &State, on: &OnAction) -> Menu {
                 IconName::PanelRight,
                 ChipAction::OpenSide,
             )
-            .keys("Ctrl+Click"),
+            .keys(vireo_ui::primary("Ctrl+Click")),
         )
         .item(
             item(reveal_label(), IconName::FolderOpen, ChipAction::Reveal)

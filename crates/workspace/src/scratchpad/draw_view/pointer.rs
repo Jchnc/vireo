@@ -106,7 +106,7 @@ impl DrawView {
         {
             cx.emit(DrawEvent::Chip {
                 link: chip.reference,
-                action: ChipAction::opening(event.modifiers.control),
+                action: ChipAction::opening(vireo_ui::primary_held(&event.modifiers)),
             });
             return Gesture::Idle;
         }

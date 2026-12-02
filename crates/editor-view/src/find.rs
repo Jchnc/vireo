@@ -498,7 +498,7 @@ impl EditorView {
                 .child(
                     bar_button("replace-all", IconName::ReplaceAll)
                         .tooltip("Replace All")
-                        .shortcut("Ctrl+Alt+Enter")
+                        .shortcut(vireo_ui::primary("Ctrl+Alt+Enter"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.replace_all(&ReplaceAll, window, cx);
                         })),
@@ -586,7 +586,7 @@ impl EditorView {
                 .child(
                     bar_button("find-toggle-replace", chevron)
                         .tooltip("Toggle Replace")
-                        .shortcut("Ctrl+H")
+                        .shortcut(REPLACE_KEYS)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(bar) = this.find.as_mut() {
                                 bar.show_replace = !bar.show_replace;
@@ -643,6 +643,14 @@ impl EditorView {
 }
 
 /// A button of the bar, as tall as its fields.
+/// The keys that open the replace row of the find bar, which are those of
+/// [`FindReplace`](crate::actions::FindReplace): Cmd+H is the system's to hide the application.
+const REPLACE_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd+Alt+F"
+} else {
+    "Ctrl+H"
+};
+
 fn bar_button(id: &'static str, icon: IconName) -> IconButton {
     IconButton::new(id, icon).size(FieldSize::Small)
 }

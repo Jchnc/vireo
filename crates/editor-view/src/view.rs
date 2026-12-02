@@ -1068,7 +1068,7 @@ impl EditorView {
             return false;
         };
         let mut delta = event.delta.pixel_delta(px(layout.line_height));
-        if event.modifiers.control && self.appearance.mouse_wheel_zoom {
+        if vireo_ui::primary_held(&event.modifiers) && self.appearance.mouse_wheel_zoom {
             if delta.y != px(0.0) {
                 cx.emit(EditorEvent::FontZoomRequested {
                     inward: delta.y > px(0.0),
