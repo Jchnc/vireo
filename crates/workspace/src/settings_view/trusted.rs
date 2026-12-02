@@ -141,10 +141,16 @@ impl Render for TrustedFoldersEditor {
                 div()
                     .text_size(zoomed(12.5))
                     .text_color(muted)
-                    .child(
-                        "No folder is trusted yet. Folders you trust from the bar that appears \
-                         when you open one are listed here.",
-                    )
+                    .child(match self.kind {
+                        FolderList::Trusted => {
+                            "No folder is trusted yet. Folders you trust from the bar that \
+                             appears when you open one are listed here."
+                        }
+                        FolderList::KeptRestricted => {
+                            "No folder is kept restricted. Folders you answer Keep Restricted \
+                             for are listed here."
+                        }
+                    })
                     .into_any_element()
             } else {
                 v_flex().w_full().children(rows).into_any_element()
