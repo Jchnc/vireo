@@ -20,6 +20,8 @@ const STARTUP_TIME_FLAG: &str = "--startup-time";
 const NEW_INSTANCE_FLAG: &str = "--new-instance";
 /// Prints the version and quits; `-V` is the short form.
 const VERSION_FLAG: &str = "--version";
+/// Keeps the terminal the program was started from busy until it ends, and what it prints there.
+const FOREGROUND_FLAG: &str = "--foreground";
 
 fn main() -> Result<()> {
     let started = Instant::now();
@@ -36,11 +38,17 @@ fn main() -> Result<()> {
     record_crashes();
     diagnostics::watch_fatal_errors();
 
+    let parsed = parse_args(args.iter().cloned())?;
+    // Before anything is set up: the copy that stays does all of it.
+    if free_the_terminal(&args, &parsed) {
+        return Ok(());
+    }
     let Args {
         print_startup_only,
         new_instance,
         path,
-    } = parse_args(args.into_iter())?;
+        ..
+    } = parsed;
 
     // Measuring the start and asking for another instance both leave a
     // running Vireo alone.
@@ -49,12 +57,7 @@ fn main() -> Result<()> {
     } else {
         match claim_instance(path.as_deref()) {
             Launch::Delegated => {
-                // Without a window of its own this launch looks like a window that vanished.
-                let paths = usize::from(path.is_some());
-                info!("handed {paths} path(s) to the running Vireo");
-                diagnostics::record_session(&format!(
-                    "handed {paths} path(s) to the running Vireo and exited"
-                ));
+                record_handoff(path.as_deref());
                 return Ok(());
             }
             Launch::Instance(server, requests) => (Some(server), Some(requests)),
@@ -157,6 +160,16 @@ impl Phases {
     }
 }
 
+/// Notes in the logs that this launch handed `path` over, since without a window of its own it
+/// looks like a window that vanished.
+fn record_handoff(path: Option<&Path>) {
+    let paths = usize::from(path.is_some());
+    info!("handed {paths} path(s) to the running Vireo");
+    diagnostics::record_session(&format!(
+        "handed {paths} path(s) to the running Vireo and exited"
+    ));
+}
+
 /// How this launch stands to a Vireo that may be running already.
 enum Launch {
     /// The running Vireo took over what this launch was asked to open.
@@ -172,9 +185,7 @@ fn claim_instance(path: Option<&Path>) -> Launch {
     let Some(profile) = vireo_platform::config_dir() else {
         return Launch::Alone;
     };
-    // The running Vireo has another working folder.
-    let paths = path.map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
-    let request = Request::open(paths);
+    let request = Request::open(path.map(absolute_path));
     let (sender, receiver) = unbounded();
     let role = instance::claim(&Endpoint::for_profile(&profile), &request, move |request| {
         let _ = sender.unbounded_send(request);
@@ -183,6 +194,12 @@ fn claim_instance(path: Option<&Path>) -> Launch {
         Role::Delegated => Launch::Delegated,
         Role::Primary(server) => Launch::Instance(server, receiver),
     }
+}
+
+/// `path` as the running Vireo, which has another working folder, must read it: relative to the
+/// folder this launch was started in, so `vireo .` opens the folder of the terminal.
+fn absolute_path(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Opens what the launches that come after this one ask for.
@@ -244,13 +261,42 @@ fn asks_for_version(args: &[OsString]) -> bool {
 struct Args {
     print_startup_only: bool,
     new_instance: bool,
+    foreground: bool,
     path: Option<PathBuf>,
+}
+
+/// Gives the terminal this launch was started from back at once, when it is to, by running as
+/// another process; whether that process was started and this one has nothing left to do.
+fn free_the_terminal(args: &[OsString], parsed: &Args) -> bool {
+    if !should_detach(parsed, vireo_platform::launch::started_from_terminal()) {
+        return false;
+    }
+    match vireo_platform::launch::respawn_detached(args) {
+        Ok(()) => true,
+        Err(err) => {
+            // Staying in the terminal is better than not starting.
+            eprintln!("vireo: could not free the terminal: {err}");
+            false
+        }
+    }
+}
+
+/// Whether this launch is to give the terminal it was started from back at once, by running as
+/// another process that has no terminal. Only the programs of a release do: a build for
+/// development stays in the terminal, where its log is. Measuring the start has nothing to give
+/// back, and `--foreground` asks to stay.
+fn should_detach(args: &Args, from_terminal: bool) -> bool {
+    cfg!(all(unix, not(debug_assertions)))
+        && from_terminal
+        && !args.foreground
+        && !args.print_startup_only
 }
 
 fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args> {
     let mut parsed = Args {
         print_startup_only: false,
         new_instance: false,
+        foreground: false,
         path: None,
     };
     for arg in args {
@@ -258,6 +304,8 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args> {
             parsed.print_startup_only = true;
         } else if arg == NEW_INSTANCE_FLAG {
             parsed.new_instance = true;
+        } else if arg == FOREGROUND_FLAG {
+            parsed.foreground = true;
         } else if arg.to_string_lossy().starts_with("--") {
             bail!("unknown option: {}", arg.to_string_lossy());
         } else if parsed.path.is_some() {
@@ -345,6 +393,42 @@ mod tests {
         assert!(!asks_for_version(&args(&[])));
         assert!(!asks_for_version(&args(&["--version", "notes.md"])));
         assert!(!asks_for_version(&args(&["ext", "--version"])));
+    }
+
+    fn parsed(list: &[&str]) -> Args {
+        parse_args(args(list).into_iter()).expect("arguments")
+    }
+
+    #[test]
+    fn the_flags_and_the_path_are_told_apart() {
+        let launch = parsed(&["--new-instance", "--foreground", "project"]);
+        assert!(launch.new_instance && launch.foreground && !launch.print_startup_only);
+        assert_eq!(launch.path, Some(PathBuf::from("project")));
+        assert!(parse_args(args(&["--wait"]).into_iter()).is_err());
+        assert!(parse_args(args(&["a", "b"]).into_iter()).is_err());
+    }
+
+    #[test]
+    fn only_a_launch_from_a_terminal_gives_it_back() {
+        let launch = parsed(&["."]);
+        // Programs for development stay in the terminal, where their log is.
+        let releases = cfg!(all(unix, not(debug_assertions)));
+        assert_eq!(should_detach(&launch, true), releases);
+        assert!(!should_detach(&launch, false));
+        assert!(!should_detach(&parsed(&["--foreground", "."]), true));
+        assert!(!should_detach(&parsed(&["--startup-time"]), true));
+    }
+
+    #[test]
+    fn a_path_is_read_from_the_folder_the_launch_was_started_in() {
+        let here = std::env::current_dir().expect("a working folder");
+        assert_eq!(absolute_path(Path::new(".")), here);
+        assert_eq!(
+            absolute_path(Path::new("src/main.rs")),
+            here.join("src/main.rs")
+        );
+        let elsewhere = here.join("elsewhere");
+        assert_eq!(absolute_path(&elsewhere), elsewhere);
     }
 
     #[test]

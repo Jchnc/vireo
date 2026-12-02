@@ -10,6 +10,7 @@ pub mod environment;
 pub mod fonts;
 pub mod frame;
 pub mod instance;
+pub mod launch;
 pub mod open;
 pub mod priority;
 pub mod process;
