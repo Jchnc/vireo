@@ -22,7 +22,10 @@ const WAIT: Duration = Duration::from_secs(20);
 /// writes every message it receives to `lsp.log` in its folder, so the tests
 /// can see which paths reached it. Messages are framed as
 /// `Content-Length: <n>\r\n\r\n<body>`; the body is looked at with shell
-/// patterns, which is enough for what the client sends.
+/// patterns, which is enough for what the client sends. A body is read with `dd`, one byte at a
+/// time, because that takes exactly what it is asked for from a pipe: the `head -c` of macOS
+/// reads whole buffers and swallows the messages that follow the one it was asked for, which
+/// the client sends one after the other once the server has answered `initialize`.
 const FAKE_SERVER: &str = r#"
 log=lsp.log
 
@@ -71,7 +74,7 @@ while IFS= read -r line; do
   line=$(printf '%s' "$line" | tr -d '\r')
   case "$line" in
     Content-Length:*) length=${line#Content-Length: } ;;
-    '') handle "$(head -c "$length")" ;;
+    '') handle "$(dd bs=1 count="$length" 2>/dev/null)" ;;
   esac
 done
 "#;
@@ -84,9 +87,8 @@ struct Host {
 
 impl Host {
     fn new() -> Option<Self> {
-        if !LocalShell::available() || which::which("head").is_err() || which::which("tr").is_err()
-        {
-            eprintln!("skipped: needs sh, head and tr");
+        if !LocalShell::available() || which::which("dd").is_err() || which::which("tr").is_err() {
+            eprintln!("skipped: needs sh, dd and tr");
             return None;
         }
         let login = KeyLogin::with(ServerOptions {
