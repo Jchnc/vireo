@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ropey::{Rope, RopeSlice};
@@ -11,6 +12,7 @@ use thiserror::Error;
 use crate::history::{History, Step};
 use crate::io::{self, LoadError, LoadedText, SaveError};
 use crate::line_ending::LineEnding;
+use crate::progress::ReadProgress;
 use crate::stamp::{DiskFacts, DiskLook, DiskStamp};
 
 /// A position in a buffer as a zero-based row and a byte column within that row.
@@ -100,8 +102,8 @@ pub struct Buffer {
     changes: VecDeque<(u64, Vec<TextChange>)>,
     /// What the disk held when the buffer last read or wrote its file.
     disk: Option<DiskStamp>,
-    /// Holds only the start of a file that is still being read.
-    partial: bool,
+    /// How far the rest of the file has been read, while the buffer holds only the start of it.
+    partial: Option<Arc<ReadProgress>>,
 }
 
 impl Default for Buffer {
@@ -127,7 +129,7 @@ impl Buffer {
             version: 0,
             changes: VecDeque::new(),
             disk: None,
-            partial: false,
+            partial: None,
         }
     }
 
@@ -135,25 +137,51 @@ impl Buffer {
     /// that its first screen can be shown before the whole file has been read. It refuses edits
     /// and cannot be saved, which would lose the rest; [`Buffer::replace_with`] it with the
     /// whole file once that is read, and the lines shown stay the lines of the file.
+    ///
+    /// [`Buffer::progress`] says how far that reading has got, as [`Buffer::open_observed`]
+    /// reports it.
     pub fn open_start(path: &Path, max_bytes: usize) -> Result<Self, LoadError> {
         let loaded = io::load_preview(path, max_bytes)?;
+        let total = fs::metadata(path).map_or(0, |metadata| metadata.len());
         Ok(Self {
-            partial: true,
+            partial: Some(Arc::new(ReadProgress::new(total))),
             ..Self::from(loaded)
         })
     }
 
     /// Whether the buffer holds only the start of a file that is still being read.
     pub fn is_partial(&self) -> bool {
-        self.partial
+        self.partial.is_some()
+    }
+
+    /// How far the reading of the rest of the file has got, for a buffer that holds only the
+    /// start of it; see [`Buffer::open_start`].
+    pub fn progress(&self) -> Option<&Arc<ReadProgress>> {
+        self.partial.as_ref()
     }
 
     /// Opens a file; see [`crate::load`] for the accepted formats.
     pub fn open(path: &Path) -> Result<Self, LoadError> {
+        Self::open_noting(path, None)
+    }
+
+    /// Like [`Buffer::open`], noting in `progress` how much of the file has been read as it
+    /// goes, for a reading that takes long enough to be watched.
+    /// The reading stops when no one holds `progress` but the reader, which is when whatever
+    /// showed the start of the file is gone.
+    pub fn open_observed(path: &Path, progress: &Arc<ReadProgress>) -> Result<Self, LoadError> {
+        Self::open_noting(path, Some(progress))
+    }
+
+    fn open_noting(path: &Path, progress: Option<&Arc<ReadProgress>>) -> Result<Self, LoadError> {
         // Looked at before the file is read: what changes while it is read
         // then reads as a change.
         let metadata = fs::metadata(path).ok();
-        let mut buffer = io::load(path).map(Self::from)?;
+        let loaded = match progress {
+            Some(progress) => io::load_observed(path, progress),
+            None => io::load(path),
+        };
+        let mut buffer = loaded.map(Self::from)?;
         buffer.disk = metadata.as_ref().map(|metadata| {
             DiskStamp::new(
                 path,
@@ -183,7 +211,7 @@ impl Buffer {
     /// Writes the content atomically with the original line ending and byte
     /// order mark, then marks the buffer as saved.
     pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
-        if self.partial {
+        if self.is_partial() {
             return Err(SaveError::StillLoading {
                 path: path.to_path_buf(),
             });
@@ -278,6 +306,27 @@ impl Buffer {
         self.rope.len_lines()
     }
 
+    /// How many lines the text has, or, for the start of a file that is still being read, how
+    /// many it is likely to have once all of it is here, taking the lines read to be as long as
+    /// the ones to come. For sizing what depends on the count of lines, such as the width of the
+    /// numbers beside them, so that it does not change when the rest of the file arrives.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "an estimate of a count of lines, which needs no more than its first digits"
+    )]
+    pub fn expected_line_count(&self) -> usize {
+        let lines = self.line_count();
+        match &self.partial {
+            Some(progress) if !self.is_empty() => {
+                let scale = progress.total() as f64 / self.rope.len_bytes() as f64;
+                lines.max((lines as f64 * scale) as usize)
+            }
+            _ => lines,
+        }
+    }
+
     /// Line `row` including its trailing `\n`, if any.
     ///
     /// # Panics
@@ -362,7 +411,7 @@ impl Buffer {
             // The same text, but the file may have been written again, or have been all there
             // was to read.
             self.disk = other.disk;
-            self.partial = false;
+            self.partial = None;
             return false;
         }
         let version = self.version + 1;
@@ -441,7 +490,7 @@ impl Buffer {
         now: Instant,
         joined: bool,
     ) -> Result<Vec<Range<usize>>, EditError> {
-        if self.partial {
+        if self.is_partial() {
             return Err(EditError::StillLoading);
         }
         let mut edits: Vec<Edit> = edits.into_iter().collect();
@@ -1124,6 +1173,37 @@ mod tests {
         assert!(!buffer.replace_with(Buffer::open(&path).unwrap()));
         assert!(!buffer.is_partial());
         buffer.edit([ins(0, "x")]).unwrap();
+    }
+
+    #[test]
+    fn the_progress_of_reading_the_rest_is_the_size_of_the_file_and_what_was_read() {
+        let (_dir, path) = numbered_file(1000);
+        let size = fs::metadata(&path).unwrap().len();
+        let mut buffer = Buffer::open_start(&path, 100).unwrap();
+        let progress = Arc::clone(buffer.progress().expect("a start of a file has progress"));
+        assert_eq!((progress.total(), progress.read()), (size, 0));
+        let whole = Buffer::open_observed(&path, &progress).unwrap();
+        assert_eq!(progress.read(), size);
+        assert!(
+            whole.progress().is_none(),
+            "the whole file is not in progress"
+        );
+        buffer.replace_with(whole);
+        assert!(buffer.progress().is_none());
+    }
+
+    #[test]
+    fn the_start_of_a_file_counts_the_lines_the_whole_of_it_is_likely_to_have() {
+        let (_dir, path) = numbered_file(5000);
+        let start = Buffer::open_start(&path, 400).unwrap();
+        assert!(start.line_count() < 100);
+        let expected = start.expected_line_count();
+        // The lines grow longer with their numbers, so the guess is a little over: what matters
+        // is the digits it has.
+        assert!((4500..=6500).contains(&expected), "{expected}");
+        let whole = Buffer::open(&path).unwrap();
+        assert_eq!(whole.expected_line_count(), whole.line_count());
+        assert_eq!(Buffer::new("a\nb").expected_line_count(), 2);
     }
 
     fn saved(buffer: &mut Buffer) -> Vec<u8> {

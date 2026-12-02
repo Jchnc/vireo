@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ropey::Rope;
 
-use crate::buffer::{Buffer, Edit, Point};
+use crate::buffer::{Buffer, Edit, EditError, Point};
 use crate::column::{BoxCorner, ColumnBox};
 use crate::io::{self, LoadError, SaveError};
 use crate::line_ending::LineEnding;
@@ -88,6 +88,9 @@ pub struct Editor {
     // growing it past the end of short lines. Only trusted while the
     // selections still equal what it produces.
     column_box: Option<ColumnBox>,
+    // Whether an edit was turned down since this was last asked, because the text is only the
+    // start of a file that is still being read.
+    refused: bool,
 }
 
 impl Clone for Editor {
@@ -138,6 +141,7 @@ impl Editor {
             settings: EditorSettings::default(),
             synced,
             column_box: None,
+            refused: false,
         }
     }
 
@@ -157,6 +161,7 @@ impl Editor {
             settings: self.settings.clone(),
             synced: self.synced,
             column_box: None,
+            refused: false,
         }
     }
 
@@ -255,6 +260,12 @@ impl Editor {
     /// Returns whether the text changed; `false` for a file that was all there was.
     pub fn finish_loading(&mut self, loaded: Buffer) -> bool {
         self.replace_buffer(loaded)
+    }
+
+    /// Whether an edit was turned down since this was last asked, for the text being only the
+    /// start of a file that is still being read; see [`Buffer::open_start`]. Asking clears it.
+    pub fn take_refused(&mut self) -> bool {
+        std::mem::take(&mut self.refused)
     }
 
     fn replace_buffer(&mut self, loaded: Buffer) -> bool {
@@ -1551,12 +1562,15 @@ impl Editor {
         let depth = self.shared.buffer().undo_depth();
         let before = self.selections.clone();
         // Commands only build valid edits; a rejected one leaves the text untouched.
-        let ranges = if joined {
+        let result = if joined {
             self.shared.buffer_mut().edit_joined(edits)
         } else {
             self.shared.buffer_mut().edit(edits)
+        };
+        if result == Err(EditError::StillLoading) {
+            self.refused = true;
         }
-        .ok()?;
+        let ranges = result.ok()?;
         if self.shared.buffer().undo_depth() > depth {
             let mut document = self.shared.document_mut();
             document.undo_selections.truncate(depth);
@@ -1841,6 +1855,8 @@ mod tests {
         clippy::redundant_closure_for_method_calls,
         reason = "uniform `|e| e.command()` keeps the scenario table readable"
     )]
+
+    use std::fmt::Write as _;
 
     use proptest::prelude::*;
 
@@ -4033,6 +4049,49 @@ ef"
             previous_end = Some(s.range().end);
         }
         assert!(e.selections().newest_index() < e.selections().len());
+    }
+
+    /// An editor over the start of a file of numbered lines, which is still being read, and the
+    /// whole file as it is read at last.
+    fn start_of_a_file() -> (tempfile::TempDir, Editor, Buffer) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("numbered.txt");
+        let mut text = String::new();
+        for n in 0..500 {
+            writeln!(text, "line {n}").unwrap();
+        }
+        std::fs::write(&path, text).unwrap();
+        let start = Buffer::open_start(&path, 200).unwrap();
+        (dir, Editor::new(start), Buffer::open(&path).unwrap())
+    }
+
+    #[test]
+    fn a_refused_edit_is_noted_once_and_leaves_the_cursor_and_the_text() {
+        let (_dir, mut editor, _) = start_of_a_file();
+        editor.set_cursor(3, false);
+        let before = editor.buffer().rope().to_string();
+        assert!(!editor.take_refused());
+        editor.insert("x");
+        editor.delete_lines();
+        assert!(editor.take_refused());
+        assert!(!editor.take_refused(), "asking clears it");
+        assert_eq!(editor.buffer().rope().to_string(), before);
+        assert_eq!(editor.selections().newest().head, 3);
+        // Moving and selecting are not edits.
+        editor.move_cursors(Motion::Right, true);
+        editor.select_all();
+        assert!(!editor.take_refused());
+    }
+
+    #[test]
+    fn the_cursor_stays_where_it_was_when_the_whole_file_takes_the_place_of_its_start() {
+        let (_dir, mut editor, whole) = start_of_a_file();
+        editor.set_cursor(40, false);
+        assert!(editor.finish_loading(whole));
+        assert_eq!(editor.selections().newest().head, 40);
+        editor.insert("x");
+        assert!(!editor.take_refused());
+        assert!(editor.is_dirty());
     }
 
     proptest! {

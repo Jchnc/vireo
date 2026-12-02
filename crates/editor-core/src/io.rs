@@ -1,4 +1,6 @@
-use crate::LineEnding;
+use std::sync::Arc;
+
+use crate::{LineEnding, ReadProgress};
 use ropey::{Rope, RopeBuilder};
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -209,7 +211,14 @@ pub fn decode(bytes: &[u8], path: &Path) -> Result<LoadedText, LoadError> {
 
 /// Reads the whole file, streaming it into a rope in large chunks.
 pub fn load(path: &Path) -> Result<LoadedText, LoadError> {
-    load_chunked(path, CHUNK_SIZE)
+    load_chunked(path, CHUNK_SIZE, None)
+}
+
+/// Like [`load`], noting in `progress` how much of the file has been read as it goes. The
+/// reading stops, with an error, once `progress` is held by no one but the reader: nothing shows
+/// the text it is making any more.
+pub fn load_observed(path: &Path, progress: &Arc<ReadProgress>) -> Result<LoadedText, LoadError> {
+    load_chunked(path, CHUNK_SIZE, Some(progress))
 }
 
 /// Reads roughly the first `max_bytes` of the file, cut at a line boundary
@@ -239,7 +248,11 @@ pub fn load_preview(path: &Path, max_bytes: usize) -> Result<LoadedText, LoadErr
     decode(&bytes, path)
 }
 
-fn load_chunked(path: &Path, chunk_size: usize) -> Result<LoadedText, LoadError> {
+fn load_chunked(
+    path: &Path,
+    chunk_size: usize,
+    progress: Option<&Arc<ReadProgress>>,
+) -> Result<LoadedText, LoadError> {
     let io_error = |source| LoadError::Io {
         path: path.to_path_buf(),
         source,
@@ -252,9 +265,19 @@ fn load_chunked(path: &Path, chunk_size: usize) -> Result<LoadedText, LoadError>
     let mut buffer = vec![0; chunk_size];
     let mut decoder = Decoder::new();
     loop {
+        if progress.is_some_and(|progress| Arc::strong_count(progress) == 1) {
+            return Err(io_error(io::Error::other(
+                "nothing is waiting for the file",
+            )));
+        }
         match file.read(&mut buffer) {
             Ok(0) => break,
-            Ok(read) => decoder.push(&buffer[..read]).map_err(invalid)?,
+            Ok(read) => {
+                decoder.push(&buffer[..read]).map_err(invalid)?;
+                if let Some(progress) = progress {
+                    progress.advance(read);
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(io_error(error)),
         }
@@ -366,7 +389,7 @@ mod tests {
 
     fn load_str(bytes: &[u8], chunk: usize) -> LoadedText {
         let dir = tempfile::tempdir().unwrap();
-        load_chunked(&write(&dir, bytes), chunk).unwrap()
+        load_chunked(&write(&dir, bytes), chunk, None).unwrap()
     }
 
     #[test]
@@ -435,7 +458,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = write(&dir, b"abc\xFFdef");
         for chunk in [1, 3, 4, CHUNK_SIZE] {
-            let error = load_chunked(&path, chunk).unwrap_err();
+            let error = load_chunked(&path, chunk, None).unwrap_err();
             assert!(
                 matches!(error, LoadError::InvalidUtf8 { offset: 3, .. }),
                 "chunk {chunk}: {error}"
@@ -447,8 +470,30 @@ mod tests {
     fn truncated_character_at_end_is_invalid() {
         let dir = tempfile::tempdir().unwrap();
         let path = write(&dir, b"ab\xE2\x82");
-        let error = load_chunked(&path, 8).unwrap_err();
+        let error = load_chunked(&path, 8, None).unwrap_err();
         assert!(matches!(error, LoadError::InvalidUtf8 { offset: 2, .. }));
+    }
+
+    #[test]
+    fn reading_counts_every_byte_it_takes_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, b"one\ntwo\nthree\n");
+        let progress = Arc::new(ReadProgress::new(14));
+        let shown = Arc::clone(&progress);
+        let loaded = load_chunked(&path, 4, Some(&shown)).unwrap();
+        assert_eq!(loaded.rope.to_string(), "one\ntwo\nthree\n");
+        assert_eq!(progress.read(), 14);
+        assert!((progress.fraction() - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn reading_stops_when_nothing_shows_the_text_any_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, b"one\ntwo\nthree\n");
+        let alone = Arc::new(ReadProgress::new(14));
+        let error = load_chunked(&path, 4, Some(&alone)).unwrap_err();
+        assert!(matches!(error, LoadError::Io { .. }), "{error}");
+        assert_eq!(alone.read(), 0, "no byte was read for no one");
     }
 
     #[test]

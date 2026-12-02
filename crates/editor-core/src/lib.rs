@@ -15,6 +15,7 @@ mod io;
 mod line_ending;
 mod movement;
 mod pairs;
+mod progress;
 mod reindent;
 mod search;
 mod selection;
@@ -25,7 +26,9 @@ mod stamp;
 pub use buffer::{Buffer, Edit, EditError, Point, TextChange};
 pub use column::{BoxCorner, ColumnBox};
 pub use editor::{Case, ClipboardText, Editor, EditorSettings, SelectionHistory};
-pub use io::{LoadError, LoadedText, SaveError, decode, encode, load, load_preview, save};
+pub use io::{
+    LoadError, LoadedText, SaveError, decode, encode, load, load_observed, load_preview, save,
+};
 pub use line_ending::LineEnding;
 pub use movement::{
     display_column, document_end, document_start, line_end, line_start, move_down, move_up,
@@ -33,6 +36,7 @@ pub use movement::{
     smart_home,
 };
 pub use pairs::Typing;
+pub use progress::ReadProgress;
 pub use search::{FindError, FindQuery, Finder, Replacer};
 pub use selection::{Motion, Selection, Selections};
 pub use snippet::{Clock, Expansion, Snippet, TabStop, Variables, expand_snippet, is_variable};
