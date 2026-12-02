@@ -41,6 +41,12 @@ pub fn inno_setup() -> Option<PathBuf> {
     })
 }
 
+/// The program that lays out the window of a disk image, if it is installed (`pip install
+/// dmgbuild`).
+pub fn dmgbuild() -> Option<PathBuf> {
+    on_path("dmgbuild")
+}
+
 /// Whether `cargo <name>` exists.
 pub fn cargo_subcommand(name: &str) -> bool {
     Command::new("cargo")
