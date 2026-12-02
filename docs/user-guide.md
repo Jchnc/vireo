@@ -4,7 +4,7 @@ Everything Vireo does, by area: keys, editing, the terminal and git, tasks, test
 
 ## Keyboard shortcuts
 
-On macOS, Cmd replaces Ctrl.
+On macOS, Cmd replaces Ctrl in every shortcut of this guide (the menus, tips and the command palette show the keys of your system), and Option is the Alt key. Quit is Cmd+Q, Hide Cmd+H and Minimize Cmd+M, as in other applications of the Mac. Keys that are Ctrl on every system stay Ctrl: the terminal's, Ctrl+Tab and Ctrl+` (see [macOS](#macos)).
 
 | Action | Shortcut |
 | --- | --- |
@@ -652,6 +652,21 @@ Vireo runs on Linux (x86_64) on X11 and Wayland, as a preview: it is built and t
 - **Updates.** Vireo does not update itself: with an update feed configured it tells you that a newer version is out and shows its notes, and you download it from the release page.
 - **Crashes.** A panic is written to `crash.log` in the configuration folder; a crash of the process itself (a stack overflow, a signal) is not recorded yet, only that the run never ended in `sessions.log`.
 
+## macOS
+
+Vireo runs on Macs with Apple silicon and Intel, from macOS 11, as a preview that was written without a Mac to run it on: CI builds and tests it, and the points below are what was done for the system, not yet what a lot of people have found. Everything the guide describes works, with Cmd where it says Ctrl. What differs:
+
+- **Opening it.** The zip holds `Vireo.app`, which is not signed with an Apple developer certificate or notarized yet. The first time, the system says it cannot check it: on macOS 15 and later, try to open it once and choose Open Anyway in System Settings, Privacy & Security; on macOS 14 and earlier, Control-click it and choose Open. From a terminal, `xattr -dr com.apple.quarantine /Applications/Vireo.app` clears the mark a download leaves. The system asks only once.
+- **The menus** are the system's, along the top of the screen, not in the window: the Vireo menu holds About, Check for Updates, Settings (Cmd+,), Hide, Quit (Cmd+Q) and the system's Services; File, Edit, Selection, View, Go, Run, Terminal, Window and Help have the commands of the menus on the other systems, with the keys of your key bindings beside them. A command that nothing in the window can run now is dimmed by the system. The menus do not show check marks or the list of recent folders yet: the start page and the palette list those. Option types letters of other alphabets as it does elsewhere, and does not open menus.
+- **The window.** The title bar is Vireo's, with the traffic lights of the system at its left, in the middle of its height; double-clicking it zooms the window as in other applications. Closing the last window quits Vireo on every system.
+- **Keys.** The primary key is Cmd: save, find, the palette, go to file, zoom, the keys of the request tab, the whiteboard and the lists of extensions. Moving by words is Option+Left and Right, to the start and end of a line Cmd+Left and Right, and to the start and end of the file Cmd+Up and Down. Replace is Cmd+Alt+F, since Cmd+H hides the application. Back and Forward are Ctrl+- and Ctrl+Shift+-, because zooming is on Cmd. Ctrl+Tab, Ctrl+` (the terminal) and the keys the terminal sends to a program keep Ctrl. Cmd+Alt+H, which hides the other applications, has no key, as a new request has it.
+- **Files and folders.** The configuration folder is `~/Library/Application Support/Vireo` (settings, themes, extensions, `connections.json` and the logs); `VIREO_CONFIG_DIR` points Vireo at another one. The file system is case insensitive as it is set up by default, and the explorer, the local history, the whiteboard's references and renames treat names so. Reveal in Finder, the open and save dialogs and Open with System Application are the system's. Files that Finder opens with Vireo (Open With, or dropped on its icon) and folders dropped on it open in the running Vireo.
+- **Terminal and tasks.** The terminal starts `$SHELL`, which is zsh on a new Mac, as a login shell, so that it finds what your profile puts on the `PATH`, as Terminal does. A task's command line is run by that shell with `-l -c`. A program opened from Finder, the Dock or Spotlight does not get the `PATH` your profile builds, so at start Vireo asks your login shell for it (the same shell that Terminal would start, which takes a moment) and starts again with it once; language servers, debug adapters, formatters and the tools of tasks are then found where `cargo`, `node` or Homebrew's programs are installed. When the shell takes more than three seconds or fails, Vireo goes on with the `PATH` it has. A Vireo started from a terminal already has yours and skips this.
+- **Saved passwords** go to your keychain.
+- **Browser and web pages.** The browser tab, the device preview and the web pages and panels of extensions need a web view that Vireo does not have on macOS yet: web links open in your own browser, and a page of an extension says that web pages are not available here. The web view of the Mac, WKWebView, would be a layer of its own over GPUI's window, which cannot be written or tried without a Mac. Everything else of extensions works, including views, custom editors and language packs.
+- **Updates.** Vireo does not update itself: with an update feed configured it tells you that a newer version is out and shows its notes, and you download it from the release page.
+- **Crashes.** A panic is written to `crash.log` in the configuration folder, with the names of the functions but not their lines; a crash of the process itself is not recorded yet, only that the run never ended in `sessions.log`.
+
 ## Installing and updating
 
 ### Extension gallery
@@ -684,6 +699,12 @@ The program carries the icon of `crates/app/resources/vireo.ico`, drawn from the
 
 The command needs `cargo install cargo-about` for the licenses, and the libraries of the README's requirements. It makes no installer and no update feed, since a Linux copy does not update itself. The release workflow builds the archive on Ubuntu 22.04 so that it runs on that system's C library or a newer one. The files of the package are in `packaging/linux`.
 
+### Packaging for macOS
+
+`cargo xtask dist` on macOS builds `Vireo-<version>-macos-arm64.zip` (`-macos-x64.zip` for Intel) and `SHA256SUMS.txt` into `dist` under the target folder; `--target x86_64-apple-darwin` builds the Intel one on a Mac of Apple silicon, which needs `rustup target add x86_64-apple-darwin` first. The zip holds `Vireo.app` and a `README.txt`. The bundle has the program in `Contents/MacOS`, `Info.plist` (from `packaging/macos/Info.plist`, with the version, the document types that put Vireo in the Open With list of text, source files and folders, and the reasons the system shows when Vireo first reads the Desktop, Documents or Downloads folder), and `Contents/Resources` with `vireo.icns`, drawn from the same SVG files as the Windows icon, with the clear margin around the tile that macOS icons have, and the licenses.
+
+The command needs `cargo install cargo-about` for the licenses. It makes no installer and no update feed, since a Mac copy does not update itself. The program carries the ad-hoc signature that the linker gives the programs of Apple silicon, and the bundle has no signature of its own: signing it with a Developer ID certificate and notarizing it, which needs an Apple developer account, is for later, and the README in the zip says how to open it until then. The release workflow builds both zips on a runner of Apple silicon and publishes the release without them when they fail.
+
 ### Updates
 
 Vireo looks for a newer version a little after it starts and every six hours, and from Help, Check for Updates. It does so only where there is a feed to look at: `update.feed_url` in the settings (Updates page), or else the address built into the program from the variable `VIREO_UPDATE_FEED_URL` when it was built. With neither, or with `update.channel` set to `none`, Vireo makes no network request at all.
@@ -697,7 +718,7 @@ A newer version is downloaded in the background into the temporary folder, conti
 
 - a copy set up by the installer runs the new installer silently, which replaces the program and starts it again;
 - a portable copy (the one with `vireo.portable` beside it) unpacks the zip next to itself and a helper, a copy of the program that runs without a window, swaps the files in once Vireo has quit, undoes the swap if any file cannot be replaced, and starts the new version;
-- a copy built from the sources hears of updates, and shows their notes, but does not change its own files. A Linux copy is always of this kind.
+- a copy built from the sources hears of updates, and shows their notes, but does not change its own files. A Linux or macOS copy is always of this kind.
 
 #### The feed
 

@@ -8,7 +8,7 @@ Install the toolchain pinned in `rust-toolchain.toml` (`rustup` does this on fir
 git config core.hooksPath .githooks
 ```
 
-On Linux, install the libraries the README lists first, and build with `RUST_FONTCONFIG_DLOPEN=1` so that fontconfig is not linked. The Linux job of CI is not required yet (see `.github/workflows/ci.yml`); a change that touches platform code should still pass it.
+On Linux, install the libraries the README lists first, and build with `RUST_FONTCONFIG_DLOPEN=1` so that fontconfig is not linked. The Linux and macOS jobs of CI are not required yet (see `.github/workflows/ci.yml`); a change that touches platform code should still pass them. A change to macOS code can be checked from Windows or Linux with `cargo-zigbuild` (`cargo zigbuild` for `aarch64-apple-darwin` with a portable Zig): `check` and `clippy` work, but GPUI's build script compiles its Metal shaders only on a Mac, so a file it would write has to be created empty in the target folder first. Running anything needs a Mac, which is what the macOS job of CI is for.
 
 The hooks run:
 - `pre-commit`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
@@ -51,7 +51,7 @@ build(repo): pin rust toolchain to 1.99.1
 
 ## Releasing
 
-A release is a tag. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds with `cargo xtask dist` on Windows and on Linux, and publishes a GitHub Release with the portable zip, the installer, the Linux archive `Vireo-<version>-x86_64-linux.tar.gz`, the symbols zip (`vireo.pdb`, for reading crash logs), `SHA256SUMS.txt` (the sums of all of them) and, when signing is set up, the signed update feed `feed.json`. The text of the release is the message of the tag followed by the section of that version in `CHANGELOG.md`. Only a tag on `main` is released, and the workflow checks that the tag is annotated, that its version is the one in `[workspace.package]` of `Cargo.toml`, and that the changelog has a section for it.
+A release is a tag. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds with `cargo xtask dist` on Windows, on Linux and on macOS (Apple silicon and Intel), and publishes a GitHub Release with the portable zip, the installer, the Linux archive `Vireo-<version>-x86_64-linux.tar.gz`, the macOS zips `Vireo-<version>-macos-arm64.zip` and `-macos-x64.zip`, the symbols zip (`vireo.pdb`, for reading crash logs), `SHA256SUMS.txt` (the sums of all of them) and, when signing is set up, the signed update feed `feed.json`. The text of the release is the message of the tag followed by the section of that version in `CHANGELOG.md`. Only a tag on `main` is released, and the workflow checks that the tag is annotated, that its version is the one in `[workspace.package]` of `Cargo.toml`, and that the changelog has a section for it.
 
 ### Once: the signing key
 

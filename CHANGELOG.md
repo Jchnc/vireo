@@ -8,6 +8,7 @@ Release notes on GitHub come from the section of the version in this file.
 
 ### Added
 
+- macOS (Apple silicon and Intel) as a preview, written without a Mac to run it on and checked by CI. The menus are the system's, with an application menu (About, Settings, Hide, Quit) and the Window menu; Cmd+Q, Cmd+H and Cmd+M work as in other applications; the traffic lights sit in the middle of the title bar; files that Finder opens with Vireo, or that are dropped on its icon, open in the running window; fonts of drawings are found in the system's font folders; a copy started from Finder takes the `PATH` of the login shell, so that the tools and language servers the person installed are found. The request tab, the browser, the whiteboard and the lists of extensions use Cmd where the editor does. `cargo xtask dist` builds `Vireo-<version>-macos-arm64.zip` and, with `--target x86_64-apple-darwin`, `-macos-x64.zip`: an application bundle with its icon and version, not signed or notarized yet (the README in the zip says how to open it). macOS does not update itself, and has no browser tab or web pages of extensions yet. See [macOS](docs/user-guide.md#macos).
 - Linux (x86_64, X11 and Wayland) as a preview. `cargo xtask dist` builds `Vireo-<version>-x86_64-linux.tar.gz` with the program, a desktop entry, icons and an `install.sh`, and the release workflow publishes it beside the Windows files. Linux does not update itself: it tells you when a newer version is out. The browser tab and the web pages of extensions are not available there yet. See [Linux](docs/user-guide.md#linux).
 - Fonts of drawings and turned text are found through fontconfig on Unix.
 - The tabs of files on a remote host are kept in the session. A window that comes back before the host is connected shows a page in each of them, with the name of the host and a button to connect, and why when the host could not be reached; the file is read into the tab once the connection is up, with the cursors and scroll it had.
@@ -16,12 +17,14 @@ Release notes on GitHub come from the section of the version in this file.
 ### Changed
 
 - A test run that is stopped, an extension's `process.run` that times out and a debug adapter that has to be killed now end the programs they started as well, on Unix.
-- CI also builds, lints and tests on Ubuntu; it does not hold up the `CI` check yet.
+- CI also builds, lints and tests on Ubuntu and on macOS; neither holds up the `CI` check yet.
 - Release builds keep their symbols in `vireo.pdb`, which is published as `Vireo-<version>-x64-symbols.zip` and, placed beside `vireo.exe`, makes the backtraces in `crash.log` readable. A crash log without it says where to get it.
 - `vireo.process.run` starts programs in the home folder when only folders of other machines are open, and refuses a `cwd` on another machine.
 
 ### Fixed
 
+- Names that differ only in case are the same file on macOS as on Windows in the local history, the whiteboard's references and the paths of dropped files.
+- The crash log no longer says that `vireo.pdb` is missing on systems that have no such file.
 - Widgets follow the size of the editor text, and keys typed in their fields no longer reach the document: Enter, Copy and the like stay in the field.
 - The pill tabs of the bottom panel shrink with an ellipsis and a tip, and the shells of the terminal give way before the tabs do.
 - The terminal shell that comes back with the layout moves to the host when the window opens a folder on one.
