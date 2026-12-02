@@ -9,7 +9,7 @@
 //! [`Run`] opens another connection and starts it, as the editor does, and the stops of every
 //! connection are read from one place.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread::JoinHandle;
@@ -79,6 +79,8 @@ pub struct Run {
     programs: Vec<Child>,
     pub output: String,
     pub exited: Option<i64>,
+    /// The connections that have said the program has ended.
+    terminated: BTreeSet<usize>,
 }
 
 impl Drop for Run {
@@ -132,6 +134,7 @@ impl Run {
             programs: Vec::new(),
             output: String::new(),
             exited: None,
+            terminated: BTreeSet::new(),
         };
         // The adapter may ask for a child before it lets the session start, so the events
         // are read meanwhile.
@@ -231,7 +234,10 @@ impl Run {
     }
 
     /// Takes in what an event says of the program's output and end.
-    fn read(&mut self, _from: usize, event: &Event) {
+    fn read(&mut self, from: usize, event: &Event) {
+        if matches!(event, Event::Terminated) {
+            self.terminated.insert(from);
+        }
         if let Event::Output(output) = event
             && output.category.as_deref() != Some("telemetry")
         {
@@ -265,12 +271,16 @@ impl Run {
 
     /// The next stop, which must be of `reason`, and the connection the questions are asked of
     /// from then on.
+    ///
+    /// The end of a connection that is not the one being debugged, nor the session's own, is not
+    /// the end of the program: it is a program that was started over, whose end may be heard
+    /// after the new one has begun.
     pub fn stops(&mut self, reason: &str) -> StoppedEvent {
-        let (from, event) = self.until_from(|_, event| {
-            matches!(
-                event,
-                Event::Stopped(_) | Event::Terminated | Event::AdapterExited { .. }
-            )
+        let debugged = self.focus;
+        let (from, event) = self.until_from(|from, event| {
+            matches!(event, Event::Stopped(_))
+                || (matches!(event, Event::Terminated | Event::AdapterExited { .. })
+                    && (from == 0 || from == debugged))
         });
         let Event::Stopped(stop) = event else {
             panic!("the program ended while a stop for {reason} was expected");
@@ -280,9 +290,16 @@ impl Run {
         stop
     }
 
-    /// Waits for the session to end.
+    /// Waits for the session to end, which is when every one of its connections has said so.
+    ///
+    /// The session's own connection ends after its children do, but the connections are read
+    /// apart, so that what a child printed last may reach the [`Run`] after the end of the
+    /// session does; the session is not over until the child has said it is.
     pub fn terminates(&mut self) {
-        self.until_from(|from, event| from == 0 && matches!(event, Event::Terminated));
+        while !(0..self.targets.len()).all(|connection| self.terminated.contains(&connection)) {
+            let (from, event) = self.next();
+            self.read(from, &event);
+        }
     }
 
     /// Ends the session and waits for the adapter to go.
