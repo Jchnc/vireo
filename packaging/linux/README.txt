@@ -20,8 +20,11 @@ What Vireo needs from the system:
     passwords of remote connections; without one they are asked for each time
   * Git, when you open a repository, for what Vireo does not do itself
 
-Vireo does not update itself on Linux: when a newer version is out it says so,
-and you download it from https://github.com/Jchnc/vireo/releases.
+Updates: a copy that ./install.sh put in a folder you can write, such as ~/.local,
+downloads a newer version, checks its signature and replaces its own program when
+you choose Restart to Update. A copy in a folder you cannot write is not changed
+behind your back: Vireo downloads and checks the update for you and shows the command
+that installs it. Releases are at https://github.com/Jchnc/vireo/releases.
 
 The browser tab and the web pages of extensions need a web view that Vireo does
 not have on Linux yet; links open in your own browser instead.
