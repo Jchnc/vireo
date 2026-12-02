@@ -15,7 +15,8 @@
 //! feed.json                      (with --sign-key)
 //! ```
 //!
-//! On Linux it makes one archive and its checksum, see [`linux`].
+//! On Linux it makes one archive and its checksum, see [`linux`], and on macOS a zip of an
+//! application bundle, see [`macos`].
 
 use std::env;
 use std::ffi::OsString;
@@ -34,6 +35,7 @@ use crate::keys;
 use crate::tools;
 
 mod linux;
+mod macos;
 
 /// The variable that sets the version a build reports, in the program, in
 /// its version resource and in the names of the files.
@@ -53,6 +55,9 @@ struct Options {
     /// The folder the feed links the files to, instead of the feed's own.
     assets_url: Option<String>,
     skip_installer: bool,
+    /// The Rust target to build for, where the build runs on another kind of the same system:
+    /// `x86_64-apple-darwin` on a Mac of Apple silicon.
+    target: Option<String>,
 }
 
 fn parse(args: impl Iterator<Item = String>, default_version: &str) -> Result<Options> {
@@ -66,6 +71,7 @@ fn parse(args: impl Iterator<Item = String>, default_version: &str) -> Result<Op
         notes_url: None,
         assets_url: None,
         skip_installer: false,
+        target: None,
     };
     let mut args = args;
     while let Some(arg) = args.next() {
@@ -85,6 +91,7 @@ fn parse(args: impl Iterator<Item = String>, default_version: &str) -> Result<Op
                 options.assets_url = Some(web_address("--assets-url", value("--assets-url")?)?);
             }
             "--skip-installer" => options.skip_installer = true,
+            "--target" => options.target = Some(value("--target")?),
             other => bail!("unknown option for dist: {other}"),
         }
     }
@@ -128,12 +135,15 @@ pub fn run(
     args: impl Iterator<Item = String>,
     default_version: &str,
 ) -> Result<()> {
-    if !cfg!(windows) && !cfg!(target_os = "linux") {
-        bail!("dist makes the Windows and the Linux release and runs on those");
+    if !cfg!(windows) && !cfg!(target_os = "linux") && !cfg!(target_os = "macos") {
+        bail!("dist makes the Windows, the Linux and the macOS release and runs on those");
     }
     let options = parse(args, default_version)?;
     if cfg!(target_os = "linux") {
         return linux::run(root, target, &options);
+    }
+    if cfg!(target_os = "macos") {
+        return macos::run(root, target, &options);
     }
     let version = &options.version;
     // Found out before the long build, not after it.
@@ -155,7 +165,7 @@ pub fn run(
     }
     println!("== Vireo {version}");
 
-    let built = build(root, target, version)?;
+    let built = build(root, target, version, None)?;
     let exe = stage.join("vireo.exe");
     fs::copy(&built, &exe).with_context(|| format!("could not copy {}", built.display()))?;
     embed_manifest(root, &exe)?;
@@ -203,10 +213,16 @@ pub fn run(
 }
 
 /// Builds the release program and gives back its path.
-fn build(root: &Path, target: &Path, version: &Version) -> Result<PathBuf> {
+///
+/// With a `triple` the program is built for that target, which puts it in a folder of its own.
+fn build(root: &Path, target: &Path, version: &Version, triple: Option<&str>) -> Result<PathBuf> {
     println!("-- building the release program");
-    let status = Command::new("cargo")
-        .args(["build", "--release", "--package", "vireo-app"])
+    let mut command = Command::new("cargo");
+    command.args(["build", "--release", "--package", "vireo-app"]);
+    if let Some(triple) = triple {
+        command.args(["--target", triple]);
+    }
+    let status = command
         .env(VERSION_VAR, version.to_string())
         // Only a Windows program has a console to turn off.
         .env(GUI_VAR, "1")
@@ -216,7 +232,8 @@ fn build(root: &Path, target: &Path, version: &Version) -> Result<PathBuf> {
     if !status.success() {
         bail!("`cargo build --release` exited with {status}");
     }
-    let exe = target
+    let release = triple.map_or_else(|| target.to_path_buf(), |triple| target.join(triple));
+    let exe = release
         .join("release")
         .join(format!("vireo{}", env::consts::EXE_SUFFIX));
     if !exe.is_file() {
