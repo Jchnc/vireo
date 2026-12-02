@@ -520,8 +520,10 @@ impl Workspace {
         }
     }
 
-    /// Reads `.vireo/launch.json` and the programs of a Cargo project in the background.
-    fn read_launch_file(root: PathBuf, cx: &mut Context<Self>) {
+    /// Reads `.vireo/launch.json` and the programs of a Cargo project in the background. The
+    /// binaries of a Cargo project take asking cargo, which waits until the folder is trusted.
+    pub(super) fn read_launch_file(root: PathBuf, cx: &mut Context<Self>) {
+        let trusted = crate::trust::standing(cx, &root).is_trusted();
         cx.spawn(async move |this, cx| {
             let at = root.clone();
             let (text, programs) = cx
@@ -530,7 +532,7 @@ impl Workspace {
                         at.join(crate::tasks::config::DIR).join(config::FILE),
                     )
                     .ok();
-                    (text, launch::programs_of(&at))
+                    (text, launch::programs_of(&at, trusted))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -556,6 +558,9 @@ impl Workspace {
                 }
                 launches.configs = parsed.configs;
                 launches.programs = programs;
+                if !trusted {
+                    this.programs_unread(&root);
+                }
                 this.sync_debug_panel(cx);
             });
         })

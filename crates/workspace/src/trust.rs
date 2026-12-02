@@ -31,17 +31,23 @@ pub enum Limit {
     Tests,
     /// The formatters and the configuration a project brings along.
     Tools,
+    /// The build scripts, plugins and interpreters a language server would take from the folder.
+    Servers,
+    /// The hooks and the programs a repository's configuration names.
+    Git,
     /// Extensions loaded from a folder under development.
     Extensions,
 }
 
 impl Limit {
     /// Every limit, in the order the explanation lists them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Tasks,
         Self::Debugging,
         Self::Tests,
         Self::Tools,
+        Self::Servers,
+        Self::Git,
         Self::Extensions,
     ];
 
@@ -52,6 +58,8 @@ impl Limit {
             Self::Debugging => "Debug sessions and the tasks they start",
             Self::Tests => "Test discovery and test runs",
             Self::Tools => "Prettier and Biome from node_modules",
+            Self::Servers => "Build scripts, plugins and interpreters of language servers",
+            Self::Git => "Git hooks and the programs a repository configures",
             Self::Extensions => "Extensions loaded from the folder",
         }
     }
@@ -63,6 +71,12 @@ impl Limit {
             Self::Debugging => "Restricted mode: trust this folder to debug it.",
             Self::Tests => "Restricted mode: trust this folder to run its tests.",
             Self::Tools => "Restricted mode: trust this folder to use the tools it installs.",
+            Self::Servers => {
+                "Restricted mode: language servers run without this folder's build scripts and plugins until you trust it."
+            }
+            Self::Git => {
+                "Restricted mode: git runs without this repository's hooks and configured programs until you trust the folder."
+            }
             Self::Extensions => "Restricted mode: trust this folder to load extensions from it.",
         }
     }
@@ -107,6 +121,8 @@ struct Entry {
 pub struct Trust {
     enabled: bool,
     entries: Vec<Entry>,
+    /// The folders the user answered the bar for with Keep Restricted.
+    kept: Vec<Entry>,
 }
 
 impl Global for Trust {}
@@ -125,24 +141,53 @@ pub fn trusted_folders(cx: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the user chose to keep `folder` restricted, so that the bar does not ask again.
+pub fn is_kept(cx: &App, folder: &Path) -> bool {
+    cx.try_global::<Trust>()
+        .is_some_and(|trust| trust.is_kept(folder))
+}
+
+/// The folders the user chose to keep restricted, as written.
+pub fn kept_folders(cx: &App) -> Vec<String> {
+    cx.try_global::<Trust>()
+        .map(|trust| trust.kept_entries().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 impl Trust {
     /// What the settings decide.
     pub fn from_settings(settings: &SecuritySettings) -> Self {
         Self::new(settings.workspace_trust, &settings.trusted_folders)
+            .keeping(&settings.kept_restricted)
     }
 
     /// Restricted Mode `enabled` or not, with the folders in `list` trusted. An entry that is
     /// not an absolute path, which could cover nothing in particular, is left out.
     pub fn new(enabled: bool, list: &[String]) -> Self {
-        let entries = list
-            .iter()
-            .filter(|written| Path::new(written.trim()).is_absolute())
-            .map(|written| Entry {
-                written: written.clone(),
-                key: key_of(Path::new(written.trim())),
-            })
-            .collect();
-        Self { enabled, entries }
+        Self {
+            enabled,
+            entries: entries_of(list),
+            kept: Vec::new(),
+        }
+    }
+
+    /// The same decision, with the folders in `list` marked as kept restricted.
+    #[must_use]
+    pub fn keeping(mut self, list: &[String]) -> Self {
+        self.kept = entries_of(list);
+        self
+    }
+
+    /// Whether the user chose to keep exactly `folder` restricted. Unlike trust this does not
+    /// cover the folders inside: the answer was given for one folder.
+    pub fn is_kept(&self, folder: &Path) -> bool {
+        let key = key_of(folder);
+        self.kept.iter().any(|entry| entry.key == key)
+    }
+
+    /// The folders kept restricted as the user wrote them, in the order of the list.
+    pub fn kept_entries(&self) -> impl Iterator<Item = &str> {
+        self.kept.iter().map(|entry| entry.written.as_str())
     }
 
     /// Whether `folder` may run its code, and why.
@@ -187,6 +232,29 @@ pub fn trusting(list: &[String], folder: &Path) -> Vec<String> {
     trusted
 }
 
+/// The list of folders kept restricted once `folder` is added to it, unless it is there.
+pub fn keeping(list: &[String], folder: &Path) -> Vec<String> {
+    let key = key_of(folder);
+    let mut kept = list.to_vec();
+    if !list
+        .iter()
+        .any(|written| key_of(Path::new(written.trim())) == key)
+    {
+        kept.push(folder.display().to_string());
+    }
+    kept
+}
+
+/// The folders of `kept` that no entry of `trusted` covers: a folder that is trusted has no
+/// answer to remember.
+pub fn pruned(kept: &[String], trusted: &[String]) -> Vec<String> {
+    let trust = Trust::new(true, trusted);
+    kept.iter()
+        .filter(|written| !trust.standing(Path::new(written.trim())).is_trusted())
+        .cloned()
+        .collect()
+}
+
 /// The list of trusted folders once `entry`, as written in it, is removed.
 pub fn forgetting(list: &[String], entry: &str) -> Vec<String> {
     list.iter()
@@ -205,6 +273,18 @@ pub fn offered_parent(folder: &Path, home: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
     Some(parent.to_path_buf())
+}
+
+/// The entries a list of folders makes: those that are absolute paths, which could cover
+/// something in particular.
+fn entries_of(list: &[String]) -> Vec<Entry> {
+    list.iter()
+        .filter(|written| Path::new(written.trim()).is_absolute())
+        .map(|written| Entry {
+            written: written.clone(),
+            key: key_of(Path::new(written.trim())),
+        })
+        .collect()
 }
 
 /// What `folder` is compared by: its parts joined with `/`, without a `.`, a `..` or a closing
@@ -381,6 +461,38 @@ mod tests {
         let before = list(&["work/a", "work/b"]);
         assert_eq!(forgetting(&before, &before[0]), [before[1].clone()]);
         assert_eq!(forgetting(&before, "nothing"), before);
+    }
+
+    #[test]
+    fn a_kept_folder_is_exactly_that_folder() {
+        let trust = Trust::new(true, &[]).keeping(&list(&["work/app"]));
+        assert!(trust.is_kept(&at("work/app")));
+        assert!(trust.is_kept(&at("work/./app/")));
+        assert!(
+            !trust.is_kept(&at("work/app/src")),
+            "not the folders inside"
+        );
+        assert!(!trust.is_kept(&at("work")));
+        assert_eq!(trust.kept_entries().count(), 1);
+    }
+
+    #[test]
+    fn keeping_a_folder_restricted_adds_it_once() {
+        let once = keeping(&[], &at("work/app"));
+        assert_eq!(once, list(&["work/app"]));
+        assert_eq!(keeping(&once, &at("work/app/")), once);
+        assert_eq!(
+            keeping(&once, &at("work/other")),
+            list(&["work/app", "work/other"])
+        );
+    }
+
+    #[test]
+    fn trusting_a_folder_ends_the_answer_kept_for_it() {
+        let kept = list(&["work/a", "work/b", "home/c"]);
+        let after = pruned(&kept, &list(&["work"]));
+        assert_eq!(after, list(&["home/c"]));
+        assert_eq!(pruned(&kept, &[]), kept);
     }
 
     #[test]

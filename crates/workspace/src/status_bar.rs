@@ -20,7 +20,7 @@ use crate::actions::{
 use crate::branch_summary::{self, BranchSummary};
 use crate::remote_panel::tint_color;
 use crate::tasks::status::{Outcome, duration_text};
-use crate::workspace::{LspSummary, Phase, RemoteBadge, TaskStatus};
+use crate::workspace::{LspSummary, Phase, RemoteBadge, ServerLimit, TaskStatus};
 use vireo_ui::zoom::{crisp, zoomed};
 
 pub(crate) const HEIGHT: f32 = vireo_ui::list::STATUS_BAR_HEIGHT;
@@ -215,6 +215,7 @@ fn left(summary: &LspSummary, cx: &App) -> AnyElement {
         // What does not fit is cut, and never drawn under the entries on the right.
         .overflow_hidden()
         .children(restricted)
+        .children(server_limits(&summary.limits, cx))
         .children(remote)
         .children(branch)
         .children(sync)
@@ -425,12 +426,46 @@ fn restricted_item(cx: &App) -> impl IntoElement + use<> {
         .child("Restricted")
         .tooltip(
             Tip::new("Restricted mode").detail(
-                "Tasks, debugging, tests and project tools are off. Click to manage trust.",
+                "Tasks, debugging, tests and project tools are off, language servers run in a safe mode and git runs without hooks. Click to manage trust.",
             ),
         )
         .on_click(|_, window, cx| {
             window.dispatch_action(Box::new(crate::actions::ManageTrust), cx);
         })
+}
+
+/// The language servers that a folder that is not trusted limits: the one that is, by name, or how
+/// many; what is limited about each is on hover, and a click says what restricted mode is.
+fn server_limits(limits: &[ServerLimit], cx: &App) -> Option<impl IntoElement + use<>> {
+    let first = limits.first()?;
+    let label = match limits {
+        [only] if only.held => format!("{} off", only.server),
+        [only] => format!("{} in safe mode", only.server),
+        many => format!("{} servers limited", many.len()),
+    };
+    let detail = limits
+        .iter()
+        .map(|limit| format!("{}: {}", limit.server, limit.what))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let warning = cx.theme().warning;
+    let item = StatusItem::new("server-limits")
+        .icon(IconName::ShieldAlert)
+        .icon_color(warning)
+        .child(label)
+        .truncate()
+        .tooltip(
+            Tip::new(if first.held && limits.len() == 1 {
+                "A language server is not started"
+            } else {
+                "Language servers in restricted mode"
+            })
+            .detail(detail),
+        )
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::actions::ShowRestrictions), cx);
+        });
+    Some(item)
 }
 
 /// The task that ran last: a spinner and its name while it runs, then

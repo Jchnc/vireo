@@ -651,7 +651,8 @@ struct SftpServer {
 
 fn code(error: &io::Error) -> StatusCode {
     match error.kind() {
-        io::ErrorKind::NotFound => StatusCode::NoSuchFile,
+        // OpenSSH answers a path under a file, as it does a missing one, with "no such file".
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => StatusCode::NoSuchFile,
         io::ErrorKind::PermissionDenied => StatusCode::PermissionDenied,
         _ => StatusCode::Failure,
     }
@@ -685,6 +686,27 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 impl SftpServer {
     fn local(&self, remote: &str) -> PathBuf {
         local_path(&self.state.sandbox, &normalize(remote))
+    }
+
+    /// The server's path for `remote` with the symlinks followed, as `realpath` answers when the
+    /// path exists, and only with the dots resolved when it does not.
+    fn resolve(&self, remote: &str) -> String {
+        let real = std::fs::canonicalize(self.local(remote)).ok();
+        let root = std::fs::canonicalize(&self.state.sandbox).ok();
+        let inside = real
+            .as_deref()
+            .zip(root.as_deref())
+            .and_then(|(real, root)| real.strip_prefix(root).ok());
+        match inside {
+            Some(inside) => {
+                let parts: Vec<_> = inside
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect();
+                format!("/{}", parts.join("/"))
+            }
+            None => normalize(remote),
+        }
     }
 
     fn register(&mut self, opened: Opened) -> SftpHandle {
@@ -863,7 +885,7 @@ impl russh_sftp::server::Handler for SftpServer {
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
         Ok(Name {
             id,
-            files: vec![File::dummy(normalize(&path))],
+            files: vec![File::dummy(self.resolve(&path))],
         })
     }
 

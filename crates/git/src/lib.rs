@@ -23,6 +23,7 @@ mod graph;
 #[cfg(test)]
 mod graph_tests;
 mod graph_walk;
+mod guard;
 mod head;
 mod history;
 #[cfg(test)]
@@ -65,6 +66,7 @@ pub use diff::{ChangeKind, Hunk, LineChange, hunks, line_changes};
 pub use error::GitError;
 pub use graph::{GraphCommit, GraphPage, GraphQuery, GraphRef, GraphScope, RefKind};
 pub use graph_walk::GraphWalk;
+pub use guard::{Place, arguments as guard_arguments, is_restricted, restrict_where};
 pub use head::{current_branch, remote_url};
 pub use history::FileCommit;
 pub use lanes::{Edge, GraphRow, LaneLayout, PALETTE};

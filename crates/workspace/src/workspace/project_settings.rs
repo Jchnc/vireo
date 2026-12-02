@@ -362,10 +362,13 @@ impl Workspace {
     ) {
         let (file, result) = match (target, self.local_folder().map(Path::to_path_buf)) {
             (Target::User, _) => (File::User, layers::apply_user_file(Some(text), cx)),
-            (Target::Folder, Some(root)) => (
-                File::Folder,
-                layers::apply_folder_file(&root, Some(text), cx),
-            ),
+            (Target::Folder, Some(root)) => {
+                let trusted = crate::trust::standing(cx, &root).is_trusted();
+                (
+                    File::Folder,
+                    layers::apply_folder_file(&root, Some(text), trusted, cx),
+                )
+            }
             (Target::Folder, None) => return,
         };
         report(file, result, None, true, window, cx);
@@ -400,7 +403,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let text = std::fs::read_to_string(layers::folder_settings_path(root)).ok();
-        let result = layers::apply_folder_file(root, text.as_deref(), cx);
+        let trusted = crate::trust::standing(cx, root).is_trusted();
+        let result = layers::apply_folder_file(root, text.as_deref(), trusted, cx);
         // A folder without a file has nothing to report.
         if text.is_some() {
             let applied = announce.then_some("Folder settings applied.");

@@ -46,7 +46,7 @@ use crate::actions::{
 };
 use crate::ghost;
 use crate::settings::catalogue::{
-    CATALOGUE, Kind, Scope, Section, SettingSpec, groups, matches_query,
+    CATALOGUE, FolderList, Kind, Scope, Section, SettingSpec, groups, matches_query,
 };
 use crate::settings::document::default_of;
 use crate::settings::extension;
@@ -455,6 +455,8 @@ pub(crate) struct SettingsView {
     registries: Entity<RegistriesEditor>,
     /// The list that edits the folders the user trusts.
     trusted_folders: Entity<TrustedFoldersEditor>,
+    /// The list of the folders the user chose to keep restricted.
+    kept_restricted: Entity<TrustedFoldersEditor>,
     /// Why what is typed in a field was not accepted, by key.
     errors: HashMap<&'static str, String>,
     /// Focus handles of the reset buttons' holders, by key.
@@ -544,11 +546,11 @@ impl SettingsView {
                     ));
                     selects.insert(spec.key, select);
                 }
-                Kind::Bool | Kind::Registries | Kind::TrustedFolders => {}
+                Kind::Bool | Kind::Registries | Kind::Folders(_) => {}
             }
         }
         let registries = Self::registries_list(&mut subscriptions, window, cx);
-        let trusted_folders = Self::trusted_folders_list(&mut subscriptions, window, cx);
+        let (trusted_folders, kept_restricted) = Self::folder_lists(&mut subscriptions, window, cx);
         let poll = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -568,6 +570,7 @@ impl SettingsView {
             selects,
             registries,
             trusted_folders,
+            kept_restricted,
             errors: HashMap::new(),
             resets,
             write_pending: false,
@@ -602,19 +605,45 @@ impl SettingsView {
         registries
     }
 
-    /// The list that edits the trusted folders, whose changes are written to the setting.
-    fn trusted_folders_list(
+    /// The lists that edit the folders the user trusts and the ones kept restricted.
+    fn folder_lists(
+        subscriptions: &mut Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TrustedFoldersEditor>, Entity<TrustedFoldersEditor>) {
+        (
+            Self::folders_list(
+                FolderList::Trusted,
+                "security.trusted_folders",
+                subscriptions,
+                window,
+                cx,
+            ),
+            Self::folders_list(
+                FolderList::KeptRestricted,
+                "security.kept_restricted",
+                subscriptions,
+                window,
+                cx,
+            ),
+        )
+    }
+
+    /// The list that edits the folders of the setting `key`, whose changes are written to it.
+    fn folders_list(
+        kind: FolderList,
+        key: &'static str,
         subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TrustedFoldersEditor> {
-        let folders = cx.new(|_| TrustedFoldersEditor::new());
+        let folders = cx.new(|_| TrustedFoldersEditor::new(kind));
         subscriptions.push(cx.subscribe_in(
             &folders,
             window,
-            |this, _, event: &TrustedFoldersEvent, window, cx| {
+            move |this, _, event: &TrustedFoldersEvent, window, cx| {
                 let TrustedFoldersEvent::Changed(list) = event;
-                if let Some(spec) = crate::settings::catalogue::spec("security.trusted_folders") {
+                if let Some(spec) = crate::settings::catalogue::spec(key) {
                     this.commit(spec, &Value::from(list.clone()), true, window, cx);
                 }
             },
@@ -1292,7 +1321,7 @@ impl SettingsView {
                     .map(|(index, row)| {
                         // A list wants the whole width, under the words that describe it.
                         let wide =
-                            matches!(row, Row::Setting(spec) if matches!(spec.kind, Kind::Registries | Kind::TrustedFolders));
+                            matches!(row, Row::Setting(spec) if matches!(spec.kind, Kind::Registries | Kind::Folders(_)));
                         let row = match row {
                             Row::Setting(spec) => self.setting_row(spec, locked, fit, window, cx),
                             Row::Link(link) => Self::link_row(link, &theme, cx),
@@ -1465,19 +1494,22 @@ impl SettingsView {
                     .child(self.registries.clone())
                     .into_any_element()
             }
-            Kind::TrustedFolders => {
+            Kind::Folders(which) => {
                 let list = value
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|path| path.as_str().map(str::to_owned))
                     .collect();
-                self.trusted_folders
-                    .update(cx, |folders, cx| folders.set_list(list, cx));
+                let editor = match which {
+                    FolderList::Trusted => &self.trusted_folders,
+                    FolderList::KeptRestricted => &self.kept_restricted,
+                };
+                editor.update(cx, |folders, cx| folders.set_list(list, cx));
                 div()
                     .w_full()
                     .when(locked, |el| el.opacity(0.5))
-                    .child(self.trusted_folders.clone())
+                    .child(editor.clone())
                     .into_any_element()
             }
             Kind::Enum(_) => self.selects.get(spec.key).map_or_else(

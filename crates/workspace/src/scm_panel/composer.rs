@@ -14,7 +14,9 @@ use vireo_ui::sidebar::{self, INSET, toolbar};
 use vireo_ui::tip::{Tip, Tipped};
 
 use super::message::{self, Blocker, Counts, SubjectHint, SubjectLevel};
-use super::{AfterCommit, Load, ScmPanel};
+use super::{AfterCommit, Hooks, Load, ScmPanel};
+use crate::actions::ShowRestrictions;
+use crate::trust::Limit;
 use vireo_ui::zoom::zoomed;
 
 /// The key that commits from the message box: Command on macOS, Control elsewhere.
@@ -68,6 +70,7 @@ impl ScmPanel {
                     .child(self.render_message_hint(&message, cx))
                     .child(self.render_commit_button(blocker, counts, cx)),
             )
+            .children((self.hooks == Hooks::Off).then(|| Self::render_restricted_note(cx)))
             .children(self.render_error(cx).map(|error| {
                 div()
                     .w_full()
@@ -75,6 +78,44 @@ impl ScmPanel {
                     .py(zoomed(3.0))
                     .child(error)
             }))
+    }
+
+    /// The line that says git runs without the repository's hooks, with the way to trust the
+    /// folder.
+    fn render_restricted_note(cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (warning, muted, foreground) =
+            (theme.warning, theme.muted_foreground, theme.foreground);
+        Tipped::new(
+            "scm-restricted-tip",
+            Tip::new("Restricted mode").detail(Limit::Git.reason()),
+            h_flex()
+                .id("scm-restricted")
+                .w_full()
+                .px(zoomed(INSET))
+                .py(zoomed(3.0))
+                .gap_1p5()
+                .items_center()
+                .text_size(zoomed(11.0))
+                .text_color(muted)
+                .cursor_pointer()
+                .hover(move |style| style.text_color(foreground))
+                .child(
+                    Icon::new(IconName::ShieldAlert)
+                        .with_size(zoomed(12.0))
+                        .text_color(warning),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child("Hooks and git programs are off"),
+                )
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ShowRestrictions), cx);
+                }),
+        )
+        .into_any_element()
     }
 
     /// Left of the commit button: the amend notice or the length of the subject.

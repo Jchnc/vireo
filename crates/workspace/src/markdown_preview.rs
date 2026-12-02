@@ -408,11 +408,11 @@ pub(crate) fn percent_decode(text: &str) -> String {
 fn local_image(base: &Path, url: &str) -> Option<PathBuf> {
     let url = url.split(['#', '?']).next().unwrap_or(url);
     let target = match url.strip_prefix("file://") {
-        // `file:///C:/a.png` names `C:/a.png`, `file:///home/a.png` a path
-        // from the root.
+        // `file:///home/a.png` names a path from the root; on Windows,
+        // `file:///C:/a.png` names `C:/a.png`.
         Some(rest) => rest
             .strip_prefix('/')
-            .filter(|drive| drive.as_bytes().get(1) == Some(&b':'))
+            .filter(|drive| cfg!(windows) && drive.as_bytes().get(1) == Some(&b':'))
             .unwrap_or(rest),
         None if url.starts_with("//") || url.contains("://") || url.starts_with("data:") => {
             return None;
@@ -1245,9 +1245,15 @@ mod tests {
             local_image(base, "../logo.svg"),
             Some(PathBuf::from("/docs/../logo.svg"))
         );
+        // A drive letter is a drive on Windows only; elsewhere it is a folder of the root.
+        let drive_path = if cfg!(windows) {
+            "C:/pics/a.png"
+        } else {
+            "/C:/pics/a.png"
+        };
         assert_eq!(
             local_image(base, "file:///C:/pics/a.png"),
-            Some(PathBuf::from("C:/pics/a.png"))
+            Some(PathBuf::from(drive_path))
         );
         assert_eq!(
             local_image(base, "file:///home/me/a.png"),

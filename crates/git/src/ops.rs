@@ -271,7 +271,7 @@ impl Repository {
         if staged {
             args.push("--cached".into());
         }
-        args.extend(["--no-color", "--no-ext-diff", "--"].map(OsString::from));
+        args.extend(["--no-color", "--no-ext-diff", "--no-textconv", "--"].map(OsString::from));
         args.push(pathspec(&rela, path)?);
         let out = run_checked(self.target(), &args, None, true)?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

@@ -17,9 +17,13 @@ Release notes on GitHub come from the section of the version in this file.
 ### Changed
 
 - A test run that is stopped, an extension's `process.run` that times out and a debug adapter that has to be killed now end the programs they started as well, on Unix.
-- CI also builds, lints and tests on Ubuntu and on macOS; neither holds up the `CI` check yet.
+- CI also builds, lints and tests on Ubuntu, and the `CI` check requires it, and on macOS, which does not hold up the check yet.
 - Release builds keep their symbols in `vireo.pdb`, which is published as `Vireo-<version>-x64-symbols.zip` and, placed beside `vireo.exe`, makes the backtraces in `crash.log` readable. A crash log without it says where to get it.
 - `vireo.process.run` starts programs in the home folder when only folders of other machines are open, and refuses a `cwd` on another machine.
+
+- Restricted mode now covers the rest of what a folder can run. Language servers start in a safe mode (rust-analyzer without build scripts, procedural macros and check on save, TypeScript with its own `tsserver`, pylsp without the plugins that run project configuration) and the ones that have none are not started; the status bar says which. Git runs without the repository's hooks and the programs its configuration names. Cargo is not asked about the project, and a `prettier.config.js` is not run, until the folder is trusted.
+- A trusted folder may set `format.formatter`, `terminal.shell` and the other keys that run programs in its own `.vireo/settings.json`.
+- Keep Restricted is remembered for the folder, and Settings, Security lists the folders to forget.
 
 ### Fixed
 

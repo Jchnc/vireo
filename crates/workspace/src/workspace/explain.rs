@@ -112,10 +112,14 @@ impl Workspace {
     /// closes it.
     fn show_explanation(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         // Remote folders have no toolchain on this machine to ask; the tools of the machine
-        // answer from where the application runs.
-        let dir = self
-            .active_root(cx)
-            .filter(|root| !vireo_remote::is_remote_path(root));
+        // answer from where the application runs. So do they for a folder that is not trusted,
+        // whose `rust-toolchain.toml` could name a toolchain of its own to run.
+        let dir = self.active_root(cx).filter(|root| {
+            tools_run_in(
+                vireo_remote::is_remote_path(root),
+                crate::trust::standing(cx, root).is_trusted(),
+            )
+        });
         let panel = if let Some(state) = &self.explain {
             let panel = state.panel.clone();
             panel.update(cx, |panel, cx| panel.explain(target, dir, cx));
@@ -165,5 +169,31 @@ impl Workspace {
             self.focus_active(window, cx);
             cx.notify();
         }
+    }
+}
+
+/// Whether the tools that explain a diagnostic run in the project's folder, where the toolchain
+/// the project pins answers: for a folder on this machine that is trusted. For any other the
+/// tools of the machine answer from where the application runs.
+fn tools_run_in(remote: bool, trusted: bool) -> bool {
+    !remote && trusted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tools_run_in;
+
+    #[test]
+    fn the_tools_run_in_the_project_only_when_it_is_here_and_trusted() {
+        assert!(tools_run_in(false, true));
+        assert!(
+            !tools_run_in(false, false),
+            "a restricted folder pins no toolchain"
+        );
+        assert!(
+            !tools_run_in(true, true),
+            "a host has no toolchain on this machine"
+        );
+        assert!(!tools_run_in(true, false));
     }
 }

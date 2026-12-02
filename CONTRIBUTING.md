@@ -8,7 +8,7 @@ Install the toolchain pinned in `rust-toolchain.toml` (`rustup` does this on fir
 git config core.hooksPath .githooks
 ```
 
-On Linux, install the libraries the README lists first, and build with `RUST_FONTCONFIG_DLOPEN=1` so that fontconfig is not linked. The Linux and macOS jobs of CI are not required yet (see `.github/workflows/ci.yml`); a change that touches platform code should still pass them. A change to macOS code can be checked from Windows or Linux with `cargo-zigbuild` (`cargo zigbuild` for `aarch64-apple-darwin` with a portable Zig): `check` and `clippy` work, but GPUI's build script compiles its Metal shaders only on a Mac, so a file it would write has to be created empty in the target folder first. Running anything needs a Mac, which is what the macOS job of CI is for.
+On Linux, install the libraries the README lists first, and build with `RUST_FONTCONFIG_DLOPEN=1` so that fontconfig is not linked. The Linux job of CI is required and the macOS job is not yet (see `.github/workflows/ci.yml`); a change that touches platform code should pass both. A change to macOS code can be checked from Windows or Linux with `cargo-zigbuild` (`cargo zigbuild` for `aarch64-apple-darwin` with a portable Zig): `check` and `clippy` work, but GPUI's build script compiles its Metal shaders only on a Mac, so a file it would write has to be created empty in the target folder first. Running anything needs a Mac, which is what the macOS job of CI is for.
 
 The hooks run:
 - `pre-commit`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.

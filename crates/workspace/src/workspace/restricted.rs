@@ -23,6 +23,7 @@ use vireo_ui::zoom::zoomed;
 use super::Workspace;
 use crate::actions::{KeepRestricted, ManageTrust, ShowRestrictions, TrustFolder};
 use crate::quick_input::{QuickInputOptions, QuickItem};
+use crate::settings::layers;
 use crate::trust::{self, Limit};
 
 /// Height of the bar that asks, at the default zoom.
@@ -31,11 +32,18 @@ const BAR_HEIGHT: f32 = 36.0;
 /// What a window keeps of Restricted Mode.
 #[derive(Default)]
 pub(super) struct Restricted {
-    /// The folders whose bar was answered with Keep Restricted, until the window closes.
+    /// The folders whose bar was answered with Keep Restricted in this window, whether or not the
+    /// answer could be written to the settings; the settings keep it for the next time.
     kept: HashSet<PathBuf>,
     /// The folders where the tests were not listed because the folder is restricted, which are
     /// listed when it is trusted.
     unlisted: HashSet<PathBuf>,
+    /// The folders where the binaries of a Cargo project were not listed as programs to debug
+    /// because the folder is restricted, which are listed when it is trusted.
+    unread: HashSet<PathBuf>,
+    /// The folders where the tasks were found without asking cargo for the binaries because the
+    /// folder is restricted, which are found again when it is trusted.
+    tasks_bare: HashSet<PathBuf>,
     /// A notice that something is off was shown and may still be up.
     noticed: bool,
 }
@@ -72,6 +80,23 @@ impl Workspace {
         self.restricted.unlisted.insert(root.to_path_buf());
     }
 
+    /// Notes that the programs of `root` that take asking cargo were not listed for want of
+    /// trust.
+    pub(super) fn programs_unread(&mut self, root: &Path) {
+        self.restricted.unread.insert(root.to_path_buf());
+    }
+
+    /// Notes that the tasks of `roots` were found without asking cargo, for those that are
+    /// restricted.
+    pub(super) fn tasks_found_bare(&mut self, roots: &[PathBuf], cx: &App) {
+        self.restricted.tasks_bare.extend(
+            roots
+                .iter()
+                .filter(|root| !trust::standing(cx, root).is_trusted())
+                .cloned(),
+        );
+    }
+
     // --- The bar -------------------------------------------------------------------------
 
     /// The slim bar under the title bar that asks whether to trust the restricted folders, or
@@ -80,7 +105,7 @@ impl Workspace {
         let pending: Vec<PathBuf> = self
             .restricted_folders(cx)
             .into_iter()
-            .filter(|root| !self.restricted.kept.contains(root))
+            .filter(|root| !self.restricted.kept.contains(root) && !trust::is_kept(cx, root))
             .collect();
         if pending.is_empty() {
             return None;
@@ -190,14 +215,27 @@ impl Workspace {
     }
 
     /// Hides the bar for the restricted folders, which stay restricted; the status bar still says
-    /// so, and Manage Trust still trusts them.
+    /// so, and Manage Trust still trusts them. The answer is kept in the settings, so the bar does
+    /// not come back the next time the folder opens; Settings → Security forgets it.
     pub(super) fn keep_restricted(
         &mut self,
         _: &KeepRestricted,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.restricted.kept.extend(self.restricted_folders(cx));
+        let folders = self.restricted_folders(cx);
+        self.restricted.kept.extend(folders.iter().cloned());
+        let list = folders
+            .iter()
+            .fold(trust::kept_folders(cx), |list, folder| {
+                trust::keeping(&list, folder)
+            });
+        Self::save_setting(
+            "security.kept_restricted",
+            &serde_json::Value::from(list),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -213,6 +251,17 @@ impl Workspace {
             .fold(trust::trusted_folders(cx), |list, folder| {
                 trust::trusting(&list, folder)
             });
+        // A folder that is trusted has no answer to remember.
+        let kept = trust::kept_folders(cx);
+        let pruned = trust::pruned(&kept, &list);
+        if pruned != kept {
+            Self::save_setting(
+                "security.kept_restricted",
+                &serde_json::Value::from(pruned),
+                window,
+                cx,
+            );
+        }
         self.save_trusted_folders(list, window, cx);
     }
 
@@ -235,6 +284,15 @@ impl Workspace {
     /// Takes in a change of what is trusted: what was held back for want of trust is done, and
     /// a folder that is trusted no longer has an answer to remember.
     pub(super) fn sync_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What a folder's settings file may set depends on whether the folder is trusted; the
+        // reload comes back here with the layers up to date.
+        if self.settings_folders.iter().any(|root| {
+            let trusted = trust::standing(cx, root).is_trusted();
+            layers::folder_standing_changed(root, trusted, cx)
+        }) {
+            self.reload_folder_settings(false, window, cx);
+            return;
+        }
         let restricted = self.restricted_folders(cx);
         self.restricted
             .kept
@@ -250,6 +308,28 @@ impl Workspace {
             self.restricted.unlisted.remove(&root);
             self.discover_tests(&root, cx);
         }
+        // The language servers started for a folder as it was trusted, or not, are started again.
+        if self.servers_follow_trust(cx) {
+            self.lsp_restart(window, cx);
+        }
+        let unread: Vec<PathBuf> = self
+            .restricted
+            .unread
+            .iter()
+            .filter(|root| !restricted.contains(*root))
+            .cloned()
+            .collect();
+        for root in unread {
+            self.restricted.unread.remove(&root);
+            Self::read_launch_file(root, cx);
+        }
+        let bare = self.restricted.tasks_bare.len();
+        self.restricted
+            .tasks_bare
+            .retain(|root| restricted.contains(root));
+        if self.restricted.tasks_bare.len() != bare {
+            self.forget_found_tasks();
+        }
         // Whatever the notice asked is answered once every folder is trusted.
         if restricted.is_empty() && std::mem::take(&mut self.restricted.noticed) {
             window.remove_notification::<Restricted>(cx);
@@ -258,6 +338,10 @@ impl Workspace {
             let off = restricted.contains(&project.root);
             project
                 .tests
+                .panel
+                .update(cx, |panel, cx| panel.set_restricted(off, cx));
+            project
+                .scm
                 .panel
                 .update(cx, |panel, cx| panel.set_restricted(off, cx));
         }
