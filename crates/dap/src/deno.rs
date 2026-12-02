@@ -30,7 +30,9 @@ pub(crate) fn is_deno(extra: &Map<String, Value>) -> bool {
         .iter()
         .filter_map(|key| extra.get(*key).and_then(Value::as_str))
         .any(|name| {
-            Path::new(name)
+            // A launch file written on Windows can be read elsewhere, so both separators count.
+            let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+            Path::new(file)
                 .file_stem()
                 .is_some_and(|stem| stem.eq_ignore_ascii_case("deno"))
         })
@@ -91,6 +93,9 @@ mod tests {
         assert!(is_deno(&extra(&json!({"runtime": "deno"}))));
         assert!(is_deno(&extra(
             &json!({"runtimeExecutable": "C:\\tools\\Deno.exe"})
+        )));
+        assert!(is_deno(&extra(
+            &json!({"runtimeExecutable": "/home/ada/.deno/bin/deno"})
         )));
         assert!(!is_deno(&extra(&json!({"runtimeExecutable": "node"}))));
         assert!(!is_deno(&extra(&json!({}))));
