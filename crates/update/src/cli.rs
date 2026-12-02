@@ -209,6 +209,7 @@ fn update(
     let found = match updater.check() {
         Ok(Some(update)) => update,
         Ok(None) => {
+            crate::clear_old_downloads(&context.downloads, &context.current);
             let _ = writeln!(out, "Vireo {} is up to date.", context.current);
             return EXIT_DONE;
         }

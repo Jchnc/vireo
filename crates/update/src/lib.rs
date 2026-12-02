@@ -71,6 +71,6 @@ pub use feed::{Asset, AssetKind, Channel, Feed, Release, Update, platform};
 pub use install::{Flavor, PACKAGED_BY, PACKAGED_BY_ARCHIVE, PACKAGED_BY_DEB, PORTABLE_MARKER};
 pub use semver::Version;
 pub use signature::{KeyPair, PublicKey, Subject, trusted_public_key};
-pub use swap::{Program, SwapPlan, clear_leftovers, run_helper, take_failure};
+pub use swap::{Program, SwapPlan, clear_leftovers, clear_old_downloads, run_helper, take_failure};
 #[cfg(feature = "http")]
 pub use updater::{Config, Downloaded, Install, Mode, Updater};

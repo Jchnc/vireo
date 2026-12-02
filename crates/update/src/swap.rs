@@ -495,6 +495,26 @@ pub fn clear_leftovers(install_dir: &Path) {
     }
 }
 
+/// Removes the downloads of versions that are not newer than `current` from
+/// `downloads` (see [`crate::download_dir`]): once a copy runs a version, the
+/// files that brought it there are of no use. A folder that is not named like
+/// a version is left alone. Call it as Vireo starts.
+pub fn clear_old_downloads(downloads: &Path, current: &semver::Version) {
+    let Ok(entries) = fs::read_dir(downloads) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let older = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<semver::Version>().ok())
+            .is_some_and(|version| version <= *current);
+        if older {
+            let _ = remove_any(&entry.path());
+        }
+    }
+}
+
 /// Starts the helper from a copy of the running program, so that the
 /// program of the copy itself is free to be replaced, and has it run the
 /// plan once this process has quit.
@@ -1091,6 +1111,18 @@ mod tests {
             Some(0)
         );
         assert_eq!(take_failure(&log), None);
+    }
+
+    #[test]
+    fn downloads_of_the_version_in_use_and_older_ones_are_cleared() {
+        let folder = tempfile::tempdir().expect("a folder");
+        for name in ["0.28.0", "0.29.0", "0.30.0", "0.30.0-rc.1", "notes"] {
+            copy(&folder.path().join(name), &[("file", "x")]);
+        }
+        clear_old_downloads(folder.path(), &"0.29.0".parse().expect("a version"));
+        let left = |name: &str| folder.path().join(name).exists();
+        assert!(!left("0.28.0") && !left("0.29.0"));
+        assert!(left("0.30.0") && left("0.30.0-rc.1") && left("notes"));
     }
 
     #[test]

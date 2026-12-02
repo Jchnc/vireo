@@ -45,7 +45,7 @@ use vireo_update::{
     default_feed_url, trusted_public_key,
 };
 
-use crate::actions::{CheckForUpdates, RestartToUpdate, ShowUpdate};
+use crate::actions::ShowUpdate;
 use crate::settings::settings;
 
 /// How long after the start of Vireo, and after a failed update was told of,
@@ -151,6 +151,11 @@ pub(crate) fn init(cx: &mut App) {
         cx.background_spawn(async move { vireo_update::clear_leftovers(&dir) })
             .detach();
     }
+    // The files that brought this version here.
+    cx.background_spawn(async {
+        vireo_update::clear_old_downloads(&vireo_update::download_dir(), &current_version());
+    })
+    .detach();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(FAILURE_TOLD_AFTER).await;
         let failure = cx
@@ -523,8 +528,10 @@ fn ready_toast(ready: &Arc<Ready>, flavor: Flavor) -> Toast {
         "Restart to finish updating. Vireo asks about unsaved files first.{permission}"
     ))
     .title(format!("Vireo {} is ready", ready.update.release.version))
-    .action("Restart to Update", ButtonKind::Primary, |window, cx| {
-        window.dispatch_action(RestartToUpdate.boxed_clone(), cx);
+    // Called, not dispatched as an action: an action goes to whatever has
+    // the focus, which is nothing until the window has been clicked.
+    .action("Restart to Update", ButtonKind::Primary, |_, cx| {
+        cx.defer(restart_to_update);
     })
     .action("Later", ButtonKind::Ghost, |_, _| {})
     .action("Release Notes", ButtonKind::Ghost, move |window, cx| {
@@ -538,8 +545,10 @@ fn failed_toast(message: &str, retry: bool) -> Toast {
     let toast = Toast::error(message.to_owned()).title("The update did not work");
     if retry {
         toast
-            .action("Retry", ButtonKind::Primary, |window, cx| {
-                window.dispatch_action(CheckForUpdates.boxed_clone(), cx);
+            .action("Retry", ButtonKind::Primary, |_, cx| {
+                if let Some(updates) = shared(cx) {
+                    updates.update(cx, |updates, cx| updates.check(true, cx));
+                }
             })
             .action("Later", ButtonKind::Ghost, |_, _| {})
     } else {
