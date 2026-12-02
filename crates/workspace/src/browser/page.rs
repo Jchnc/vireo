@@ -20,7 +20,7 @@ use vireo_ui::loading::{Spinner, after_delay};
 use vireo_ui::occlusion;
 use vireo_ui::zoom::zoomed;
 use vireo_webview::device::{self, Frame, Placement, Size};
-use vireo_webview::{Failure, Hole, Layout, RUNTIME, Rect, WAYLAND_HELP, WebView};
+use vireo_webview::{Failure, Hole, Layout, RUNTIME, Rect, WebView};
 
 use super::ruler::{Bands, Numbers};
 use super::{BrowserView, Status};
@@ -96,6 +96,9 @@ struct Host {
     paint: Rc<Paint>,
     view: EntityId,
     border: Hsla,
+    /// Where the page is drawn, on systems where it is not a window.
+    #[cfg(target_os = "linux")]
+    surface: Rc<super::surface::Surface>,
 }
 
 /// A whole number of device pixels, which is what a window can be placed at.
@@ -198,6 +201,16 @@ impl Host {
             })
             .detach();
         }
+        #[cfg(target_os = "linux")]
+        self.surface.paint(
+            Bounds::new(
+                vireo_ui::gpui::point(px(x), px(y)),
+                vireo_ui::gpui::size(px(page_width), px(page_height)),
+            ),
+            zoom,
+            self.visible && !held,
+            window,
+        );
         if self.frame.is_some() && self.visible {
             let frame = Bounds::new(
                 vireo_ui::gpui::point(px(x - 1.0), px(y - 1.0)),
@@ -251,6 +264,8 @@ impl BrowserView {
             paint: self.paint.clone(),
             view: cx.entity_id(),
             border: theme.border,
+            #[cfg(target_os = "linux")]
+            surface: self.surface.clone(),
         };
         let desk = if self.frame.is_some() {
             vireo_ui::color(cx.vireo_theme().colors.sidebar_background).into()
@@ -349,12 +364,6 @@ impl BrowserView {
                     .icon(Lucide::ExternalLink)
                     .on_click(move |_, _, cx| cx.open_url(page))
             }))
-            .into_any_element(),
-            Status::Failed(Failure::Wayland) => note(
-                Lucide::Globe,
-                "The browser is not available on Wayland",
-                &format!("{WAYLAND_HELP} Addresses open in the system's browser meanwhile."),
-            )
             .into_any_element(),
             Status::Failed(Failure::Unsupported) => note(
                 Lucide::Globe,

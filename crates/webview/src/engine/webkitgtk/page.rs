@@ -6,26 +6,25 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_int, c_ulong};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc::UnboundedSender;
 
-use super::api::{Api, Callback, KeyEvent, Ptr, Rgba};
-use crate::engine::keys::chord_of_keyval;
+use super::api::{Api, Callback, Ptr, Rgba};
+use super::helper;
+use super::picture::on_damage;
 use crate::engine::serve::{Answer, answer_for, navigable, panel_may_open, served_headers};
-use crate::engine::{Chords, Event, Options, PANEL_SCHEME, Panel};
+use crate::engine::{Event, Frame, Options, PANEL_SCHEME, Panel};
 
 /// The widgets of a page, once they exist.
 pub(super) struct Widgets {
-    /// The window of GTK that sits inside the interface's window.
-    pub plug: Ptr,
+    /// The window of GTK that the page is drawn in, which is never shown on any screen.
+    pub window: Ptr,
     /// The web view in it.
     pub view: Ptr,
-    /// The X window of the plug, which is what the keyboard is given to.
-    pub xid: c_ulong,
 }
 
 // SAFETY: the pointers are only used on the GTK thread; they are held where other threads can
@@ -37,16 +36,19 @@ pub(super) struct Page {
     pub events: UnboundedSender<Event>,
     /// Set for the panel of an extension.
     pub panel: Option<Panel>,
-    /// The keys that belong to the interface, set from the interface's thread.
-    pub chords: Mutex<Chords>,
-    /// The X window the page is inside of.
-    pub parent: c_ulong,
     /// The widgets, from when the page was made until it is closed.
     pub widgets: Mutex<Option<Widgets>>,
     /// The user agent the web view has when nothing is emulated.
     pub own_user_agent: Mutex<Option<String>>,
-    /// Whether the page has the keyboard.
-    pub focused: AtomicBool,
+    /// The picture of the page that the interface has not taken yet.
+    pub picture: Mutex<Option<Frame>>,
+    /// The pixels of the last picture that was handed over, to tell a page that changed from one
+    /// that was only drawn again.
+    pub previous: Mutex<Vec<u8>>,
+    /// Whether the interface has been told that there is a picture to take.
+    pub announced: AtomicBool,
+    /// The pointer's buttons that are down, as GDK has them in the state of an event.
+    pub held: AtomicU32,
 }
 
 impl Page {
@@ -70,6 +72,13 @@ thread_local! {
     static CONTEXT: Cell<Ptr> = const { Cell::new(std::ptr::null_mut()) };
     /// The pages by their web view, which a request for a file of a panel names.
     static PAGES: RefCell<HashMap<usize, Arc<Page>>> = RefCell::new(HashMap::new());
+}
+
+/// The window of the view itself, which is what the events of the pointer and the keyboard are
+/// addressed to. It is null until the offscreen window has been shown for the first time.
+pub(super) fn view_window(api: &Api, widgets: &Widgets) -> Ptr {
+    // SAFETY: a live view, on the GTK thread.
+    unsafe { (api.widget_window)(widgets.view) }
 }
 
 /// A string for a C function, without the NULs a page's address could carry.
@@ -114,7 +123,7 @@ unsafe extern "C" fn release(data: Ptr) {
 ///
 /// # Safety
 /// `data` is what `connect!` handed to GTK, which lives as long as the connection does.
-unsafe fn page_of<'a>(data: Ptr) -> &'a Page {
+pub(super) unsafe fn page_of<'a>(data: Ptr) -> &'a Page {
     // SAFETY: as the caller promises.
     unsafe { &*data.cast::<Page>() }
 }
@@ -123,8 +132,9 @@ unsafe fn page_of<'a>(data: Ptr) -> &'a Page {
 pub(super) fn create(api: &'static Api, page: &Arc<Page>, options: &Options) {
     let context = context(api, &options.profile);
     // SAFETY: on the GTK thread, with the libraries loaded and GTK initialized.
-    let (view, plug) = unsafe {
+    let (view, window) = unsafe {
         let manager = (api.content_manager_new)();
+        install_helper(api, manager, page);
         if let Some(panel) = &page.panel {
             install_bridge(api, manager, page, panel);
         }
@@ -138,25 +148,16 @@ pub(super) fn create(api: &'static Api, page: &Arc<Page>, options: &Options) {
         );
         // The web view keeps the manager it was made with.
         (api.object_unref)(manager);
-        let plug = (api.plug_new)(page.parent);
-        (api.container_add)(plug, view);
-        // Realized, so that the X window exists and has been put inside the interface's; it is
-        // shown when it has a place to be.
-        (api.widget_realize)(plug);
-        (view, plug)
-    };
-    // SAFETY: as above; the plug is realized, so it has a window.
-    let xid = unsafe {
-        let window = (api.widget_window)(plug);
-        (api.window_move_resize)(window, 0, 0, 1, 1);
-        (api.window_xid)(window)
+        let window = (api.offscreen_new)();
+        (api.container_add)(window, view);
+        (view, window)
     };
     *page
         .widgets
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Widgets { plug, view, xid });
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Widgets { window, view });
     PAGES.with(|pages| pages.borrow_mut().insert(view as usize, Arc::clone(page)));
-    listen(api, page, view);
+    listen(api, page, window, view);
     // SAFETY: as above.
     unsafe {
         let settings = (api.view_settings)(view);
@@ -173,13 +174,12 @@ pub(super) fn create(api: &'static Api, page: &Arc<Page>, options: &Options) {
     }
 }
 
-/// Puts the bridge of a panel in every document it opens, and listens to what the page posts.
-fn install_bridge(api: &'static Api, manager: Ptr, page: &Arc<Page>, panel: &Panel) {
-    let script = cstring(&panel.script);
-    // SAFETY: on the GTK thread; the strings live through the calls, which copy them.
+/// Puts `source` in every document, as early as there is one: before the page's own scripts. It
+/// runs in the top frame only.
+fn add_user_script(api: &Api, manager: Ptr, source: &str) {
+    let script = cstring(source);
+    // SAFETY: on the GTK thread; the string lives through the calls, which copy it.
     unsafe {
-        (api.register_handler)(manager, c"vireo".as_ptr());
-        // Top frame only, and as early as there is a document: before the page's own scripts.
         let user = (api.user_script_new)(
             script.as_ptr(),
             1,
@@ -190,7 +190,23 @@ fn install_bridge(api: &'static Api, manager: Ptr, page: &Arc<Page>, panel: &Pan
         (api.add_script)(manager, user);
         (api.script_unref)(user);
     }
+}
+
+/// Puts the bridge of a panel in every document it opens, and listens to what the page posts.
+fn install_bridge(api: &'static Api, manager: Ptr, page: &Arc<Page>, panel: &Panel) {
+    // SAFETY: on the GTK thread; the name lives through the call, which copies it.
+    unsafe { (api.register_handler)(manager, c"vireo".as_ptr()) };
+    add_user_script(api, manager, &panel.script);
     connect!(api, manager, c"script-message-received::vireo", page, on_message: unsafe extern "C" fn(Ptr, Ptr, Ptr));
+}
+
+/// Puts the script that tells how the pointer should look and what is copied in every document,
+/// and listens to it.
+fn install_helper(api: &'static Api, manager: Ptr, page: &Arc<Page>) {
+    // SAFETY: as in `install_bridge`.
+    unsafe { (api.register_handler)(manager, helper::HANDLER.as_ptr()) };
+    add_user_script(api, manager, helper::SCRIPT);
+    connect!(api, manager, c"script-message-received::vireoview", page, on_helper: unsafe extern "C" fn(Ptr, Ptr, Ptr));
 }
 
 /// Opens `url`.
@@ -284,6 +300,12 @@ fn context(api: &'static Api, profile: &Path) -> Ptr {
         );
         let context = (api.context_new)(manager);
         (api.object_unref)(manager);
+        // The icons of pages are kept with the rest of the profile, where the page can be asked for
+        // its own.
+        if let Some(set_directory) = api.favicon_directory {
+            let icons = cstring(&profile.join("icons").to_string_lossy());
+            set_directory(context, icons.as_ptr());
+        }
         let handler: unsafe extern "C" fn(Ptr, Ptr) = on_request;
         let handler = std::mem::transmute::<unsafe extern "C" fn(Ptr, Ptr), Callback>(handler);
         let scheme = cstring(PANEL_SCHEME);
@@ -306,20 +328,18 @@ fn context(api: &'static Api, profile: &Path) -> Ptr {
 }
 
 /// Listens to the page: where it is, what it is called, and what it asks of the interface.
-fn listen(api: &'static Api, page: &Arc<Page>, view: Ptr) {
+fn listen(api: &'static Api, page: &Arc<Page>, window: Ptr, view: Ptr) {
+    connect!(api, window, c"damage-event", page, on_damage: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> c_int);
     connect!(api, view, c"load-changed", page, on_load_changed: unsafe extern "C" fn(Ptr, c_int, Ptr));
     connect!(api, view, c"load-failed", page, on_load_failed: unsafe extern "C" fn(Ptr, c_int, Ptr, Ptr, Ptr) -> c_int);
     connect!(api, view, c"notify::uri", page, on_uri: unsafe extern "C" fn(Ptr, Ptr, Ptr));
+    connect!(api, view, c"notify::favicon", page, on_favicon: unsafe extern "C" fn(Ptr, Ptr, Ptr));
     connect!(api, view, c"notify::title", page, on_title: unsafe extern "C" fn(Ptr, Ptr, Ptr));
     connect!(api, view, c"decide-policy", page, on_policy: unsafe extern "C" fn(Ptr, Ptr, c_int, Ptr) -> c_int);
     connect!(api, view, c"create", page, on_create: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr);
     connect!(api, view, c"close", page, on_close: unsafe extern "C" fn(Ptr, Ptr));
     connect!(api, view, c"web-process-terminated", page, on_terminated: unsafe extern "C" fn(Ptr, c_int, Ptr));
     connect!(api, view, c"permission-request", page, on_permission: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> c_int);
-    connect!(api, view, c"focus-in-event", page, on_focus_in: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> c_int);
-    connect!(api, view, c"focus-out-event", page, on_focus_out: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> c_int);
-    connect!(api, view, c"key-press-event", page, on_key: unsafe extern "C" fn(Ptr, *const KeyEvent, Ptr) -> c_int);
-    connect!(api, view, c"button-press-event", page, on_click: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> c_int);
 }
 
 /// Sends where the page can go from here.
@@ -340,18 +360,48 @@ fn send_history(api: &Api, page: &Page, view: Ptr) {
 unsafe extern "C" fn on_load_changed(view: Ptr, event: c_int, data: Ptr) {
     let (api, page) = (api(), unsafe { page_of(data) });
     match event {
-        // Started.
-        0 => page.send(Event::Loading(true)),
+        // Started: the icon of the page that was is not the new page's.
+        0 => {
+            page.send(Event::Loading(true));
+            page.send(Event::Favicon(None));
+        }
         // Committed: the page is the new one, and history has moved.
         2 => send_history(api, page, view),
         // Finished.
         3 => {
             page.send(Event::Loading(false));
             send_history(api, page, view);
-            // WebKitGTK keeps the icons of pages in a database that Vireo does not ask for.
-            page.send(Event::Favicon(None));
         }
         _ => {}
+    }
+}
+
+/// Collects what cairo writes of a picture as a PNG.
+unsafe extern "C" fn collect(bytes: Ptr, data: *const u8, length: c_uint) -> c_int {
+    // SAFETY: `bytes` is the `Vec` that `on_favicon` passed, and cairo gives `length` bytes at
+    // `data`.
+    unsafe {
+        bytes
+            .cast::<Vec<u8>>()
+            .as_mut()
+            .expect("the vector of on_favicon")
+            .extend_from_slice(std::slice::from_raw_parts(data, length as usize));
+    }
+    // Cairo's status for success.
+    0
+}
+
+/// The page's icon is known, or has changed: it is sent as a PNG.
+unsafe extern "C" fn on_favicon(view: Ptr, _: Ptr, data: Ptr) {
+    let api = api();
+    let mut png: Vec<u8> = Vec::new();
+    // SAFETY: a live view, whose icon is a cairo surface it owns; the vector outlives the call.
+    let written = unsafe {
+        let icon = (api.view_favicon)(view);
+        !icon.is_null() && (api.surface_png)(icon, collect, (&raw mut png).cast()) == 0
+    };
+    if written && !png.is_empty() {
+        unsafe { page_of(data) }.send(Event::Favicon(Some(png)));
     }
 }
 
@@ -428,47 +478,6 @@ unsafe extern "C" fn on_permission(_: Ptr, request: Ptr, _: Ptr) -> c_int {
     1
 }
 
-unsafe extern "C" fn on_focus_in(_: Ptr, _: Ptr, data: Ptr) -> c_int {
-    let page = unsafe { page_of(data) };
-    page.focused.store(true, Ordering::Relaxed);
-    page.send(Event::Focus(true));
-    0
-}
-
-unsafe extern "C" fn on_focus_out(_: Ptr, _: Ptr, data: Ptr) -> c_int {
-    let page = unsafe { page_of(data) };
-    page.focused.store(false, Ordering::Relaxed);
-    page.send(Event::Focus(false));
-    0
-}
-
-/// A key of the interface goes to the interface and not to the page.
-unsafe extern "C" fn on_key(_: Ptr, event: *const KeyEvent, data: Ptr) -> c_int {
-    let page = unsafe { page_of(data) };
-    // SAFETY: GDK passes the event of the key press, which is live for the call.
-    let event = unsafe { &*event };
-    let Some(chord) = chord_of_keyval(event.keyval, event.state) else {
-        return 0;
-    };
-    let ours = page
-        .chords
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(&chord);
-    if ours {
-        page.send(Event::Chord(chord));
-    }
-    c_int::from(ours)
-}
-
-/// A click in the page gives it the keyboard, which a window inside another does not get by being
-/// clicked on.
-unsafe extern "C" fn on_click(_: Ptr, _: Ptr, data: Ptr) -> c_int {
-    let page = unsafe { page_of(data) };
-    page.with_widgets(|widgets| give_keyboard(api(), widgets.xid));
-    0
-}
-
 /// What the page of a panel posted, as the JSON text it sent.
 unsafe extern "C" fn on_message(_: Ptr, result: Ptr, data: Ptr) {
     let api = api();
@@ -477,6 +486,23 @@ unsafe extern "C" fn on_message(_: Ptr, result: Ptr, data: Ptr) {
         let text = (api.value_string)((api.result_value)(result));
         if let Some(json) = text_of(text) {
             page_of(data).send(Event::Message(json));
+        }
+        if !text.is_null() {
+            (api.free)(text.cast());
+        }
+    }
+}
+
+/// What the script that runs in every page told: the cursor it wants, or the text that was copied.
+unsafe extern "C" fn on_helper(_: Ptr, result: Ptr, data: Ptr) {
+    let api = api();
+    // SAFETY: as in `on_message`.
+    unsafe {
+        let text = (api.value_string)((api.result_value)(result));
+        let json = text_of(text);
+        tracing::trace!("web page: said {json:?}");
+        if let Some(event) = json.and_then(|json| helper::event_of(&json)) {
+            page_of(data).send(event);
         }
         if !text.is_null() {
             (api.free)(text.cast());
@@ -538,19 +564,6 @@ fn respond(api: &Api, request: Ptr, answer: &Answer, panel: Option<&Panel>) {
     }
 }
 
-/// Gives the keyboard to the X window `xid`, which is not a toplevel window and so is not given
-/// it by the window manager.
-pub(super) fn give_keyboard(api: &Api, xid: c_ulong) {
-    // SAFETY: on the GTK thread, after GTK opened the display; the window exists as long as the
-    // page does.
-    unsafe {
-        let display = (api.x_display)();
-        // Revert to the parent if the window goes, and take the time of the request itself.
-        (api.set_input_focus)(display, xid, 2, 0);
-        (api.x_flush)(display);
-    }
-}
-
 /// Closes the page: takes it out of the registry and destroys its widgets, which lets go of what
 /// the signals hold.
 pub(super) fn close(api: &Api, page: &Arc<Page>) {
@@ -561,13 +574,13 @@ pub(super) fn close(api: &Api, page: &Arc<Page>) {
         .take();
     if let Some(widgets) = widgets {
         PAGES.with(|pages| pages.borrow_mut().remove(&(widgets.view as usize)));
-        // SAFETY: the plug is ours and alive; destroying it destroys the web view in it.
-        unsafe { (api.widget_destroy)(widgets.plug) };
+        // SAFETY: the window is ours and alive; destroying it destroys the web view in it.
+        unsafe { (api.widget_destroy)(widgets.window) };
     }
 }
 
 /// The libraries, which a signal's callback reaches since it has no way to be handed them: they are
 /// loaded once and never closed.
-fn api() -> &'static Api {
+pub(super) fn api() -> &'static Api {
     super::runtime::api().expect("a signal comes from a page, and a page needs the libraries")
 }

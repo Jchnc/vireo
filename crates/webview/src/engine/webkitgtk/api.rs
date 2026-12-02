@@ -18,16 +18,6 @@ pub(super) type Destroy = unsafe extern "C" fn(Ptr);
 /// A function that runs when the main loop is idle, and again if it answers 1.
 pub(super) type Source = unsafe extern "C" fn(Ptr) -> c_int;
 
-/// A rectangle as cairo has it.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct CairoRect {
-    pub x: c_int,
-    pub y: c_int,
-    pub width: c_int,
-    pub height: c_int,
-}
-
 /// A color as GDK has it: each part from 0 to 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -38,7 +28,82 @@ pub(super) struct Rgba {
     pub alpha: f64,
 }
 
-/// The start of the event of a key press, as `gdk/gdkevents.h` lays it out.
+/// The kinds of event of GDK that are made here (`GdkEventType`).
+pub(super) mod kind {
+    use std::ffi::c_int;
+
+    pub const MOTION: c_int = 3;
+    pub const BUTTON_PRESS: c_int = 4;
+    pub const BUTTON_RELEASE: c_int = 7;
+    pub const KEY_PRESS: c_int = 8;
+    pub const KEY_RELEASE: c_int = 9;
+    pub const LEAVE: c_int = 11;
+    pub const FOCUS: c_int = 12;
+    pub const SCROLL: c_int = 31;
+}
+
+/// What every event starts with, as `gdk/gdkevents.h` lays it out.
+#[repr(C)]
+pub(super) struct AnyEvent {
+    pub kind: c_int,
+    pub window: Ptr,
+}
+
+/// The event of a pointer's button, as `gdk/gdkevents.h` lays it out.
+#[repr(C)]
+pub(super) struct ButtonEvent {
+    pub kind: c_int,
+    pub window: Ptr,
+    pub send_event: i8,
+    pub time: u32,
+    pub x: f64,
+    pub y: f64,
+    pub axes: *mut f64,
+    pub state: c_uint,
+    pub button: c_uint,
+    pub device: Ptr,
+    pub x_root: f64,
+    pub y_root: f64,
+}
+
+/// The event of a pointer that moves.
+#[repr(C)]
+pub(super) struct MotionEvent {
+    pub kind: c_int,
+    pub window: Ptr,
+    pub send_event: i8,
+    pub time: u32,
+    pub x: f64,
+    pub y: f64,
+    pub axes: *mut f64,
+    pub state: c_uint,
+    pub is_hint: i16,
+    pub device: Ptr,
+    pub x_root: f64,
+    pub y_root: f64,
+}
+
+/// The event of a scroll wheel or a touchpad.
+#[repr(C)]
+pub(super) struct ScrollEvent {
+    pub kind: c_int,
+    pub window: Ptr,
+    pub send_event: i8,
+    pub time: u32,
+    pub x: f64,
+    pub y: f64,
+    pub state: c_uint,
+    pub direction: c_int,
+    pub device: Ptr,
+    pub x_root: f64,
+    pub y_root: f64,
+    pub delta_x: f64,
+    pub delta_y: f64,
+    /// `is_stop`, the first bit of a bit field.
+    pub flags: c_uint,
+}
+
+/// The event of a key press or release.
 #[repr(C)]
 pub(super) struct KeyEvent {
     pub kind: c_int,
@@ -47,6 +112,48 @@ pub(super) struct KeyEvent {
     pub time: u32,
     pub state: c_uint,
     pub keyval: c_uint,
+    pub length: c_int,
+    pub string: *mut c_char,
+    pub hardware_keycode: u16,
+    pub group: u8,
+    /// `is_modifier`, the first bit of a bit field.
+    pub flags: c_uint,
+}
+
+/// The event of the keyboard focus moving in or out of a window.
+#[repr(C)]
+pub(super) struct FocusEvent {
+    pub kind: c_int,
+    pub window: Ptr,
+    pub send_event: i8,
+    /// 1 when the focus came in, 0 when it left.
+    pub focus_in: i16,
+}
+
+/// The event of a pointer that enters or leaves a window.
+#[repr(C)]
+pub(super) struct CrossingEvent {
+    pub kind: c_int,
+    pub window: Ptr,
+    pub send_event: i8,
+    pub subwindow: Ptr,
+    pub time: u32,
+    pub x: f64,
+    pub y: f64,
+    pub x_root: f64,
+    pub y_root: f64,
+    pub mode: c_int,
+    pub detail: c_int,
+    pub focus: c_int,
+    pub state: c_uint,
+}
+
+/// A place in the keyboard's layout that makes a symbol (`GdkKeymapKey`).
+#[repr(C)]
+pub(super) struct KeymapKey {
+    pub keycode: c_uint,
+    pub group: c_int,
+    pub level: c_int,
 }
 
 /// Declares the table of functions: each field is looked up in the library it names when the
@@ -60,6 +167,9 @@ macro_rules! table {
             pub evaluate_javascript: Option<EvaluateJavascript>,
             /// Runs a script without waiting for its result (before 2.40).
             pub run_javascript: Option<RunJavascript>,
+            /// Asks for the icons of pages to be kept in a folder (deprecated since 2.40, which
+            /// keeps them by itself; a system without it has no use for the call).
+            pub favicon_directory: Option<FaviconDirectory>,
         }
 
         impl Api {
@@ -68,6 +178,7 @@ macro_rules! table {
                     $($field: look_up(&libraries.$library, concat!($symbol, "\0"))?,)*
                     evaluate_javascript: look_up(&libraries.webkit, "webkit_web_view_evaluate_javascript\0").ok(),
                     run_javascript: look_up(&libraries.webkit, "webkit_web_view_run_javascript\0").ok(),
+                    favicon_directory: look_up(&libraries.webkit, "webkit_web_context_set_favicon_database_directory\0").ok(),
                 })
             }
         }
@@ -76,6 +187,7 @@ macro_rules! table {
 
 type EvaluateJavascript =
     unsafe extern "C" fn(Ptr, *const c_char, isize, *const c_char, *const c_char, Ptr, Ptr, Ptr);
+type FaviconDirectory = unsafe extern "C" fn(Ptr, *const c_char);
 type RunJavascript = unsafe extern "C" fn(Ptr, *const c_char, Ptr, Ptr, Ptr);
 
 table! {
@@ -83,40 +195,54 @@ table! {
     idle_add: glib = "g_idle_add_full", unsafe extern "C" fn(c_int, Source, Ptr, Option<Destroy>) -> c_uint;
     malloc: glib = "g_malloc", unsafe extern "C" fn(usize) -> Ptr;
     free: glib = "g_free", unsafe extern "C" fn(Ptr);
+    setenv: glib = "g_setenv", unsafe extern "C" fn(*const c_char, *const c_char, c_int) -> c_int;
     // GObject.
     signal_connect: gobject = "g_signal_connect_data", unsafe extern "C" fn(Ptr, *const c_char, Callback, Ptr, Option<Destroy>, c_int) -> c_ulong;
     object_new: gobject = "g_object_new", unsafe extern "C" fn(c_ulong, *const c_char, ...) -> Ptr;
     object_set: gobject = "g_object_set", unsafe extern "C" fn(Ptr, *const c_char, ...);
+    object_ref: gobject = "g_object_ref", unsafe extern "C" fn(Ptr) -> Ptr;
     object_unref: gobject = "g_object_unref", unsafe extern "C" fn(Ptr);
     // GIO.
     memory_stream: gio = "g_memory_input_stream_new_from_data", unsafe extern "C" fn(Ptr, isize, Option<Destroy>) -> Ptr;
     // GTK and GDK.
-    allow_backends: gdk = "gdk_set_allowed_backends", unsafe extern "C" fn(*const c_char);
     gtk_init: gtk = "gtk_init_check", unsafe extern "C" fn(*mut c_int, *mut Ptr) -> c_int;
     gtk_main: gtk = "gtk_main", unsafe extern "C" fn();
     gtk_settings: gtk = "gtk_settings_get_default", unsafe extern "C" fn() -> Ptr;
-    plug_new: gtk = "gtk_plug_new", unsafe extern "C" fn(c_ulong) -> Ptr;
+    offscreen_new: gtk = "gtk_offscreen_window_new", unsafe extern "C" fn() -> Ptr;
+    offscreen_surface: gtk = "gtk_offscreen_window_get_surface", unsafe extern "C" fn(Ptr) -> Ptr;
+    widget_size: gtk = "gtk_widget_set_size_request", unsafe extern "C" fn(Ptr, c_int, c_int);
     container_add: gtk = "gtk_container_add", unsafe extern "C" fn(Ptr, Ptr);
     widget_show_all: gtk = "gtk_widget_show_all", unsafe extern "C" fn(Ptr);
     widget_hide: gtk = "gtk_widget_hide", unsafe extern "C" fn(Ptr);
     widget_destroy: gtk = "gtk_widget_destroy", unsafe extern "C" fn(Ptr);
-    widget_realize: gtk = "gtk_widget_realize", unsafe extern "C" fn(Ptr);
     widget_window: gtk = "gtk_widget_get_window", unsafe extern "C" fn(Ptr) -> Ptr;
     widget_grab_focus: gtk = "gtk_widget_grab_focus", unsafe extern "C" fn(Ptr);
-    window_move_resize: gdk = "gdk_window_move_resize", unsafe extern "C" fn(Ptr, c_int, c_int, c_int, c_int);
-    window_shape: gdk = "gdk_window_shape_combine_region", unsafe extern "C" fn(Ptr, Ptr, c_int, c_int);
-    window_xid: gdk = "gdk_x11_window_get_xid", unsafe extern "C" fn(Ptr) -> c_ulong;
-    x_display: gdk = "gdk_x11_get_default_xdisplay", unsafe extern "C" fn() -> Ptr;
-    // Cairo, whose regions GDK cuts windows with.
-    region_new: cairo = "cairo_region_create_rectangle", unsafe extern "C" fn(*const CairoRect) -> Ptr;
-    region_subtract: cairo = "cairo_region_subtract_rectangle", unsafe extern "C" fn(Ptr, *const CairoRect) -> c_int;
-    region_destroy: cairo = "cairo_region_destroy", unsafe extern "C" fn(Ptr);
-    // Xlib, which gives the keyboard to a window that is not the toplevel.
-    set_input_focus: x11 = "XSetInputFocus", unsafe extern "C" fn(Ptr, c_ulong, c_int, c_ulong) -> c_int;
-    x_flush: x11 = "XFlush", unsafe extern "C" fn(Ptr) -> c_int;
+    widget_event: gtk = "gtk_widget_event", unsafe extern "C" fn(Ptr, Ptr) -> c_int;
+    main_do_event: gtk = "gtk_main_do_event", unsafe extern "C" fn(Ptr);
+    event_new: gdk = "gdk_event_new", unsafe extern "C" fn(c_int) -> Ptr;
+    event_free: gdk = "gdk_event_free", unsafe extern "C" fn(Ptr);
+    event_set_device: gdk = "gdk_event_set_device", unsafe extern "C" fn(Ptr, Ptr);
+    event_set_source_device: gdk = "gdk_event_set_source_device", unsafe extern "C" fn(Ptr, Ptr);
+    display_default: gdk = "gdk_display_get_default", unsafe extern "C" fn() -> Ptr;
+    display_seat: gdk = "gdk_display_get_default_seat", unsafe extern "C" fn(Ptr) -> Ptr;
+    seat_pointer: gdk = "gdk_seat_get_pointer", unsafe extern "C" fn(Ptr) -> Ptr;
+    seat_keyboard: gdk = "gdk_seat_get_keyboard", unsafe extern "C" fn(Ptr) -> Ptr;
+    keymap_for_display: gdk = "gdk_keymap_get_for_display", unsafe extern "C" fn(Ptr) -> Ptr;
+    keymap_entries: gdk = "gdk_keymap_get_entries_for_keyval", unsafe extern "C" fn(Ptr, c_uint, *mut *mut KeymapKey, *mut c_int) -> c_int;
+    // Cairo, whose surface is the offscreen window's picture: an image on Wayland, a pixmap of the
+    // X server on X11, which is why it is mapped to an image before it is read.
+    surface_flush: cairo = "cairo_surface_flush", unsafe extern "C" fn(Ptr);
+    surface_map: cairo = "cairo_surface_map_to_image", unsafe extern "C" fn(Ptr, Ptr) -> Ptr;
+    surface_unmap: cairo = "cairo_surface_unmap_image", unsafe extern "C" fn(Ptr, Ptr);
+    surface_png: cairo = "cairo_surface_write_to_png_stream", unsafe extern "C" fn(Ptr, unsafe extern "C" fn(Ptr, *const u8, c_uint) -> c_int, Ptr) -> c_int;
+    surface_width: cairo = "cairo_image_surface_get_width", unsafe extern "C" fn(Ptr) -> c_int;
+    surface_height: cairo = "cairo_image_surface_get_height", unsafe extern "C" fn(Ptr) -> c_int;
+    surface_stride: cairo = "cairo_image_surface_get_stride", unsafe extern "C" fn(Ptr) -> c_int;
+    surface_data: cairo = "cairo_image_surface_get_data", unsafe extern "C" fn(Ptr) -> *const u8;
     // The web view.
     data_manager_new: webkit = "webkit_website_data_manager_new", unsafe extern "C" fn(*const c_char, ...) -> Ptr;
     context_new: webkit = "webkit_web_context_new_with_website_data_manager", unsafe extern "C" fn(Ptr) -> Ptr;
+    view_favicon: webkit = "webkit_web_view_get_favicon", unsafe extern "C" fn(Ptr) -> Ptr;
     register_scheme: webkit = "webkit_web_context_register_uri_scheme", unsafe extern "C" fn(Ptr, *const c_char, Callback, Ptr, Option<Destroy>);
     security_manager: webkit = "webkit_web_context_get_security_manager", unsafe extern "C" fn(Ptr) -> Ptr;
     scheme_secure: webkit = "webkit_security_manager_register_uri_scheme_as_secure", unsafe extern "C" fn(Ptr, *const c_char);
@@ -171,7 +297,6 @@ struct Libraries {
     gtk: Library,
     gdk: Library,
     cairo: Library,
-    x11: Library,
     webkit: Library,
     jsc: Library,
     soup: Library,
@@ -186,7 +311,6 @@ impl Libraries {
             gtk: open("libgtk-3.so.0")?,
             gdk: open("libgdk-3.so.0")?,
             cairo: open("libcairo.so.2")?,
-            x11: open("libX11.so.6")?,
             webkit: open("libwebkit2gtk-4.1.so.0")?,
             jsc: open("libjavascriptcoregtk-4.1.so.0")?,
             soup: open("libsoup-3.0.so.0")?,

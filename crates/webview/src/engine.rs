@@ -1,5 +1,5 @@
-//! The web view itself: a child window of the interface's window that shows
-//! a page, and the messages that pass between it and the workspace.
+//! The web view itself: a page that the workspace shows, and the messages that
+//! pass between it and the workspace.
 //!
 //! Commands go in through the methods of [`WebView`]; what happens in the
 //! page comes out as [`Event`]s on the channel it was created with. The
@@ -8,16 +8,19 @@
 //! Windows, `WKWebView` on macOS); `WebKitGTK` has a thread of its own that
 //! sends the events from there.
 //!
-//! One engine for each system: `webview2` on Windows, `wkwebview` on macOS,
-//! `webkitgtk` on Linux under X11, and a stub for everything else. What they
-//! have in common, which is every decision that needs no window, is in
-//! `serve` and `cutout`, and tested there.
+//! One engine for each system: `webview2` on Windows and `wkwebview` on macOS,
+//! which show the page in a window of the system's inside the interface's;
+//! `webkitgtk` on Linux, which draws the page offscreen and hands the interface
+//! its pictures ([`Frame`]) to draw, since Wayland does not let a window hold
+//! another; and a stub for everything else. What they have in common, which is
+//! every decision that needs no window, is in `serve` and `cutout`, and tested
+//! there.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos"))]
 mod cutout;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 mod keys;
@@ -57,9 +60,6 @@ pub struct Runtime {
     /// A button that takes the user to it, as its label and address, where there is a download.
     pub get: Option<(&'static str, &'static str)>,
 }
-
-/// What to tell the user when [`Failure::Wayland`] is reported.
-pub const WAYLAND_HELP: &str = "Vireo shows a page in a window inside its own, which Wayland does not allow. Start Vireo with WAYLAND_DISPLAY unset to run it through XWayland, where pages work.";
 
 /// The web view's runtime on this system.
 pub const RUNTIME: Runtime = if cfg!(windows) {
@@ -158,6 +158,118 @@ pub struct Chord {
 /// instead of reaching the page.
 pub type Chords = HashSet<Chord>;
 
+/// What a page looks like at one moment, for an engine that draws the page itself and leaves it to
+/// the interface to show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// The pixels, row after row with no gap between rows: blue, green, red and alpha for each,
+    /// the order a graphics card reads them in.
+    pub bgra: Vec<u8>,
+}
+
+/// The modifier keys that are held while the page is pointed at or typed into.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    /// Whether Shift is held.
+    pub shift: bool,
+    /// Whether Ctrl is held.
+    pub ctrl: bool,
+    /// Whether Alt is held.
+    pub alt: bool,
+}
+
+/// A button of a mouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    /// The main one.
+    Left,
+    /// The wheel's.
+    Middle,
+    /// The one that opens menus.
+    Right,
+    /// The one that goes back.
+    Back,
+    /// The one that goes forward.
+    Forward,
+}
+
+/// What a pointer does over a page that has no window of its own, in the pixels of the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pointer {
+    /// It moves to this place.
+    Move {
+        /// Distance from the left edge of the page.
+        x: f64,
+        /// Distance from the top edge of the page.
+        y: f64,
+    },
+    /// A button goes down at this place.
+    Press {
+        /// Distance from the left edge of the page.
+        x: f64,
+        /// Distance from the top edge of the page.
+        y: f64,
+        /// The button.
+        button: Button,
+    },
+    /// A button comes up at this place.
+    Release {
+        /// Distance from the left edge of the page.
+        x: f64,
+        /// Distance from the top edge of the page.
+        y: f64,
+        /// The button.
+        button: Button,
+    },
+    /// It leaves the page.
+    Leave,
+    /// The wheel or the touchpad turns, by this much of the page, as much as would move the page's
+    /// content: positive goes down the page.
+    Scroll {
+        /// Distance from the left edge of the page.
+        x: f64,
+        /// Distance from the top edge of the page.
+        y: f64,
+        /// Pixels to the right.
+        dx: f64,
+        /// Pixels down.
+        dy: f64,
+    },
+}
+
+/// How the pointer looks over a page, as the page asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cursor {
+    /// The arrow.
+    Default,
+    /// A hand, over what can be followed.
+    Pointer,
+    /// The beam of text that can be edited or selected.
+    Text,
+    /// A cross hair.
+    Crosshair,
+    /// An open hand, over what can be dragged.
+    Grab,
+    /// A closed hand, over what is being dragged.
+    Grabbing,
+    /// Something that takes time.
+    Wait,
+    /// What is not allowed.
+    NotAllowed,
+    /// A column's edge that can be moved sideways.
+    ColResize,
+    /// A row's edge that can be moved up and down.
+    RowResize,
+    /// An edge that can be moved any way.
+    Move,
+    /// Nothing at all.
+    None,
+}
+
 /// Why no page can be shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
@@ -166,9 +278,6 @@ pub enum Failure {
     RuntimeMissing,
     /// This platform has no web view.
     Unsupported,
-    /// The window is a Wayland one, and Wayland does not let a window show a page inside it: the
-    /// page would need a surface of its own, which the compositor places where it likes.
-    Wayland,
     /// Something else went wrong, as the system described it.
     Other(String),
 }
@@ -207,6 +316,13 @@ pub enum Event {
     CloseRequested,
     /// The process that draws the page ended without being asked to.
     Crashed,
+    /// There is a new picture of the page to take, with `WebView::take_frame`, which an engine that
+    /// draws the page itself sends once for as many pictures as were made meanwhile.
+    Frame,
+    /// What the pointer should look like over the page.
+    Cursor(Cursor),
+    /// The page selected this text and the user asked to copy or cut it.
+    Copied(String),
     /// What the page looks like, as a JPEG, asked for with [`WebView::capture`]; `None` when
     /// it could not be had.
     Snapshot(Option<Vec<u8>>),

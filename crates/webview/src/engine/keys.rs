@@ -1,98 +1,76 @@
-//! The keys a page may not keep from the interface, named as the keymap names them.
+//! Keys, named as the keymap names them and as the systems number them.
 //!
-//! A web view that takes the keyboard sees every key first, so it hands the system's idea of a key
-//! to these functions, and a chord that the interface binds is sent to it instead of the page.
-//! Each system has its own numbers for keys; the names they come out as are the same.
+//! A web view that takes the keyboard sees every key first, so on the systems where it is a window
+//! it hands the system's idea of a key to these functions, and a chord that the interface binds is
+//! sent to the interface instead of the page. Each system has its own numbers for keys; the names
+//! they come out as are the same. Where the page is drawn by the interface, as it is under GTK, the
+//! way goes the other way: the keymap's name for a key becomes what GTK calls it.
 
+#[cfg(any(target_os = "macos", test))]
 use super::Chord;
 
 /// The name of a function key, `f1` to `f24`, from its place in the series.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test))]
 fn function(number: u32) -> Option<String> {
     (1..=24).contains(&number).then(|| format!("f{number}"))
 }
 
-/// The key a symbol typed with Shift stands for on the keyboard it is the shifted form of, so that
-/// Ctrl+Shift+= is the chord of `=` whatever the layout makes of it. The pairs are those of the US
-/// layout, which is the one the keymap is written for.
+/// The symbol that GDK calls a key by, from the name the keymap has for it and the text it types,
+/// which is what a page is handed when the key is pressed. `None` for a key that has neither a
+/// name nor a character, such as a dead key.
 #[cfg(any(target_os = "linux", test))]
-fn unshifted(symbol: char) -> Option<char> {
-    Some(match symbol {
-        '!' => '1',
-        '@' => '2',
-        '#' => '3',
-        '$' => '4',
-        '%' => '5',
-        '^' => '6',
-        '&' => '7',
-        '*' => '8',
-        '(' => '9',
-        ')' => '0',
-        '_' => '-',
-        '+' => '=',
-        '{' => '[',
-        '}' => ']',
-        '|' => '\\',
-        ':' => ';',
-        '"' => '\'',
-        '<' => ',',
-        '>' => '.',
-        '?' => '/',
-        '~' => '`',
-        _ => return None,
-    })
+pub(super) fn keyval_of(key: &str, text: Option<&str>, shift: bool) -> Option<u32> {
+    let named = match key {
+        "backspace" => Some(0xff08),
+        "tab" if shift => Some(0xfe20),
+        "tab" => Some(0xff09),
+        "enter" => Some(0xff0d),
+        "escape" => Some(0xff1b),
+        "space" => Some(0x20),
+        "pageup" => Some(0xff55),
+        "pagedown" => Some(0xff56),
+        "end" => Some(0xff57),
+        "home" => Some(0xff50),
+        "left" => Some(0xff51),
+        "up" => Some(0xff52),
+        "right" => Some(0xff53),
+        "down" => Some(0xff54),
+        "insert" => Some(0xff63),
+        "delete" => Some(0xffff),
+        _ => None,
+    };
+    if let Some(named) = named {
+        return Some(named);
+    }
+    if let Some(number) = key
+        .strip_prefix('f')
+        .and_then(|digits| digits.parse::<u32>().ok())
+        && (1..=24).contains(&number)
+    {
+        return Some(0xffbd + number);
+    }
+    // What the key types is what GDK calls it; the key's own name stands for it when it types
+    // nothing, as it does with Ctrl held.
+    let typed = text.filter(|text| !text.is_empty()).unwrap_or(key);
+    let mut characters = typed.chars();
+    let character = characters.next().filter(|_| characters.next().is_none())?;
+    let character = if shift {
+        character.to_ascii_uppercase()
+    } else {
+        character
+    };
+    character_keyval(character)
 }
 
-/// The chord of a key press under GTK: `keyval` is the symbol the key made, `state` the modifiers
-/// held, as GDK has them (Shift is 1, Control 4, Alt 8). `None` for keys that are only modifiers or
-/// have no name in the keymap.
+/// The symbol of a character: Latin-1 keeps its own numbers, and the rest of Unicode has numbers
+/// that start at `0x0100_0000`. Control characters are no symbols.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn chord_of_keyval(keyval: u32, state: u32) -> Option<Chord> {
-    const SHIFT: u32 = 1;
-    const CONTROL: u32 = 1 << 2;
-    const ALT: u32 = 1 << 3;
-    let shift = state & SHIFT != 0;
-    let key = match keyval {
-        0xff08 => "backspace".to_owned(),
-        // Shift+Tab is a key of its own to GDK.
-        0xff09 | 0xfe20 => "tab".to_owned(),
-        0xff0d | 0xff8d => "enter".to_owned(),
-        0xff1b => "escape".to_owned(),
-        0x20 => "space".to_owned(),
-        0xff55 => "pageup".to_owned(),
-        0xff56 => "pagedown".to_owned(),
-        0xff57 => "end".to_owned(),
-        0xff50 => "home".to_owned(),
-        0xff51 => "left".to_owned(),
-        0xff52 => "up".to_owned(),
-        0xff53 => "right".to_owned(),
-        0xff54 => "down".to_owned(),
-        0xff63 => "insert".to_owned(),
-        0xffff => "delete".to_owned(),
-        0xffbe..=0xffd5 => function(keyval - 0xffbd)?,
-        symbol => {
-            let character = char::from_u32(symbol)?;
-            let character = if shift {
-                unshifted(character).unwrap_or(character)
-            } else {
-                character
-            };
-            match character {
-                '0'..='9' | ';' | '=' | ',' | '-' | '.' | '/' | '`' | '[' | '\\' | ']' | '\'' => {
-                    character.to_string()
-                }
-                'a'..='z' => character.to_string(),
-                'A'..='Z' => character.to_ascii_lowercase().to_string(),
-                _ => return None,
-            }
-        }
-    };
-    Some(Chord {
-        key,
-        ctrl: state & CONTROL != 0,
-        alt: state & ALT != 0,
-        shift,
-    })
+pub(super) fn character_keyval(character: char) -> Option<u32> {
+    match u32::from(character) {
+        code @ (0x20..=0x7e | 0xa0..=0xff) => Some(code),
+        code if code >= 0x100 => Some(0x0100_0000 + code),
+        _ => None,
+    }
 }
 
 /// The chord of a key press on a Mac: `code` is the key's own number, which does not change with
@@ -213,39 +191,41 @@ fn chord_with(key: String, flags: usize) -> Chord {
 mod tests {
     use super::*;
 
-    const SHIFT: u32 = 1;
-    const CONTROL: u32 = 4;
-    const ALT: u32 = 8;
-
     #[test]
-    fn gtk_keys_are_named_as_the_keymap_names_them() {
-        let chord = |keyval, state| chord_of_keyval(keyval, state).expect("a named key");
-        assert_eq!(chord(u32::from('l'), CONTROL).key, "l");
-        assert!(chord(u32::from('l'), CONTROL).ctrl);
-        // With Shift held GTK reports the capital.
-        assert_eq!(chord(u32::from('P'), CONTROL | SHIFT).key, "p");
-        assert!(chord(u32::from('P'), CONTROL | SHIFT).shift);
-        assert_eq!(chord(0xffbe, 0).key, "f1");
-        assert_eq!(chord(0xffc2, 0).key, "f5");
-        assert_eq!(chord(0xffd5, 0).key, "f24");
-        assert_eq!(chord(u32::from('5'), CONTROL).key, "5");
-        assert_eq!(chord(u32::from('`'), CONTROL).key, "`");
-        assert_eq!(chord(0xff09, CONTROL).key, "tab");
-        let back = chord(0xfe20, CONTROL | SHIFT);
-        assert_eq!((back.key.as_str(), back.shift), ("tab", true));
-        assert!(chord(0xff1b, ALT).alt);
-        // The symbol Shift makes is the key it is made on.
-        assert_eq!(chord(u32::from('+'), CONTROL | SHIFT).key, "=");
-        assert_eq!(chord(u32::from('_'), CONTROL | SHIFT).key, "-");
+    fn named_keys_are_the_symbols_gtk_calls_them() {
+        let symbol = |key, text| keyval_of(key, text, false);
+        assert_eq!(symbol("enter", Some("\n")), Some(0xff0d));
+        assert_eq!(symbol("backspace", None), Some(0xff08));
+        assert_eq!(symbol("space", Some(" ")), Some(0x20));
+        assert_eq!(symbol("pagedown", None), Some(0xff56));
+        assert_eq!(symbol("f1", None), Some(0xffbe));
+        assert_eq!(symbol("f12", None), Some(0xffc9));
+        assert_eq!(symbol("f24", None), Some(0xffd5));
+        assert_eq!(symbol("f25", None), None);
+        // Shift+Tab is a key of its own to GDK.
+        assert_eq!(keyval_of("tab", None, true), Some(0xfe20));
+        assert_eq!(keyval_of("tab", None, false), Some(0xff09));
     }
 
     #[test]
-    fn gtk_keys_that_are_not_in_the_keymap_are_not_chords() {
-        // Control_L, Shift_R, a letter of another alphabet, and a dead key.
-        for keyval in [0xffe3, 0xffe2, 0x6e5, 0xfe50, 0xffd6] {
-            assert_eq!(chord_of_keyval(keyval, CONTROL), None, "{keyval:#x}");
-        }
-        assert_eq!(chord_of_keyval(0x0011_0000, 0), None);
+    fn what_a_key_types_is_what_gtk_calls_it() {
+        assert_eq!(keyval_of("a", Some("a"), false), Some(u32::from('a')));
+        assert_eq!(keyval_of("a", Some("A"), true), Some(u32::from('A')));
+        // With Ctrl held the key types nothing, and its own name stands for it.
+        assert_eq!(keyval_of("c", None, false), Some(u32::from('c')));
+        assert_eq!(keyval_of("c", None, true), Some(u32::from('C')));
+        assert_eq!(keyval_of("1", Some("!"), true), Some(u32::from('!')));
+        assert_eq!(keyval_of("e", Some("é"), false), Some(0xe9));
+        assert_eq!(keyval_of("a", Some("你"), false), Some(0x0100_4f60));
+        assert_eq!(keyval_of("a", Some("🙂"), false), Some(0x0101_f642));
+    }
+
+    #[test]
+    fn keys_that_type_nothing_and_have_no_name_have_no_symbol() {
+        assert_eq!(keyval_of("shift", None, false), None);
+        assert_eq!(keyval_of("capslock", None, false), None);
+        assert_eq!(keyval_of("a", Some("ab"), false), None);
+        assert_eq!(keyval_of("a", Some("\u{7}"), false), None);
     }
 
     #[test]
