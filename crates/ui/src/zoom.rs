@@ -112,11 +112,21 @@ pub fn rem_size() -> Pixels {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use super::*;
 
-    // The zoom is global, so one test holds it while it checks everything that moves it.
+    /// The zoom and the screen scale are global, and tests run at the same time, so each test that
+    /// moves them holds this for as long as it runs.
+    static GLOBALS: Mutex<()> = Mutex::new(());
+
+    fn hold() -> MutexGuard<'static, ()> {
+        GLOBALS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[test]
     fn zooming_stays_within_limits_and_scales_sizes() {
+        let _globals = hold();
         assert!((set(1.0) - 1.0).abs() < f32::EPSILON);
         assert!((scale(20.0) - 20.0).abs() < f32::EPSILON);
         assert!((set(stepped(1.0, true)) - 1.1).abs() < f32::EPSILON);
@@ -136,9 +146,9 @@ mod tests {
         set(1.0);
     }
 
-    // The screen scale is global too, so this one holds both while it checks the rounding.
     #[test]
     fn sizes_and_positions_fill_whole_device_pixels() {
+        let _globals = hold();
         set(1.1);
         set_screen_scale(1.0);
         assert!((crisp(34.0).as_f32() - 37.0).abs() < 0.001);
