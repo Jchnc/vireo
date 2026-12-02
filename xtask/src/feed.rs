@@ -3,7 +3,11 @@
 //! Each `cargo xtask dist` describes the files it made in `assets-<platform>.json`, with their
 //! digests and sizes but no signatures: a build holds no key. A release is built on several
 //! machines, so a last step takes those descriptions together and writes `feed.json`, listing
-//! the files of every system, each signed with the key that only this step is given:
+//! the files of every system, each signed with the key that only this step is given. Two files
+//! are written, because copies of Vireo 0.29.0 are in the wild and read only `feed.json`, in a
+//! layout that fails on any kind of file they do not know: `feed-2.json` lists everything, and
+//! `feed.json` the Windows files alone, as they have always been listed. See "Never break an
+//! older copy's feed" in CONTRIBUTING.md.
 //!
 //! ```text
 //! cargo xtask feed --version 0.30.0 --sign-key vireo-update.key \
@@ -19,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use vireo_update::feed::{Asset, AssetKind, Feed, Release, SCHEMA};
+use vireo_update::feed::{Asset, AssetKind, FEED_FILE, Feed, LEGACY_FEED_FILE, Release, SCHEMA};
 use vireo_update::signature::{PUBLIC_KEY_VAR, Subject};
 use vireo_update::{KeyPair, Version, sha256_file};
 
@@ -272,7 +276,8 @@ fn release_feed(
     }
 }
 
-/// Writes the feed of `parts` to `out`.
+/// Writes the feeds of `parts` into the folder `out`: the one of every system, and the one that
+/// the oldest copies read.
 fn write_feed(publishing: &Publishing, parts: &[Part], keys: &KeyPair, out: &Path) -> Result<()> {
     let notes = publishing
         .notes
@@ -282,19 +287,21 @@ fn write_feed(publishing: &Publishing, parts: &[Part], keys: &KeyPair, out: &Pat
         .context("could not read the release notes")?
         .unwrap_or_default();
     let feed = release_feed(publishing, parts, keys, notes, utc_date());
-    if let Some(folder) = out.parent() {
-        fs::create_dir_all(folder)?;
+    fs::create_dir_all(out).with_context(|| format!("could not create {}", out.display()))?;
+    for (name, feed) in [(FEED_FILE, &feed), (LEGACY_FEED_FILE, &feed.legacy())] {
+        let path = out.join(name);
+        fs::write(&path, serde_json::to_string_pretty(feed)? + "\n")
+            .with_context(|| format!("could not write {}", path.display()))?;
+        let listed = feed
+            .releases
+            .iter()
+            .map(|release| release.assets.len())
+            .sum::<usize>();
+        println!(
+            "-- {name} lists {listed} file(s), signed with the key whose public half is {}",
+            keys.public().to_hex()
+        );
     }
-    fs::write(out, serde_json::to_string_pretty(&feed)? + "\n")
-        .with_context(|| format!("could not write {}", out.display()))?;
-    let mut platforms: Vec<&str> = parts.iter().map(|part| part.platform.as_str()).collect();
-    platforms.dedup();
-    println!(
-        "-- {} lists {}, signed with the key whose public half is {}",
-        out.file_name().unwrap_or_default().to_string_lossy(),
-        platforms.join(", "),
-        keys.public().to_hex()
-    );
     Ok(())
 }
 
@@ -310,13 +317,13 @@ pub fn finish(
     let parts = write_parts(dist, &publishing.version, platform, files)?;
     let Some(keys) = keys else {
         println!(
-            "-- feed.json not written: pass --sign-key <file> (see `cargo xtask keygen`) to sign the release"
+            "-- the feeds are not written: pass --sign-key <file> (see `cargo xtask keygen`) to sign the release"
         );
         return Ok(());
     };
     let path = dist.join(parts_name(platform));
     let merged = merge(&[(path, parts)], &publishing.version)?;
-    write_feed(publishing, &merged, keys, &dist.join("feed.json"))
+    write_feed(publishing, &merged, keys, dist)
 }
 
 fn read_parts(path: &Path) -> Result<Parts> {
@@ -344,7 +351,7 @@ fn run_with(
     mut publishing: Publishing,
     built_in: Option<&str>,
 ) -> Result<()> {
-    let mut out = target.join("dist").join("feed.json");
+    let mut out = target.join("dist");
     let mut files = Vec::new();
     let mut args = args;
     while let Some(arg) = args.next() {
@@ -396,6 +403,9 @@ fn civil_date(days: u64) -> String {
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
 }
+
+#[cfg(test)]
+mod v0_29_0;
 
 #[cfg(test)]
 mod tests {
@@ -675,7 +685,7 @@ mod tests {
             &[(AssetKind::Installer, file)],
         )
         .expect("a description");
-        let out = dir.path().join("feed").join("feed.json");
+        let out = dir.path().join("feed");
         let described = dir.path().join("assets-windows-x86_64.json");
         let args = [
             "--version",
@@ -695,14 +705,88 @@ mod tests {
             )
         };
         run(&args, None).expect("a feed");
-        let feed = Feed::parse(&fs::read_to_string(&out).expect("a file")).expect("a feed");
+        let feed =
+            Feed::parse(&fs::read_to_string(out.join(FEED_FILE)).expect("a file")).expect("a feed");
         assert_eq!(feed.releases[0].assets[0].platform, "windows-x86_64");
+        assert!(out.join(LEGACY_FEED_FILE).is_file());
         // A program built with another public key would refuse what this key signs.
         let other = KeyPair::generate().expect("a key").public().to_hex();
         assert!(run(&args, Some(&other)).is_err());
         // Without the key there is nothing to sign with.
         assert!(run(&["a.json"], None).is_err());
         assert!(run(&["--publish"], None).is_err());
+    }
+
+    /// The two feeds of a release that has a file for every system, written as a release writes
+    /// them.
+    fn written_feeds(folder: &Path) -> (String, String) {
+        let keys = KeyPair::generate().expect("a key");
+        let merged = merge(
+            &[
+                source(
+                    "assets-windows.json",
+                    vec![
+                        part("windows-x86_64", AssetKind::Installer, "w.exe"),
+                        part("windows-x86_64", AssetKind::Portable, "w.zip"),
+                    ],
+                ),
+                source(
+                    "assets-linux.json",
+                    vec![
+                        part("linux-x86_64", AssetKind::Package, "l.deb"),
+                        part("linux-x86_64", AssetKind::Archive, "l.tar.gz"),
+                    ],
+                ),
+                source(
+                    "assets-mac.json",
+                    vec![part("macos-aarch64", AssetKind::Bundle, "m.zip")],
+                ),
+            ],
+            &version(),
+        )
+        .expect("a merge");
+        write_feed(&publishing(), &merged, &keys, folder).expect("feeds");
+        let read = |name: &str| fs::read_to_string(folder.join(name)).expect("a feed");
+        (read(LEGACY_FEED_FILE), read(FEED_FILE))
+    }
+
+    /// Copies of Vireo 0.29.0 read `feed.json` and nothing else, and must go on reading it.
+    #[test]
+    fn the_file_that_version_0_29_0_reads_is_readable_by_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (legacy, _) = written_feeds(dir.path());
+        let feed = v0_29_0::Feed::parse(&legacy).expect("0.29.0 reads the legacy feed");
+        let release = &feed.releases[0];
+        assert_eq!(release.version, version());
+        let files: Vec<&str> = release
+            .assets
+            .iter()
+            .map(|asset| asset.url.as_str())
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "https://example.org/download/v0.30.0/w.exe",
+                "https://example.org/download/v0.30.0/w.zip"
+            ]
+        );
+        // What it lists is what it always listed: the files are the same, and signed the same.
+        for asset in &release.assets {
+            assert_eq!(asset.platform, "windows-x86_64");
+        }
+        // Today's build reads it as well, so that a custom address of the old kind works.
+        assert_eq!(Feed::parse(&legacy).expect("a feed").schema, 1);
+    }
+
+    /// The reason there are two files: the reader of 0.29.0 fails on a kind it does not know.
+    #[test]
+    fn the_feed_of_every_system_is_not_for_version_0_29_0() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (_, every) = written_feeds(dir.path());
+        assert!(v0_29_0::Feed::parse(&every).is_err());
+        let feed = Feed::parse(&every).expect("today's build reads it");
+        assert_eq!(feed.schema, SCHEMA);
+        assert_eq!(feed.releases[0].assets.len(), 5);
     }
 
     #[test]

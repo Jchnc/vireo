@@ -3,7 +3,8 @@ name: Release
 # A tag `v<version>` builds the release and publishes it: the portable zip, the
 # installer, the Linux archive and Debian package, the macOS zips and disk images,
 # SHA256SUMS.txt and, when the signing key is configured, the signed update feed
-# (feed.json), which lists the files of every system that was built. See "Releasing"
+# (feed-2.json, which lists the files of every system that was built, and feed.json, which lists
+# the Windows files only for the copies of 0.29.0 that cannot read more). See "Releasing"
 # in CONTRIBUTING.md.
 on:
   push:
@@ -99,7 +100,7 @@ jobs:
           fi
           if [ "$HAS_SIGNING_KEY" = true ] && [ -n "$PUBLIC_KEY" ]; then
             site="https://github.com/$GITHUB_REPOSITORY"
-            feed_url="${FEED_URL:-$site/releases/latest/download/feed.json}"
+            feed_url="${FEED_URL:-$site/releases/latest/download/feed-2.json}"
             assets_url="${ASSETS_URL:-$site/releases/download/$TAG}"
             for address in "$feed_url" "$assets_url"; do
               case "$address" in
@@ -533,15 +534,19 @@ jobs:
             --notes notes/release-notes.md \
             --notes-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
             --assets-url "$ASSETS_URL" \
-            --out feed/feed.json \
+            --out feed \
             parts/*.json
-          jq -r '.releases[0].assets[] | "\(.platform)  \(.kind)  \(.url)"' feed/feed.json
+          jq -r '.releases[0].assets[] | "\(.platform)  \(.kind)  \(.url)"' feed/feed-2.json
+          # Copies of 0.29.0 read feed.json, which must list nothing they do not know.
+          jq -e '.schema == 1 and ([.releases[].assets[].kind] | all(. == "installer" or . == "portable"))' feed/feed.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: feed
           if-no-files-found: error
-          path: feed/feed.json
+          path: |
+            feed/feed-2.json
+            feed/feed.json
 
   # Publishing is its own job: it holds the right to write to the repository,
   # which the job that runs the build, and has the signing key, does not.
@@ -639,10 +644,10 @@ jobs:
             echo '```'
             echo
             if [ "$SIGNED" = true ]; then
-              echo "The release has a signed \`feed.json\`: copies of Vireo built from this release will be offered it. It lists:"
+              echo "The release has a signed \`feed-2.json\` (and the \`feed.json\` that 0.29.0 reads): copies of Vireo built from this release will be offered it. It lists:"
               echo
               echo '```'
-              jq -r '.releases[0].assets[] | "\(.platform)  \(.kind)"' release/feed.json
+              jq -r '.releases[0].assets[] | "\(.platform)  \(.kind)"' release/feed-2.json
               echo '```'
             else
               echo "**This release has no \`feed.json\`.** The signing key is not configured, so no installed copy will be offered this release as an update. Set the secret \`VIREO_UPDATE_SIGNING_KEY\` and the variable \`VIREO_UPDATE_PUBLIC_KEY\` (see Releasing in CONTRIBUTING.md), then run this workflow again for the tag."

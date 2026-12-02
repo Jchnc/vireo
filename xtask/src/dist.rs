@@ -17,7 +17,7 @@
 //! Vireo-0.29.0-x64-symbols.zip   (vireo.pdb, which names the frames of crash.log)
 //! SHA256SUMS.txt
 //! assets-windows-x86_64.json     (what the update feed is made from)
-//! feed.json                      (with --sign-key)
+//! feed-2.json, feed.json          (with --sign-key)
 //! ```
 //!
 //! On Linux it makes an archive and a Debian package and their checksums, see [`linux`], and on
