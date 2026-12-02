@@ -275,7 +275,7 @@ fn tab_child(
                 key,
                 carried,
                 dirty: is_dirty(editor, cx),
-                loading: editor.read(cx).is_loading(),
+                loading: editor.read(cx).is_reading(),
                 path: sources.paths[index].clone(),
                 hint: sources.hints[index].clone(),
                 is_active,

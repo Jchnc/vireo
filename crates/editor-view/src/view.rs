@@ -865,6 +865,15 @@ impl EditorView {
         self.editor.buffer().is_partial()
     }
 
+    /// Whether the rest of the file is being read right now: [`Self::is_loading`], but not once
+    /// the read has failed, when nothing is going on any more.
+    pub fn is_reading(&self) -> bool {
+        self.editor
+            .buffer()
+            .progress()
+            .is_some_and(|progress| progress.failure().is_none())
+    }
+
     /// Selects `range` (byte offsets, clamped to the text) and scrolls it
     /// into view.
     pub fn select_range(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
