@@ -13,7 +13,7 @@ use super::{
 use gpui_base::{Easing, text::CodeBlock};
 
 /// How long a word of streamed text takes to reach full color, and how much later each further
-/// word of the same chunk starts. Measured frame by frame from claude.ai: a chunk lands as
+/// word of the same chunk starts. Tuned for streamed replies, where a chunk lands as
 /// ~6 words every ~100 ms and goes from transparent to solid in ~250-300 ms, its words lighting
 /// up a few milliseconds apart rather than all at once.
 ///
@@ -138,7 +138,7 @@ impl TextView {
         self.inner = self.inner.scrollable(value);
         self
     }
-    /// Fades streamed text in the way Claude reveals a reply: the words a `set_text` or
+    /// Fades streamed text in as it arrives: the words a `set_text` or
     /// `push_str` adds start transparent and light up one after another, each reaching full
     /// color over 280 ms. A chunk far larger than one keystroke burst -- a backfill, a replay --
     /// fades as a whole instead, since nobody typed it. Text that replaces rather than extends
