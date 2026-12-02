@@ -6,6 +6,12 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Restricted mode now covers the rest of what a folder can run. Language servers start in a safe mode (rust-analyzer without build scripts, procedural macros and check on save, TypeScript with its own `tsserver`, pylsp without the plugins that run project configuration) and the ones that have none are not started; the status bar says which. Git runs without the repository's hooks and the programs its configuration names. Cargo is not asked about the project, and a `prettier.config.js` is not run, until the folder is trusted.
+- A trusted folder may set `format.formatter`, `terminal.shell` and the other keys that run programs in its own `.vireo/settings.json`.
+- Keep Restricted is remembered for the folder, and Settings, Security lists the folders to forget.
+
 ## [0.29.0] - 2026-12-01
 
 The extension platform, and a large set of tools built into the editor.
