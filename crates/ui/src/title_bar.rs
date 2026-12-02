@@ -133,17 +133,32 @@ pub trait TitleBarControl: InteractiveElement + Sized {
 
 impl<T: InteractiveElement> TitleBarControl for T {}
 
+/// The room of the traffic lights of macOS at the left of the bar, before the zoom.
+const LIGHTS_LEAD: f32 = 80.0;
+
 /// How far the title of a window is set in from its left edge, before the zoom; on macOS the
 /// room of the traffic lights.
-#[cfg(target_os = "macos")]
-const LEAD: f32 = 80.0;
-#[cfg(not(target_os = "macos"))]
-const LEAD: f32 = 12.0;
+const LEAD: f32 = if cfg!(target_os = "macos") {
+    LIGHTS_LEAD
+} else {
+    12.0
+};
+
+/// Where the traffic lights of a window on macOS stand, from its top left corner: far enough from
+/// the edge to sit with the corner of the window, and as far from the top as puts the lights in
+/// the middle of the bar, which is [`HEIGHT`] tall, for lights that are 14 points tall. The bar
+/// grows with the zoom and the lights do not, so they are in the middle at a zoom of one only.
+const TRAFFIC_LIGHTS: (f32, f32) = (12.0, (HEIGHT - 14.0) / 2.0);
 
 /// The window options for a window that draws [`TitleBar`] itself: the system draws no title
 /// and the bar moves the window.
 pub fn window_options() -> WindowOptions {
-    gpui_kit::component::TitleBar::window_options()
+    let mut options = gpui_kit::component::TitleBar::window_options();
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        let (x, y) = TRAFFIC_LIGHTS;
+        titlebar.traffic_light_position = Some(gpui_kit::point(gpui_kit::px(x), gpui_kit::px(y)));
+    }
+    options
 }
 
 /// The bar across the top of a window, with what is put in it on the left and the controls of
@@ -416,6 +431,17 @@ impl RenderOnce for WindowControls {
 mod tests {
     use super::*;
     use gpui_kit::px;
+
+    #[test]
+    fn the_traffic_lights_stand_in_the_middle_of_the_bar_and_before_what_it_holds() {
+        let position = window_options()
+            .titlebar
+            .and_then(|titlebar| titlebar.traffic_light_position)
+            .expect("the lights are placed");
+        assert_eq!(position.y, px((HEIGHT - 14.0) / 2.0));
+        // Three lights of 14 points, a gap of 8 between them, and room to breathe after them.
+        assert!(position.x.as_f32() + 3.0 * 14.0 + 2.0 * 8.0 + 8.0 < LIGHTS_LEAD);
+    }
 
     // The sizes are far from the least room whatever the zoom, which other tests move.
     #[test]
