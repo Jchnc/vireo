@@ -6,8 +6,10 @@
 #   ./install.sh --prefix /opt/x   under another folder
 #   ./install.sh --uninstall       removes what an install put there
 #
-# Nothing else is touched: the program, its desktop entry, its icons and its
-# licenses. Settings and extensions stay in ~/.config/vireo.
+# Nothing else is touched: the program, its desktop entry, its icons, its
+# licenses and a note that says it was put here by this script, which is what
+# lets Vireo replace its own program when a newer version is out (where it may
+# write the folder). Settings and extensions stay in ~/.config/vireo.
 
 set -eu
 
@@ -56,6 +58,8 @@ bin=$prefix/bin/vireo
 desktop=$prefix/share/applications/vireo.desktop
 docs=$prefix/share/doc/vireo
 icons=$prefix/share/icons/hicolor
+# What Vireo reads to know how it was installed; see PACKAGED_BY in crates/update.
+state=$prefix/lib/vireo
 
 refresh_caches() {
     if command -v update-desktop-database >/dev/null 2>&1; then
@@ -68,7 +72,7 @@ refresh_caches() {
 
 if [ "$uninstall" = yes ]; then
     rm -f "$bin" "$desktop"
-    rm -rf "$docs"
+    rm -rf "$docs" "$state"
     for icon in "$icons"/*/apps/vireo.png "$icons"/scalable/apps/vireo.svg; do
         if [ -e "$icon" ]; then rm -f "$icon"; fi
     done
@@ -79,9 +83,11 @@ fi
 
 [ -f "$here/vireo" ] || { echo "install.sh: $here/vireo is missing; run this script from the unpacked folder" >&2; exit 1; }
 
-mkdir -p "$prefix/bin" "$prefix/share/applications" "$docs"
+mkdir -p "$prefix/bin" "$prefix/share/applications" "$docs" "$state"
 cp "$here/vireo" "$bin"
 chmod 755 "$bin"
+echo archive >"$state/packaged-by"
+chmod 644 "$state/packaged-by"
 
 # The entry names the program by its whole path, so that it starts from a
 # launcher that does not have the prefix's bin folder in its PATH.

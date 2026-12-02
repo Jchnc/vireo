@@ -11516,11 +11516,13 @@ name = "vireo-update"
 version = "0.29.0"
 dependencies = [
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.4.3",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -13157,6 +13159,7 @@ dependencies = [
  "flate2",
  "md5",
  "resvg 0.46.0",
+ "serde",
  "serde_json",
  "tar",
  "tempfile",

@@ -15,7 +15,8 @@ use crate::digest::sha256_file;
 use crate::download::{self, Progress};
 use crate::error::{Context as _, Error, Result};
 use crate::feed::{Asset, AssetKind, Channel, Feed, Target, Update, platform};
-use crate::install::Flavor;
+use crate::handoff;
+use crate::install::{Flavor, bundle_of};
 use crate::signature::{PublicKey, Subject};
 use crate::swap::{self, SwapPlan};
 
@@ -192,23 +193,53 @@ fn file_name(url: &Url) -> String {
 
 impl Downloaded {
     /// Applies the update by what its file is, and leaves the rest to a
-    /// process that outlives this one: Vireo should quit right after.
+    /// process that outlives this one: Vireo should quit right after. Only a
+    /// copy that [replaces itself](Flavor::replaces_itself) calls this.
     ///
     /// An installer is run silently and starts Vireo when it is done. The
-    /// files of a portable zip are unpacked beside the program and a helper
-    /// swaps them in once the program has quit.
+    /// files of a portable zip, the program of a Linux archive and the
+    /// application of a macOS zip are unpacked beside the ones they replace,
+    /// and a helper swaps them in once the program has quit, and starts it
+    /// again.
     pub fn apply(&self, install: &Install) -> Result<()> {
-        match self.kind {
-            AssetKind::Installer => launch_installer(&self.path),
+        let exe = &install.exe;
+        let log = install.log.clone();
+        let plan = match self.kind {
+            AssetKind::Installer => return launch_installer(&self.path),
             AssetKind::Portable => {
-                let dir = install
-                    .exe
+                let dir = exe
                     .parent()
                     .ok_or_else(|| Error::Unsupported("the program has no folder".into()))?;
-                let plan = SwapPlan::prepare(&self.path, dir, &install.exe, install.log.clone())?;
-                swap::spawn_helper(&plan, &install.exe)
+                SwapPlan::prepare(&self.path, dir, exe, log)?
             }
-        }
+            AssetKind::Archive => SwapPlan::prepare_archive(&self.path, exe, log)?,
+            AssetKind::Bundle => {
+                let bundle = bundle_of(exe).ok_or_else(|| {
+                    Error::Unsupported("the program is not inside an application".into())
+                })?;
+                SwapPlan::prepare_bundle(&self.path, &bundle, exe, log)?
+            }
+            AssetKind::Package => {
+                return Err(Error::Unsupported(
+                    "a package is installed by the system, not by Vireo".into(),
+                ));
+            }
+        };
+        swap::spawn_helper(&plan, exe)
+    }
+
+    /// Shows the file to the system, for a copy that does not replace itself:
+    /// a package opens in the software installer, which asks for what it
+    /// needs, and a zip of the application is shown in Finder. Vireo goes on
+    /// running.
+    pub fn hand_over(&self) -> Result<()> {
+        handoff::open(self.kind, &self.path)
+    }
+
+    /// The command that installs the file from a terminal, for the person to
+    /// run themselves; `None` for what is not installed with one.
+    pub fn install_command(&self) -> Option<String> {
+        handoff::install_command(self.kind, &self.path)
     }
 }
 

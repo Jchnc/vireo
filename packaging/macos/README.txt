@@ -23,8 +23,10 @@ What Vireo needs from the system: macOS 11 or later, on a Mac with Apple silicon
 processor (take the file named for yours); Git, when you open a repository, for what Vireo
 does not do itself. The passwords of remote connections are kept in your keychain.
 
-Vireo does not update itself on macOS: when a newer version is out it says so, and you
-download it from the releases page above.
+Updates: when a newer version is out, Vireo downloads it, checks its signature and, when
+you choose Restart to Update, replaces its own application and opens it again. If Vireo.app
+is in a folder you may not change, it shows you the downloaded zip in Finder instead: unzip
+it and drag the new Vireo over the old one.
 
 The browser tab and the web pages of extensions are shown by the system's web view
 (WKWebView), which is part of macOS.

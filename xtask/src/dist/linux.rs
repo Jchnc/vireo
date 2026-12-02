@@ -7,21 +7,23 @@
 //! SHA256SUMS.txt
 //! ```
 //!
-//! Linux does not update itself yet, so there is no signed feed: a person downloads the archive or
-//! the package from the release page, and the program tells them when a newer one is out.
+//! A copy that `install.sh` put in place updates itself from the archive, and one that the
+//! package installed hands its update to the system's installer; the checksums and the
+//! description of both for the update feed (see [`crate::feed`]) are made beside them.
 
 use std::env;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use vireo_update::Version;
+use vireo_update::feed::AssetKind;
+use vireo_update::{Version, platform};
 
 use super::{Options, build, deb, licenses, write_checksums};
-use crate::icon;
+use crate::{feed, icon};
 
 /// The sizes of the icon the desktop picks from, by where it shows it.
 const ICON_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
@@ -55,7 +57,9 @@ fn stem(version: &Version) -> String {
 
 /// What `cargo xtask dist` does on Linux.
 pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
-    let version = &options.version;
+    let version = &options.publishing.version;
+    // Found out before the long build, not after it.
+    let keys = options.publishing.keys()?;
     let dist = target.join("dist");
     let stage = dist.join("stage");
     if stage.exists() {
@@ -63,9 +67,6 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     }
     fs::create_dir_all(&stage)?;
     println!("== Vireo {version}");
-    if options.sign_key.is_some() {
-        println!("-- Linux does not update itself yet, so there is no feed to sign");
-    }
 
     let built = build(root, target, version, None)?;
     fs::copy(&built, stage.join("vireo"))
@@ -77,9 +78,18 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     let archive = dist.join(&name);
     let entries = entries(root, &stage)?;
     write_tar_gz(&archive, &stem(version), &entries)?;
-    let mut files = vec![archive];
-    files.extend(deb::write(&dist, version, entries)?);
-    write_checksums(&dist, files.iter().map(PathBuf::as_path))?;
+    let mut files = vec![(AssetKind::Archive, archive)];
+    if let Some(package) = deb::write(&dist, version, entries)? {
+        files.push((AssetKind::Package, package));
+    }
+    write_checksums(&dist, files.iter().map(|(_, path)| path.as_path()))?;
+    feed::finish(
+        &dist,
+        &options.publishing,
+        keys.as_ref(),
+        &platform(),
+        &files,
+    )?;
     println!("== done: {}", dist.display());
     Ok(())
 }
@@ -187,6 +197,7 @@ fn write_tar_gz(path: &Path, top: &str, entries: &[Entry]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
+    use std::path::PathBuf;
 
     use flate2::read::GzDecoder;
 
@@ -299,6 +310,21 @@ mod tests {
         ] {
             assert!(text.lines().any(|found| found == line), "{line}");
         }
+    }
+
+    #[test]
+    fn the_install_script_leaves_the_note_that_lets_vireo_update_itself() {
+        let script = fs::read_to_string(root().join("packaging/linux/install.sh")).expect("a file");
+        let note = format!(
+            "echo {} >\"$state/{}\"",
+            vireo_update::PACKAGED_BY_ARCHIVE,
+            vireo_update::PACKAGED_BY
+        );
+        assert!(script.contains(&note), "{note}");
+        // It lies where the program looks for it: lib/vireo under the prefix.
+        assert!(script.contains("state=$prefix/lib/vireo"));
+        // And an uninstall takes it away with the rest.
+        assert!(script.contains("rm -rf \"$docs\" \"$state\""));
     }
 
     #[test]

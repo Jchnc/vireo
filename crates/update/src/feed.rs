@@ -24,9 +24,12 @@
 //! }
 //! ```
 //!
-//! A link without a scheme is relative to the feed's own address, so a feed
-//! and its files can be moved together. A version with a pre-release part,
-//! such as `0.30.0-preview.2`, belongs to the preview channel.
+//! One feed lists the files of every platform of a release: a copy takes the
+//! one of its own platform and of the kind that suits how it was installed
+//! (see [`AssetKind`]), and skips a file of a kind it does not know. A link
+//! without a scheme is relative to the feed's own address, so a feed and its
+//! files can be moved together. A version with a pre-release part, such as
+//! `0.30.0-preview.2`, belongs to the preview channel.
 
 use std::fmt;
 
@@ -74,6 +77,13 @@ pub enum AssetKind {
     /// The zip of the portable build, whose files replace those of a
     /// portable Vireo.
     Portable,
+    /// The `.tar.gz` of a Linux release, whose program replaces the one of a
+    /// copy that its `install.sh` put in place.
+    Archive,
+    /// The zip of the macOS application, which replaces the one of a copy.
+    Bundle,
+    /// The `.deb` of a Linux release, which the system's installer applies.
+    Package,
 }
 
 impl AssetKind {
@@ -82,6 +92,9 @@ impl AssetKind {
         match self {
             Self::Installer => "installer",
             Self::Portable => "portable",
+            Self::Archive => "archive",
+            Self::Bundle => "bundle",
+            Self::Package => "package",
         }
     }
 }
@@ -123,9 +136,23 @@ pub struct Release {
     /// A page about the release, for the notes that do not fit the feed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_url: Option<String>,
-    /// The files that install it.
-    #[serde(default)]
+    /// The files that install it. A file this build does not understand,
+    /// such as one of a kind that a later version invented, is left out, so
+    /// that it never keeps the rest of the feed from being read.
+    #[serde(default, deserialize_with = "known_assets")]
     pub assets: Vec<Asset>,
+}
+
+/// The files of `deserializer` that read as an [`Asset`].
+fn known_assets<'de, D>(deserializer: D) -> std::result::Result<Vec<Asset>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let all = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(all
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
 }
 
 /// What the feed lists.
@@ -418,6 +445,113 @@ mod tests {
         assert_eq!(feed.releases.len(), 1);
         assert_eq!(feed.releases[0].notes, "## New");
         assert_eq!(feed.releases[0].assets[0].kind, AssetKind::Portable);
+    }
+
+    fn on(platform: &str, kind: AssetKind, url: &str) -> Asset {
+        Asset {
+            platform: platform.into(),
+            ..asset(kind, url)
+        }
+    }
+
+    /// A release that has a file for each system, as the release workflow's
+    /// one feed lists them.
+    fn every_platform() -> Feed {
+        feed(vec![release(
+            "0.30.0",
+            vec![
+                on("windows-x86_64", AssetKind::Installer, "setup.exe"),
+                on("windows-x86_64", AssetKind::Portable, "win.zip"),
+                on("linux-x86_64", AssetKind::Archive, "linux.tar.gz"),
+                on("linux-x86_64", AssetKind::Package, "vireo.deb"),
+                on("macos-aarch64", AssetKind::Bundle, "arm.zip"),
+                on("macos-x86_64", AssetKind::Bundle, "intel.zip"),
+            ],
+        )])
+    }
+
+    fn file_for(platform: &str, kind: Option<AssetKind>) -> Option<String> {
+        let url = Url::parse("https://updates.example.org/feed.json").expect("a url");
+        every_platform()
+            .newest(
+                Channel::Stable,
+                &"0.29.0".parse().expect("a version"),
+                Target { platform, kind },
+                &url,
+            )
+            .expect("a valid feed")
+            .and_then(|update| update.asset)
+            .map(|asset| asset.url)
+    }
+
+    #[test]
+    fn each_system_gets_the_file_of_its_own_platform() {
+        let url = |name: &str| Some(format!("https://updates.example.org/{name}"));
+        assert_eq!(file_for("windows-x86_64", None), url("setup.exe"));
+        assert_eq!(
+            file_for("windows-x86_64", Some(AssetKind::Portable)),
+            url("win.zip")
+        );
+        assert_eq!(
+            file_for("linux-x86_64", Some(AssetKind::Archive)),
+            url("linux.tar.gz")
+        );
+        assert_eq!(
+            file_for("linux-x86_64", Some(AssetKind::Package)),
+            url("vireo.deb")
+        );
+        assert_eq!(
+            file_for("macos-aarch64", Some(AssetKind::Bundle)),
+            url("arm.zip")
+        );
+        assert_eq!(
+            file_for("macos-x86_64", Some(AssetKind::Bundle)),
+            url("intel.zip")
+        );
+    }
+
+    #[test]
+    fn a_system_gets_nothing_of_another_kind_or_another_platform() {
+        assert_eq!(file_for("linux-x86_64", Some(AssetKind::Bundle)), None);
+        assert_eq!(file_for("macos-aarch64", Some(AssetKind::Archive)), None);
+        assert_eq!(file_for("linux-aarch64", None), None);
+    }
+
+    #[test]
+    fn every_kind_is_written_as_the_feed_and_the_signature_name_it() {
+        for (kind, name) in [
+            (AssetKind::Installer, "installer"),
+            (AssetKind::Portable, "portable"),
+            (AssetKind::Archive, "archive"),
+            (AssetKind::Bundle, "bundle"),
+            (AssetKind::Package, "package"),
+        ] {
+            assert_eq!(kind.name(), name);
+            assert_eq!(
+                serde_json::to_string(&kind).expect("text"),
+                format!("\"{name}\"")
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_of_a_kind_nobody_knows_yet_does_not_spoil_the_feed() {
+        let text = r#"{
+            "schema": 1,
+            "releases": [{
+                "version": "0.30.0",
+                "assets": [
+                    {"platform": "linux-x86_64", "kind": "snap", "url": "a.snap",
+                     "size": 1, "sha256": "ab", "signature": "cd"},
+                    {"platform": "linux-x86_64", "kind": "archive", "url": "a.tar.gz",
+                     "size": 1, "sha256": "ab", "signature": "cd"}
+                ]
+            }]
+        }"#;
+        let feed = Feed::parse(text).expect("a feed");
+        let assets = &feed.releases[0].assets;
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].kind, AssetKind::Archive);
     }
 
     #[test]

@@ -6,7 +6,9 @@
 //! they draw as a pill in the title bar and a toast. Nothing is installed
 //! until someone asks: "Restart to Update" quits Vireo, which hands the
 //! files to the installer or the helper that swaps them in, and starts the
-//! new version.
+//! new version. A copy that may not change its own files, such as the one a
+//! `.deb` installed, is given the checked download to install with the tools
+//! of the system instead, and goes on running.
 
 pub(crate) mod notes;
 
@@ -26,16 +28,16 @@ use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::component::{Icon, h_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    Action as _, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    Global, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Action as _, AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    FontWeight, Global, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div,
 };
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::toast::Toast;
 use vireo_ui::zoom::zoomed;
 use vireo_update::{
-    Channel, Config, Downloaded, Flavor, Install, Progress, Update, Updater, current_version,
-    default_feed_url, trusted_public_key,
+    AssetKind, Channel, Config, Downloaded, Flavor, Install, Progress, Update, Updater,
+    current_version, default_feed_url, trusted_public_key,
 };
 
 use crate::actions::{RestartToUpdate, ShowUpdate};
@@ -116,8 +118,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Shared(updates.clone()));
     if let Some(dir) = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(PathBuf::from))
-        .filter(|dir| Flavor::of_dir(dir) == Flavor::Portable)
+        .and_then(|exe| Flavor::current().swap_dir(&exe))
     {
         // What a swap that was cut short left behind.
         cx.background_spawn(async move { vireo_update::clear_leftovers(&dir) })
@@ -138,9 +139,18 @@ pub(crate) fn shared(cx: &App) -> Option<Entity<Updates>> {
     cx.try_global::<Shared>().map(|shared| shared.0.clone())
 }
 
-/// Whether an update is downloaded and waits for a restart.
+/// Whether an update is downloaded and waits for a restart. One that the
+/// person has to install themselves does not wait for a restart.
 pub(crate) fn is_ready(cx: &App) -> bool {
-    shared(cx).is_some_and(|updates| matches!(updates.read(cx).status, Status::Ready(_)))
+    shared(cx).is_some_and(|updates| {
+        let updates = updates.read(cx);
+        matches!(updates.status, Status::Ready(_)) && updates.flavor.replaces_itself()
+    })
+}
+
+/// How this copy came to be.
+fn flavor(cx: &App) -> Flavor {
+    shared(cx).map_or(Flavor::Unmanaged, |updates| updates.read(cx).flavor)
 }
 
 /// What `settings` and this build say about where to look.
@@ -303,13 +313,18 @@ fn percent(progress: Progress) -> u8 {
 }
 
 /// Quits Vireo, windows asking about their unsaved files first, and hands the
-/// update over to what installs it. Without an update that waits, nothing
-/// happens.
+/// update over to what installs it. A copy that does not replace itself shows
+/// the download to the system instead and goes on. Without an update that
+/// waits, nothing happens.
 pub(crate) fn restart_to_update(cx: &mut App) {
     let Some(updates) = shared(cx) else { return };
     let Status::Ready(ready) = updates.read(cx).status.clone() else {
         return;
     };
+    if !updates.read(cx).flavor.replaces_itself() {
+        hand_over(&ready, cx);
+        return;
+    }
     crate::windows::quit_then(
         cx,
         Rc::new(move |cx| {
@@ -331,6 +346,22 @@ pub(crate) fn restart_to_update(cx: &mut App) {
     );
 }
 
+/// Shows the download to the system, which installs it: a package opens in
+/// the software installer. When that cannot be done the toast says how to
+/// install it by hand.
+fn hand_over(ready: &Ready, cx: &mut App) {
+    let Err(err) = ready.downloaded.hand_over() else {
+        return;
+    };
+    tracing::warn!("the update could not be shown to the system: {err}");
+    let Some(updates) = shared(cx) else { return };
+    let message = match ready.downloaded.install_command() {
+        Some(command) => format!("{err}. To install it yourself, run: {command}"),
+        None => err.to_string(),
+    };
+    updates.update(cx, |_, cx| cx.emit(Event::Failed(message)));
+}
+
 /// The toasts a window shows for `event`; the pill keeps the news
 /// afterwards.
 pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
@@ -347,7 +378,7 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
             Toast::info(format!(
                 "Vireo {} is out. {}",
                 update.release.version,
-                self_update_note()
+                available_note(flavor(cx), update)
             ))
             .title("Update available")
             .action("Release Notes", ButtonKind::Primary, move |window, cx| {
@@ -355,7 +386,7 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
             })
             .action("Later", ButtonKind::Ghost, |_, _| {})
         }
-        Event::Ready(ready) => {
+        Event::Ready(ready) if flavor(cx).replaces_itself() => {
             let release = ready.update.release.clone();
             Toast::info(format!(
                 "Vireo {} is downloaded and ready to install.",
@@ -370,16 +401,81 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
                 notes::show(&release, window, cx);
             })
         }
+        Event::Ready(ready) => manual_toast(ready),
     };
     window.push_notification(toast.replacing::<UpdateToast>(), cx);
 }
 
+/// The toast of an update that is downloaded and checked, and that the person
+/// installs: what to do, and the buttons that do it.
+fn manual_toast(ready: &Arc<Ready>) -> Toast {
+    let release = ready.update.release.clone();
+    let kind = ready.downloaded.kind;
+    let mut toast = Toast::info(manual_message(
+        &ready.update.release.version.to_string(),
+        kind,
+    ))
+    .title("Update available");
+    if let Some(label) = open_label(kind) {
+        let downloaded = ready.clone();
+        toast = toast.action(label, ButtonKind::Primary, move |_, cx| {
+            hand_over(&downloaded, cx);
+        });
+    }
+    if let Some(command) = ready.downloaded.install_command() {
+        // The command is the way to go when nothing opens the file.
+        let kind = if open_label(kind).is_some() {
+            ButtonKind::Ghost
+        } else {
+            ButtonKind::Primary
+        };
+        toast = toast.action("Copy Command", kind, move |_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+        });
+    }
+    toast.action("Release Notes", ButtonKind::Ghost, move |window, cx| {
+        notes::show(&release, window, cx);
+    })
+}
+
+/// What the toast says of a download that the person installs.
+fn manual_message(version: &str, kind: AssetKind) -> String {
+    let how = match kind {
+        AssetKind::Package => {
+            "Open it with your software installer to update, then start Vireo again."
+        }
+        AssetKind::Archive => {
+            "Install it with the command that Copy Command puts on the clipboard, then start Vireo again."
+        }
+        AssetKind::Bundle => {
+            "This copy is in a folder that Vireo may not change: unzip it, drag the new Vireo over this one in the same folder, and start it again."
+        }
+        AssetKind::Installer | AssetKind::Portable => "Install it, then start Vireo again.",
+    };
+    format!("Vireo {version} is downloaded and checked. {how}")
+}
+
+/// The button that shows the download to the system, for the kinds of file
+/// that the system opens.
+fn open_label(kind: AssetKind) -> Option<&'static str> {
+    match kind {
+        AssetKind::Package => Some("Open Installer"),
+        AssetKind::Bundle => Some("Show in Finder"),
+        AssetKind::Installer | AssetKind::Portable | AssetKind::Archive => None,
+    }
+}
+
 /// Why a copy that finds an update leaves it to the person to install.
-const fn self_update_note() -> &'static str {
+fn available_note(flavor: Flavor, update: &Update) -> &'static str {
+    if flavor.asset_kind().is_some() && update.asset.is_none() {
+        return "The release has no download for this computer yet. See its notes.";
+    }
     if cfg!(windows) {
         "This copy was not installed by Vireo's installer, so it does not update itself."
+    } else if cfg!(target_os = "macos") {
+        "This copy is not an installed application, so it does not update itself: download the new version from its release page."
     } else {
-        "Vireo does not update itself on this system yet: download the new version from its release page."
+        "This copy was not put in place by Vireo's install script or its package, so it does not update itself: download the new version from its release page."
     }
 }
 
@@ -419,8 +515,13 @@ pub(crate) fn pill(cx: &App) -> Option<AnyElement> {
         ),
         Status::Ready(ready) => (
             "Update available".to_owned(),
-            Tip::new(format!("Vireo {} is ready", ready.update.release.version))
-                .detail("Click to restart and update, or read what is new"),
+            Tip::new(format!("Vireo {} is ready", ready.update.release.version)).detail(
+                if flavor(cx).replaces_itself() {
+                    "Click to restart and update, or read what is new"
+                } else {
+                    "Click to install it, or read what is new"
+                },
+            ),
             true,
         ),
     };
@@ -465,6 +566,49 @@ mod tests {
         assert_eq!(at(200, 200), 100);
         assert_eq!(at(300, 200), 100);
         assert_eq!(at(5, 0), 0);
+    }
+
+    fn update_with(asset: bool) -> Update {
+        let release = vireo_update::Release {
+            version: "0.30.0".parse().expect("a version"),
+            date: None,
+            notes: String::new(),
+            notes_url: None,
+            assets: Vec::new(),
+        };
+        let asset = asset.then(|| vireo_update::Asset {
+            platform: vireo_update::platform(),
+            kind: AssetKind::Package,
+            url: "https://updates.example.org/vireo.deb".into(),
+            size: 1,
+            sha256: "00".into(),
+            signature: "00".into(),
+        });
+        Update { release, asset }
+    }
+
+    #[test]
+    fn what_the_person_installs_is_told_how() {
+        let said = |kind| manual_message("0.30.0", kind);
+        assert!(said(AssetKind::Package).starts_with("Vireo 0.30.0 is downloaded and checked."));
+        assert!(said(AssetKind::Package).contains("software installer"));
+        assert!(said(AssetKind::Archive).contains("Copy Command"));
+        assert!(said(AssetKind::Bundle).contains("drag the new Vireo"));
+    }
+
+    #[test]
+    fn only_what_the_system_opens_has_a_button_that_opens_it() {
+        assert_eq!(open_label(AssetKind::Package), Some("Open Installer"));
+        assert_eq!(open_label(AssetKind::Bundle), Some("Show in Finder"));
+        assert_eq!(open_label(AssetKind::Archive), None);
+    }
+
+    #[test]
+    fn a_missing_download_is_not_blamed_on_the_copy() {
+        let manual = Flavor::Manual(AssetKind::Package);
+        assert!(available_note(manual, &update_with(false)).contains("no download"));
+        assert!(!available_note(manual, &update_with(true)).contains("no download"));
+        assert!(available_note(Flavor::Unmanaged, &update_with(false)).contains("does not update"));
     }
 
     #[test]

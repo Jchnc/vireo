@@ -15,7 +15,8 @@
 //! The bundle is not signed with a developer certificate, nor notarized, which needs an Apple
 //! developer account: the first time it is opened, the system asks the person to allow it, as the
 //! README says. The program itself carries the ad-hoc signature that the linker gives programs of
-//! Apple silicon, which is what lets it run at all. Like Linux, macOS does not update itself yet.
+//! Apple silicon, which is what lets it run at all. The zip is also what a copy updates itself from,
+//! so its description for the update feed (see [`crate::feed`]) is made beside it.
 //!
 //! `--target x86_64-apple-darwin` builds the Intel one on a Mac of Apple silicon, which names the
 //! file `-macos-x64`.
@@ -29,9 +30,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use vireo_update::Version;
+use vireo_update::feed::AssetKind;
 
 use super::{Options, build, licenses, write_checksums};
-use crate::icon;
+use crate::{feed, icon};
 
 /// The Info.plist of the bundle, with `@VERSION@` and `@BUILD@` to fill in.
 const INFO_PLIST: &str = include_str!("../../../packaging/macos/Info.plist");
@@ -91,6 +93,16 @@ fn arch_of(triple: Option<&str>) -> Result<&'static str> {
     }
 }
 
+/// The platform of a build for `triple`, or for this machine without one, as the feed writes it:
+/// `macos-aarch64`, which is what a running copy reports.
+fn platform_of(triple: Option<&str>) -> Result<String> {
+    arch_of(triple)?;
+    let arch = triple.map_or(env::consts::ARCH, |triple| {
+        triple.split('-').next().unwrap_or_default()
+    });
+    Ok(format!("macos-{arch}"))
+}
+
 /// The name of the zip.
 fn zip_name(version: &Version, arch: &str) -> String {
     format!("Vireo-{version}-macos-{arch}.zip")
@@ -106,9 +118,12 @@ const VOLUME_NAME: &str = "Vireo";
 
 /// What `cargo xtask dist` does on macOS.
 pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
-    let version = &options.version;
+    let version = &options.publishing.version;
     let triple = options.target.as_deref();
     let arch = arch_of(triple)?;
+    let platform = platform_of(triple)?;
+    // Found out before the long build, not after it.
+    let keys = options.publishing.keys()?;
     let dist = target.join("dist");
     let stage = dist.join("stage");
     if stage.exists() {
@@ -116,9 +131,6 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     }
     fs::create_dir_all(&stage)?;
     println!("== Vireo {version}");
-    if options.sign_key.is_some() {
-        println!("-- macOS does not update itself yet, so there is no feed to sign");
-    }
 
     let built = build(root, target, version, triple)?;
     licenses(root, &stage)?;
@@ -135,6 +147,13 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     let image = dist.join(&name);
     disk_image(&image, &dist.join("image"), &entries)?;
     write_checksums(&dist, [archive.as_path(), image.as_path()])?;
+    feed::finish(
+        &dist,
+        &options.publishing,
+        keys.as_ref(),
+        &platform,
+        &[(AssetKind::Bundle, archive)],
+    )?;
     println!("== done: {}", dist.display());
     Ok(())
 }
@@ -333,6 +352,19 @@ mod tests {
             "arm64"
         );
         assert!(arch_of(Some("riscv64-apple-darwin")).is_err());
+    }
+
+    #[test]
+    fn the_feed_names_the_platform_as_a_running_copy_does() {
+        assert_eq!(
+            platform_of(Some("x86_64-apple-darwin")).expect("a platform"),
+            "macos-x86_64"
+        );
+        assert_eq!(
+            platform_of(Some("aarch64-apple-darwin")).expect("a platform"),
+            "macos-aarch64"
+        );
+        assert!(platform_of(Some("riscv64-apple-darwin")).is_err());
     }
 
     #[test]
