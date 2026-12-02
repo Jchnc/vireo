@@ -12,8 +12,11 @@ use super::{Chords, Emulation, Event, Failure, Layout, Options};
 pub struct WebView;
 
 impl WebView {
-    /// Whether this platform can show web pages at all.
-    pub const AVAILABLE: bool = false;
+    /// Whether this platform can show web pages in the window that has the native handle
+    /// `parent`: it cannot.
+    pub fn available(_parent: isize) -> bool {
+        false
+    }
 
     /// Reports that there is no web view.
     #[allow(

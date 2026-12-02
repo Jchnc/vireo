@@ -108,3 +108,17 @@ pub fn native_window(window: &gpui_kit::Window) -> Option<isize> {
 pub fn native_window(_window: &gpui_kit::Window) -> Option<isize> {
     None
 }
+
+/// What a web view is made a child of, as the number its platform names it by: the `HWND` of the
+/// window on Windows, the `NSView` that holds the window's content on macOS, the X11 window on
+/// Linux. `None` where there is none, as in a Wayland window, which cannot hold another window.
+pub fn web_view_parent(window: &gpui_kit::Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        RawWindowHandle::AppKit(handle) => isize::try_from(handle.ns_view.as_ptr().addr()).ok(),
+        RawWindowHandle::Xcb(handle) => isize::try_from(handle.window.get()).ok(),
+        RawWindowHandle::Xlib(handle) => isize::try_from(handle.window).ok(),
+        _ => None,
+    }
+}

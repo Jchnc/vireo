@@ -1,6 +1,6 @@
 [package]
 name = "vireo-webview"
-description = "The web view of Vireo's browser tab, on Microsoft WebView2"
+description = "The web view of Vireo's browser tab: WebView2, WKWebView or WebKitGTK"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,21 @@ serde_json.workspace = true
 tracing.workspace = true
 url.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
+# The system's own web view, which is Objective-C: its classes, the frameworks that the page's
+# view and layer come from, and the blocks that its calls take.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
+objc2-web-kit = "0.3"
+
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
 windows = { version = "0.62", features = [
@@ -26,6 +41,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

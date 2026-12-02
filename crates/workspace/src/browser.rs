@@ -202,7 +202,7 @@ impl BrowserView {
         let (sender, mut receiver) = mpsc::unbounded();
         let (options_dark, options_background) = (cx.theme().is_dark(), background_rgb(cx));
         let options = Options {
-            parent: vireo_ui::native_window(window).unwrap_or_default(),
+            parent: vireo_ui::web_view_parent(window).unwrap_or_default(),
             profile: profile_dir(),
             dark: options_dark,
             background: options_background,

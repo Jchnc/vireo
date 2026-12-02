@@ -20,7 +20,7 @@ use vireo_ui::loading::{Spinner, after_delay};
 use vireo_ui::occlusion;
 use vireo_ui::zoom::zoomed;
 use vireo_webview::device::{self, Frame, Placement, Size};
-use vireo_webview::{Failure, Hole, Layout, Rect, WebView};
+use vireo_webview::{Failure, Hole, Layout, RUNTIME, Rect, WAYLAND_HELP, WebView};
 
 use super::ruler::{Bands, Numbers};
 use super::{BrowserView, Status};
@@ -28,8 +28,6 @@ use super::{BrowserView, Status};
 /// The space kept clear around a responsive frame, in pixels at a zoom of one, where its grips
 /// are.
 const MARGIN: f32 = 16.0;
-/// The `WebView2` runtime's download page.
-const RUNTIME_PAGE: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
 
 /// The color a page shows before it has drawn anything: the editor's own.
 pub(crate) fn background(cx: &App) -> Hsla {
@@ -342,14 +340,20 @@ impl BrowserView {
             Status::Failed(Failure::RuntimeMissing) => note(
                 Lucide::TriangleAlert,
                 "The web view is not installed",
-                "The browser tab needs the Microsoft Edge WebView2 runtime, which comes with Windows 11 and Edge.",
+                &format!("The browser tab needs {}", RUNTIME.needs),
             )
-            .child(
-                Button::new("browser-install", "Get WebView2")
+            .children(RUNTIME.get.map(|(label, page)| {
+                Button::new("browser-install", label)
                     .kind(ButtonKind::Secondary)
                     .size(FieldSize::Small)
                     .icon(Lucide::ExternalLink)
-                    .on_click(|_, _, cx| cx.open_url(RUNTIME_PAGE)),
+                    .on_click(move |_, _, cx| cx.open_url(page))
+            }))
+            .into_any_element(),
+            Status::Failed(Failure::Wayland) => note(
+                Lucide::Globe,
+                "The browser is not available on Wayland",
+                &format!("{WAYLAND_HELP} Addresses open in the system's browser meanwhile."),
             )
             .into_any_element(),
             Status::Failed(Failure::Unsupported) => note(

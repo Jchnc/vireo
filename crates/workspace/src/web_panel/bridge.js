@@ -22,16 +22,27 @@
   }
   document.addEventListener("DOMContentLoaded", attach);
 
+  // The two ends of the channel are the web view's own: WebView2 has one that takes and gives
+  // values, WKWebView and WebKitGTK take a string from the page and run a script to give one.
+  const native = window.chrome && window.chrome.webview;
+  const send = native
+    ? (message) => native.postMessage(message)
+    : (message) => window.webkit.messageHandlers.vireo.postMessage(JSON.stringify(message));
+  const receive = (listener) => {
+    if (native) native.addEventListener("message", (event) => listener(event.data));
+    else Object.defineProperty(window, "__vireoDeliver", { value: listener });
+  };
+
   // What the extension posted before the page set `onmessage` waits until it does.
   const backlog = [];
   let handler = null;
-  window.chrome.webview.addEventListener("message", (event) => {
-    if (handler) handler(event.data);
-    else backlog.push(event.data);
+  receive((data) => {
+    if (handler) handler(data);
+    else backlog.push(data);
   });
   const vireo = {
     postMessage(message) {
-      window.chrome.webview.postMessage(message === undefined ? null : message);
+      send(message === undefined ? null : message);
     },
     get onmessage() {
       return handler;

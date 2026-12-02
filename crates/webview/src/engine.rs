@@ -2,23 +2,80 @@
 //! a page, and the messages that pass between it and the workspace.
 //!
 //! Commands go in through the methods of [`WebView`]; what happens in the
-//! page comes out as [`Event`]s on the channel it was created with. Both
-//! sides live on the interface's thread, since `WebView2` delivers its
-//! callbacks through that thread's message loop.
+//! page comes out as [`Event`]s on the channel it was created with. The
+//! methods are called on the interface's thread, and so are the callbacks of
+//! the systems that deliver theirs through its message loop (`WebView2` on
+//! Windows, `WKWebView` on macOS); `WebKitGTK` has a thread of its own that
+//! sends the events from there.
+//!
+//! One engine for each system: `webview2` on Windows, `wkwebview` on macOS,
+//! `webkitgtk` on Linux under X11, and a stub for everything else. What they
+//! have in common, which is every decision that needs no window, is in
+//! `serve` and `cutout`, and tested there.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod cutout;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+mod keys;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod serve;
 
 #[cfg(windows)]
 mod webview2;
 #[cfg(windows)]
 pub use webview2::WebView;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod webkitgtk;
+#[cfg(target_os = "linux")]
+pub use webkitgtk::WebView;
+
+#[cfg(target_os = "macos")]
+mod wkwebview;
+#[cfg(target_os = "macos")]
+pub use wkwebview::WebView;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod stub;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub use stub::WebView;
+
+/// The scheme of the pretend server that serves the files of an extension's panel. Windows lets
+/// the page believe it is on `https`; `WKWebView` and `WebKitGTK` can only serve a scheme of their
+/// own, so there it is `vireo-ext`.
+pub const PANEL_SCHEME: &str = if cfg!(windows) { "https" } else { "vireo-ext" };
+
+/// What is missing when [`Failure::RuntimeMissing`] is reported, and where to get it.
+#[derive(Debug, Clone, Copy)]
+pub struct Runtime {
+    /// What a page needs, to finish "This page needs …".
+    pub needs: &'static str,
+    /// A button that takes the user to it, as its label and address, where there is a download.
+    pub get: Option<(&'static str, &'static str)>,
+}
+
+/// What to tell the user when [`Failure::Wayland`] is reported.
+pub const WAYLAND_HELP: &str = "Vireo shows a page in a window inside its own, which Wayland does not allow. Start Vireo with WAYLAND_DISPLAY unset to run it through XWayland, where pages work.";
+
+/// The web view's runtime on this system.
+pub const RUNTIME: Runtime = if cfg!(windows) {
+    Runtime {
+        needs: "the Microsoft Edge WebView2 runtime, which comes with Windows 11 and Edge.",
+        get: Some((
+            "Get WebView2",
+            "https://developer.microsoft.com/microsoft-edge/webview2/",
+        )),
+    }
+} else {
+    Runtime {
+        needs: "WebKitGTK 4.1. Install it with your package manager: libwebkit2gtk-4.1-0 on Debian and Ubuntu, webkit2gtk4.1 on Fedora, webkit2gtk-4.1 on Arch.",
+        get: None,
+    }
+};
 
 /// A rectangle in physical pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -104,10 +161,14 @@ pub type Chords = HashSet<Chord>;
 /// Why no page can be shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-    /// The Edge `WebView2` runtime is not installed.
+    /// The system's web view is not installed: the Edge `WebView2` runtime, or `WebKitGTK`. See
+    /// [`RUNTIME`].
     RuntimeMissing,
     /// This platform has no web view.
     Unsupported,
+    /// The window is a Wayland one, and Wayland does not let a window show a page inside it: the
+    /// page would need a surface of its own, which the compositor places where it likes.
+    Wayland,
     /// Something else went wrong, as the system described it.
     Other(String),
 }
@@ -173,7 +234,9 @@ pub struct Panel {
 /// What a web view is made with.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// The window it is a child of, as the platform names it.
+    /// The window it is a child of, as the platform names it: the `HWND` on Windows, the `NSView`
+    /// of the window on macOS, the X11 window on Linux. Zero where the window has none, as a
+    /// Wayland window does not.
     pub parent: isize,
     /// The folder that holds the cookies, cache and storage of every page it
     /// shows, kept apart from any other browser's.

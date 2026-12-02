@@ -2,11 +2,11 @@
 //! decide without one.
 //!
 //! GPUI draws no web content, so the page is shown by the operating
-//! system's own web view: Microsoft `WebView2` on Windows, hosted in a child
-//! window that follows a rectangle of the interface ([`engine`]). Every other
-//! platform gets a stub that reports the web view as unavailable, so the
-//! workspace builds the same everywhere and only [`engine::WebView::create`]
-//! tells them apart.
+//! system's own web view, in a window or a view that follows a rectangle of
+//! the interface ([`engine`]): Microsoft `WebView2` on Windows, `WKWebView`
+//! on macOS and `WebKitGTK` on Linux under X11. Every other platform gets a
+//! stub that reports the web view as unavailable, so the workspace builds the
+//! same everywhere and only [`engine::WebView::create`] tells them apart.
 //!
 //! Everything that is a decision rather than a window lives in plain modules
 //! that are tested without a window: [`address`] turns what was typed into an
@@ -25,5 +25,6 @@ pub mod recent;
 pub mod route;
 
 pub use engine::{
-    Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Panel, Rect, WebView,
+    Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, PANEL_SCHEME, Panel, RUNTIME,
+    Rect, Runtime, WAYLAND_HELP, WebView,
 };

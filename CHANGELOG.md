@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The browser tab, the device preview and the web pages of extensions on macOS and Linux. macOS shows them with the system's WKWebView in a view of the window; Linux with WebKitGTK 4.1 in a GTK window embedded in the window, in an X11 session (a Wayland window cannot hold another one, so there the page says so and `env -u WAYLAND_DISPLAY vireo` runs Vireo through XWayland). Vireo still starts without WebKitGTK: its libraries are opened when the first page is, and the page says what to install. The pages are cut where menus, toasts and the palette open over them, follow the theme, and a panel's bridge, its files and its rules are those of Windows; the pretend server of a panel is `vireo-ext://` there. Without a touch screen or density (DPR) to pretend to have, no page icon and no picture while a dialog covers the page. Written without a Mac or a Linux desktop to try them on.
+
 ## [0.29.0] - 2026-12-02
 
 The extension platform, and a large set of tools built into the editor.

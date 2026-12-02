@@ -19,9 +19,13 @@ What Vireo needs from the system:
   * a Secret Service provider such as GNOME Keyring or KWallet, to remember the
     passwords of remote connections; without one they are asked for each time
   * Git, when you open a repository, for what Vireo does not do itself
+  * WebKitGTK 4.1, for the browser tab and the web pages of extensions (optional, see below)
 
 Vireo does not update itself on Linux: when a newer version is out it says so,
 and you download it from https://github.com/Jchnc/vireo/releases.
 
-The browser tab and the web pages of extensions need a web view that Vireo does
-not have on Linux yet; links open in your own browser instead.
+The browser tab and the web pages of extensions are shown by WebKitGTK 4.1, which
+Vireo looks for when the first page is opened (it starts without it): libwebkit2gtk-4.1-0
+on Debian and Ubuntu, webkit2gtk4.1 on Fedora, webkit2gtk-4.1 on Arch. They work in an
+X11 session only; where Vireo runs on Wayland, links open in your own browser, and
+`env -u WAYLAND_DISPLAY vireo` runs it through XWayland, where pages work.
