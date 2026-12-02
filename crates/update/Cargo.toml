@@ -30,6 +30,9 @@ url.workspace = true
 ureq = { workspace = true, optional = true }
 zip.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 vireo-update = { path = ".", features = ["testing"] }

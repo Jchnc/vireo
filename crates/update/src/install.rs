@@ -5,13 +5,15 @@
 //! put there in `lib/vireo/packaged-by` under its prefix (`deb` for the
 //! package, `archive` for what `install.sh` installs), and on macOS the
 //! application bundle is the copy. A copy whose files the person running it
-//! may not write is never changed behind their back: its update is handed to
-//! them instead.
+//! may not write is never changed behind their back: the package of a
+//! system is installed by the system's own tools, after it asks for the
+//! right to, and what cannot be is told to the person, with what to do.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::feed::AssetKind;
+use crate::handoff;
 
 /// A file the portable build's zip carries, which tells a copy that it
 /// may replace its own files.
@@ -43,10 +45,20 @@ pub enum Flavor {
     /// An application bundle of macOS, in a folder the person running it
     /// may write: an update replaces the bundle.
     Bundle,
-    /// A copy that cannot replace itself, such as the `.deb`'s, whose files
-    /// belong to the system, or an application of a folder that is not the
-    /// person's. An update of this kind of file is downloaded and checked,
-    /// and then handed to the person to install.
+    /// The `.deb`'s copy, whose files belong to the system: an update is
+    /// installed by the system's package tools, which ask for the right to
+    /// (see [`handoff::privilege`]).
+    Package,
+    /// An application of macOS in a place Vireo cannot update: a folder that
+    /// is not the person's, or the temporary one that the system runs an
+    /// application from when it was opened straight from where it was
+    /// downloaded (see [`is_translocated`]). Moving it once to the
+    /// Applications folder is all it takes.
+    Misplaced,
+    /// A copy that cannot replace itself, such as one that the system's tools
+    /// would have to install and that has none to ask with, or an archive
+    /// that root put in `/usr/local`. An update of this kind of file is
+    /// downloaded and checked, and then handed to the person to install.
     Manual(AssetKind),
     /// Built from the sources, or put together some other way: it hears of
     /// updates but leaves its files alone.
@@ -89,8 +101,9 @@ impl Flavor {
             Self::Portable => Some(AssetKind::Portable),
             Self::Archive => Some(AssetKind::Archive),
             Self::Bundle => Some(AssetKind::Bundle),
+            Self::Package => Some(AssetKind::Package),
             Self::Manual(kind) => Some(kind),
-            Self::Unmanaged => None,
+            Self::Misplaced | Self::Unmanaged => None,
         }
     }
 
@@ -99,7 +112,7 @@ impl Flavor {
     pub fn replaces_itself(self) -> bool {
         matches!(
             self,
-            Self::Installed | Self::Portable | Self::Archive | Self::Bundle
+            Self::Installed | Self::Portable | Self::Archive | Self::Bundle | Self::Package
         )
     }
 
@@ -110,7 +123,11 @@ impl Flavor {
         match self {
             Self::Portable | Self::Archive => exe.parent().map(Path::to_path_buf),
             Self::Bundle => bundle_of(exe)?.parent().map(Path::to_path_buf),
-            Self::Installed | Self::Manual(_) | Self::Unmanaged => None,
+            Self::Installed
+            | Self::Package
+            | Self::Misplaced
+            | Self::Manual(_)
+            | Self::Unmanaged => None,
         }
     }
 }
@@ -125,6 +142,8 @@ pub(crate) struct Around {
     pub writable: bool,
     /// Whether the system keeps its programs with `dpkg`.
     pub dpkg: bool,
+    /// Whether there is a way to ask for the right to install a package.
+    pub privilege: bool,
 }
 
 impl Around {
@@ -136,6 +155,7 @@ impl Around {
                 .map(|text| text.trim().to_owned()),
             writable: exe.parent().is_some_and(is_writable),
             dpkg: Path::new("/var/lib/dpkg/status").is_file(),
+            privilege: handoff::privilege().is_some(),
         }
     }
 }
@@ -161,12 +181,21 @@ pub(crate) fn marker_paths(exe: &Path) -> Vec<PathBuf> {
 /// `dpkg`, and else it was built or put there by somebody who looks after it.
 pub(crate) fn linux(exe: &Path, around: &Around) -> Flavor {
     match around.marker.as_deref() {
-        Some(PACKAGED_BY_DEB) => Flavor::Manual(AssetKind::Package),
+        Some(PACKAGED_BY_DEB) => package(around),
         Some(PACKAGED_BY_ARCHIVE) if around.writable => Flavor::Archive,
         Some(PACKAGED_BY_ARCHIVE) => Flavor::Manual(AssetKind::Archive),
-        None if around.dpkg && in_system_folders(exe) => Flavor::Manual(AssetKind::Package),
+        None if around.dpkg && in_system_folders(exe) => package(around),
         // The package of another system, whose own tools update it, or no package at all.
         Some(_) | None => Flavor::Unmanaged,
+    }
+}
+
+/// The flavor of a copy that a `.deb` installed.
+fn package(around: &Around) -> Flavor {
+    if around.privilege {
+        Flavor::Package
+    } else {
+        Flavor::Manual(AssetKind::Package)
     }
 }
 
@@ -183,11 +212,20 @@ pub(crate) fn macos(exe: &Path, writable: impl Fn(&Path) -> bool) -> Flavor {
     else {
         return Flavor::Unmanaged;
     };
-    if writable(&parent) {
+    if writable(&parent) && !is_translocated(exe) {
         Flavor::Bundle
     } else {
-        Flavor::Manual(AssetKind::Bundle)
+        Flavor::Misplaced
     }
+}
+
+/// Whether the system runs the application of `exe` from a temporary, read-only
+/// copy: App Translocation does that for an application that was opened from
+/// where it was downloaded, and never moved. Replacing it would change the copy
+/// in the temporary folder and not the one the person has.
+pub fn is_translocated(exe: &Path) -> bool {
+    exe.components()
+        .any(|part| part.as_os_str() == "AppTranslocation")
 }
 
 /// The application bundle that holds the program `exe`, as in
@@ -237,10 +275,12 @@ mod tests {
         assert_eq!(Flavor::Portable.asset_kind(), Some(AssetKind::Portable));
         assert_eq!(Flavor::Archive.asset_kind(), Some(AssetKind::Archive));
         assert_eq!(Flavor::Bundle.asset_kind(), Some(AssetKind::Bundle));
+        assert_eq!(Flavor::Package.asset_kind(), Some(AssetKind::Package));
         assert_eq!(
             Flavor::Manual(AssetKind::Package).asset_kind(),
             Some(AssetKind::Package)
         );
+        assert_eq!(Flavor::Misplaced.asset_kind(), None);
         assert_eq!(Flavor::Unmanaged.asset_kind(), None);
     }
 
@@ -251,10 +291,15 @@ mod tests {
             Flavor::Portable,
             Flavor::Archive,
             Flavor::Bundle,
+            Flavor::Package,
         ] {
             assert!(flavor.replaces_itself(), "{flavor:?}");
         }
-        for flavor in [Flavor::Manual(AssetKind::Package), Flavor::Unmanaged] {
+        for flavor in [
+            Flavor::Manual(AssetKind::Package),
+            Flavor::Misplaced,
+            Flavor::Unmanaged,
+        ] {
             assert!(!flavor.replaces_itself(), "{flavor:?}");
         }
     }
@@ -264,6 +309,7 @@ mod tests {
             marker: marker.map(str::to_owned),
             writable,
             dpkg,
+            privilege: true,
         }
     }
 
@@ -274,14 +320,26 @@ mod tests {
         for writable in [false, true] {
             assert_eq!(
                 linux(exe, &around(Some("deb"), writable, true)),
-                Flavor::Manual(AssetKind::Package)
+                Flavor::Package
             );
         }
     }
 
     #[test]
+    fn a_deb_without_a_way_to_ask_for_rights_is_installed_by_hand() {
+        let without = Around {
+            privilege: false,
+            ..around(Some("deb"), false, true)
+        };
+        assert_eq!(
+            linux(Path::new("/usr/bin/vireo"), &without),
+            Flavor::Manual(AssetKind::Package)
+        );
+    }
+
+    #[test]
     fn a_deb_without_a_marker_is_known_by_its_folder_and_dpkg() {
-        let package = Flavor::Manual(AssetKind::Package);
+        let package = Flavor::Package;
         let none = around(None, false, true);
         assert_eq!(linux(Path::new("/usr/bin/vireo"), &none), package);
         assert_eq!(linux(Path::new("/usr/lib/vireo/vireo"), &none), package);
@@ -380,12 +438,25 @@ mod tests {
         assert_eq!(macos(exe, |_| true), Flavor::Bundle);
         assert_eq!(
             macos(exe, |dir| dir != Path::new("/Applications")),
-            Flavor::Manual(AssetKind::Bundle)
+            Flavor::Misplaced
         );
         assert_eq!(
             macos(Path::new("/tmp/target/release/vireo"), |_| true),
             Flavor::Unmanaged
         );
+    }
+
+    #[test]
+    fn an_application_run_from_a_translocated_copy_is_misplaced() {
+        let exe = Path::new(
+            "/private/var/folders/x/T/AppTranslocation/6B1D/d/Vireo.app/Contents/MacOS/vireo",
+        );
+        assert!(is_translocated(exe));
+        // Writable or not, replacing the temporary copy would change nothing the person has.
+        assert_eq!(macos(exe, |_| true), Flavor::Misplaced);
+        assert!(!is_translocated(Path::new(
+            "/Applications/Vireo.app/Contents/MacOS/vireo"
+        )));
     }
 
     #[test]
@@ -399,7 +470,7 @@ mod tests {
             Flavor::Archive.swap_dir(Path::new("/home/ada/.local/bin/vireo")),
             Some(PathBuf::from("/home/ada/.local/bin"))
         );
-        assert_eq!(Flavor::Manual(AssetKind::Bundle).swap_dir(exe), None);
+        assert_eq!(Flavor::Misplaced.swap_dir(exe), None);
         assert_eq!(Flavor::Unmanaged.swap_dir(exe), None);
     }
 

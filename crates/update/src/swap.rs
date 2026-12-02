@@ -10,6 +10,12 @@
 //! steps taken are undone, so a copy is never left half old and half new. A
 //! small helper runs the plan once Vireo has quit, and starts Vireo again
 //! afterwards.
+//!
+//! The same helper also runs a program to its end instead of moving files: the
+//! installer of Windows, or the system's package installer on Linux. Either
+//! way, whether the update worked or not, it starts Vireo again, and says
+//! what went wrong in a log that the next start tells the person about, so a
+//! failed update leaves the old version running and launchable.
 
 use std::ffi::OsString;
 use std::fs;
@@ -47,6 +53,16 @@ const OPEN: &str = "/usr/bin/open";
 /// How long the helper waits for Vireo to let go of its program.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// A program the helper runs to its end, in place of moving files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    /// What to run.
+    pub path: PathBuf,
+    /// Its arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
 /// What the unpacked files are moved as.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +97,18 @@ pub struct SwapPlan {
     pub relaunch_args: Vec<PathBuf>,
     /// Where to write what went wrong, if anything did.
     pub log: Option<PathBuf>,
+    /// A program to run to its end instead of moving files, once Vireo has
+    /// quit: the installer, which does the work itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Program>,
+    /// Whether to start the program again when it is done. A person who
+    /// updates from a terminal does not want a window to open.
+    #[serde(default = "restart_by_default")]
+    pub restart: bool,
+}
+
+fn restart_by_default() -> bool {
+    true
 }
 
 /// One move of the swap.
@@ -128,6 +156,8 @@ impl SwapPlan {
             relaunch: install_dir.join(name),
             relaunch_args: Vec::new(),
             log,
+            command: None,
+            restart: true,
         })
     }
 
@@ -147,6 +177,26 @@ impl SwapPlan {
             relaunch: exe.to_path_buf(),
             relaunch_args: Vec::new(),
             log,
+            command: None,
+            restart: true,
+        })
+    }
+
+    /// A plan that has the helper run `command` to its end, once Vireo has
+    /// quit, and start the program `exe` again: an installer updates the
+    /// copy by itself.
+    pub fn run_command(command: Program, exe: &Path, log: Option<PathBuf>) -> Result<Self> {
+        let install_dir = parent_of(exe)?.to_path_buf();
+        Ok(Self {
+            staged_dir: install_dir.join(STAGING_DIR),
+            install_dir,
+            units: Units::Files,
+            running: None,
+            relaunch: exe.to_path_buf(),
+            relaunch_args: Vec::new(),
+            log,
+            command: Some(command),
+            restart: true,
         })
     }
 
@@ -186,6 +236,8 @@ impl SwapPlan {
             relaunch: PathBuf::from(OPEN),
             relaunch_args: vec![PathBuf::from("-n"), bundle.to_path_buf()],
             log,
+            command: None,
+            restart: true,
         })
     }
 
@@ -222,6 +274,15 @@ impl SwapPlan {
         }
     }
 
+    /// Does what the plan says: runs its program to the end, or makes the
+    /// swap.
+    pub fn execute(&self) -> Result<()> {
+        match &self.command {
+            Some(command) => run_to_end(command),
+            None => self.run(),
+        }
+    }
+
     /// Makes the swap, or leaves the copy as it was if any move fails; then
     /// removes the backups and the unpacked files.
     pub fn run(&self) -> Result<()> {
@@ -236,6 +297,42 @@ impl SwapPlan {
         let _ = fs::remove_dir_all(&self.staged_dir);
         Ok(())
     }
+}
+
+/// Runs `program` and waits for it. A program that fails has its own words
+/// for it on its error output, which the person gets to read.
+fn run_to_end(program: &Program) -> Result<()> {
+    let output = Command::new(&program.path)
+        .args(&program.args)
+        .stdin(Stdio::null())
+        .output()
+        .context(|| format!("could not start {}", program.path.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let said = said.trim();
+    let name = Path::new(program.path.file_name().unwrap_or(program.path.as_os_str()))
+        .display()
+        .to_string();
+    Err(Error::Install(if said.is_empty() {
+        format!("{name} ended with {}", output.status)
+    } else {
+        format!("{name} ended with {}: {}", output.status, tail(said, 400))
+    }))
+}
+
+/// The last `max` characters of `text`.
+fn tail(text: &str, max: usize) -> &str {
+    let count = text.chars().count();
+    if count <= max {
+        return text;
+    }
+    let start = text
+        .char_indices()
+        .nth(count - max)
+        .map_or(0, |(index, _)| index);
+    &text[start..]
 }
 
 /// Makes the moves in order, and takes back those made if one fails.
@@ -375,6 +472,15 @@ fn files_below(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// What the helper wrote of an update that failed, at `log`, if it did; the
+/// file is removed, so the person is told once.
+pub fn take_failure(log: &Path) -> Option<String> {
+    let text = fs::read_to_string(log).ok()?;
+    let _ = fs::remove_file(log);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 /// Removes what an update that was cut short left in `install_dir`: backups
 /// and unpacked files. Call it as Vireo starts.
 pub fn clear_leftovers(install_dir: &Path) {
@@ -470,19 +576,21 @@ pub fn run_helper(args: &[OsString]) -> Option<i32> {
         }
     };
     wait_until_free(plan.running.as_ref().unwrap_or(&plan.relaunch));
-    let outcome = plan.run();
+    let outcome = plan.execute();
     if let Err(err) = &outcome {
         warn!("the update failed: {err}");
         if let Some(log) = &plan.log {
-            let _ = fs::write(log, format!("The update could not be applied: {err}\n"));
+            let _ = fs::write(log, format!("{err}\n"));
         }
     }
     // Whether it worked or not, the user gets their editor back.
-    let mut command = Command::new(&plan.relaunch);
-    command.args(&plan.relaunch_args);
-    detach(&mut command);
-    if let Err(err) = command.spawn() {
-        warn!("could not start {}: {err}", plan.relaunch.display());
+    if plan.restart {
+        let mut command = Command::new(&plan.relaunch);
+        command.args(&plan.relaunch_args);
+        detach(&mut command);
+        if let Err(err) = command.spawn() {
+            warn!("could not start {}: {err}", plan.relaunch.display());
+        }
     }
     Some(i32::from(outcome.is_err()))
 }
@@ -900,6 +1008,11 @@ mod tests {
             relaunch: PathBuf::from("C:/Apps/Vireo/vireo.exe"),
             relaunch_args: vec![PathBuf::from("-n")],
             log: Some(PathBuf::from("C:/Users/me/update.log")),
+            command: Some(Program {
+                path: PathBuf::from("C:/Temp/Setup.exe"),
+                args: vec!["/VERYSILENT".to_owned()],
+            }),
+            restart: false,
         };
         let text = serde_json::to_string(&plan).expect("text");
         assert_eq!(
@@ -920,6 +1033,64 @@ mod tests {
         assert_eq!(plan.units, Units::Files);
         assert_eq!(plan.running, None);
         assert_eq!(plan.relaunch_args, Vec::<PathBuf>::new());
+        assert_eq!(plan.command, None);
+        assert!(plan.restart);
+    }
+
+    /// A program that ends with `code` after saying `said` on its error output.
+    fn exits(code: i32, said: &str) -> Program {
+        if cfg!(windows) {
+            Program {
+                path: PathBuf::from("cmd"),
+                args: vec!["/C".into(), format!("echo {said} 1>&2 & exit {code}")],
+            }
+        } else {
+            Program {
+                path: PathBuf::from("sh"),
+                args: vec!["-c".into(), format!("echo '{said}' >&2; exit {code}")],
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_that_fails_says_why_and_one_that_works_is_quiet() {
+        run_to_end(&exits(0, "fine")).expect("it works");
+        let error = run_to_end(&exits(3, "no space left")).expect_err("it fails");
+        assert!(matches!(error, Error::Install(_)), "{error}");
+        assert!(error.to_string().contains("no space left"), "{error}");
+        let missing = Program {
+            path: PathBuf::from("vireo-no-such-installer"),
+            args: Vec::new(),
+        };
+        assert!(run_to_end(&missing).is_err());
+    }
+
+    #[test]
+    fn the_helper_runs_the_program_of_a_plan_and_reports_a_failure_in_the_log() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let exe = dir.path().join("vireo.exe");
+        fs::write(&exe, "old").expect("a program");
+        let log = dir.path().join("update.log");
+        let mut plan =
+            SwapPlan::run_command(exits(3, "disk full"), &exe, Some(log.clone())).expect("a plan");
+        plan.restart = false;
+        let file = dir.path().join("plan.json");
+        fs::write(&file, serde_json::to_string(&plan).expect("text")).expect("a plan");
+        let code = run_helper(&[OsString::from(HELPER_FLAG), file.clone().into_os_string()]);
+        assert_eq!(code, Some(1));
+        let said = take_failure(&log).expect("a failure");
+        assert!(said.contains("disk full"), "{said}");
+        // Told once.
+        assert_eq!(take_failure(&log), None);
+        assert_eq!(read(&exe), "old", "the copy is as it was");
+
+        plan.command = Some(exits(0, "fine"));
+        fs::write(&file, serde_json::to_string(&plan).expect("text")).expect("a plan");
+        assert_eq!(
+            run_helper(&[OsString::from(HELPER_FLAG), file.into_os_string()]),
+            Some(0)
+        );
+        assert_eq!(take_failure(&log), None);
     }
 
     #[test]

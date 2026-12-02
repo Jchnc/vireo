@@ -126,6 +126,20 @@ pub fn run_extensions_cli(args: &[std::ffi::OsString]) -> Option<i32> {
     })
 }
 
+/// Runs `vireo update`, which looks for a newer version, downloads it and installs it from a
+/// terminal, when `args` ask for it; the code it exits with, or `None` for any other start.
+pub fn run_update_cli(args: &[std::ffi::OsString]) -> Option<i32> {
+    let (first, rest) = args.split_first()?;
+    if first != "update" {
+        return None;
+    }
+    vireo_platform::console::attach_parent();
+    Some(vireo_update::cli::run(
+        rest,
+        updates::command_line_defaults(),
+    ))
+}
+
 /// Where what is learned of a Java or Kotlin project and what is built without a build tool are
 /// kept.
 pub(crate) fn jvm_cache_dir() -> std::path::PathBuf {

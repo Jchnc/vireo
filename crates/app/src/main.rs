@@ -230,7 +230,7 @@ fn serve_opened(mut opened: UnboundedReceiver<Vec<PathBuf>>, cx: &mut App) {
 
 /// Runs the ways this program is started that have no window: it says its version, shows the
 /// output of a cargo task, runs as the adapter that debugs Java and Kotlin or as the program a
-/// task of theirs runs, answers `vireo ext`, or, from another place once a portable copy has
+/// task of theirs runs, answers `vireo ext` and `vireo update`, or, from another place once a portable copy has
 /// quit, swaps the files of an update. The code it exits with, or `None` for any other start.
 fn run_without_window(args: &[OsString]) -> Option<i32> {
     print_version(args)
@@ -238,6 +238,7 @@ fn run_without_window(args: &[OsString]) -> Option<i32> {
         .or_else(|| vireo_workspace::run_jvm_adapter(args))
         .or_else(|| vireo_workspace::run_jvm_program(args))
         .or_else(|| vireo_workspace::run_extensions_cli(args))
+        .or_else(|| vireo_workspace::run_update_cli(args))
         .or_else(|| vireo_update::run_helper(args))
 }
 

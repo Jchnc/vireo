@@ -1,24 +1,132 @@
-//! Handing an update to the person, for the copies that may not replace
-//! themselves: what to run to install the file that was downloaded, and how
-//! to show it to the system.
+//! The system's own tools, for what Vireo cannot put in place itself.
 //!
-//! Vireo does not ask for a password, nor try to become another user: a
-//! package is opened with the system's own installer, which asks for what it
-//! needs, and a command is only shown.
+//! The `.deb`'s files belong to the system: an update is installed by its
+//! package tools, run with the right to write there. Vireo never asks for a
+//! password nor tries to become another user; it runs `pkexec`, which shows
+//! the desktop's own authentication dialog (or asks in the terminal when there
+//! is no desktop), or `sudo` where a terminal can answer it. Where neither
+//! exists, the person is shown the command to run themselves.
 
-use std::ffi::OsString;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
 
-use crate::error::{Context as _, Result};
 use crate::feed::AssetKind;
-use crate::swap;
+use crate::swap::Program;
 
-/// What opens a file with the program the desktop of Linux has for it.
-const LINUX_OPEN: &str = "xdg-open";
+/// The variable that names how to get the right to install a package, over
+/// what Vireo would pick: `pkexec`, `sudo`, or `none`. Tests of the update on a
+/// machine without a desktop set it to `sudo`.
+pub const PRIVILEGE_VAR: &str = "VIREO_UPDATE_PRIVILEGE";
 
-/// What opens a file, or shows it in Finder, on macOS.
-const MACOS_OPEN: &str = "/usr/bin/open";
+/// What the system's package tools are run with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Privilege {
+    /// Vireo already runs as root.
+    Root,
+    /// The authentication dialog of the desktop, polkit's `pkexec`.
+    Pkexec(PathBuf),
+    /// `sudo`, which asks in the terminal, or does not ask at all when it is
+    /// told so (see [`Self::Sudo`]'s `interactive`).
+    Sudo {
+        /// Where `sudo` is.
+        path: PathBuf,
+        /// Whether a terminal is there to ask the password in; without one
+        /// `sudo` only goes ahead when it needs none.
+        interactive: bool,
+    },
+}
+
+/// How a package can be installed on this machine, if it can.
+pub fn privilege() -> Option<Privilege> {
+    #[cfg(unix)]
+    {
+        use std::io::IsTerminal as _;
+        choose(
+            std::env::var(PRIVILEGE_VAR).ok().as_deref(),
+            rustix::process::geteuid().is_root(),
+            which,
+            std::io::stdin().is_terminal(),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// [`privilege`] for what `over` says, whether the program runs as root, the
+/// tools that `find` locates and whether a terminal is attached.
+#[cfg(any(unix, test))]
+pub(crate) fn choose(
+    over: Option<&str>,
+    root: bool,
+    find: impl Fn(&str) -> Option<PathBuf>,
+    terminal: bool,
+) -> Option<Privilege> {
+    let sudo = |find: &dyn Fn(&str) -> Option<PathBuf>| {
+        find("sudo").map(|path| Privilege::Sudo {
+            path,
+            interactive: terminal,
+        })
+    };
+    match over.map(str::trim) {
+        Some("none") => None,
+        Some("pkexec") => find("pkexec").map(Privilege::Pkexec),
+        Some("sudo") => sudo(&find),
+        _ if root => Some(Privilege::Root),
+        // A desktop has an agent for pkexec; in a terminal sudo is what the
+        // person knows.
+        _ => find("pkexec")
+            .map(Privilege::Pkexec)
+            .or_else(|| terminal.then(|| sudo(&find)).flatten()),
+    }
+}
+
+/// The first program called `name` in the folders of the `PATH`.
+#[cfg(unix)]
+fn which(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// What installs the package at `file`, run with `privilege`. The package tools
+/// run without questions of their own, and keep the settings of the files the
+/// person changed.
+pub fn package_install(privilege: &Privilege, file: &Path) -> Program {
+    let apt = [
+        "env".to_owned(),
+        "DEBIAN_FRONTEND=noninteractive".to_owned(),
+        "apt-get".to_owned(),
+        "install".to_owned(),
+        "--yes".to_owned(),
+        "-o".to_owned(),
+        "Dpkg::Options::=--force-confold".to_owned(),
+        file.to_string_lossy().into_owned(),
+    ];
+    match privilege {
+        Privilege::Root => Program {
+            path: PathBuf::from("env"),
+            args: apt[1..].to_vec(),
+        },
+        Privilege::Pkexec(path) => Program {
+            path: path.clone(),
+            args: apt.to_vec(),
+        },
+        Privilege::Sudo { path, interactive } => Program {
+            path: path.clone(),
+            args: if *interactive {
+                apt.to_vec()
+            } else {
+                // Never wait for a password nobody can type.
+                std::iter::once("-n".to_owned()).chain(apt).collect()
+            },
+        },
+    }
+}
 
 /// The command line that installs the downloaded `file` of `kind`, for a
 /// person to run in a terminal; `None` for what is not installed with one.
@@ -40,33 +148,6 @@ pub fn install_command(kind: AssetKind, file: &Path) -> Option<String> {
         }
         AssetKind::Installer | AssetKind::Portable | AssetKind::Bundle => None,
     }
-}
-
-/// The program and arguments that show `file` of `kind` to the system: a
-/// package opens in the software installer, and an application's zip is
-/// shown in Finder, where it unpacks with a double click.
-pub(crate) fn opener(kind: AssetKind, file: &Path) -> (&'static str, Vec<OsString>) {
-    let file = file.as_os_str().to_owned();
-    match kind {
-        AssetKind::Bundle => (MACOS_OPEN, vec![OsString::from("-R"), file]),
-        _ => (LINUX_OPEN, vec![file]),
-    }
-}
-
-/// Opens the downloaded `file` of `kind` for the system to show.
-pub(crate) fn open(kind: AssetKind, file: &Path) -> Result<()> {
-    let (program, args) = opener(kind, file);
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    swap::detach(&mut command);
-    command
-        .spawn()
-        .map(drop)
-        .context(|| format!("could not run {program}"))
 }
 
 /// `text` as one word of a shell: as it is when it holds nothing but what
@@ -138,13 +219,86 @@ mod tests {
         );
     }
 
+    fn tools(names: &'static [&'static str]) -> impl Fn(&str) -> Option<PathBuf> {
+        move |name| {
+            names
+                .contains(&name)
+                .then(|| PathBuf::from(format!("/usr/bin/{name}")))
+        }
+    }
+
     #[test]
-    fn a_package_opens_in_the_installer_and_a_zip_shows_in_finder() {
-        let (program, args) = opener(AssetKind::Package, Path::new("/tmp/v.deb"));
-        assert_eq!(program, "xdg-open");
-        assert_eq!(args, [OsString::from("/tmp/v.deb")]);
-        let (program, args) = opener(AssetKind::Bundle, Path::new("/tmp/v.zip"));
-        assert_eq!(program, "/usr/bin/open");
-        assert_eq!(args, [OsString::from("-R"), OsString::from("/tmp/v.zip")]);
+    fn a_desktop_asks_with_pkexec_and_a_terminal_with_sudo() {
+        let both = tools(&["pkexec", "sudo"]);
+        assert_eq!(
+            choose(None, false, &both, false),
+            Some(Privilege::Pkexec(PathBuf::from("/usr/bin/pkexec")))
+        );
+        assert_eq!(
+            choose(None, false, tools(&["sudo"]), true),
+            Some(Privilege::Sudo {
+                path: PathBuf::from("/usr/bin/sudo"),
+                interactive: true
+            })
+        );
+        // Without a desktop agent or a terminal nobody can answer.
+        assert_eq!(choose(None, false, tools(&["sudo"]), false), None);
+        assert_eq!(choose(None, false, tools(&[]), true), None);
+    }
+
+    #[test]
+    fn root_needs_nothing_and_the_variable_decides_over_the_rest() {
+        assert_eq!(
+            choose(None, true, tools(&["pkexec"]), false),
+            Some(Privilege::Root)
+        );
+        assert_eq!(
+            choose(Some("sudo"), false, tools(&["pkexec", "sudo"]), false),
+            Some(Privilege::Sudo {
+                path: PathBuf::from("/usr/bin/sudo"),
+                interactive: false
+            })
+        );
+        assert_eq!(choose(Some("none"), true, tools(&["sudo"]), true), None);
+        assert_eq!(choose(Some("pkexec"), false, tools(&["sudo"]), true), None);
+    }
+
+    #[test]
+    fn the_package_tools_run_without_questions() {
+        let file = Path::new("/tmp/vireo-update/0.30.0/Vireo-0.30.0-amd64.deb");
+        let pkexec = package_install(&Privilege::Pkexec(PathBuf::from("/usr/bin/pkexec")), file);
+        assert_eq!(pkexec.path, Path::new("/usr/bin/pkexec"));
+        assert_eq!(
+            pkexec.args[..4],
+            [
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt-get",
+                "install"
+            ]
+        );
+        assert_eq!(
+            pkexec.args.last().map(String::as_str),
+            Some("/tmp/vireo-update/0.30.0/Vireo-0.30.0-amd64.deb")
+        );
+        let root = package_install(&Privilege::Root, file);
+        assert_eq!(root.path, Path::new("env"));
+        assert_eq!(root.args[1], "apt-get");
+        let batch = package_install(
+            &Privilege::Sudo {
+                path: PathBuf::from("/usr/bin/sudo"),
+                interactive: false,
+            },
+            file,
+        );
+        assert_eq!(batch.args[0], "-n");
+        let typed = package_install(
+            &Privilege::Sudo {
+                path: PathBuf::from("/usr/bin/sudo"),
+                interactive: true,
+            },
+            file,
+        );
+        assert_eq!(typed.args[0], "env");
     }
 }
