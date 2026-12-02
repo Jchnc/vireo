@@ -24,6 +24,13 @@ pub(super) struct TestDebug {
     reader: Option<Reader>,
 }
 
+impl TestDebug {
+    /// Whether the outcomes are read from what the program prints.
+    pub(super) fn reads_output(&self) -> bool {
+        self.reader.is_some()
+    }
+}
+
 /// What a run that is debugged still has to do, once its session has ended.
 pub(in crate::workspace) struct Remaining {
     pub root: PathBuf,

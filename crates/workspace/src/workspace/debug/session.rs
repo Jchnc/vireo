@@ -34,12 +34,17 @@ use vireo_extensions::{DebugEvent, StopLocation};
 use crate::debug_console::Tone;
 use crate::debug_panel::ExceptionRow;
 use crate::workspace::Workspace;
+use crate::workspace::debug::reporting;
 
 /// How many frames of a call stack are read.
 const STACK_LEVELS: usize = 64;
 
 /// The target a session begins with, which ends the session when it does.
 const FIRST: u64 = 0;
+
+/// How long a session whose program ended is kept for the last lines the program printed, which
+/// an adapter can pass on after it said the program ended.
+const TEST_OUTPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The line the program is stopped on, in the frame looked at.
 struct Execution {
@@ -694,19 +699,14 @@ impl Workspace {
                     .console
                     .update(cx, |console, cx| console.print(&text, Tone::Note, cx));
             }
-            Event::Terminated if at.target == FIRST => {
-                // The program ended by itself: the executables of the tests that are left follow.
-                let rest = self.take_remaining_tests();
-                self.end_debug_session(true, cx);
-                if let Some(rest) = rest {
-                    self.debug_test_sessions(rest, window, cx);
-                }
-            }
+            Event::Terminated if at.target == FIRST => self.program_ended(window, cx),
             Event::Breakpoint(changed) => {
                 self.debug.breakpoints.changed(&changed.breakpoint);
                 self.sync_breakpoint_marks(cx);
                 self.sync_debug_panel(cx);
             }
+            // The adapter leaves once the program ended; the session waits for its last lines.
+            Event::AdapterExited { .. } if at.target == FIRST && self.debug.settling.is_some() => {}
             Event::AdapterExited { status, stderr } if at.target == FIRST => {
                 self.debug_adapter_exited(status, stderr, window, cx);
             }
@@ -832,6 +832,47 @@ impl Workspace {
     }
 
     /// The adapter went away while the session was on.
+    /// The program of the session ended by itself. When its output tells how the tests went,
+    /// the lines it printed last can still be on their way, so the session is kept a moment for
+    /// them; then the executables of the tests that are left follow.
+    fn program_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.debug.session.as_ref().map(|session| session.id);
+        let reading = self
+            .debug
+            .tests
+            .as_ref()
+            .is_some_and(reporting::TestDebug::reads_output);
+        if !reading || id.is_none() {
+            self.follow_ended_program(window, cx);
+            return;
+        }
+        if self.debug.settling.is_some() {
+            return;
+        }
+        self.debug.settling = id;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(TEST_OUTPUT_SETTLE).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let settled = this.debug.settling.take();
+                // Stopping, or a new session, in the meantime decided already.
+                if settled.is_some() && settled == this.debug.session.as_ref().map(|s| s.id) {
+                    this.follow_ended_program(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ends the session whose program ended, and starts the executables of the tests that are
+    /// left.
+    fn follow_ended_program(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rest = self.take_remaining_tests();
+        self.end_debug_session(true, cx);
+        if let Some(rest) = rest {
+            self.debug_test_sessions(rest, window, cx);
+        }
+    }
+
     fn debug_adapter_exited(
         &mut self,
         status: Option<i32>,

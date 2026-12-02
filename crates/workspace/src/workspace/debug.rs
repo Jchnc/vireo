@@ -112,6 +112,9 @@ pub(super) struct DebugState {
     running_in: Option<PathBuf>,
     /// The run of the Test Explorer's tests that is being debugged.
     tests: Option<reporting::TestDebug>,
+    /// The session whose program ended while its tests were read, which is kept a moment for
+    /// the last lines it printed.
+    settling: Option<u64>,
 }
 
 impl Workspace {
@@ -139,6 +142,7 @@ impl Workspace {
             test_task: None,
             running_in: None,
             tests: None,
+            settling: None,
         }
     }
 
