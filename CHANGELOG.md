@@ -15,6 +15,10 @@ Release notes on GitHub come from the section of the version in this file.
 - `vireo .` gives the terminal back at once on Linux and macOS, as it does on Windows: a release build started from a terminal runs in the background. `--foreground` keeps it in the terminal.
 - Vireo updates itself on Linux and macOS as it does on Windows. The release has one signed `feed.json` that lists the files of every system that was built, and a build that failed is only missing from it. A Linux copy that `install.sh` put in a folder you may write replaces its program with the one of the new archive in one move and starts it again; a macOS application swaps its bundle for the new one and opens it; both keep the old files until the swap is done and put them back if anything fails. A copy whose folder you may not write, such as the one a `.deb` installs or `Vireo.app` in `/Applications` without an administrator, is never changed behind your back: the update is downloaded and checked, and the toast offers Open Installer (or Show in Finder) and Copy Command with the exact command. Moving the update host takes one address: see Moving the update host in CONTRIBUTING.md.
 
+### Fixed
+
+- `vireo --version` and `vireo ext ...` print their answer in the terminal on Windows, and a script can read it: the `vireo` command waits for them instead of starting the program on its own, where the answer came after the prompt or not at all.
+
 ## [0.29.0] - 2026-12-02
 
 The extension platform, and a large set of tools built into the editor.
