@@ -126,6 +126,11 @@ const DETAIL_SHARE: f32 = 0.5;
 /// The narrowest a label is cut down to before the detail starts to give way.
 const LABEL_MIN_WIDTH: f32 = 96.0;
 
+/// How much more readily than a detail that keeps its width a label shrinks: the detail loses
+/// next to nothing until the label is at its narrowest, and then it gives way in its turn, to
+/// end in an ellipsis instead of past the end of the row.
+const LABEL_SHRINK: f32 = 64.0;
+
 /// How much taller a row with a [subtitle](ListRow::subtitle) is than one line of its size.
 const SUBTITLE_EXTRA: f32 = 16.0;
 
@@ -633,7 +638,7 @@ fn text_cells(
 /// The cell of the label: it keeps its width, or gives way to the detail, as the row asks.
 fn label_cell(label: AnyElement, detail_first: bool, has_detail: bool) -> Div {
     if detail_first {
-        truncated(div().flex_shrink_1())
+        truncated(div().flex_shrink(LABEL_SHRINK))
             .min_w(zoomed(LABEL_MIN_WIDTH))
             .child(label)
     } else if has_detail {
@@ -655,7 +660,7 @@ fn detail_cell(
     let end = align == Align::End;
     let cell = if detail_first {
         // An end-aligned detail gets there by an auto margin.
-        truncated(div().flex_shrink_0().max_w(relative(DETAIL_SHARE))).when(end, Styled::ml_auto)
+        truncated(div().flex_shrink_1().max_w(relative(DETAIL_SHARE))).when(end, Styled::ml_auto)
     } else {
         truncated(div().flex_1())
     };
