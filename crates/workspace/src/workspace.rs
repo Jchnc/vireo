@@ -136,7 +136,7 @@ use self::groups::EditorArea;
 pub(crate) use self::groups::TabKey;
 pub(crate) use self::links::init as init_links;
 use self::lsp::Lsp;
-pub(crate) use self::lsp::LspSummary;
+pub(crate) use self::lsp::{LspSummary, ServerLimit};
 use self::outline::Outlines;
 use self::project::Project;
 pub(crate) use self::project::strip_verbatim;

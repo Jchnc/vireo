@@ -308,6 +308,10 @@ impl Workspace {
             self.restricted.unlisted.remove(&root);
             self.discover_tests(&root, cx);
         }
+        // The language servers started for a folder as it was trusted, or not, are started again.
+        if self.servers_follow_trust(cx) {
+            self.lsp_restart(window, cx);
+        }
         let unread: Vec<PathBuf> = self
             .restricted
             .unread

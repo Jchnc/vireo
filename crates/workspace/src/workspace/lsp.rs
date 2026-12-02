@@ -19,6 +19,7 @@ use ropey::Rope;
 use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_extensions::{Provided, ProviderKind, Query};
 use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
+use vireo_lsp::safe::{self, Plan as SafePlan, Surroundings};
 use vireo_lsp::{
     LanguageServer, Launcher, LocalLauncher, PositionEncoding, ServerEvent, ServerOptions,
     ServerRegistry, hover_markdown, install_hint, offset_from_lsp, path_from_uri,
@@ -70,6 +71,49 @@ struct Server {
     remote: bool,
     /// When it was started, to tell one that fails at once from one that ran a while.
     started: Instant,
+    /// How it was started for a folder that was not trusted, which changes when the folder is.
+    standing: Standing,
+}
+
+/// How a server was started with respect to the trust of its folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// The folder is trusted, so the server runs whatever its project asks of it.
+    Trusted,
+    /// The folder is not, and the server runs as it always does: it runs nothing of the project.
+    Restricted,
+    /// The folder is not, and the server runs in its safe mode, described by the note.
+    Safer(&'static str),
+}
+
+impl Standing {
+    /// Whether a server started like this must be started again now that its folder is `trusted`
+    /// or not: one started for a trusted folder when it no longer is, and one limited for a
+    /// folder that is trusted now. A server that runs nothing of the project is right either way.
+    fn is_stale(self, trusted: bool) -> bool {
+        match self {
+            Self::Trusted => !trusted,
+            Self::Safer(_) => trusted,
+            Self::Restricted => false,
+        }
+    }
+}
+
+/// A server that is not started because starting it would run the project's code.
+struct Held {
+    /// The server's name.
+    server: String,
+    reason: String,
+}
+
+/// What limits a language server in a folder that is not trusted, for the status bar.
+pub(crate) struct ServerLimit {
+    /// The server's name.
+    pub server: String,
+    /// What is limited about it: what is off, or why it is not started.
+    pub what: String,
+    /// Whether it is not started at all.
+    pub held: bool,
 }
 
 impl Server {
@@ -132,6 +176,8 @@ pub(super) struct Lsp {
     servers: HashMap<ServerKey, Server>,
     /// What each server on a host is, as the host said.
     remote: HashMap<ServerKey, RemoteLookup>,
+    /// The servers not started because the folder is not trusted, and why.
+    held: HashMap<ServerKey, Held>,
     /// Servers on a host that stopped on their own and were started again.
     restarts: HashMap<ServerKey, u32>,
     /// Whether the user was told that the connection to the host is gone.
@@ -180,6 +226,8 @@ pub(crate) struct LspSummary {
     pub remote: Option<super::RemoteBadge>,
     /// A folder of the window is restricted, see [`super::restricted`].
     pub restricted: bool,
+    /// The servers that run in a safe mode, or not at all, in a folder that is restricted.
+    pub limits: Vec<ServerLimit>,
 }
 
 /// What the user is told when none of the servers for a language is installed on the host: which
@@ -279,6 +327,9 @@ impl Workspace {
             return (server.status != ServerStatus::Exited)
                 .then(|| (key, Arc::clone(&server.handle)));
         }
+        if self.lsp.held.contains_key(&key) {
+            return None;
+        }
         self.apply_extension_servers(cx);
         let root = folder.or_else(|| path.parent().map(Path::to_path_buf))?;
         if let Some(host) = self.remote_mapping(path) {
@@ -320,6 +371,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(ServerKey, Arc<LanguageServer>)> {
+        // A folder that is not trusted gets the safest start the server has, or none.
+        let plan =
+            (!crate::trust::standing(cx, root).is_trusted()).then(|| restricted_plan(config, root));
+        let (standing, safe) = match plan {
+            None => (Standing::Trusted, None),
+            Some(SafePlan::Unchanged) => (Standing::Restricted, None),
+            Some(SafePlan::Safer(safe)) => (Standing::Safer(safe.note), Some(safe)),
+            Some(SafePlan::Held(reason)) => {
+                tracing::info!(server = %config.name, %reason, "language server held back");
+                let held = Held {
+                    server: config.name.clone(),
+                    reason,
+                };
+                self.lsp.held.insert(key, held);
+                cx.notify();
+                return None;
+            }
+        };
+        let safe_init = safe
+            .as_ref()
+            .and_then(|safe| safe.initialization_options.clone());
+        let safe_settings = safe.as_ref().and_then(|safe| safe.settings.clone());
         let sender = self.lsp_events(window, cx);
         let name = key.clone();
         let generation = self.lsp.generation;
@@ -328,11 +401,17 @@ impl Workspace {
             config,
             root,
             ServerOptions {
-                initialization_options: java_debug_options(&key.language, root),
-                settings: extension_schema::server_settings(
-                    &key.language,
-                    root,
-                    &crate::extensions::debuggers(cx),
+                initialization_options: safe::merged(
+                    java_debug_options(&key.language, root),
+                    safe_init.as_ref(),
+                ),
+                settings: safe::merged(
+                    extension_schema::server_settings(
+                        &key.language,
+                        root,
+                        &crate::extensions::debuggers(cx),
+                    ),
+                    safe_settings.as_ref(),
                 ),
             },
             move |event| {
@@ -353,6 +432,7 @@ impl Workspace {
                         tasks: Vec::new(),
                         remote: vireo_remote::is_remote_path(root),
                         started: Instant::now(),
+                        standing,
                     },
                 );
                 cx.notify();
@@ -505,11 +585,12 @@ impl Workspace {
     /// Stops every language server and starts the ones the open documents
     /// need again, as after a folder change or when one stopped.
     pub(super) fn lsp_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lsp.servers.is_empty() && self.lsp.remote.is_empty() {
+        if self.lsp.servers.is_empty() && self.lsp.remote.is_empty() && self.lsp.held.is_empty() {
             return;
         }
         // What was found on the host is looked for again, as after installing a server there.
         self.lsp.remote.clear();
+        self.lsp.held.clear();
         self.lsp.restarts.clear();
         self.lsp.connection_lost_told = false;
         self.lsp.generation += 1;
@@ -1519,6 +1600,50 @@ impl Workspace {
         }));
     }
 
+    /// The servers that are limited because their folder is not trusted: the ones that run in
+    /// a safe mode and the ones held back, in a steady order.
+    fn server_limits(&self) -> Vec<ServerLimit> {
+        let mut limits: Vec<ServerLimit> = self
+            .lsp
+            .held
+            .values()
+            .map(|held| ServerLimit {
+                server: held.server.clone(),
+                what: format!("not started: {}", held.reason),
+                held: true,
+            })
+            .collect();
+        limits.extend(
+            self.lsp
+                .servers
+                .values()
+                .filter_map(|server| match server.standing {
+                    Standing::Safer(note) => Some(ServerLimit {
+                        server: server.handle.name().to_owned(),
+                        what: note.to_owned(),
+                        held: false,
+                    }),
+                    _ => None,
+                }),
+        );
+        limits.sort_by(|a, b| (&a.server, &a.what).cmp(&(&b.server, &b.what)));
+        limits.dedup_by(|a, b| a.server == b.server && a.what == b.what);
+        limits
+    }
+
+    /// Whether the trust of a folder changed since its servers were started: one is trusted now
+    /// whose servers were limited or held back, or one is not whose servers run as for a trusted
+    /// folder. Those servers are to be started again.
+    pub(super) fn servers_follow_trust(&self, cx: &App) -> bool {
+        let trusted = |root: &Path| crate::trust::standing(cx, root).is_trusted();
+        self.lsp.held.keys().any(|key| trusted(&key.root))
+            || self
+                .lsp
+                .servers
+                .iter()
+                .any(|(key, server)| server.standing.is_stale(trusted(&key.root)))
+    }
+
     /// The status bar's summary: the counts are those of the last listing,
     /// which the status bar would otherwise work out again in every frame.
     pub(super) fn lsp_summary(&self) -> LspSummary {
@@ -1552,8 +1677,26 @@ impl Workspace {
             task: None,
             remote: None,
             restricted: false,
+            limits: self.server_limits(),
         }
     }
+}
+
+/// How a server is started for the folder `root`, which is not trusted: what its safe mode is,
+/// from what the project holds.
+fn restricted_plan(config: &vireo_lsp::ServerConfig, root: &Path) -> SafePlan {
+    let local = !vireo_remote::is_remote_path(root);
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+    let exists = |path: &Path| local && path.exists();
+    safe::plan(
+        &config.name,
+        &Surroundings {
+            command: &config.command,
+            // What a host's project holds is not known from here.
+            project: local.then_some(&read as &dyn Fn(&str) -> Option<String>),
+            exists: &exists,
+        },
+    )
 }
 
 /// Where `place` is as people read it: `src/main.rs:10:16`, from `root` when it is inside it.
@@ -1742,7 +1885,20 @@ mod contribution_tests {
 
 #[cfg(test)]
 mod progress_tests {
-    use super::{ServerStatus, progress_text, shown_status};
+    use super::{ServerStatus, Standing, progress_text, shown_status};
+
+    #[test]
+    fn a_server_is_started_again_when_the_trust_of_its_folder_changes_under_it() {
+        // Started for a trusted folder, which is not any more: it ran what the project asked.
+        assert!(Standing::Trusted.is_stale(false));
+        assert!(!Standing::Trusted.is_stale(true));
+        // Started in its safe mode, and the folder is trusted now.
+        assert!(Standing::Safer("no build scripts").is_stale(true));
+        assert!(!Standing::Safer("no build scripts").is_stale(false));
+        // One that runs nothing of the project is right either way.
+        assert!(!Standing::Restricted.is_stale(true));
+        assert!(!Standing::Restricted.is_stale(false));
+    }
 
     #[test]
     fn a_server_that_answered_initialize_is_not_shown_as_starting() {
