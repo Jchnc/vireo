@@ -16,15 +16,17 @@ use vireo_ui::ActiveVireoTheme as _;
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, Styled as _, Task, Window, canvas, div,
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _, Task,
+    Window, canvas, div,
 };
+#[cfg(target_os = "linux")]
+use vireo_ui::gpui::{Div, KeyDownEvent, KeyUpEvent, Stateful};
 use vireo_ui::loading::{Spinner, after_delay};
 use vireo_ui::occlusion;
 use vireo_ui::zoom::zoomed;
 use vireo_webview::{
-    Event, Failure, Hole, Layout, Options, PANEL_SCHEME, Panel, RUNTIME, Rect, WAYLAND_HELP,
-    WebView,
+    Event, Failure, Hole, Layout, Options, PANEL_SCHEME, Panel, RUNTIME, Rect, WebView,
 };
 
 use crate::browser;
@@ -61,6 +63,9 @@ pub(crate) enum Source {
 /// A web page of an extension.
 pub(crate) struct WebPanel {
     webview: Rc<WebView>,
+    /// Where the page is drawn and where what is done to it is heard, as it is not a window.
+    #[cfg(target_os = "linux")]
+    surface: Rc<browser::surface::Surface>,
     status: Status,
     focus: FocusHandle,
     /// The CSS the page was last given, to send it again only when the theme changed.
@@ -188,10 +193,21 @@ impl WebPanel {
                 }
             }
         });
+        let focus = cx.focus_handle();
+        #[cfg(target_os = "linux")]
+        let surface = browser::surface::Surface::new(Rc::clone(&webview), focus.clone());
+        #[cfg(target_os = "linux")]
+        cx.on_release({
+            let surface = Rc::clone(&surface);
+            move |_, cx| surface.release(cx)
+        })
+        .detach();
         Self {
+            #[cfg(target_os = "linux")]
+            surface,
             webview,
             status: Status::Starting,
-            focus: cx.focus_handle(),
+            focus,
             theme,
             loaded: false,
             waiting: Vec::new(),
@@ -253,6 +269,9 @@ impl WebPanel {
                 });
             }
             Event::Focus(true) => window.focus(&self.focus, cx),
+            #[cfg(target_os = "linux")]
+            Event::Cursor(cursor) => self.surface.set_cursor(cursor),
+            Event::Copied(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::CloseRequested => cx.emit(WebPanelEvent::Close),
             Event::NewWindow(url) if url.starts_with("http://") || url.starts_with("https://") => {
                 vireo_ui::link::open(&url, cx);
@@ -267,6 +286,11 @@ impl WebPanel {
 #[allow(clippy::cast_possible_truncation)]
 fn device_pixels(logical: f32, scale: f32) -> i32 {
     (logical * scale).round() as i32
+}
+
+/// The zoom the page is drawn at: the window's, as the interface is.
+fn zoom() -> f64 {
+    f64::from(vireo_ui::zoom::factor())
 }
 
 /// Puts the window of the page over `bounds`, and cuts away what the interface draws over it.
@@ -293,12 +317,29 @@ fn place(
     webview.set_layout(&Layout {
         bounds: rect(bounds),
         visible,
-        // The page is drawn at the zoom of the window, as the interface is.
-        zoom: f64::from(vireo_ui::zoom::factor()),
+        zoom: zoom(),
         viewport: None,
         dpi: f64::from(scale),
         holes,
     });
+}
+
+#[cfg(target_os = "linux")]
+impl WebPanel {
+    /// Lets the page hear the keyboard, which the interface hears first where it draws the page.
+    fn hear_keys(panel: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        panel
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.focus.is_focused(window) && this.surface.key_down(event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, _| {
+                if this.focus.is_focused(window) {
+                    this.surface.key_up(event);
+                }
+            }))
+    }
 }
 
 impl Render for WebPanel {
@@ -307,6 +348,8 @@ impl Render for WebPanel {
         let theme = cx.theme().clone();
         let showing = self.status == Status::Ready;
         let webview = Rc::clone(&self.webview);
+        #[cfg(target_os = "linux")]
+        let surface = Rc::clone(&self.surface);
         let note = |icon: IconName, title: &str, detail: &str| {
             v_flex()
                 .gap(zoomed(6.0))
@@ -342,14 +385,6 @@ impl Render for WebPanel {
                 )
                 .into_any_element(),
             ),
-            Status::Failed(Failure::Wayland) => Some(
-                note(
-                    IconName::Globe,
-                    "Web pages are not available on Wayland",
-                    WAYLAND_HELP,
-                )
-                .into_any_element(),
-            ),
             Status::Failed(Failure::Unsupported) => Some(
                 note(
                     IconName::Globe,
@@ -376,9 +411,10 @@ impl Render for WebPanel {
             ),
             Status::Ready => None,
         };
-        div()
-            .id("web-panel")
-            .track_focus(&self.focus)
+        let panel = div().id("web-panel").track_focus(&self.focus);
+        #[cfg(target_os = "linux")]
+        let panel = Self::hear_keys(panel, cx);
+        panel
             .relative()
             .size_full()
             .bg(browser::background(cx))
@@ -393,7 +429,11 @@ impl Render for WebPanel {
             .child(
                 canvas(
                     |bounds, _, _| bounds,
-                    move |_, bounds, window, cx| place(&webview, showing, bounds, window, cx),
+                    move |_, bounds, window, cx| {
+                        place(&webview, showing, bounds, window, cx);
+                        #[cfg(target_os = "linux")]
+                        surface.paint(bounds, zoom(), showing, window);
+                    },
                 )
                 .absolute()
                 .size_full(),

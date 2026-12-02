@@ -135,18 +135,22 @@ fn run() {
     }
 }
 
-/// Starts GTK on this thread, on X11 only: the page is a window inside GPUI's, which only an X
-/// window can be.
+/// Starts GTK on this thread, on the display the session has: a Wayland one or an X11 one. The page
+/// is drawn in a window that is never shown (see [`super`]), so it does not matter which; GTK
+/// only needs a display to exist for its input, clipboard and fonts.
 fn init(api: &'static Api) -> Result<(), Failure> {
+    // The page is read back from memory, so the renderer is told to draw it there: its way of
+    // sharing buffers with the compositor is for a window that is shown, and is not what a page that
+    // is read as pixels is helped by. What the user set is left as it is.
+    // SAFETY: the strings are terminated, and GLib copies them; no other thread reads the
+    // environment yet.
+    unsafe { (api.setenv)(c"WEBKIT_DISABLE_DMABUF_RENDERER".as_ptr(), c"1".as_ptr(), 0) };
     // SAFETY: this is the first call into GTK, from the thread that will run its loop; the
-    // arguments are the ones the functions take, where null means no command line.
-    let opened = unsafe {
-        (api.allow_backends)(c"x11".as_ptr());
-        (api.gtk_init)(std::ptr::null_mut(), std::ptr::null_mut())
-    };
+    // arguments are the ones the function takes, where null means no command line.
+    let opened = unsafe { (api.gtk_init)(std::ptr::null_mut(), std::ptr::null_mut()) };
     if opened == 0 {
         return Err(Failure::Other(
-            "GTK could not open the display of the window".to_owned(),
+            "GTK could not open the display of the session".to_owned(),
         ));
     }
     Ok(())

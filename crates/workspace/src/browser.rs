@@ -13,6 +13,8 @@ mod home;
 mod page;
 mod responsive;
 mod ruler;
+#[cfg(target_os = "linux")]
+pub(crate) mod surface;
 mod toolbar;
 
 use std::path::PathBuf;
@@ -32,6 +34,8 @@ use vireo_ui::gpui::{
     Image, ImageFormat, InteractiveElement as _, IntoElement, Keystroke, Modifiers,
     ParentElement as _, Render, Styled as _, Subscription, Task, Window, actions,
 };
+#[cfg(target_os = "linux")]
+use vireo_ui::gpui::{KeyDownEvent, KeyUpEvent};
 use vireo_ui::occlusion::{self, Watch};
 use vireo_webview::address;
 use vireo_webview::dev_server::DevServer;
@@ -141,6 +145,9 @@ pub(crate) struct BrowserView {
     address: Entity<InputState>,
     /// The page's own focus, which the keyboard is on while it is in the page.
     page_focus: FocusHandle,
+    /// Where the page is drawn and where what is done to it is heard, as it is not a window.
+    #[cfg(target_os = "linux")]
+    surface: Rc<surface::Surface>,
     /// The frame of a device the page is shown in, while responsive mode is on.
     frame: Option<Frame>,
     /// How the page was last made to look like a device.
@@ -233,6 +240,14 @@ impl BrowserView {
             cx.new(|cx| InputState::new(window, cx)),
         );
         let page_focus = cx.focus_handle();
+        #[cfg(target_os = "linux")]
+        let surface = surface::Surface::new(Rc::clone(&webview), page_focus.clone());
+        #[cfg(target_os = "linux")]
+        cx.on_release({
+            let surface = Rc::clone(&surface);
+            move |_, cx| surface.release(cx)
+        })
+        .detach();
         let mut subscriptions = vec![
             cx.subscribe_in(&address, window, Self::address_event),
             cx.subscribe_in(&width, window, Self::size_event),
@@ -258,6 +273,8 @@ impl BrowserView {
             loading: false,
             reach: (false, false),
             address,
+            #[cfg(target_os = "linux")]
+            surface,
             page_focus,
             frame: None,
             emulated: None,
@@ -385,6 +402,13 @@ impl BrowserView {
             Event::Focus(false) | Event::Message(_) => {}
             Event::CloseRequested => cx.emit(BrowserEvent::Close),
             Event::Snapshot(picture) => self.take_picture(picture),
+            #[cfg(target_os = "linux")]
+            Event::Cursor(cursor) => self.surface.set_cursor(cursor),
+            // The page is painted again, which takes the picture; there is no more to do.
+            #[cfg(not(target_os = "linux"))]
+            Event::Cursor(_) => {}
+            Event::Copied(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Event::Frame => {}
         }
         cx.notify();
     }
@@ -688,7 +712,7 @@ impl Render for BrowserView {
             )
         });
         let toolbar = self.render_toolbar(window, cx);
-        v_flex()
+        let tab = v_flex()
             .id("browser")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.page_focus)
@@ -714,11 +738,26 @@ impl Render for BrowserView {
             }))
             .on_action(cx.listener(|this, _: &CopyAddress, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(this.url.clone()));
+            }));
+        // Where the page is a window of its own it hears the keyboard itself, and the interface
+        // hears of the pointer only when it goes down outside it, which takes the keyboard back.
+        // Where the interface draws the page, both are the interface's to hand over.
+        #[cfg(not(target_os = "linux"))]
+        let tab =
+            tab.capture_any_mouse_down(cx.listener(|this, _, _, _| this.webview.release_focus()));
+        #[cfg(target_os = "linux")]
+        let tab = tab
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.page_focus.is_focused(window) && this.surface.key_down(event, cx) {
+                    cx.stop_propagation();
+                }
             }))
-            // The pointer going down anywhere outside the page takes the keyboard back
-            // from it; presses in the page itself never get here.
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.webview.release_focus()))
-            .child(toolbar)
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, _| {
+                if this.page_focus.is_focused(window) {
+                    this.surface.key_up(event);
+                }
+            }));
+        tab.child(toolbar)
             .when_some(responsive, |tab, (bar, ruler)| tab.child(bar).child(ruler))
             .child(self.render_page(cx))
     }
