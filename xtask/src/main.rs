@@ -2,6 +2,7 @@ mod changelog;
 mod dist;
 mod icon;
 mod keys;
+mod perf;
 mod tools;
 
 use std::env;
@@ -13,7 +14,7 @@ use anyhow::{Context, Result, bail};
 
 const TARGET_WARN_BYTES: u64 = 10 * GIB;
 const GIB: u64 = 1 << 30;
-const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean            reclaim disk space (stale build artifacts, git objects)\n  bench [crate]    run the benchmarks and timing reports, of one crate if named\n  dist [options]   build the release of this system: on Windows a portable zip, an installer\n                   and the update feed, on Linux an archive, on macOS a zipped app\n                   (--version V, --sign-key FILE, --notes FILE, --notes-url URL,\n                   --assets-url URL, --skip-installer, --target TRIPLE)\n  changelog V      print the CHANGELOG.md section of version V, the notes of its release\n  icon             draw crates/app/resources/vireo.ico from the SVG files beside it\n  keygen DIR       make the key pair that signs updates, in a folder outside the repository";
+const USAGE: &str = "usage: cargo xtask <command>\n\ncommands:\n  clean            reclaim disk space (stale build artifacts, git objects)\n  bench [crate]    run the benchmarks and timing reports, of one crate if named\n  dist [options]   build the release of this system: on Windows a portable zip, an installer\n                   and the update feed, on Linux an archive, on macOS a zipped app\n                   (--version V, --sign-key FILE, --notes FILE, --notes-url URL,\n                   --assets-url URL, --skip-installer, --target TRIPLE)\n  changelog V      print the CHANGELOG.md section of version V, the notes of its release\n  icon             draw crates/app/resources/vireo.ico from the SVG files beside it\n  keygen DIR       make the key pair that signs updates, in a folder outside the repository\n  perf [options]   measure the speed budgets on a release build and fail when one is exceeded\n                   (--headless, --tolerance F, --startup-runs N, --window-runs N, --large-mb N,\n                   --project DIR, --out DIR, --no-build)";
 
 /// What `cargo xtask bench` runs: Criterion benchmarks, and the ignored
 /// timing tests of code that cannot be benchmarked from outside its crate.
@@ -94,6 +95,7 @@ fn run() -> Result<()> {
         Some("changelog") => return changelog::run(&root, args.next()),
         Some("icon") => return icon::run(&root),
         Some("keygen") => return keys::run(&root, args.next().map(PathBuf::from)),
+        Some("perf") => return perf::run(&root, &target_dir(&root)?, args),
         _ => {}
     }
     let target = target_dir(&root)?;

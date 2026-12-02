@@ -183,6 +183,31 @@ cargo bench -p vireo-editor-core --bench io   # a gigabyte file; VIREO_BENCH_LAR
 - `VIREO_DEBUG_SCALE=1.25` makes a window act as if its screen were at 125 percent (any scale from 1 to 4), to check how it draws at a fractional scale without changing the settings of the system.
 - Put before and after numbers in the body of a `perf` commit. Nothing blocking, such as file reads, scans or git, belongs on the UI thread, and nothing heavy before the first frame.
 
+### Speed budgets
+
+`cargo xtask perf` checks the budgets of [ARCHITECTURE.md](ARCHITECTURE.md#performance-budgets) on a release build and fails when one is exceeded by more than a tolerance (`--tolerance`, a factor of the budget, 1.25 unless said). It builds what it needs, takes the figures, prints each beside its budget, and writes them to `target/perf/perf.json`.
+
+```sh
+cargo xtask perf                       # everything; needs a display
+cargo xtask perf --headless            # only what needs no window; what CI runs
+cargo xtask perf --tolerance 1.1       # a stricter gate, before a release
+cargo xtask perf --project ../tokio    # idle memory of another project (default: this one)
+```
+
+| Gate | Budget | How it is measured |
+| --- | --- | --- |
+| Cold start to first frame | 150 ms | Median of 15 launches of `vireo --startup-time`, after 2 that warm the caches |
+| Key press to screen | one frame at 120 Hz, 8.33 ms | 120 keys typed in a large file through the window's own key dispatch; the 95th percentile of the time from each key to the end of its frame |
+| Open a 1 GB file, first screen | 300 ms | From the open command to the first frame that draws the editor |
+| Scrolling a large file | no frame over 8.33 ms | 600 frames of 4.5 lines each; the 99th percentile of the frame time |
+| Idle memory, medium project | 150 MB | Private bytes of the process after the project is indexed and 3 seconds have passed, as a task manager lists them |
+| Idle processor | 1 percent of a core | Over 6 seconds at rest |
+| Headless: first screen, a key, steps before the first frame | as above | `vireo-perf`, which needs no window |
+
+The window gates run the program itself in a window of its own, with an empty configuration folder and `--new-instance`, so they never touch the Vireo you use; each figure is the median of 3 runs (`--window-runs`). A run is driven from inside the program by `VIREO_PERF_RUN=<report.json>` (and `VIREO_PERF_FILE=<file>`), which `xtask` sets: after the first frame it waits for the project's index, takes the figures at rest with the performance overlay off, then opens the file, scrolls it and types in it with the overlay on, writes the report and quits. Frames are timed as the overlay times them, from the start of `Workspace::render` to the last paint, so what the screen's own presentation adds is not in them. The machine should be quiet: a build running beside it makes every figure worse, and a window that is covered or minimised is not drawn at all.
+
+A figure over its budget but within the tolerance is reported and does not fail the run. CI runs the headless gates on each platform with a tolerance of 4, since a shared runner is slower and noisier than a development machine, and keeps `perf.json` as an artifact; those jobs are not part of the required `CI` check.
+
 ## Dependencies
 
 Add a dependency only when the phase that needs it begins. Every dependency must pass `cargo deny check`; GPL and AGPL licenses are not allowed. Declare shared versions in `[workspace.dependencies]`.
