@@ -1090,7 +1090,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Restricted Mode",
         title: "Restrict Folders Until Trusted",
-        description: "Keep a folder you have not trusted restricted: its tasks, debug launches, tests, project formatters and extensions in development stay off, and everything else works. A bar in the window asks whether to trust it. Turn off to trust every folder.",
+        description: "Keep a folder you have not trusted restricted: its tasks, debug launches, tests, project formatters and extensions in development stay off, language servers start in a safe mode and git runs without hooks, and everything else works. A bar in the window asks whether to trust it. Turn off to trust every folder.",
         kind: Kind::Bool,
     },
     SettingSpec {

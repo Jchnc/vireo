@@ -381,15 +381,17 @@ A folder can hold things that run: tasks, the programs a launch configuration st
 
 | What | While the folder is restricted |
 | --- | --- |
-| Tasks | Not started, from the list, the run buttons or the keys. The task list shows them faded with the reason. |
+| Tasks | Not started, from the list, the run buttons or the keys. The task list shows them faded with the reason. Cargo is not asked for the binaries of the project (`cargo metadata` reads a compiler wrapper and a toolchain from the project's own configuration), so only the commands every Cargo project has are listed until it is trusted. |
 | Debugging | No session starts, and neither do the tasks a launch configuration runs first. |
 | Tests | Not listed with the project's runners and not run; the Test Explorer says so. |
-| Project tools | The Prettier and Biome of `node_modules` are not run; Vireo's own formatters format the file. |
+| Project tools | The Prettier and Biome of `node_modules` are not run, and neither is a `prettier.config.js` or another configuration that is a program; Vireo's own formatters format the file. Explaining a problem uses the tools of your machine, not the toolchain the folder pins. |
+| Language servers | Each starts in the safest way it has, and one that has none is not started. The status bar lists them (see below). |
+| Git | Git runs without the repository's hooks, `core.fsmonitor`, and the programs its configuration names (see below). Reading the repository is not affected. |
 | Extensions in development | A folder under development inside the restricted folder does not load. |
 
 Wherever one of them is off, the reason is written where you would have pressed it: a faded list item says "Restricted mode: trust this folder to run its tasks", and a button that starts something says the same in a notice with a Trust Folder button.
 
-When a restricted folder opens, a slim bar under the title bar says so, with three choices: **Trust Folder** remembers the folder and switches everything on at once, **Keep Restricted** hides the bar for this window, and **What's limited?** opens the list above. A restricted window shows Restricted in the status bar until it is trusted; click it to manage trust. Remote folders follow the same rules, by their path under the host, and a window with several folders asks about the ones that are not trusted and runs the project code of the others.
+When a restricted folder opens, a slim bar under the title bar says so, with three choices: **Trust Folder** remembers the folder and switches everything on at once, **Keep Restricted** hides the bar for good, and **What's limited?** opens the list above. Keep Restricted is remembered for that folder (not the folders inside it), so the bar does not come back at the next launch; the Restricted chip in the status bar stays as the way back, and the Security page of the settings lists the folders you kept restricted, with a button to be asked again. A restricted window shows Restricted in the status bar until it is trusted; click it to manage trust. Remote folders follow the same rules, by their path under the host, and a window with several folders asks about the ones that are not trusted and runs the project code of the others.
 
 Trust is remembered by folder and covers the folders inside it, so trusting `D:\work` trusts every project in it. Workspace: Manage Trust… in the command palette lists the open folders that are restricted, with a choice to trust the folder or the folder around it (not the top of a drive or your home folder, which hold everything), and every folder you trust, each with Stop trusting. Workspace: Trust This Folder trusts the open folders at once. The same list is on the Security page of the settings editor, with a button to add a folder and one to remove each. It is kept in your `settings.json`:
 
@@ -402,7 +404,31 @@ Trust is remembered by folder and covers the folders inside it, so trusting `D:\
 }
 ```
 
-`workspace_trust` set to `false` trusts every folder and never asks. Both keys are the user's own: a folder's settings file cannot trust itself.
+`workspace_trust` set to `false` trusts every folder and never asks. The keys are the user's own: a folder's settings file cannot trust itself. The folders you kept restricted are in `"kept_restricted"` beside them.
+
+### Language servers while restricted
+
+A language server reads a project to understand it, and some run parts of it to do so. In a restricted folder each starts the safest way it has, and when it is trusted the servers are started again. The status bar shows a shield with the name of a server that is limited, and its tip says what is off; a server that is not started is named there with the reason.
+
+| Server | While the folder is restricted |
+| --- | --- |
+| rust-analyzer | Starts without build scripts, procedural macros and the check on save, which compile the project and so run its `build.rs`, and told to use the plain compiler rather than a wrapper from `.cargo/config.toml`. Completion and navigation work, with less knowledge of generated code and macros, and no compiler errors. |
+| typescript-language-server | Starts with the TypeScript that is installed beside it, not the `node_modules/typescript` of the project (which is the project's code). Without one beside the server it is not started. |
+| pylsp | Starts without the pylint, flake8, mypy and rope plugins, which run what the project configures, and with the environment pylsp itself runs in. |
+| Pyright, basedpyright | Not started when the project names a Python environment (`venv`, `venvPath` or `pythonPath` in `pyrightconfig.json` or `pyproject.toml`) or keeps one in `.venv` or `venv`: Pyright runs that interpreter. |
+| lua-language-server | Not started when `.luarc.json` or `.vscode/settings.json` names a plugin, which is a program. |
+| jdtls | Not started: it imports the project by running its Maven or Gradle build. |
+| gopls, clangd, luau-lsp, bash, JSON, CSS, HTML, YAML, TOML, Markdown | Start as always: they read files. |
+
+Servers on a host are limited the same way; what a host's project holds cannot be looked at from here, so the ones that need to look (Pyright, Lua) are not started there. Servers that extensions bring are the extension's, which you installed, and start as always.
+
+### Git while restricted
+
+Committing from Vireo runs the repository's hooks (`.git/hooks`, `core.hooksPath`), and a repository's configuration can name other programs. In a restricted folder git is run with those switched off by options on the command line, which win over every configuration file: no hooks, no `core.fsmonitor`, and each program the repository's own configuration names (`core.sshCommand`, a signing program, credential helpers, filter drivers such as Git LFS's, merge drivers) goes back to what your own git configuration says about it, or else to a harmless one. The commit box says "Hooks and git programs are off". A repository on a host gets the options that hold for every repository: no hooks and no `core.fsmonitor`.
+
+### Settings of a folder
+
+A folder's `.vireo/settings.json` may set what its files look like and how they are edited, but not the keys that make Vireo run a program (`format.formatter`, `format.prefer_project_tool`, `terminal.shell`, `terminal.shell_args`): while the folder is restricted they are left out, with a warning that says so. Once you trust the folder it may set them too, and the settings follow when you trust or stop trusting it. Keys that belong to the window (zoom, menu bar, the lists of trust) are only ever the user's own.
 
 ## Settings
 
