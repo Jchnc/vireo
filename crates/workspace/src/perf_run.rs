@@ -160,8 +160,9 @@ async fn at_rest(metrics: &mut Metrics, cx: &mut AsyncApp) {
 }
 
 /// Opens `file` and times it to the first frame that draws it, and to the moment the whole of it
-/// is there, which is the same for a file that is read before it is shown. The number of its
-/// lines once it is all there.
+/// is there, which is the same for a file that is read before it is shown, and times the frame in
+/// which the whole of a large file takes the place of its start. The number of its lines once it
+/// is all there.
 async fn open(
     metrics: &mut Metrics,
     target: &Target,
@@ -200,10 +201,21 @@ async fn open(
         }
         cx.background_executor().timer(POLL).await;
     };
+    // The frame that draws the whole text is the first after it arrives: wait for it and for the
+    // one after, so that the capture holds it among its last two, and take the longer.
+    if let Some(window) = ask(cx, target, |_, window, _| window.window_handle()) {
+        next_frame(cx, window).await;
+        next_frame(cx, window).await;
+    }
     let capture = ask(cx, target, |workspace, _, cx| {
         workspace.perf_finish_capture(cx)
-    });
-    metrics.add_frames("open", &capture.unwrap_or_default());
+    })
+    .unwrap_or_default();
+    metrics.add_frames("open", &capture);
+    let tail = capture.frames.len().saturating_sub(2);
+    if let Some(swap) = capture.frames[tail..].iter().max() {
+        metrics.add("large_file_swap_frame_ms", millis(*swap), "ms");
+    }
     Some(lines)
 }
 
