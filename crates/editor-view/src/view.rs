@@ -85,6 +85,8 @@ pub enum EditorEvent {
     SelectionsChanged,
     /// The text was written to its file.
     Saved,
+    /// The note about the rest of a large file, which could not be read, was asked to try again.
+    RetryLoading,
     /// Completions are wanted at `offset`, after `trigger` was typed or on
     /// request; answer with [`EditorView::show_completions`].
     CompletionRequested {
@@ -407,6 +409,8 @@ pub struct EditorView {
     pub(crate) debug: DebugGutter,
     /// The bookmarks in the gutter.
     pub(crate) bookmarks: BookmarkGutter,
+    /// The note about the rest of a large file, which is being read.
+    pub(crate) loading_ui: crate::loading::LoadingUi,
     /// The lightbulb of the line of the cursor.
     pub(crate) lightbulb: Lightbulb,
     /// The headers pinned over the top of the text.
@@ -528,6 +532,7 @@ impl EditorView {
             runs: Runs::default(),
             debug: DebugGutter::default(),
             bookmarks: BookmarkGutter::default(),
+            loading_ui: crate::loading::LoadingUi::default(),
             lightbulb: Lightbulb::default(),
             sticky: StickyUi::default(),
             features: Features::default(),
@@ -850,6 +855,7 @@ impl EditorView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.loading_ended();
         self.run(false, window, cx, |editor| editor.finish_loading(loaded))
     }
 
@@ -857,6 +863,15 @@ impl EditorView {
     /// be edited or saved yet.
     pub fn is_loading(&self) -> bool {
         self.editor.buffer().is_partial()
+    }
+
+    /// Whether the rest of the file is being read right now: [`Self::is_loading`], but not once
+    /// the read has failed, when nothing is going on any more.
+    pub fn is_reading(&self) -> bool {
+        self.editor
+            .buffer()
+            .progress()
+            .is_some_and(|progress| progress.failure().is_none())
     }
 
     /// Selects `range` (byte offsets, clamped to the text) and scrolls it
@@ -979,6 +994,9 @@ impl EditorView {
         let version = self.editor.buffer().version();
         let before: Selections = self.editor.selections().clone();
         let result = edit(&mut self.editor);
+        if self.editor.take_refused() {
+            self.note_refused(cx);
+        }
         let changed = self.editor.buffer().version() != version;
         self.keep_off_chips((!changed).then_some(&before));
         let moved = *self.editor.selections() != before;
@@ -1842,6 +1860,7 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popups = self.render_popups(window, cx);
         let find_bar = self.render_find(cx);
+        let loading = self.render_loading(cx);
         let over_text = self.render_over_text(window, cx);
         let menu_view = cx.weak_entity();
         let key_context = self.key_context();
@@ -1940,6 +1959,7 @@ impl Render for EditorView {
             .child(root)
             .children(over_text)
             .children(find_bar)
+            .children(loading)
     }
 }
 

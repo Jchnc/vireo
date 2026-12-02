@@ -33,7 +33,7 @@ A change that breaks a budget needs a justification in its commit message. `carg
 | --- | --- | --- | --- |
 | Cold start to first frame | < 150 ms | 119 to 122 ms median, 126 ms at worst | Median of 15 launches of `vireo --startup-time`, after 2 that warm the caches |
 | Key press to screen | one frame of 120 Hz, 8.33 ms | 4.6 ms median and 6.0 ms at the 95th percentile, typing in a file of 1 GB | 120 keys through the window's own key dispatch, from the key to the end of its frame |
-| Open a 1 GB file, first screen | < 300 ms | 28 to 171 ms (60 ms usually); the rest of the file is read in the background in 1.1 to 4 s | From the open command to the first frame that draws the editor |
+| Open a 1 GB file, first screen | < 300 ms | 28 to 171 ms (60 ms usually); the rest of the file is read in the background in 1.1 to 4 s, with its progress shown, and the frame in which the whole text takes the place of the start takes 2.5 ms | From the open command to the first frame that draws the editor |
 | Scrolling a large file | no frame over 8.33 ms | 99th percentile 1.9 to 4.7 ms, worst frame 5.5 ms in 600 frames of 4.5 lines | Frame time of a scripted scroll through the 1 GB file |
 | Idle RAM, medium project | < 150 MB | 79 MB private (84 to 96 MB in RAM, shared pages included) with a project of 816 Rust files | Private bytes of the process, after the project is indexed and 3 seconds have passed |
 | Idle processor, medium project | < 1% of a core | 0.3 to 0.5% | Over 6 seconds at rest |

@@ -46,6 +46,7 @@ mod history;
 mod hunks;
 mod inlays;
 mod language_sync;
+mod large_file;
 mod links;
 mod local_history;
 mod lsp;
@@ -587,15 +588,12 @@ impl Workspace {
         match event {
             EditorEvent::Changed => self.editor_changed(editor, window, cx),
             EditorEvent::Saved => self.editor_saved(editor, window, cx),
+            EditorEvent::RetryLoading => self.retry_reading_of(editor, window, cx),
             EditorEvent::ChipClicked { words, alternate } => {
                 self.note_chip_clicked(editor, &words, alternate, window, cx);
             }
             EditorEvent::SelectionsChanged | EditorEvent::FoldsChanged => {
-                self.cursor_moved(editor, cx);
-                self.schedule_lightbulb(editor, cx);
-                self.remember_soon(cx);
-                self.request_nav_sync(cx);
-                cx.notify();
+                self.selections_moved(editor, cx);
             }
             EditorEvent::Revealed => self.reveal_editor_area(cx),
             EditorEvent::FontZoomRequested { inward } => Self::zoom_editor_font(inward, window, cx),
@@ -681,6 +679,15 @@ impl Workspace {
                 self.run_requested(editor, runnable, action, window, cx);
             }
         }
+    }
+
+    /// The cursors or the folds of `editor` moved: what follows the cursor is brought along.
+    fn selections_moved(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        self.cursor_moved(editor, cx);
+        self.schedule_lightbulb(editor, cx);
+        self.remember_soon(cx);
+        self.request_nav_sync(cx);
+        cx.notify();
     }
 
     /// The text of `editor` changed: everything that follows it is brought along.
@@ -852,76 +859,6 @@ impl Workspace {
             Ok(editor) => self.add_item(editor, Some(path), true, window, cx),
             Err(message) => alert(window, cx, "The file could not be opened.", &message),
         }
-    }
-
-    /// Opens a large file in two steps, so that its first screen is there at once: the start
-    /// of it is read and shown, and cannot be edited or saved while it is all there is, and the
-    /// whole file is read in the background, once the first screen is there so that the two do
-    /// not compete for the disk, and takes its place when it arrives, with what was on screen
-    /// where it was. The window keeps responding meanwhile.
-    fn open_large(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let start = cx.background_executor().spawn({
-            let path = path.clone();
-            async move { load_start(&path) }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let start = start.await;
-            let shown = this.update_in(cx, |this, window, cx| {
-                // Opened twice while the first read was in flight: the first open reads it.
-                if let Some(editor) = this.open_editor(&path, cx) {
-                    this.activate_editor(&editor, window, cx);
-                    return false;
-                }
-                match start.map(Editor::new) {
-                    Ok(editor) => this.add_item(editor, Some(path.clone()), true, window, cx),
-                    Err(message) => {
-                        alert(window, cx, "The file could not be opened.", &message);
-                        this.file_arrived(&path, window, cx);
-                        return false;
-                    }
-                }
-                true
-            });
-            if shown.ok() != Some(true) {
-                return;
-            }
-            let whole = cx
-                .background_executor()
-                .spawn({
-                    let path = path.clone();
-                    async move { load(&path) }
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.large_file_read(&path, whole, window, cx);
-            });
-        })
-        .detach();
-    }
-
-    /// Gives the editor that shows the start of a large file the whole of it, or closes it and
-    /// says why when the rest cannot be read, which a file that is not text all through can be.
-    fn large_file_read(
-        &mut self,
-        path: &Path,
-        whole: Result<Buffer, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Closed meanwhile: nothing waits for it.
-        let Some(editor) = self.open_editor(path, cx) else {
-            return;
-        };
-        match whole {
-            Ok(buffer) => {
-                editor.update(cx, |view, cx| view.finish_loading(buffer, window, cx));
-            }
-            Err(message) => {
-                alert(window, cx, "The file could not be opened.", &message);
-                self.remove_item(&editor, window, cx);
-            }
-        }
-        self.file_arrived(path, window, cx);
     }
 
     /// Reads a file over the network and opens it once it arrives.
@@ -1377,7 +1314,9 @@ impl Workspace {
             self.save_remote_as(editor, remote, window, cx);
             return;
         }
-        if let Some(editor) = self.active_editor().cloned() {
+        if let Some(editor) = self.active_editor().cloned()
+            && !Self::refuse_to_save_partial(&editor, false, window, cx)
+        {
             Self::save_as_then(&editor, window, cx, Box::new(|_, _, _| {}));
         }
     }
@@ -1441,6 +1380,10 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Then,
     ) {
+        // Only the start of the file is here: saving it would lose the rest.
+        if Self::refuse_to_save_partial(editor, saving == Saving::Auto, window, cx) {
+            return;
+        }
         // Formatting first, when asked for and something can, then the save.
         let format_on_save = self
             .editor_settings(editor, cx)
@@ -2073,15 +2016,6 @@ const LARGE_FILE_BYTES: u64 = 4 << 20;
 
 fn is_large(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.len() >= LARGE_FILE_BYTES)
-}
-
-/// What of a large file is read first, enough for a screen of it and a long way beyond.
-const FIRST_SCREEN_BYTES: usize = 256 << 10;
-
-/// Reads the start of a large file into a buffer that cannot be edited or saved, which is the
-/// first screen of it; see [`Buffer::open_start`].
-fn load_start(path: &Path) -> Result<Buffer, String> {
-    Buffer::open_start(path, FIRST_SCREEN_BYTES).map_err(|err| err.to_string())
 }
 
 /// Reads a file into a buffer, which can cross threads where an editor, with

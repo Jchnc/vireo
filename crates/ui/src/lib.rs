@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod assets;
+pub mod bytes;
 pub mod columns;
 pub mod confirm;
 mod editor_font;

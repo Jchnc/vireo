@@ -41,6 +41,7 @@ mod input;
 mod lens;
 mod lightbulb;
 mod lines;
+mod loading;
 mod menu;
 mod minimap;
 mod occurrences;

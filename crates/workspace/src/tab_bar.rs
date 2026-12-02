@@ -112,6 +112,8 @@ struct Tab {
     hint: Option<SharedString>,
     is_active: bool,
     dirty: bool,
+    /// The rest of the file is still being read.
+    loading: bool,
     styling: Styling,
 }
 
@@ -273,6 +275,7 @@ fn tab_child(
                 key,
                 carried,
                 dirty: is_dirty(editor, cx),
+                loading: editor.read(cx).is_reading(),
                 path: sources.paths[index].clone(),
                 hint: sources.hints[index].clone(),
                 is_active,
@@ -659,6 +662,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         hint,
         is_active,
         dirty,
+        loading,
         styling,
     } = tab;
     let name = file_name(path.as_deref());
@@ -684,6 +688,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         .hint(hint)
         .selected(is_active)
         .dirty(dirty)
+        .busy(loading)
         .map(|tab| apply(tab, styling, icon))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             click(this, event, window, cx);

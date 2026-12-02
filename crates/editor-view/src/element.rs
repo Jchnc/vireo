@@ -860,7 +860,9 @@ impl EditorView {
         let mut style = TextStyle::resolve(self.editor().settings().tab_width, window, cx);
         style.accents = accents::resolve(&self.comment_accents, cx.vireo_theme());
         let (bounds, minimap) = self.split_minimap(bounds);
-        let line_count = self.editor().buffer().line_count();
+        // The numbers keep the width the whole file will need, so the text does not move when it
+        // arrives.
+        let line_count = self.editor().buffer().expected_line_count();
         let folds = fold_width(self.appearance.folding);
         let layout = Layout {
             bounds,
