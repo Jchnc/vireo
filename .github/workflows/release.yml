@@ -1,8 +1,8 @@
 name: Release
 
 # A tag `v<version>` builds the release and publishes it: the portable zip, the
-# installer, the Linux archive, the macOS zips, SHA256SUMS.txt and, when the signing key is
-# configured, the signed update feed (feed.json). See "Releasing" in
+# installer, the Linux archive and Debian package, the macOS zips and disk images,
+# SHA256SUMS.txt and, when the signing key is configured, the signed update feed (feed.json). See "Releasing" in
 # CONTRIBUTING.md.
 on:
   push:
@@ -225,8 +225,8 @@ jobs:
           name: notes
           path: ${{ env.NOTES }}
 
-  # The Linux archive. It is built on the oldest runner image there is: a program
-  # needs the C library of the machine that built it, or a newer one.
+  # The Linux archive and Debian package. They are built on the oldest runner image there is: a
+  # program needs the C library of the machine that built it, or a newer one.
   linux:
     name: Build (Linux)
     needs: tag
@@ -298,6 +298,46 @@ jobs:
           test -x "$RUNNER_TEMP/home/.local/bin/vireo"
           test -f "$RUNNER_TEMP/home/.local/share/applications/vireo.desktop"
           test -f "$RUNNER_TEMP/home/.local/share/icons/hicolor/256x256/apps/vireo.png"
+
+          # The Debian package says what it is and holds the files at their places.
+          deb="$dist/Vireo-$VERSION-amd64.deb"
+          [ -f "$deb" ] || { echo "::error::$deb was not built"; exit 1; }
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          [ "$(dpkg-deb --field "$deb" Package)" = vireo ]
+          [ "$(dpkg-deb --field "$deb" Architecture)" = amd64 ]
+          [ "$(dpkg-deb --field "$deb" Maintainer)" = "Jchnc <jchrisnc@gmail.com>" ]
+          for path in ./usr/bin/vireo ./usr/share/applications/vireo.desktop               ./usr/share/icons/hicolor/256x256/apps/vireo.png ./usr/share/doc/vireo/copyright               ./usr/share/doc/vireo/THIRD-PARTY-LICENSES.html; do
+            dpkg-deb --contents "$deb" | grep -q " $path\$" || { echo "::error::$path is not in the package"; exit 1; }
+          done
+
+          # What the program is linked to is a dependency of the package.
+          sudo apt-get install --yes --no-install-recommends dpkg-dev
+          dpkg-deb --extract "$deb" "$RUNNER_TEMP/deb-root"
+          shlibs="$RUNNER_TEMP/shlibs"
+          mkdir -p "$shlibs/debian"
+          touch "$shlibs/debian/control"
+          needed="$(cd "$shlibs" && dpkg-shlibdeps -O "$RUNNER_TEMP/deb-root/usr/bin/vireo" | sed 's/^shlibs:Depends=//')"
+          echo "dpkg-shlibdeps: $needed"
+          declared="$(dpkg-deb --field "$deb" Depends)"
+          for package in $(echo "$needed" | sed 's/ ([^)]*)//g; s/,//g'); do
+            case ", $declared, " in
+              *", $package"[,\ ]*) ;;
+              *) echo "::error::$package is linked by the program but is not a dependency of the package"; exit 1 ;;
+            esac
+          done
+
+          # It installs, starts from the PATH and goes again.
+          sudo apt-get install --yes "$deb"
+          said="$(vireo --version)"
+          if [ "$said" != "Vireo $VERSION" ]; then
+            echo "::error::the installed vireo says '$said', not 'Vireo $VERSION'"
+            exit 1
+          fi
+          test -f /usr/share/applications/vireo.desktop
+          sudo apt-get remove --yes vireo
+          [ ! -e /usr/bin/vireo ]
+          [ ! -e /usr/share/applications/vireo.desktop ]
           cat "$dist/SHA256SUMS.txt"
 
       - name: Upload what was built
@@ -307,12 +347,13 @@ jobs:
           if-no-files-found: error
           path: |
             target/dist/Vireo-*-linux.tar.gz
+            target/dist/Vireo-*.deb
             target/dist/SHA256SUMS.txt
           compression-level: 0
 
-  # The macOS zips: one for Apple silicon and one for Intel, both built on a runner of Apple
-  # silicon. The bundle is not signed or notarized (it needs an Apple developer account), so
-  # the README in the zip says how to open it. Like Linux this job is not required: the
+  # The macOS zips and disk images: one for Apple silicon and one for Intel, both built on a
+  # runner of Apple silicon. The bundle is not signed or notarized (it needs an Apple developer
+  # account), so the README beside it says how to open it. Like Linux this job is not required: the
   # release is published without it when it fails.
   macos:
     name: Build (macOS ${{ matrix.arch }})
@@ -396,6 +437,18 @@ jobs:
               exit 1
             fi
           fi
+
+          # The disk image is sound and holds the bundle and the link to drag it onto.
+          image="$dist/Vireo-$VERSION-macos-${{ matrix.arch }}.dmg"
+          [ -f "$image" ] || { echo "::error::$image was not built"; exit 1; }
+          hdiutil verify "$image"
+          mounted="$RUNNER_TEMP/dmg"
+          mkdir "$mounted"
+          hdiutil attach "$image" -nobrowse -readonly -mountpoint "$mounted"
+          test -x "$mounted/Vireo.app/Contents/MacOS/vireo"
+          [ "$(readlink "$mounted/Applications")" = /Applications ]
+          test -f "$mounted/README.txt"
+          hdiutil detach "$mounted"
           cat "$dist/SHA256SUMS.txt"
 
       - name: Upload what was built
@@ -405,6 +458,7 @@ jobs:
           if-no-files-found: error
           path: |
             target/dist/Vireo-*-macos-*.zip
+            target/dist/Vireo-*-macos-*.dmg
             target/dist/SHA256SUMS.txt
           compression-level: 0
 
@@ -449,16 +503,16 @@ jobs:
           MACOS: ${{ needs.macos.result }}
         run: |
           if [ "$LINUX" = success ]; then
-            cp release-linux/Vireo-*-linux.tar.gz release/
+            cp release-linux/Vireo-*-linux.tar.gz release-linux/Vireo-*.deb release/
             cat release-linux/SHA256SUMS.txt >> release/SHA256SUMS.txt
           else
             echo "::warning::The Linux archive did not build; this release has none."
             echo "The Linux archive did not build, so this release has none." >> "$GITHUB_STEP_SUMMARY"
           fi
-          # Each macOS zip that was built, whichever the other did.
+          # Each macOS zip and disk image that was built, whichever the other did.
           shopt -s nullglob
           for sums in release-macos/*/SHA256SUMS.txt; do
-            cp "$(dirname "$sums")"/Vireo-*-macos-*.zip release/
+            cp "$(dirname "$sums")"/Vireo-*-macos-*.{zip,dmg} release/
             cat "$sums" >> release/SHA256SUMS.txt
           done
           if [ "$MACOS" != success ]; then
