@@ -413,7 +413,7 @@ A language server reads a project to understand it, and some run parts of it to 
 
 | Server | While the folder is restricted |
 | --- | --- |
-| rust-analyzer | Starts without build scripts, procedural macros and the check on save, which compile the project and so run its `build.rs`, and told to use the plain compiler rather than a wrapper from `.cargo/config.toml`. It runs on your default toolchain (the one `rustup default` names), not on the one a `rust-toolchain.toml` of the project asks for, which may be a program of the project; when rustup cannot say which is your default it is not started. Completion and navigation work, with less knowledge of generated code and macros, and no compiler errors. |
+| rust-analyzer | Starts without build scripts, procedural macros and the check on save, which compile the project and so run its `build.rs`, and told to use the plain compiler rather than a wrapper from `.cargo/config.toml`. It runs on your default toolchain (the one `rustup default` names), not on the one a `rust-toolchain.toml` of the project asks for, which may be a program of the project; when rustup cannot say which is your default it is not started. It is not started either when a `rust-analyzer.toml` of the project (in the folder or in the folder of a Cargo workspace above it) sets more than how code is shown, such as `rustfmt.overrideCommand`, `check.overrideCommand`, `cargo.buildScripts` or `procMacro`: rust-analyzer lets a project's file win over what Vireo sends, so a start cannot override it. Completion and navigation work, with less knowledge of generated code and macros, and no compiler errors. |
 | typescript-language-server | Starts with the TypeScript that is installed beside it, not the `node_modules/typescript` of the project (which is the project's code). Without one beside the server it is not started. |
 | pylsp | Starts without the pylint, flake8, mypy and rope plugins, which run what the project configures, and with the environment pylsp itself runs in. |
 | Pyright, basedpyright | Not started when the project names a Python environment (`venv`, `venvPath` or `pythonPath` in `pyrightconfig.json` or `pyproject.toml`) or keeps one in `.venv` or `venv`: Pyright runs that interpreter. |
@@ -421,7 +421,7 @@ A language server reads a project to understand it, and some run parts of it to 
 | jdtls | Not started: it imports the project by running its Maven or Gradle build. |
 | gopls, clangd, luau-lsp, bash, JSON, CSS, HTML, YAML, TOML, Markdown | Start as always: they read files. |
 
-Servers on a host are limited the same way; what a host's project holds cannot be looked at from here, so the ones that need to look (Pyright, Lua) are not started there. Servers that extensions bring are the extension's, which you installed, and start as always.
+Servers on a host are limited the same way; what a host's project holds cannot be looked at from here, so the ones that need to look (rust-analyzer, Pyright, Lua) are not started there. Servers that extensions bring are the extension's, which you installed, and start as always.
 
 ### Git while restricted
 

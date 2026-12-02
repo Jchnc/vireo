@@ -1698,6 +1698,15 @@ fn restricted_plan(config: &vireo_lsp::ServerConfig, root: &Path) -> SafePlan {
     let local = !vireo_remote::is_remote_path(root);
     let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
     let exists = |path: &Path| local && path.exists();
+    let folders = || {
+        std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect()
+    };
     // The toolchain a host has chosen is not known from here either.
     let toolchain = || {
         if local {
@@ -1709,10 +1718,12 @@ fn restricted_plan(config: &vireo_lsp::ServerConfig, root: &Path) -> SafePlan {
     safe::plan(
         &config.name,
         &Surroundings {
+            root,
             command: &config.command,
             // What a host's project holds is not known from here.
             project: local.then_some(&read as &dyn Fn(&str) -> Option<String>),
             exists: &exists,
+            folders: &folders,
             toolchain: &toolchain,
         },
     )
