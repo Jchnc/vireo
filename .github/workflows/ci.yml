@@ -42,12 +42,9 @@ jobs:
           - name: Linux
             os: ubuntu-latest
             experimental: false
-          # macOS is built for the first time here: the code was only checked from Windows
-          # (cargo-zigbuild, for aarch64-apple-darwin). Once this entry is green, set
-          # experimental to false so that it is required too.
           - name: macOS
             os: macos-latest
-            experimental: true
+            experimental: false
     defaults:
       run:
         shell: bash

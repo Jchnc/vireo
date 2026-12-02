@@ -17,7 +17,7 @@ Release notes on GitHub come from the section of the version in this file.
 ### Changed
 
 - A test run that is stopped, an extension's `process.run` that times out and a debug adapter that has to be killed now end the programs they started as well, on Unix.
-- CI also builds, lints and tests on Ubuntu, and the `CI` check requires it, and on macOS, which does not hold up the check yet.
+- CI also builds, lints and tests on Ubuntu and macOS, and the `CI` check requires both.
 - Release builds keep their symbols in `vireo.pdb`, which is published as `Vireo-<version>-x64-symbols.zip` and, placed beside `vireo.exe`, makes the backtraces in `crash.log` readable. A crash log without it says where to get it.
 - `vireo.process.run` starts programs in the home folder when only folders of other machines are open, and refuses a `cwd` on another machine.
 
