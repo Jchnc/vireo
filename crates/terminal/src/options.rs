@@ -309,15 +309,37 @@ mod tests {
     #[test]
     fn shells_are_told_apart_by_their_program() {
         assert_eq!(ShellKind::of(Path::new("pwsh.exe")), ShellKind::PowerShell);
+        assert_eq!(ShellKind::of(Path::new("CMD.EXE")), ShellKind::Cmd);
+        assert_eq!(ShellKind::of(Path::new("/usr/bin/zsh")), ShellKind::Posix);
+        assert_eq!(ShellKind::of(Path::new("nu")), ShellKind::Posix);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shells_are_told_apart_by_their_folder_and_name() {
         assert_eq!(
             ShellKind::of(Path::new(
                 r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE"
             )),
             ShellKind::PowerShell
         );
-        assert_eq!(ShellKind::of(Path::new("CMD.EXE")), ShellKind::Cmd);
-        assert_eq!(ShellKind::of(Path::new("/usr/bin/zsh")), ShellKind::Posix);
-        assert_eq!(ShellKind::of(Path::new("nu")), ShellKind::Posix);
+        assert_eq!(
+            ShellKind::of(Path::new(r"C:\Windows\System32\cmd.exe")),
+            ShellKind::Cmd
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn powershell_on_unix_is_told_by_its_program() {
+        assert_eq!(
+            ShellKind::of(Path::new("/opt/microsoft/powershell/7/pwsh")),
+            ShellKind::PowerShell
+        );
+        assert_eq!(
+            ShellKind::of(Path::new("/usr/bin/pwsh")),
+            ShellKind::PowerShell
+        );
     }
 
     #[test]
