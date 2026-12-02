@@ -6,7 +6,8 @@
 //! ```text
 //! debian-binary     "2.0"
 //! control.tar.gz    control, md5sums, postinst, postrm
-//! data.tar.gz       usr/bin/vireo, usr/share/applications, usr/share/icons, usr/share/doc/vireo,
+//! data.tar.gz       usr/bin/vireo, usr/share/applications, usr/share/icons, usr/share/doc/vireo
+//!                   (licenses, copyright, changelog.gz), usr/share/man, usr/share/lintian,
 //!                   usr/lib/vireo/packaged-by
 //! ```
 //!
@@ -32,6 +33,7 @@ use super::linux::{Entry, FILE, PROGRAM, made_at, tar_header};
 const POSTINST: &str = include_str!("../../../packaging/linux/deb/postinst");
 const POSTRM: &str = include_str!("../../../packaging/linux/deb/postrm");
 const COPYRIGHT: &str = include_str!("../../../packaging/linux/deb/copyright");
+const LINTIAN_OVERRIDES: &str = include_str!("../../../packaging/linux/deb/lintian-overrides");
 
 /// The packages the program cannot start without.
 ///
@@ -52,12 +54,15 @@ const DEPENDS: [&str; 8] = [
 ];
 
 /// What makes it run well: a graphics driver and a font, the desktop portal that the open and
-/// save dialogs go through, and Git.
-const RECOMMENDS: [&str; 5] = [
+/// save dialogs go through, Git, and `WebKitGTK` 4.1, which shows the browser tab and the web pages
+/// of extensions. Vireo starts without it (its libraries are opened when the first page is), so
+/// it is recommended, not required, and installs by default.
+const RECOMMENDS: [&str; 6] = [
     "libvulkan1",
     "mesa-vulkan-drivers | libgl1-mesa-dri",
     "fonts-dejavu-core | fonts-noto-core",
     "xdg-desktop-portal",
+    "libwebkit2gtk-4.1-0",
     "git",
 ];
 
@@ -67,11 +72,13 @@ const SUGGESTS: [&str; 1] = ["gnome-keyring | kwalletmanager | keepassxc"];
 const PACKAGE: &str = "vireo";
 const MAINTAINER: &str = "Jchnc <jchrisnc@gmail.com>";
 const HOMEPAGE: &str = "https://github.com/Jchnc/vireo";
-const SUMMARY: &str = "A fast code editor with a debugger, terminal and remote development";
-const DESCRIPTION: &str = "Vireo is a native code editor drawn by the GPU, with nothing heavy \
-running before its first frame. It has syntax highlighting and language servers, a debugger \
-for several languages, a terminal, git, tasks and tests, remote folders over SSH, and \
-extensions written in Luau.\n\
+const SUMMARY: &str = "Fast code editor with a debugger, terminal and remote development";
+/// The lines are broken by hand: the fields of a package are read by people on terminals of 80
+/// columns.
+const DESCRIPTION: &str = "Vireo is a native code editor drawn by the GPU, with nothing heavy\n\
+running before its first frame. It has syntax highlighting and language\n\
+servers, a debugger for several languages, a terminal, git, tasks and tests,\n\
+remote folders over SSH, and extensions written in Luau.\n\
 .\n\
 Start it from a terminal with: vireo . or vireo file.rs";
 
@@ -111,8 +118,9 @@ pub(super) fn write(
     };
     let name = file_name(version, architecture);
     println!("-- {name}");
-    let data = data_entries(entries)?;
-    let deb = package(version, architecture, &data, made_at())?;
+    let time = made_at();
+    let data = data_entries(entries, version, time)?;
+    let deb = package(version, architecture, &data, time)?;
     let path = dist.join(name);
     fs::write(&path, deb).with_context(|| format!("could not write {}", path.display()))?;
     Ok(Some(path))
@@ -120,8 +128,9 @@ pub(super) fn write(
 
 /// The files of the archive where the package puts them: under `/usr`, the program in `bin`, the
 /// licenses with the documentation, the copyright file the policy asks for beside them.
-/// What only the archive needs, its installer and its README, is left out.
-fn data_entries(entries: Vec<Entry>) -> Result<Vec<Entry>> {
+/// What only the archive needs, its installer and its README, is left out. `time` dates the
+/// changelog.
+fn data_entries(entries: Vec<Entry>, version: &Version, time: u64) -> Result<Vec<Entry>> {
     let docs = format!("usr/share/doc/{PACKAGE}");
     let mut data = Vec::new();
     for entry in entries {
@@ -130,6 +139,15 @@ fn data_entries(entries: Vec<Entry>) -> Result<Vec<Entry>> {
             "vireo" => format!("usr/bin/{PACKAGE}"),
             "LICENSE-MIT" | "LICENSE-APACHE" | "THIRD-PARTY-LICENSES.html" => {
                 format!("{docs}/{}", entry.path)
+            }
+            // Manual pages are kept compressed.
+            page if page.starts_with("share/man/") => {
+                data.push(Entry::new(
+                    format!("usr/{page}.gz"),
+                    gzip(&entry.bytes)?,
+                    entry.mode,
+                ));
+                continue;
             }
             share if share.starts_with("share/") => format!("usr/{share}"),
             other => bail!("the archive has {other}, which the package has no place for"),
@@ -141,6 +159,16 @@ fn data_entries(entries: Vec<Entry>) -> Result<Vec<Entry>> {
         COPYRIGHT.as_bytes().to_vec(),
         FILE,
     ));
+    data.push(Entry::new(
+        format!("usr/share/lintian/overrides/{PACKAGE}"),
+        LINTIAN_OVERRIDES.as_bytes().to_vec(),
+        FILE,
+    ));
+    data.push(Entry::new(
+        format!("{docs}/changelog.gz"),
+        gzip(changelog(version, time).as_bytes())?,
+        FILE,
+    ));
     // How the program tells that the package put it there, and hands its updates to the
     // system's installer instead of replacing itself.
     data.push(Entry::new(
@@ -149,6 +177,58 @@ fn data_entries(entries: Vec<Entry>) -> Result<Vec<Entry>> {
         FILE,
     ));
     Ok(data)
+}
+
+/// The changelog of the package in the form Debian reads: one entry for this version, which says
+/// where the notes of every version are, since those are written for people who use Vireo and not
+/// as a list of what changed in the package.
+fn changelog(version: &Version, time: u64) -> String {
+    format!(
+        "{PACKAGE} ({}) unstable; urgency=medium\n\n  * Vireo {version}. The notes of this and of every earlier version are at\n    {HOMEPAGE}/releases/tag/v{version}\n    and in CHANGELOG.md of the source.\n\n -- {MAINTAINER}  {}\n",
+        debian_version(version),
+        rfc_2822(time)
+    )
+}
+
+/// `seconds` since 1970 as the date of a changelog entry, in UTC: `Tue, 14 Nov 2023 22:13:20 +0000`.
+fn rfc_2822(seconds: u64) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let days = seconds / 86_400;
+    let rest = seconds % 86_400;
+    // The civil date of a day count in the Gregorian calendar, counted from March so that a leap
+    // day is the last day of a year.
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let (month, year) = if month_from_march < 10 {
+        (month_from_march + 3, year_of_era + era * 400)
+    } else {
+        (month_from_march - 9, year_of_era + era * 400 + 1)
+    };
+    format!(
+        "{}, {day:02} {} {year} {:02}:{:02}:{:02} +0000",
+        DAYS[usize::try_from(days % 7).unwrap_or(0)],
+        MONTHS[usize::try_from(month - 1).unwrap_or(0)],
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// `bytes` compressed the way `gzip -9n` does, without a name or a date, as Debian wants the
+/// files of its documentation.
+fn gzip(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(bytes)?;
+    Ok(encoder.finish()?)
 }
 
 /// The package: the three members of an `ar` archive.
@@ -328,6 +408,7 @@ mod tests {
             ("share/applications/vireo.desktop", FILE),
             ("share/icons/hicolor/scalable/apps/vireo.svg", FILE),
             ("share/icons/hicolor/256x256/apps/vireo.png", FILE),
+            ("share/man/man1/vireo.1", FILE),
         ]
         .into_iter()
         .map(|(path, mode)| Entry::new(path, path.as_bytes().to_vec(), mode))
@@ -376,7 +457,8 @@ mod tests {
     }
 
     fn built() -> Vec<(String, Vec<u8>)> {
-        let data = data_entries(linux_entries()).expect("the package's files");
+        let data =
+            data_entries(linux_entries(), &version(), 1_700_000_000).expect("the package's files");
         unar(&package(&version(), "amd64", &data, 1_700_000_000).expect("a package"))
     }
 
@@ -498,6 +580,9 @@ mod tests {
             "./usr/share/doc/vireo/LICENSE-APACHE",
             "./usr/share/doc/vireo/THIRD-PARTY-LICENSES.html",
             "./usr/share/doc/vireo/copyright",
+            "./usr/share/doc/vireo/changelog.gz",
+            "./usr/share/man/man1/vireo.1.gz",
+            "./usr/share/lintian/overrides/vireo",
             "./usr/lib/vireo/packaged-by",
         ] {
             assert_eq!(find(file).1, FILE, "{file}");
@@ -587,7 +672,7 @@ mod tests {
         fs::write(stage.path().join("vireo"), b"program").expect("a file");
         fs::write(stage.path().join("THIRD-PARTY-LICENSES.html"), b"licenses").expect("a file");
         let entries = super::super::linux::entries(root, stage.path()).expect("entries");
-        let data = data_entries(entries).expect("a place for each file");
+        let data = data_entries(entries, &version(), 0).expect("a place for each file");
         let names: Vec<&str> = data.iter().map(|entry| entry.path.as_str()).collect();
         for expected in [
             "usr/bin/vireo",
@@ -603,13 +688,102 @@ mod tests {
     #[test]
     fn a_file_the_package_has_no_place_for_is_refused() {
         let entries = vec![Entry::new("surprise.bin", vec![1], FILE)];
-        assert!(data_entries(entries).is_err());
+        assert!(data_entries(entries, &version(), 0).is_err());
     }
 
     #[test]
     fn a_name_that_does_not_fit_a_tar_header_is_refused() {
         let entries = vec![Entry::new("a/".repeat(60) + "file", vec![1], FILE)];
         assert!(tar_gz(&entries, 0).is_err());
+    }
+
+    #[test]
+    fn the_changelog_is_one_entry_that_debian_can_read() {
+        let text = changelog(&version(), 1_700_000_000);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "vireo (0.29.0) unstable; urgency=medium");
+        assert_eq!(lines[1], "");
+        assert!(lines[2].starts_with("  * "), "{text}");
+        assert!(text.contains("/releases/tag/v0.29.0"));
+        assert_eq!(
+            lines.last().copied(),
+            Some(" -- Jchnc <jchrisnc@gmail.com>  Tue, 14 Nov 2023 22:13:20 +0000")
+        );
+        // A pre-release is written the way the package's version is.
+        let preview: Version = "0.30.0-preview.2".parse().expect("a version");
+        assert!(changelog(&preview, 0).starts_with("vireo (0.30.0~preview.2) "));
+        assert!(changelog(&preview, 0).contains("/releases/tag/v0.30.0-preview.2"));
+    }
+
+    #[test]
+    fn dates_are_written_as_a_changelog_wants_them() {
+        assert_eq!(rfc_2822(0), "Thu, 01 Jan 1970 00:00:00 +0000");
+        // A leap day, and the turn of a year.
+        assert_eq!(rfc_2822(1_709_164_800), "Thu, 29 Feb 2024 00:00:00 +0000");
+        assert_eq!(rfc_2822(1_767_225_599), "Wed, 31 Dec 2025 23:59:59 +0000");
+        assert_eq!(rfc_2822(1_767_225_600), "Thu, 01 Jan 2026 00:00:00 +0000");
+    }
+
+    #[test]
+    fn the_changelog_in_the_package_is_gzip_of_the_text() {
+        let members = built();
+        let files = untar(member(&members, "data.tar.gz"));
+        let (_, _, bytes) = files
+            .iter()
+            .find(|(name, ..)| name == "./usr/share/doc/vireo/changelog.gz")
+            .expect("a changelog");
+        let mut text = String::new();
+        GzDecoder::new(bytes.as_slice())
+            .read_to_string(&mut text)
+            .expect("gzip");
+        assert_eq!(text, changelog(&version(), 1_700_000_000));
+        // No date is in the header, so the file is the same each time.
+        assert_eq!(&bytes[4..8], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_fields_of_the_package_fit_a_terminal() {
+        let text = control(&version(), "amd64", 1);
+        let description = text.split("Description: ").nth(1).expect("a description");
+        assert!(
+            description.lines().all(|line| line.len() <= 80),
+            "{description}"
+        );
+        // The first line says what the program is, without an article.
+        assert!(!description.starts_with("A "), "{description}");
+    }
+
+    #[test]
+    fn the_manual_is_compressed_and_the_overrides_say_why() {
+        let members = built();
+        let files = untar(member(&members, "data.tar.gz"));
+        let (_, _, page) = files
+            .iter()
+            .find(|(name, ..)| name == "./usr/share/man/man1/vireo.1.gz")
+            .expect("a manual page");
+        let mut text = String::new();
+        GzDecoder::new(page.as_slice())
+            .read_to_string(&mut text)
+            .expect("gzip");
+        assert_eq!(text, "share/man/man1/vireo.1");
+        assert!(
+            files
+                .iter()
+                .all(|(name, ..)| name != "./usr/share/man/man1/vireo.1")
+        );
+        // Each override is a comment and the tag it is for.
+        for line in LINTIAN_OVERRIDES.lines().filter(|line| !line.is_empty()) {
+            assert!(
+                line.starts_with('#') || line.starts_with("vireo: "),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn webkit_is_recommended_and_not_required() {
+        assert!(RECOMMENDS.contains(&"libwebkit2gtk-4.1-0"));
+        assert!(!DEPENDS.iter().any(|package| package.contains("webkit")));
     }
 
     #[test]

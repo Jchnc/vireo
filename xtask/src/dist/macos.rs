@@ -14,9 +14,10 @@
 //!
 //! The bundle is not signed with a developer certificate, nor notarized, which needs an Apple
 //! developer account: the first time it is opened, the system asks the person to allow it, as the
-//! README says. The program itself carries the ad-hoc signature that the linker gives programs of
-//! Apple silicon, which is what lets it run at all. The zip is also what a copy updates itself from,
-//! so its description for the update feed (see [`crate::feed`]) is made beside it.
+//! README says. It carries an ad-hoc signature that seals its files, which is what lets a program of
+//! Apple silicon run at all and lets the system tell a bundle that is whole from one that was
+//! damaged. The zip is also what a copy updates itself from, so its description for the update feed
+//! (see [`crate::feed`]) is made beside it. The window the disk image opens in is made by [`dmg`].
 //!
 //! `--target x86_64-apple-darwin` builds the Intel one on a Mac of Apple silicon, which names the
 //! file `-macos-x64`.
@@ -32,8 +33,9 @@ use anyhow::{Context, Result, bail};
 use vireo_update::Version;
 use vireo_update::feed::AssetKind;
 
+use super::dmg::{self, VOLUME_NAME};
 use super::{Options, build, licenses, write_checksums};
-use crate::{feed, icon};
+use crate::{feed, icon, tools};
 
 /// The Info.plist of the bundle, with `@VERSION@` and `@BUILD@` to fill in.
 const INFO_PLIST: &str = include_str!("../../../packaging/macos/Info.plist");
@@ -113,9 +115,6 @@ fn dmg_name(version: &Version, arch: &str) -> String {
     zip_name(version, arch).replace(".zip", ".dmg")
 }
 
-/// The name the disk image has when it is opened.
-const VOLUME_NAME: &str = "Vireo";
-
 /// What `cargo xtask dist` does on macOS.
 pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     let version = &options.publishing.version;
@@ -137,6 +136,12 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     let program =
         fs::read(&built).with_context(|| format!("could not read {}", built.display()))?;
     let entries = entries(root, &stage, &program, version)?;
+    // The bundle is made on disk to be signed, and what is signed is what both files hold.
+    let folder = dist.join("image");
+    reset(&folder)?;
+    unpack(&folder, &entries)?;
+    seal(&folder.join("Vireo.app"))?;
+    let entries = collect(&folder)?;
 
     let name = zip_name(version, arch);
     println!("-- {name}");
@@ -145,7 +150,7 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     let name = dmg_name(version, arch);
     println!("-- {name}");
     let image = dist.join(&name);
-    disk_image(&image, &dist.join("image"), &entries)?;
+    disk_image(&image, &folder)?;
     write_checksums(&dist, [archive.as_path(), image.as_path()])?;
     feed::finish(
         &dist,
@@ -244,23 +249,95 @@ fn write_zip(path: &Path, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
-/// Makes the disk image at `image`: the files of `entries` and, to drag the application onto, a
-/// link to the Applications folder, as they are in `folder`, which is made for it and removed.
-fn disk_image(image: &Path, folder: &Path, entries: &[Entry]) -> Result<()> {
+/// Makes `folder` an empty folder, whatever an earlier run left there.
+fn reset(folder: &Path) -> Result<()> {
     if folder.exists() {
         fs::remove_dir_all(folder)?;
     }
     fs::create_dir_all(folder)?;
-    unpack(folder, entries)?;
-    link_applications(folder)?;
+    Ok(())
+}
+
+/// Signs the bundle `app` ad hoc, which seals the files of the bundle: the system can tell that
+/// they are the ones that were signed, and a bundle that was changed or damaged from one that is
+/// only not notarized.
+fn seal(app: &Path) -> Result<()> {
+    let status = Command::new("codesign")
+        .args(["--force", "--sign", "-", "--timestamp=none"])
+        .arg(app)
+        .status()
+        .context("failed to run codesign")?;
+    if !status.success() {
+        bail!("codesign exited with {status}");
+    }
+    Ok(())
+}
+
+/// Every file under `folder` as an entry, named by its path from `folder` and in the order of the
+/// names, with the mode it has.
+fn collect(folder: &Path) -> Result<Vec<Entry>> {
+    fn walk(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> Result<()> {
+        for item in
+            fs::read_dir(dir).with_context(|| format!("could not read {}", dir.display()))?
+        {
+            let path = item?.path();
+            if path.is_dir() {
+                walk(root, &path, entries)?;
+                continue;
+            }
+            let name = path
+                .strip_prefix(root)?
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let bytes =
+                fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
+            entries.push(Entry::new(name, bytes, mode_of(&fs::metadata(&path)?)));
+        }
+        Ok(())
+    }
+    let mut entries = Vec::new();
+    walk(folder, folder, &mut entries)?;
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
+}
+
+/// The mode of a file with the `metadata`: what the permissions say where there are any, a file
+/// anyone may read elsewhere.
+fn mode_of(metadata: &fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        FILE
+    }
+}
+
+/// Makes the disk image at `image` from `folder`, which holds the application and the README and
+/// is removed. With dmgbuild it opens in the window that [`dmg`] describes; without, in the
+/// Finder's own view, the link to Applications beside the application.
+fn disk_image(image: &Path, folder: &Path) -> Result<()> {
     // A copy of an earlier run is replaced, not an error.
     drop(fs::remove_file(image));
-    let status = Command::new("hdiutil")
-        .args(hdiutil_args(image, folder))
-        .status()
-        .context("failed to run hdiutil")?;
-    if !status.success() {
-        bail!("hdiutil exited with {status}");
+    if let Some(tool) = tools::dmgbuild() {
+        dmg::laid_out(&tool, image, folder)?;
+    } else {
+        println!(
+            "-- the disk image has no window layout: dmgbuild is not installed (pip install dmgbuild)"
+        );
+        link_applications(folder)?;
+        let status = Command::new("hdiutil")
+            .args(hdiutil_args(image, folder))
+            .status()
+            .context("failed to run hdiutil")?;
+        if !status.success() {
+            bail!("hdiutil exited with {status}");
+        }
     }
     fs::remove_dir_all(folder)?;
     Ok(())
@@ -516,6 +593,33 @@ mod tests {
                 fs::read_link(dir.path().join("Applications")).expect("a link"),
                 Path::new("/Applications")
             );
+        }
+    }
+
+    #[test]
+    fn what_is_collected_from_a_folder_is_what_was_put_in_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let put = [
+            Entry::new("Vireo.app/Contents/MacOS/vireo", vec![1, 2, 3], PROGRAM),
+            Entry::new("Vireo.app/Contents/Info.plist", b"plist".to_vec(), FILE),
+            Entry::new("README.txt", b"hello".to_vec(), FILE),
+        ];
+        unpack(dir.path(), &put).expect("files");
+        let found = collect(dir.path()).expect("entries");
+        let names: Vec<&str> = found.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "README.txt",
+                "Vireo.app/Contents/Info.plist",
+                "Vireo.app/Contents/MacOS/vireo"
+            ]
+        );
+        let program = &found[2];
+        assert_eq!(program.bytes, [1, 2, 3]);
+        if cfg!(unix) {
+            assert_eq!(program.mode, PROGRAM);
+            assert_eq!(found[0].mode, FILE);
         }
     }
 

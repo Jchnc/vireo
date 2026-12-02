@@ -1,0 +1,305 @@
+name: Package check
+
+# Installs each package of the release on a runner that is a real machine of its system, the way
+# a person does, and looks at what it did: that every file is in its place, that the program says
+# its version and starts from the place a person starts it, that a project, a page in the browser
+# tab and the web page of an extension show in its window (a picture of the window after each is
+# kept), and that removing the package leaves nothing behind. The scripts are in packaging/check.
+#
+# It builds the packages itself when it is started by hand, with `cargo xtask dist`, the way the
+# release does. The release calls it with the files it built, before it publishes any of them.
+# `reuse-run` checks the packages of an earlier run instead of building, which is the quick way
+# to try a change to a script.
+on:
+  workflow_dispatch:
+    inputs:
+      reuse-run:
+        description: The id of an earlier run whose packages to check, instead of building them
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      version:
+        description: The version of the packages
+        type: string
+        default: ''
+      prebuilt:
+        description: The packages were built by the run that calls this one
+        type: boolean
+        default: false
+      without-linux:
+        description: There are no Linux packages to check
+        type: boolean
+        default: false
+      without-macos:
+        description: There are no macOS packages to check
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  # Where the packages to check are: the run that built them.
+  RUN_ID: ${{ inputs.reuse-run || github.run_id }}
+
+jobs:
+  # The version the packages say. A build of its own is a pre-release of the next version, which
+  # also shows that the names of pre-releases are right.
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the version
+        id: version
+        env:
+          GIVEN: ${{ inputs.version }}
+          REUSE: ${{ inputs.reuse-run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          declared="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          if [ -n "$GIVEN" ]; then
+            version="$GIVEN"
+          elif [ -n "$REUSE" ]; then
+            # The packages of an earlier run carry the number of that run.
+            number="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE" --jq .run_number)"
+            version="$declared-check.$number"
+          else
+            version="$declared-check.$GITHUB_RUN_NUMBER"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Checking Vireo $version"
+
+  build-windows:
+    name: Build (Windows)
+    needs: version
+    if: ${{ !inputs.prebuilt && !inputs.reuse-run }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version --verbose
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-check-windows
+          cache-on-failure: true
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.2
+
+      - name: Install Inno Setup
+        run: |
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$iscc" ] || choco install innosetup --yes --no-progress
+          [ -f "$iscc" ] || { echo "::error::Inno Setup 6 is not installed, so there would be no installer."; exit 1; }
+
+      - name: Build
+        run: cargo xtask dist --version "${{ needs.version.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          if-no-files-found: error
+          path: |
+            target/dist/Vireo-*-portable.zip
+            target/dist/Vireo-Setup-*.exe
+          compression-level: 0
+
+  build-linux:
+    name: Build (Linux)
+    needs: version
+    if: ${{ !inputs.prebuilt && !inputs.reuse-run && !inputs.without-linux }}
+    # The oldest runner image there is: a program needs the C library of the machine that built
+    # it, or a newer one.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      RUST_FONTCONFIG_DLOPEN: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version --verbose
+
+      - name: Install the Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libwayland-dev libfontconfig-dev pkg-config cmake
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-check-linux
+          cache-on-failure: true
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.2
+
+      - name: Build
+        run: cargo xtask dist --version "${{ needs.version.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          if-no-files-found: error
+          path: |
+            target/dist/Vireo-*-linux.tar.gz
+            target/dist/Vireo-*.deb
+          compression-level: 0
+
+  build-macos:
+    name: Build (macOS)
+    needs: version
+    if: ${{ !inputs.prebuilt && !inputs.reuse-run && !inputs.without-macos }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version --verbose
+
+      # GPUI builds its Metal shaders with the compiler of the Xcode on the runner, which newer
+      # images ship without.
+      - name: Install the Metal toolchain
+        run: |
+          xcrun --find metal > /dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
+
+      # Lays out the window of the disk image without the Finder, so that it is the same wherever it
+      # is made (see xtask/src/dist/dmg.rs).
+      - name: Install dmgbuild
+        run: |
+          pipx install dmgbuild
+          command -v dmgbuild
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-check-macos
+          cache-on-failure: true
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.2
+
+      - name: Build
+        run: cargo xtask dist --version "${{ needs.version.outputs.version }}" --target aarch64-apple-darwin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          if-no-files-found: error
+          path: |
+            target/dist/Vireo-*-macos-*.zip
+            target/dist/Vireo-*-macos-*.dmg
+          compression-level: 0
+
+  windows:
+    name: Windows
+    needs: [version, build-windows]
+    if: ${{ !cancelled() && needs.version.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.build-windows.result) }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Check the installer and the portable zip
+        shell: pwsh
+        run: ./packaging/check/windows.ps1 -Dist dist -Version "${{ needs.version.outputs.version }}" -Out "$env:RUNNER_TEMP/out"
+
+      - name: Keep the pictures and the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-check-windows
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+
+  linux:
+    name: Linux (${{ matrix.image }})
+    needs: [version, build-linux]
+    if: ${{ !cancelled() && !inputs.without-linux && needs.version.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.build-linux.result) }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: dist
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Check the package and the archive
+        run: bash packaging/check/linux.sh dist "${{ needs.version.outputs.version }}" "$RUNNER_TEMP/out"
+
+      - name: Keep the pictures and the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-check-${{ matrix.image }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+
+  macos:
+    name: macOS
+    needs: [version, build-macos]
+    if: ${{ !cancelled() && !inputs.without-macos && needs.version.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.build-macos.result) }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: dist
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Check the disk image and the application
+        run: bash packaging/check/macos.sh dist "${{ needs.version.outputs.version }}" arm64 "$RUNNER_TEMP/out"
+
+      - name: Keep the pictures and the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-check-macos
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn

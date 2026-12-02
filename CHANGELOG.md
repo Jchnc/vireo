@@ -13,6 +13,8 @@ Release notes on GitHub come from the section of the version in this file.
 - A disk image for macOS, `Vireo-<version>-macos-arm64.dmg` (`-x64` for Intel), with `Vireo.app` and a link to Applications to drag it onto. The zip stays beside it.
 - Shell Command: Install 'vireo' in PATH and Uninstall 'vireo' from PATH on macOS, so `vireo .` works from a terminal. It writes to `/usr/local/bin`, or to `~/.local/bin` when that is on the `PATH`, and asks for an administrator's password only when neither can be written.
 - `vireo .` gives the terminal back at once on Linux and macOS, as it does on Windows: a release build started from a terminal runs in the background. `--foreground` keeps it in the terminal.
+- A manual page for the Linux package and archive: `man vireo`.
+- `vireo <web address>` opens the page in a browser tab, in the running Vireo or in a new one: `vireo http://localhost:5173`, or `vireo . http://localhost:5173` for a folder and its page.
 - `vireo update`: looks for a newer version, downloads it, checks it and installs it from a terminal, with the same steps as the window (`--check` only looks). Its exit codes are documented in the user guide, for scripts and CI.
 - The release publishes `feed-2.json`, which lists the files of every system, beside `feed.json`, which lists the Windows files only: copies of 0.29.0 read nothing else and fail on a kind of file they do not know, so they go on being offered updates. The reader of the new feed skips fields, kinds of file and platforms it does not know.
 - The update prompt says "Vireo 0.30.0 is ready" with Restart to Update, Later and Release Notes once the download is done, so the restart is instant. Later brings it back at the next start and once a day, never more. The title bar pill shows the download's progress, and "Update failed" with a Retry button. An update that failed is told at the next start.
@@ -20,6 +22,10 @@ Release notes on GitHub come from the section of the version in this file.
 - A macOS application that is read-only or runs from a temporary place (macOS runs an application opened from the download that way) is told to move to Applications once.
 - A continuous check, `update-check.yml`, installs the older build of every kind of copy on a Windows, a Linux and a macOS runner, updates it from a feed served on the machine, and checks the version, the settings and that a damaged, truncated or wrongly signed download is refused. The release workflow runs it before publishing.
 - Vireo updates itself on Linux and macOS as it does on Windows. A build that failed is only missing from the feed. A Linux copy that `install.sh` put in a folder you may write replaces its program with the one of the new archive in one move and starts it again; a macOS application swaps its bundle for the new one and opens it; both keep the old files until the swap is done and put them back if anything fails, and the new program has to say its version before it takes the old one's place. Moving the update host takes one address: see Moving the update host in CONTRIBUTING.md.
+
+### Fixed
+
+- `vireo --version` and `vireo ext ...` print their answer in the terminal on Windows, and a script can read it: the `vireo` command waits for them instead of starting the program on its own, where the answer came after the prompt or not at all.
 
 ## [0.29.0] - 2026-12-02
 

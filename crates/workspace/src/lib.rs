@@ -148,7 +148,7 @@ pub(crate) fn jvm_cache_dir() -> std::path::PathBuf {
         .join("jvm")
 }
 pub use perf_run::start_if_asked as run_perf_script;
-pub use windows::{open_requested, open_startup_windows};
+pub use windows::{open_requested, open_startup_windows, open_urls};
 pub use workspace::Workspace;
 
 /// How long the end of the application waits for the debug adapters to end.

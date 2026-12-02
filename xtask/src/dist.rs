@@ -40,6 +40,7 @@ use crate::feed::{self, Publishing};
 use crate::tools;
 
 mod deb;
+mod dmg;
 mod linux;
 mod macos;
 

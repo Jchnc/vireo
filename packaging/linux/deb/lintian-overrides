@@ -1,0 +1,7 @@
+# The program keeps the line tables of its own code, so that crash.log names the file and line of
+# every frame of a crash; Windows has vireo.pdb for that, and here the program carries them.
+vireo: unstripped-binary-or-object
+
+# The update check only asks whether the system keeps its programs with dpkg, to know whether a
+# program in /usr/bin was installed by a package; it never reads or changes the database.
+vireo: uses-dpkg-database-directly

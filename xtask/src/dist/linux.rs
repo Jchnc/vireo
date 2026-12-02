@@ -111,6 +111,7 @@ pub(super) fn entries(root: &Path, stage: &Path) -> Result<Vec<Entry>> {
             read(&packaging, "vireo.desktop")?,
             FILE,
         ),
+        Entry::new("share/man/man1/vireo.1", read(&packaging, "vireo.1")?, FILE),
         Entry::new(
             "share/icons/hicolor/scalable/apps/vireo.svg",
             read(

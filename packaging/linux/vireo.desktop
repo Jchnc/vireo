@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Version=1.5
+Version=1.0
 Name=Vireo
 GenericName=Code Editor
 Comment=A fast code editor with a debugger, terminal and remote development
 Exec=vireo %f
 Icon=vireo
 Terminal=false
-Categories=Development;IDE;TextEditor;
+Categories=Development;IDE;TextEditor;Utility;
 Keywords=code;editor;ide;debugger;terminal;git;
 MimeType=text/plain;text/x-csrc;text/x-c++src;text/x-python;text/x-rust;text/markdown;application/json;application/xml;application/x-shellscript;inode/directory;
 StartupNotify=true

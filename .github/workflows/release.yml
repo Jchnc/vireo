@@ -14,8 +14,10 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+# `actions: read` is for the package check, which reads back the files the builds uploaded.
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -407,6 +409,13 @@ jobs:
           xcrun --find metal > /dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
           xcrun metal --version
 
+      # Lays out the window of the disk image without the Finder, so that it is the same wherever it
+      # is made (see xtask/src/dist/dmg.rs).
+      - name: Install dmgbuild
+        run: |
+          pipx install dmgbuild
+          command -v dmgbuild
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-macos-${{ matrix.arch }}
@@ -489,6 +498,19 @@ jobs:
           if-no-files-found: error
           path: target/dist/assets-*.json
 
+  # Every package is installed on a machine of its system, started and removed, before any of them
+  # is published (see packaging/check and .github/workflows/package-check.yml).
+  package-check:
+    name: Check the packages
+    needs: [tag, build, linux, macos]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    uses: ./.github/workflows/package-check.yml
+    with:
+      version: ${{ needs.tag.outputs.version }}
+      prebuilt: true
+      without-linux: ${{ needs.linux.result != 'success' }}
+      without-macos: ${{ needs.macos.result != 'success' }}
+
   # The feed is signed once, for every system that was built: a build that failed is not in
   # it, and does not stop the rest. This is the only job that holds the signing key. It builds
   # the tool first, before the key is written to disk, so that nothing it compiles can read the
@@ -561,12 +583,13 @@ jobs:
   # which the job that runs the build, and has the signing key, does not.
   publish:
     name: Publish
-    needs: [tag, build, linux, macos, feed, update-check]
+    needs: [tag, build, linux, macos, package-check, feed, update-check]
     # The Windows files are published even when the Linux archive or a macOS zip failed to
     # build; the job summary says what is missing. They join the required set once proven. The
     # feed is skipped when nothing is signed, and a feed that was meant to be and failed to be
-    # written stops the release, so that no release goes out without the updates it promises.
-    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' && needs.update-check.result == 'success' && (needs.feed.result == 'success' || needs.feed.result == 'skipped') }}
+    # written stops the release, so that no release goes out without the updates it promises. Nor
+    # does one go out with a package that does not install, start and remove cleanly.
+    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' && needs.package-check.result == 'success' && needs.update-check.result == 'success' && (needs.feed.result == 'success' || needs.feed.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

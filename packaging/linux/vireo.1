@@ -1,0 +1,81 @@
+.TH VIREO 1 "" Vireo
+.SH NAME
+vireo \- a fast code editor with a debugger, terminal and remote development
+.SH SYNOPSIS
+.B vireo
+.RB [ \-\-foreground ]
+.RB [ \-\-new\-instance ]
+.RI [ path ]
+.RI [ address ...]
+.br
+.B vireo \-\-version
+.br
+.B vireo ext
+.I command
+.RI [ argument ...]
+.SH DESCRIPTION
+.B vireo
+opens the folder or file
+.I path
+in Vireo, a code editor drawn by the graphics card. With no
+.I path
+it reopens the windows of the last session.
+.PP
+When Vireo is running already, the folder or file is opened in it, and the
+terminal is free at once. A relative
+.I path
+is read from the folder the command was started in.
+.PP
+A web address that starts with
+.B http://
+or
+.B https://
+is shown in a browser tab of the window that was used last.
+.SH OPTIONS
+.TP
+.B \-\-foreground
+Keep the terminal busy until Vireo ends, and print its log there. Without it,
+Vireo starts another copy of itself with no terminal and returns.
+.TP
+.B \-\-new\-instance
+Start a Vireo of its own, even when one is running.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.SH COMMANDS
+.TP
+.B vireo ext new, check, pack, publish
+Create, check, package and publish an extension. See
+.B vireo ext \-\-help
+and the extension guide in the documentation.
+.SH ENVIRONMENT
+.TP
+.B VIREO_CONFIG_DIR
+An absolute path where Vireo keeps its settings, themes, extensions and
+session instead of
+.IR ~/.config/vireo .
+A copy that uses another folder is a separate profile and never talks to the
+running instance of another.
+.TP
+.B VIREO_LOG
+How much Vireo logs while it runs:
+.BR error ,
+.BR warn ,
+.B info
+(the default),
+.B debug
+or
+.BR trace .
+.SH FILES
+.TP
+.I ~/.config/vireo
+Settings, themes, key bindings, extensions, and the logs
+.RI ( sessions.log
+and, after a crash,
+.IR crash.log ).
+.SH SEE ALSO
+The user guide, at
+.IR https://github.com/Jchnc/vireo ,
+and
+.I /usr/share/doc/vireo
+for the licenses.

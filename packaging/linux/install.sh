@@ -7,7 +7,7 @@
 #   ./install.sh --uninstall       removes what an install put there
 #
 # Nothing else is touched: the program, its desktop entry, its icons, its
-# licenses and a note that says it was put here by this script, which is what
+# manual page, its licenses and a note that says it was put here by this script, which is what
 # lets Vireo replace its own program when a newer version is out (where it may
 # write the folder). Settings and extensions stay in ~/.config/vireo.
 
@@ -58,6 +58,7 @@ bin=$prefix/bin/vireo
 desktop=$prefix/share/applications/vireo.desktop
 docs=$prefix/share/doc/vireo
 icons=$prefix/share/icons/hicolor
+man=$prefix/share/man/man1
 # What Vireo reads to know how it was installed; see PACKAGED_BY in crates/update.
 state=$prefix/lib/vireo
 
@@ -71,7 +72,7 @@ refresh_caches() {
 }
 
 if [ "$uninstall" = yes ]; then
-    rm -f "$bin" "$desktop"
+    rm -f "$bin" "$desktop" "$man/vireo.1"
     rm -rf "$docs" "$state"
     for icon in "$icons"/*/apps/vireo.png "$icons"/scalable/apps/vireo.svg; do
         if [ -e "$icon" ]; then rm -f "$icon"; fi
@@ -83,7 +84,7 @@ fi
 
 [ -f "$here/vireo" ] || { echo "install.sh: $here/vireo is missing; run this script from the unpacked folder" >&2; exit 1; }
 
-mkdir -p "$prefix/bin" "$prefix/share/applications" "$docs" "$state"
+mkdir -p "$prefix/bin" "$prefix/share/applications" "$man" "$docs" "$state"
 cp "$here/vireo" "$bin"
 chmod 755 "$bin"
 echo archive >"$state/packaged-by"
@@ -102,6 +103,11 @@ for icon in "$here"/share/icons/hicolor/*/apps/vireo.*; do
     cp "$icon" "$icons/$folder/"
     chmod 644 "$icons/$folder/${icon##*/}"
 done
+
+if [ -f "$here/share/man/man1/vireo.1" ]; then
+    cp "$here/share/man/man1/vireo.1" "$man/"
+    chmod 644 "$man/vireo.1"
+fi
 
 for file in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.html README.txt; do
     if [ -f "$here/$file" ]; then cp "$here/$file" "$docs/"; fi

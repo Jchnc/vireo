@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="420" viewBox="0 0 660 420">
+  <!-- The background of the disk image's window, 660 by 420 points: flat, with an arrow from
+       where Vireo.app sits (x 180) to where Applications sits (x 480), 170 points down. The icons
+       and their names are the Finder's own; dmg-settings.py puts them at these places. -->
+  <rect width="660" height="420" fill="#f5f6f8"/>
+  <g fill="none" stroke="#2858cf" stroke-opacity="0.55" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M276 170 H384"/>
+    <path d="M364 150 L384 170 L364 190"/>
+  </g>
+</svg>
