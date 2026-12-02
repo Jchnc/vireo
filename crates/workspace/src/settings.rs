@@ -1154,6 +1154,9 @@ impl Settings {
             // trusted, wherever in Vireo it is run from.
             let decision = trust.clone();
             vireo_git::restrict_where(move |folder| !decision.standing(folder).is_trusted());
+            if let Some(config) = vireo_platform::config_dir() {
+                vireo_git::keep_empty_hooks_in(config.join("cache"));
+            }
             cx.set_global(trust);
         }
         cx.set_global(self.clone());

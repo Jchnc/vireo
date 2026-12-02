@@ -11,7 +11,7 @@
 //! affected.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 /// Whether a folder is restricted.
@@ -66,14 +66,56 @@ pub fn arguments(folder: &Path, place: Place) -> Vec<OsString> {
     args
 }
 
+/// The name of the folder of hooks that is empty. Earlier versions added the number of the
+/// process to it, for a folder of their own in each run.
+const NO_HOOKS: &str = "vireo-no-hooks";
+
+/// Where the application keeps the empty folder of hooks, once it has said.
+static HOOKS_PARENT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Says which folder the empty folder of hooks is kept in, on a system that has no device to
+/// stand in for it: it is made there once and stays, so that no run leaves one behind. Only the
+/// first call counts, and it also removes what earlier versions left in the temporary folder,
+/// which is searched in the background as it can hold many files.
+pub fn keep_empty_hooks_in(folder: impl Into<PathBuf>) {
+    if HOOKS_PARENT.set(folder.into()).is_ok() {
+        let _ = std::thread::Builder::new()
+            .name("vireo-stale-hooks".to_owned())
+            .spawn(|| remove_stale_folders(&std::env::temp_dir()));
+    }
+}
+
+/// Removes the empty folders of hooks that earlier versions made in `temp`, one for each run.
+/// A folder that holds anything is left, as it is not one of ours.
+fn remove_stale_folders(temp: &Path) {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let stale = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(NO_HOOKS)?.strip_prefix('-'))
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
+        if stale {
+            // Fails, and so removes nothing, for a folder that is not empty.
+            let _ = std::fs::remove_dir(entry.path());
+        }
+    }
+}
+
 /// A folder that holds no hooks, to be where git looks for them.
 fn empty_folder() -> String {
     static FOLDER: OnceLock<String> = OnceLock::new();
     FOLDER
         .get_or_init(|| {
             if cfg!(windows) {
-                let path =
-                    std::env::temp_dir().join(format!("vireo-no-hooks-{}", std::process::id()));
+                // Without a place from the application, the temporary folder holds the one.
+                let path = HOOKS_PARENT
+                    .get()
+                    .cloned()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join(NO_HOOKS);
                 if std::fs::create_dir_all(&path).is_ok() {
                     return path.display().to_string();
                 }
@@ -310,6 +352,29 @@ mod tests {
         ];
         let all = overrides(&entries, "/empty");
         assert_eq!(get(&all, "core.sshcommand"), ["ssh"]);
+    }
+
+    #[test]
+    fn the_empty_folders_earlier_runs_left_are_removed_and_nothing_else() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let make = |name: &str| {
+            let path = temp.path().join(name);
+            std::fs::create_dir(&path).expect("mkdir");
+            path
+        };
+        let stale = [make("vireo-no-hooks-4120"), make("vireo-no-hooks-7")];
+        let kept = [
+            make("vireo-no-hooks"),
+            make("vireo-no-hooks-abc"),
+            make("vireo-no-hooks-"),
+            make("other-4120"),
+        ];
+        let used = make("vireo-no-hooks-99");
+        std::fs::write(used.join("pre-commit"), "x").expect("write");
+        remove_stale_folders(temp.path());
+        assert!(stale.iter().all(|path| !path.exists()), "stale folders");
+        assert!(kept.iter().all(|path| path.exists()), "other folders");
+        assert!(used.exists(), "a folder with something in it");
     }
 
     /// The tests that set which folders are restricted take turns: the setting is the process's.
