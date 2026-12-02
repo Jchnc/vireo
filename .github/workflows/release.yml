@@ -1,7 +1,7 @@
 name: Release
 
 # A tag `v<version>` builds the release and publishes it: the portable zip, the
-# installer, the Linux archive, SHA256SUMS.txt and, when the signing key is
+# installer, the Linux archive, the macOS zips, SHA256SUMS.txt and, when the signing key is
 # configured, the signed update feed (feed.json). See "Releasing" in
 # CONTRIBUTING.md.
 on:
@@ -310,13 +310,111 @@ jobs:
             target/dist/SHA256SUMS.txt
           compression-level: 0
 
+  # The macOS zips: one for Apple silicon and one for Intel, both built on a runner of Apple
+  # silicon. The bundle is not signed or notarized (it needs an Apple developer account), so
+  # the README in the zip says how to open it. Like Linux this job is not required: the
+  # release is published without it when it fails.
+  macos:
+    name: Build (macOS ${{ matrix.arch }})
+    needs: tag
+    runs-on: macos-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            triple: aarch64-apple-darwin
+          - arch: x64
+            triple: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "${{ matrix.triple }}"
+          rustc --version --verbose
+
+      # GPUI builds its Metal shaders with the compiler of the Xcode on the runner, which newer
+      # images ship without.
+      - name: Install the Metal toolchain
+        run: |
+          xcrun --find metal > /dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-${{ matrix.arch }}
+          cache-on-failure: true
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.2
+
+      # macOS does not update itself yet, so there is no feed to sign and this job gets no key.
+      # With the public key configured, the program looks at the feed of the Windows build all the
+      # same and tells of a newer version.
+      - name: Build
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+          VIREO_UPDATE_PUBLIC_KEY: ${{ vars.VIREO_UPDATE_PUBLIC_KEY }}
+        run: |
+          if [ -n "$VIREO_UPDATE_PUBLIC_KEY" ]; then
+            export VIREO_UPDATE_FEED_URL="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/feed.json"
+          else
+            unset VIREO_UPDATE_PUBLIC_KEY
+          fi
+          cargo xtask dist --version "$VERSION" --target "${{ matrix.triple }}"
+
+      - name: Check what was built
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          dist=target/dist
+          archive="$dist/Vireo-$VERSION-macos-${{ matrix.arch }}.zip"
+          for file in "$archive" "$dist/SHA256SUMS.txt"; do
+            [ -f "$file" ] || { echo "::error::$file was not built"; exit 1; }
+          done
+
+          # The bundle holds what the system looks for, and the program of the Apple silicon
+          # one says the version of the tag. The Intel one is not run: the runner may not
+          # have Rosetta.
+          unpacked="$RUNNER_TEMP/unpacked"
+          mkdir "$unpacked"
+          unzip -q "$archive" -d "$unpacked"
+          app="$unpacked/Vireo.app/Contents"
+          for file in Info.plist MacOS/vireo Resources/vireo.icns; do
+            [ -f "$app/$file" ] || { echo "::error::$file is not in the bundle"; exit 1; }
+          done
+          plutil -lint "$app/Info.plist"
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            said="$("$app/MacOS/vireo" --version)"
+            if [ "$said" != "Vireo $VERSION" ]; then
+              echo "::error::vireo --version says '$said', not 'Vireo $VERSION'"
+              exit 1
+            fi
+          fi
+          cat "$dist/SHA256SUMS.txt"
+
+      - name: Upload what was built
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            target/dist/Vireo-*-macos-*.zip
+            target/dist/SHA256SUMS.txt
+          compression-level: 0
+
   # Publishing is its own job: it holds the right to write to the repository,
   # which the job that runs the build, and has the signing key, does not.
   publish:
     name: Publish
-    needs: [tag, build, linux]
-    # The Windows files are published even when the Linux archive failed to build; the job
-    # summary says it is missing. Linux joins the required set once it is proven.
+    needs: [tag, build, linux, macos]
+    # The Windows files are published even when the Linux archive or a macOS zip failed to
+    # build; the job summary says what is missing. They join the required set once proven.
     if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -337,6 +435,10 @@ jobs:
           path: release-linux
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-macos-*
+          path: release-macos
+      - uses: actions/download-artifact@v4
+        with:
           name: notes
           path: notes
 
@@ -344,13 +446,24 @@ jobs:
       - name: Gather the files
         env:
           LINUX: ${{ needs.linux.result }}
+          MACOS: ${{ needs.macos.result }}
         run: |
           if [ "$LINUX" = success ]; then
             cp release-linux/Vireo-*-linux.tar.gz release/
             cat release-linux/SHA256SUMS.txt >> release/SHA256SUMS.txt
           else
-            echo "::warning::The Linux archive did not build; this release has Windows files only."
-            echo "The Linux archive did not build, so this release has Windows files only." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::The Linux archive did not build; this release has none."
+            echo "The Linux archive did not build, so this release has none." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Each macOS zip that was built, whichever the other did.
+          shopt -s nullglob
+          for sums in release-macos/*/SHA256SUMS.txt; do
+            cp "$(dirname "$sums")"/Vireo-*-macos-*.zip release/
+            cat "$sums" >> release/SHA256SUMS.txt
+          done
+          if [ "$MACOS" != success ]; then
+            echo "::warning::A macOS zip did not build; this release may lack it."
+            echo "A macOS zip did not build, so this release may lack it." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Create the release

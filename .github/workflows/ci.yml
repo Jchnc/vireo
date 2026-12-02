@@ -45,6 +45,12 @@ jobs:
           - name: Linux
             os: ubuntu-latest
             experimental: true
+          # macOS is built for the first time here: the code was only checked from Windows
+          # (cargo-zigbuild, for aarch64-apple-darwin). Once this entry is green, set
+          # experimental to false so that it is required too.
+          - name: macOS
+            os: macos-latest
+            experimental: true
     defaults:
       run:
         shell: bash
@@ -65,6 +71,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev             libwayland-dev libfontconfig-dev pkg-config cmake
+
+      # GPUI draws with Metal and builds its shaders with the compiler of the Xcode on the runner,
+      # which newer images ship without; this fetches it when it is missing.
+      - name: Install the Metal toolchain
+        if: runner.os == 'macOS'
+        run: |
+          xcrun --find metal > /dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
 
       - uses: Swatinem/rust-cache@v2
         with:
