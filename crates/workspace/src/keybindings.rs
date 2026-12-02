@@ -119,6 +119,7 @@ pub(crate) fn reload(text: &str, cx: &mut App) -> Vec<String> {
     }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
+    crate::native_menu::refresh(cx);
     problems
 }
 

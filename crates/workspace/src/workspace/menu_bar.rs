@@ -281,6 +281,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Option types letters on a Mac, and the menus are not in the window.
+        if crate::native_menu::IS_NATIVE {
+            return;
+        }
         if self
             .menu_bar
             .update(cx, |bar, cx| bar.key_down(event, window, cx))
@@ -301,8 +305,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.menu_bar
-            .update(cx, |bar, cx| bar.modifiers_changed(event, window, cx));
+        if !crate::native_menu::IS_NATIVE {
+            self.menu_bar
+                .update(cx, |bar, cx| bar.modifiers_changed(event, window, cx));
+        }
         self.file_drag_modifiers_changed(event.modifiers.alt, window, cx);
     }
 }

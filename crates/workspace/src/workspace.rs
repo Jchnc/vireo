@@ -154,6 +154,7 @@ use crate::actions::{
 };
 use crate::go_to::GoTo;
 use crate::markdown_preview::MarkdownPreview;
+use crate::native_menu;
 use crate::perf_overlay::PerfOverlay;
 use crate::quick_input::QuickInput;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
@@ -1684,7 +1685,7 @@ impl Workspace {
             .items_center()
             .gap(zoomed(6.0))
             .child(Self::render_logo(cx))
-            .child(self.menu_bar.clone())
+            .when(!native_menu::IS_NATIVE, |bar| bar.child(self.menu_bar.clone()))
             .child(nav)
             .child(title)
             .children(crate::updates::pill(cx))
