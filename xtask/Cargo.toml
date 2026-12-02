@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 flate2.workspace = true
+md5.workspace = true
 resvg = { version = "0.46.0", default-features = false }
 serde_json.workspace = true
 tar.workspace = true

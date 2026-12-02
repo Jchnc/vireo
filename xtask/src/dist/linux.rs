@@ -1,18 +1,18 @@
-//! The Linux release: one archive that holds the program, its licenses, a desktop entry, its
-//! icons and a script that installs them.
+//! The Linux release: an archive that holds the program, its licenses, a desktop entry, its
+//! icons and a script that installs them, and the same files as a Debian package, see [`deb`].
 //!
 //! ```text
 //! Vireo-0.29.0-x86_64-linux.tar.gz
+//! Vireo-0.29.0-amd64.deb
 //! SHA256SUMS.txt
 //! ```
 //!
-//! Linux does not update itself yet, so there is no installer and no signed feed: a person
-//! downloads the archive from the release page, and the program tells them when a newer one is
-//! out.
+//! Linux does not update itself yet, so there is no signed feed: a person downloads the archive or
+//! the package from the release page, and the program tells them when a newer one is out.
 
 use std::env;
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -20,26 +20,26 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use vireo_update::Version;
 
-use super::{Options, build, licenses, write_checksums};
+use super::{Options, build, deb, licenses, write_checksums};
 use crate::icon;
 
 /// The sizes of the icon the desktop picks from, by where it shows it.
 const ICON_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 
 /// The mode of a file anyone may read, and of one anyone may run.
-const FILE: u32 = 0o644;
-const PROGRAM: u32 = 0o755;
+pub(super) const FILE: u32 = 0o644;
+pub(super) const PROGRAM: u32 = 0o755;
 
 /// One file of the archive.
-struct Entry {
+pub(super) struct Entry {
     /// Where it lies in the folder the archive unpacks to.
-    path: String,
-    bytes: Vec<u8>,
-    mode: u32,
+    pub(super) path: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) mode: u32,
 }
 
 impl Entry {
-    fn new(path: impl Into<String>, bytes: Vec<u8>, mode: u32) -> Self {
+    pub(super) fn new(path: impl Into<String>, bytes: Vec<u8>, mode: u32) -> Self {
         Self {
             path: path.into(),
             bytes,
@@ -75,15 +75,18 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     let name = format!("{}.tar.gz", stem(version));
     println!("-- {name}");
     let archive = dist.join(&name);
-    write_tar_gz(&archive, &stem(version), &entries(root, &stage)?)?;
-    write_checksums(&dist, [archive.as_path()])?;
+    let entries = entries(root, &stage)?;
+    write_tar_gz(&archive, &stem(version), &entries)?;
+    let mut files = vec![archive];
+    files.extend(deb::write(&dist, version, entries)?);
+    write_checksums(&dist, files.iter().map(PathBuf::as_path))?;
     println!("== done: {}", dist.display());
     Ok(())
 }
 
 /// Everything the archive holds, from the program and the licenses in `stage` and the files of
 /// `packaging/linux`.
-fn entries(root: &Path, stage: &Path) -> Result<Vec<Entry>> {
+pub(super) fn entries(root: &Path, stage: &Path) -> Result<Vec<Entry>> {
     let packaging = root.join("packaging").join("linux");
     let read = |folder: &Path, name: &str| {
         fs::read(folder.join(name))
@@ -127,7 +130,7 @@ fn entries(root: &Path, stage: &Path) -> Result<Vec<Entry>> {
 
 /// When the files of the archive say they were made: `SOURCE_DATE_EPOCH` for a build that is
 /// meant to be reproduced, else now.
-fn made_at() -> u64 {
+pub(super) fn made_at() -> u64 {
     env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|seconds| seconds.trim().parse().ok())
@@ -138,8 +141,26 @@ fn made_at() -> u64 {
         })
 }
 
-/// Writes `entries` to a gzip-compressed tar at `path`, all in a folder named `top`, owned by
-/// nobody in particular.
+/// The header of a tar entry of the given kind, owned by root and made at `time`.
+pub(super) fn tar_header(
+    size: usize,
+    mode: u32,
+    kind: tar::EntryType,
+    time: u64,
+) -> Result<tar::Header> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(u64::try_from(size)?);
+    header.set_mode(mode);
+    header.set_mtime(time);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_username("root")?;
+    header.set_groupname("root")?;
+    header.set_entry_type(kind);
+    Ok(header)
+}
+
+/// Writes `entries` to a gzip-compressed tar at `path`, all in a folder named `top`, owned by root.
 fn write_tar_gz(path: &Path, top: &str, entries: &[Entry]) -> Result<()> {
     if entries.is_empty() {
         bail!("the archive has no files");
@@ -149,13 +170,7 @@ fn write_tar_gz(path: &Path, top: &str, entries: &[Entry]) -> Result<()> {
     let mut tar = tar::Builder::new(GzEncoder::new(file, Compression::best()));
     let time = made_at();
     for entry in entries {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(u64::try_from(entry.bytes.len())?);
-        header.set_mode(entry.mode);
-        header.set_mtime(time);
-        header.set_uid(0);
-        header.set_gid(0);
-        header.set_entry_type(tar::EntryType::Regular);
+        let mut header = tar_header(entry.bytes.len(), entry.mode, tar::EntryType::Regular, time)?;
         tar.append_data(
             &mut header,
             format!("{top}/{}", entry.path),
@@ -177,7 +192,7 @@ mod tests {
 
     use super::*;
 
-    fn root() -> std::path::PathBuf {
+    fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("the workspace")

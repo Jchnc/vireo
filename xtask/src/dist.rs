@@ -15,8 +15,8 @@
 //! feed.json                      (with --sign-key)
 //! ```
 //!
-//! On Linux it makes one archive and its checksum, see [`linux`], and on macOS a zip of an
-//! application bundle, see [`macos`].
+//! On Linux it makes an archive and a Debian package and their checksums, see [`linux`], and on
+//! macOS a zip of an application bundle and a disk image of it, see [`macos`].
 
 use std::env;
 use std::ffi::OsString;
@@ -34,6 +34,7 @@ use vireo_update::{KeyPair, Version, platform, sha256_file};
 use crate::keys;
 use crate::tools;
 
+mod deb;
 mod linux;
 mod macos;
 
