@@ -18,7 +18,7 @@ use vireo_lsp::PositionEncoding;
 use vireo_lsp::lsp_types::{Position, Range};
 use vireo_terminal::{ShellKind, TerminalOptions, shell_kind};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{AppContext as _, Context, Div, Entity, InteractiveElement as _, Window};
+use vireo_ui::gpui::{App, AppContext as _, Context, Div, Entity, InteractiveElement as _, Window};
 use vireo_ui::toast::Toast;
 
 use super::{TerminalPanel, Workspace, restricted};
@@ -459,11 +459,12 @@ impl Workspace {
     }
 
     /// What the tasks of `roots` are read from: the folders, and the hosts of those on one.
-    fn task_folders(&self, roots: Vec<(String, PathBuf)>) -> Vec<detect::TaskFolder> {
+    fn task_folders(&self, roots: Vec<(String, PathBuf)>, cx: &App) -> Vec<detect::TaskFolder> {
         roots
             .into_iter()
             .map(|(name, root)| detect::TaskFolder {
                 host: self.remote_mapping(&root),
+                trusted: crate::trust::standing(cx, &root).is_trusted(),
                 name,
                 root,
             })
@@ -507,7 +508,7 @@ impl Workspace {
             return;
         }
         self.tasks.reading = true;
-        let folders = self.task_folders(roots.clone());
+        let folders = self.task_folders(roots.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let detected = cx
                 .background_spawn(async move { detect::detect_all(&folders, auto).await })
@@ -526,6 +527,7 @@ impl Workspace {
                     );
                 }
                 let mut detected = detected;
+                this.tasks_found_bare(&paths, cx);
                 detected
                     .tasks
                     .extend(crate::extensions::tasks_for(roots.first(), cx));

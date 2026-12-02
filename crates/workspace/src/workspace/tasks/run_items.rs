@@ -9,6 +9,7 @@ use vireo_language::scan;
 use vireo_ui::gpui::{AppContext as _, ClipboardItem, Context, Entity, Window};
 
 use super::super::debug::{Remaining, sessions_for_cases};
+use super::super::restricted;
 use super::{Origin, RunState, notify, shell_of_tasks};
 use crate::tasks::runnable::resolve::{Resolved, resolve};
 use crate::tasks::runnable::results;
@@ -17,6 +18,7 @@ use crate::tasks::status::Outcome;
 use crate::testing::model::TestCase;
 use crate::testing::runner::{self, Selection};
 use crate::testing_panel::RunRequest;
+use crate::trust::Limit;
 use crate::workspace::Workspace;
 
 /// A run button of a file whose tests the Test Explorer lists, which waits
@@ -83,6 +85,11 @@ impl Workspace {
                 action,
             };
             self.run_listed_item(waiting, window, cx);
+            return;
+        }
+        // Working out what to run asks cargo, which is as much running the project's code as
+        // running it is.
+        if restricted::blocked(&mut self.restricted, &root, Limit::Tasks, window, cx) {
             return;
         }
         let known = self.tasks.cargo.get(&root).cloned();

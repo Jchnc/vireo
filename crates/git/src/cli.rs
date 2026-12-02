@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 
 use crate::error::GitError;
+use crate::guard;
 
 /// Variables that would redirect git to another repository. Hooks and shells export them, and a
 /// child that inherited them would stage into the wrong index.
@@ -107,6 +108,7 @@ static LOCAL: LocalRunner = LocalRunner;
 impl Runner for LocalRunner {
     fn run(&self, workdir: &Path, request: &Request<'_>) -> Result<Output, GitError> {
         let mut cmd = command(workdir, request.read_only);
+        cmd.args(guard::arguments(workdir, guard::Place::Here));
         if !request.literal_pathspecs {
             cmd.env_remove("GIT_LITERAL_PATHSPECS");
         }
@@ -115,6 +117,7 @@ impl Runner for LocalRunner {
 
     fn stream(&self, workdir: &Path, args: &[OsString]) -> Result<Box<dyn Streaming>, GitError> {
         let mut child = command(workdir, true)
+            .args(guard::arguments(workdir, guard::Place::Here))
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

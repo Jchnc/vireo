@@ -20,7 +20,7 @@ use vireo_ui::toast::Toast;
 
 use super::ext_format::formatter_for;
 use super::{Then, Workspace};
-use crate::settings::Formatter;
+use crate::settings::{FormatSettings, Formatter};
 use crate::trust::Limit;
 
 /// The notice that formatting did not happen, which a newer one replaces.
@@ -59,6 +59,12 @@ enum Plan {
     Off,
     /// No one can, and why.
     Missing(&'static str),
+}
+
+/// Whether the configuration of a project that is a program may be run with Node: when the user
+/// asked for the project's own tool, and the folder is trusted.
+fn may_run_programs(format: &FormatSettings, trusted: bool) -> bool {
+    trusted && (format.prefer_project_tool || format.formatter == Formatter::Prettier)
 }
 
 /// The configuration of the project that is a program, when formatting did not read it:
@@ -318,9 +324,13 @@ impl Workspace {
             node: None,
         };
         // Running the program that is a configuration is running code of the project, so it
-        // takes the same say-so as running the project's own formatter does.
-        let runs_programs = resolved.settings.format.prefer_project_tool
-            || resolved.settings.format.formatter == Formatter::Prettier;
+        // takes the same say-so as running the project's own formatter does: the user's, and the
+        // folder's trust.
+        let trusted = job
+            .path
+            .as_deref()
+            .is_some_and(|path| crate::trust::standing(cx, path).is_trusted());
+        let runs_programs = may_run_programs(&resolved.settings.format, trusted);
         let task = cx.background_executor().spawn(async move {
             let mut job = job;
             if runs_programs {
@@ -357,13 +367,19 @@ impl Workspace {
         let Some(UnreadProgram { path, no_node }) = unread else {
             return;
         };
+        let restricted = !crate::trust::standing(cx, &path).is_trusted();
         if !self.told.programs.insert(path.clone()) {
             return;
         }
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let message = if no_node {
+        let message = if restricted {
+            format!(
+                "{name} was not read: it is a program, and this folder is restricted. Trust the \
+                 folder to have Node run it."
+            )
+        } else if no_node {
             format!("{name} was not read: it is a program, and Node is not on the PATH.")
         } else {
             format!(
@@ -427,7 +443,25 @@ mod tests {
     use vireo_format::XML_EXTENSIONS;
     use vireo_language::LanguageRegistry;
 
-    use super::Language;
+    use super::{Language, may_run_programs};
+    use crate::settings::{FormatSettings, Formatter};
+
+    #[test]
+    fn a_configuration_that_is_a_program_runs_only_in_a_trusted_folder() {
+        let asked = FormatSettings {
+            prefer_project_tool: true,
+            ..FormatSettings::default()
+        };
+        let prettier = FormatSettings {
+            formatter: Formatter::Prettier,
+            ..FormatSettings::default()
+        };
+        assert!(may_run_programs(&asked, true));
+        assert!(may_run_programs(&prettier, true));
+        assert!(!may_run_programs(&asked, false));
+        assert!(!may_run_programs(&prettier, false));
+        assert!(!may_run_programs(&FormatSettings::default(), true));
+    }
 
     /// The editor and the built-in formatter must agree on which files are
     /// XML, or highlighting and formatting would each skip some of them.

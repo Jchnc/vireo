@@ -35,9 +35,15 @@ const FILES: [&str; 12] = [
 ];
 
 /// Reads the tasks of the project at `root`, a folder of the host of `host`; see
-/// [`detect`](super::detect). Blocks while cargo runs, so call it off the interface thread.
-pub(crate) async fn detect_on_host(host: &RemoteFs, root: &Path, auto: bool) -> Detected {
-    let folder = HostFolder::read(host, root).await;
+/// [`detect`](super::detect). Blocks while cargo runs, which it does only for a `trusted`
+/// folder, so call it off the interface thread.
+pub(crate) async fn detect_on_host(
+    host: &RemoteFs,
+    root: &Path,
+    auto: bool,
+    trusted: bool,
+) -> Detected {
+    let folder = HostFolder::read(host, root, trusted).await;
     detect_in(&folder, auto)
 }
 
@@ -50,7 +56,7 @@ struct HostFolder {
 }
 
 impl HostFolder {
-    async fn read(host: &RemoteFs, root: &Path) -> Self {
+    async fn read(host: &RemoteFs, root: &Path, may_run: bool) -> Self {
         use vireo_fs::Fs as _;
         // Where the project writes its own tasks, and the others.
         let names = std::iter::once(format!("{}/{}", config::DIR, config::FILE))
@@ -65,8 +71,9 @@ impl HostFolder {
         });
         let files: HashMap<String, String> =
             join_all(reading).await.into_iter().flatten().collect();
-        // Nothing is run on a host that only transfers files, so its binaries are not listed.
-        let can_run = host.session().allows_exec();
+        // Nothing is run on a host that only transfers files, nor for a folder that is not
+        // trusted, so their binaries are not listed.
+        let can_run = may_run && host.session().allows_exec();
         let metadata = match (files.contains_key("Cargo.toml"), host.to_remote(root)) {
             (true, Some(directory)) if can_run => Self::ask_cargo(host, &directory),
             _ => None,

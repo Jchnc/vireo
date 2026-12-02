@@ -91,10 +91,16 @@ pub(in crate::workspace) struct Pending {
     pub id: u64,
 }
 
-/// The programs of the Cargo project at `root`, one for each binary. Runs cargo, so it
+/// The programs of the project at `root`: one for each binary of a Cargo project, which takes
+/// asking cargo, and for each Java or Kotlin class with a `main`. Cargo is asked only when
+/// `ask_cargo` is set, which a folder that is not trusted does not allow. Runs cargo, so it
 /// belongs in the background.
-pub(in crate::workspace) fn programs_of(root: &Path) -> Vec<Launch> {
-    let mut programs = cargo_programs(root);
+pub(in crate::workspace) fn programs_of(root: &Path, ask_cargo: bool) -> Vec<Launch> {
+    let mut programs = if ask_cargo {
+        cargo_programs(root)
+    } else {
+        Vec::new()
+    };
     programs.extend(jvm::programs_of(root));
     programs.extend(go::programs_of(root));
     programs

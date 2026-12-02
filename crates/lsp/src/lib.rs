@@ -21,6 +21,7 @@ mod inlays;
 mod launch;
 mod position;
 mod registry;
+pub mod safe;
 mod server;
 mod symbols;
 mod transport;

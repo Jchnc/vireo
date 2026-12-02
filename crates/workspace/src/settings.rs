@@ -694,6 +694,9 @@ pub struct SecuritySettings {
     pub workspace_trust: bool,
     /// The folders that were trusted, as absolute paths; each covers the folders inside it.
     pub trusted_folders: Vec<String>,
+    /// The folders whose bar was answered with Keep Restricted, which stay restricted and are not
+    /// asked about again.
+    pub kept_restricted: Vec<String>,
 }
 
 impl Default for SecuritySettings {
@@ -701,6 +704,7 @@ impl Default for SecuritySettings {
         Self {
             workspace_trust: true,
             trusted_folders: Vec::new(),
+            kept_restricted: Vec::new(),
         }
     }
 }
@@ -1146,6 +1150,10 @@ impl Settings {
         vireo_ui::show_scrollbars_always(self.workbench.scrollbars == Scrollbars::Always, cx);
         let trust = crate::trust::Trust::from_settings(&self.security);
         if cx.try_global::<crate::trust::Trust>() != Some(&trust) {
+            // Git is run without a repository's hooks and programs in the folders that are not
+            // trusted, wherever in Vireo it is run from.
+            let decision = trust.clone();
+            vireo_git::restrict_where(move |folder| !decision.standing(folder).is_trusted());
             cx.set_global(trust);
         }
         cx.set_global(self.clone());

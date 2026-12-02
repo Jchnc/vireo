@@ -63,8 +63,11 @@ impl RemoteGit {
         if read_only {
             variables.push("GIT_OPTIONAL_LOCKS=0");
         }
-        let args: Vec<String> = args
+        // The guard of a folder that is not trusted comes before the command.
+        let guard = vireo_git::guard_arguments(workdir, vireo_git::Place::Host);
+        let args: Vec<String> = guard
             .iter()
+            .chain(args)
             .map(|arg| quote(&arg.to_string_lossy()))
             .collect();
         Ok(posix(&with_usual_places(&format!(

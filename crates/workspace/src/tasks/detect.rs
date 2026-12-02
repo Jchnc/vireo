@@ -64,6 +64,29 @@ impl Folder for Local<'_> {
     }
 }
 
+/// A folder that may not ask cargo: what it says of itself is read, but `cargo metadata` can run
+/// what a project configures (a compiler wrapper in `.cargo/config.toml`, a toolchain it
+/// names), so a folder that is not trusted is listed from its manifest alone.
+struct Unasked<'a>(&'a dyn Folder);
+
+impl Folder for Unasked<'_> {
+    fn root(&self) -> &Path {
+        self.0.root()
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        self.0.read(name)
+    }
+
+    fn is_file(&self, name: &str) -> bool {
+        self.0.is_file(name)
+    }
+
+    fn cargo_metadata(&self) -> Option<String> {
+        None
+    }
+}
+
 /// What runs the scripts of the project at `root`, which names their tasks: `npm`, `pnpm` or
 /// `yarn`. `None` for a folder with no `package.json`.
 pub(crate) fn script_runner(root: &Path) -> Option<&'static str> {
@@ -74,8 +97,19 @@ pub(crate) fn script_runner(root: &Path) -> Option<&'static str> {
 
 /// Reads the tasks of the project at `root`. The manifests are only read
 /// when `auto` is set; `.vireo/tasks.json` always is.
+#[cfg(test)]
 pub(crate) fn detect(root: &Path, auto: bool) -> Detected {
-    detect_in(&Local(root), auto)
+    detect_trusting(root, auto, true)
+}
+
+/// [`detect`], which asks cargo only for a folder that is `trusted`.
+pub(crate) fn detect_trusting(root: &Path, auto: bool, trusted: bool) -> Detected {
+    let folder = Local(root);
+    if trusted {
+        detect_in(&folder, auto)
+    } else {
+        detect_in(&Unasked(&folder), auto)
+    }
 }
 
 /// Reads the tasks of the project in `folder`; see [`detect`].
@@ -106,6 +140,8 @@ pub(crate) struct TaskFolder {
     pub name: String,
     pub root: PathBuf,
     pub host: Option<RemoteFs>,
+    /// Whether the folder is trusted, which lets cargo be asked about it.
+    pub trusted: bool,
 }
 
 /// Reads the tasks of the `folders`, those on a host there.
@@ -119,10 +155,11 @@ pub(crate) async fn detect_all(folders: &[TaskFolder], auto: bool) -> Detected {
     let remote = folders
         .iter()
         .enumerate()
-        .filter_map(|(at, folder)| Some((at, folder.host.as_ref()?, &folder.root)));
-    let remote = futures::future::join_all(
-        remote.map(|(at, host, root)| async move { (at, detect_on_host(host, root, auto).await) }),
-    )
+        .filter_map(|(at, folder)| Some((at, folder.host.as_ref()?, folder)));
+    let remote = futures::future::join_all(remote.map(|(at, host, folder)| async move {
+        let root = &folder.root;
+        (at, detect_on_host(host, root, auto, folder.trusted).await)
+    }))
     .await;
     for (at, detected) in remote {
         read[at] = Some(detected);
@@ -134,7 +171,13 @@ pub(crate) async fn detect_all(folders: &[TaskFolder], auto: bool) -> Detected {
             .zip(&read)
             .enumerate()
             .filter(|(_, (_, done))| done.is_none())
-            .map(|(at, (folder, _))| (at, scope.spawn(move || detect(&folder.root, auto))))
+            .map(|(at, (folder, _))| {
+                let trusted = folder.trusted;
+                (
+                    at,
+                    scope.spawn(move || detect_trusting(&folder.root, auto, trusted)),
+                )
+            })
             .collect();
         for (at, reader) in readers {
             read[at] = Some(reader.join().unwrap_or_default());
@@ -299,6 +342,37 @@ mod tests {
         fn cargo_metadata(&self) -> Option<String> {
             self.metadata.map(str::to_owned)
         }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_trusted_is_not_asked_of_cargo() {
+        let dir = tempfile::tempdir().expect("a directory");
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("written");
+        let restricted = detect_trusting(dir.path(), true, false);
+        // Cargo's own tasks are listed from the manifest; no binary is, which takes `cargo
+        // metadata`.
+        assert_eq!(
+            names(&restricted),
+            [
+                "cargo: build",
+                "cargo: check",
+                "cargo: clippy",
+                "cargo: test"
+            ]
+        );
+        let memory = Memory {
+            root: PathBuf::from("/host/proj"),
+            files: vec![("Cargo.toml", "")],
+            metadata: Some(
+                r#"{"packages":[{"name":"app","targets":[{"name":"app","kind":["bin"],"src_path":"/host/proj/src/main.rs"}]}]}"#,
+            ),
+        };
+        assert!(names(&detect_in(&memory, true)).contains(&"cargo: run".to_owned()));
+        assert!(!names(&detect_in(&Unasked(&memory), true)).contains(&"cargo: run".to_owned()));
     }
 
     #[test]
