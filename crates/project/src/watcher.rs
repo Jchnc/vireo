@@ -333,6 +333,22 @@ fn classify(event: &Event) -> Vec<(PathBuf, ChangeKind)> {
             .collect::<Vec<_>>()
     };
 
+    // FSEvents folds what happened to a path in a moment into one event and keeps reporting a
+    // file as created for a while after it was made, so a removal can come as a creation or a
+    // change. There the file system decides; elsewhere the event says what happened.
+    if cfg!(target_os = "macos") {
+        match event.kind {
+            EventKind::Access(_) => return Vec::new(),
+            EventKind::Create(_) | EventKind::Remove(_) => {
+                return by_existence(ChangeKind::Created);
+            }
+            EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any) => {
+                return by_existence(ChangeKind::Modified);
+            }
+            _ => {}
+        }
+    }
+
     match event.kind {
         EventKind::Access(_) => Vec::new(),
         EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
@@ -482,6 +498,28 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_that_is_gone_is_removed_whatever_the_event_says() {
+        let dir = TempDir::new().expect("temp dir");
+        let gone = dir.path().join("gone.txt");
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+        ] {
+            assert_eq!(
+                classify(&event(kind, &[&gone])),
+                [(gone.clone(), ChangeKind::Removed)]
+            );
+        }
+        let back = dir.path().join("back.txt");
+        fs::write(&back, "x").expect("write");
+        assert_eq!(
+            classify(&event(EventKind::Remove(RemoveKind::File), &[&back])),
+            [(back, ChangeKind::Created)]
+        );
+    }
+
     #[test]
     fn access_events_are_ignored() {
         let path = Path::new("/p/file.txt");
@@ -511,10 +549,12 @@ mod tests {
                 &[&kept],
             ),
         );
+        fs::write(&transient, "x").expect("write");
         coalescer.absorb(
             root,
             &event(EventKind::Create(CreateKind::File), &[&transient]),
         );
+        fs::remove_file(&transient).expect("remove");
         coalescer.absorb(
             root,
             &event(EventKind::Remove(RemoveKind::File), &[&transient]),
