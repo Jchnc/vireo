@@ -112,10 +112,11 @@ impl Workspace {
     /// closes it.
     fn show_explanation(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         // Remote folders have no toolchain on this machine to ask; the tools of the machine
-        // answer from where the application runs.
-        let dir = self
-            .active_root(cx)
-            .filter(|root| !vireo_remote::is_remote_path(root));
+        // answer from where the application runs. So do they for a folder that is not trusted,
+        // whose `rust-toolchain.toml` could name a toolchain of its own to run.
+        let dir = self.active_root(cx).filter(|root| {
+            !vireo_remote::is_remote_path(root) && crate::trust::standing(cx, root).is_trusted()
+        });
         let panel = if let Some(state) = &self.explain {
             let panel = state.panel.clone();
             panel.update(cx, |panel, cx| panel.explain(target, dir, cx));

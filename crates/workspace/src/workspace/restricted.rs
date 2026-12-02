@@ -38,6 +38,12 @@ pub(super) struct Restricted {
     /// The folders where the tests were not listed because the folder is restricted, which are
     /// listed when it is trusted.
     unlisted: HashSet<PathBuf>,
+    /// The folders where the binaries of a Cargo project were not listed as programs to debug
+    /// because the folder is restricted, which are listed when it is trusted.
+    unread: HashSet<PathBuf>,
+    /// The folders where the tasks were found without asking cargo for the binaries because the
+    /// folder is restricted, which are found again when it is trusted.
+    tasks_bare: HashSet<PathBuf>,
     /// A notice that something is off was shown and may still be up.
     noticed: bool,
 }
@@ -72,6 +78,23 @@ impl Workspace {
     /// Notes that the tests of `root` were not listed for want of trust.
     pub(super) fn tests_unlisted(&mut self, root: &Path) {
         self.restricted.unlisted.insert(root.to_path_buf());
+    }
+
+    /// Notes that the programs of `root` that take asking cargo were not listed for want of
+    /// trust.
+    pub(super) fn programs_unread(&mut self, root: &Path) {
+        self.restricted.unread.insert(root.to_path_buf());
+    }
+
+    /// Notes that the tasks of `roots` were found without asking cargo, for those that are
+    /// restricted.
+    pub(super) fn tasks_found_bare(&mut self, roots: &[PathBuf], cx: &App) {
+        self.restricted.tasks_bare.extend(
+            roots
+                .iter()
+                .filter(|root| !trust::standing(cx, root).is_trusted())
+                .cloned(),
+        );
     }
 
     // --- The bar -------------------------------------------------------------------------
@@ -284,6 +307,24 @@ impl Workspace {
         for root in trusted {
             self.restricted.unlisted.remove(&root);
             self.discover_tests(&root, cx);
+        }
+        let unread: Vec<PathBuf> = self
+            .restricted
+            .unread
+            .iter()
+            .filter(|root| !restricted.contains(*root))
+            .cloned()
+            .collect();
+        for root in unread {
+            self.restricted.unread.remove(&root);
+            Self::read_launch_file(root, cx);
+        }
+        let bare = self.restricted.tasks_bare.len();
+        self.restricted
+            .tasks_bare
+            .retain(|root| restricted.contains(root));
+        if self.restricted.tasks_bare.len() != bare {
+            self.forget_found_tasks();
         }
         // Whatever the notice asked is answered once every folder is trusted.
         if restricted.is_empty() && std::mem::take(&mut self.restricted.noticed) {
