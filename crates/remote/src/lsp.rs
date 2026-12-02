@@ -67,9 +67,17 @@ impl RemoteLauncher {
     }
 
     /// The command line that starts `config` in `directory`, a POSIX path of
-    /// the host.
-    fn command_line(config: &ServerConfig, directory: &str) -> String {
-        let mut words = vec![quote(&config.command.to_string_lossy())];
+    /// the host, with the variables of `env` set.
+    fn command_line(config: &ServerConfig, directory: &str, env: &[(String, String)]) -> String {
+        let mut words = Vec::new();
+        if !env.is_empty() {
+            words.push("env".to_owned());
+            words.extend(
+                env.iter()
+                    .map(|(name, value)| format!("{name}={}", quote(value))),
+            );
+        }
+        words.push(quote(&config.command.to_string_lossy()));
         words.extend(config.args.iter().map(|arg| quote(arg)));
         posix(&with_usual_places(&format!(
             "cd {} && exec {}",
@@ -80,13 +88,18 @@ impl RemoteLauncher {
 }
 
 impl Launcher for RemoteLauncher {
-    fn launch(&self, config: &ServerConfig, root: &Path) -> Result<Launched, LspError> {
+    fn launch(
+        &self,
+        config: &ServerConfig,
+        root: &Path,
+        env: &[(String, String)],
+    ) -> Result<Launched, LspError> {
         let host_root = paths::root_for(&self.session.host().alias);
         let directory = paths::to_remote(&host_root, root)
             .ok_or_else(|| LspError::InvalidPath(root.display().to_string()))?;
         let process = self
             .session
-            .spawn(Some(&Self::command_line(config, &directory)), None);
+            .spawn(Some(&Self::command_line(config, &directory, env)), None);
         let (stdout, stderr, server) = split(process);
         Ok(Launched {
             reader: Box::new(stdout),
@@ -259,11 +272,32 @@ mod tests {
             args: vec!["--flag".to_owned(), "two words".to_owned()],
             language_ids: Vec::new(),
         };
-        let line = RemoteLauncher::command_line(&config, "/home/me/my proj");
+        let line = RemoteLauncher::command_line(&config, "/home/me/my proj", &[]);
         assert!(line.starts_with("sh -c '"), "{line}");
         assert!(line.contains("$HOME/.cargo/bin"), "{line}");
         assert!(
             line.contains("cd '\\''/home/me/my proj'\\'' && exec /home/me/.cargo/bin/rust-analyzer --flag '\\''two words'\\''"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_environment_of_a_server_is_set_with_env_before_it_runs() {
+        let config = ServerConfig {
+            name: "ra".to_owned(),
+            command: "/home/me/.cargo/bin/rust-analyzer".into(),
+            args: Vec::new(),
+            language_ids: Vec::new(),
+        };
+        let env = [
+            ("RUSTUP_TOOLCHAIN".to_owned(), "stable".to_owned()),
+            ("NOTE".to_owned(), "two words".to_owned()),
+        ];
+        let line = RemoteLauncher::command_line(&config, "/work", &env);
+        assert!(
+            line.contains(
+                "&& exec env RUSTUP_TOOLCHAIN=stable NOTE='\\''two words'\\'' /home/me/.cargo/bin/rust-analyzer"
+            ),
             "{line}"
         );
     }

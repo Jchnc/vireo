@@ -51,11 +51,17 @@ pub struct Launched {
 
 /// Starts server processes.
 pub trait Launcher: Send + Sync {
-    /// Starts the server `config` describes, in the folder `root`.
+    /// Starts the server `config` describes, in the folder `root`, with the variables of `env`
+    /// set in its environment on top of the ones it would have had.
     ///
     /// # Errors
     /// Fails when the server cannot be found or started.
-    fn launch(&self, config: &ServerConfig, root: &Path) -> Result<Launched, LspError>;
+    fn launch(
+        &self,
+        config: &ServerConfig,
+        root: &Path,
+        env: &[(String, String)],
+    ) -> Result<Launched, LspError>;
 }
 
 /// Runs servers as processes of this machine.
@@ -63,12 +69,18 @@ pub trait Launcher: Send + Sync {
 pub struct LocalLauncher;
 
 impl Launcher for LocalLauncher {
-    fn launch(&self, config: &ServerConfig, root: &Path) -> Result<Launched, LspError> {
+    fn launch(
+        &self,
+        config: &ServerConfig,
+        root: &Path,
+        env: &[(String, String)],
+    ) -> Result<Launched, LspError> {
         let program = which::which(&config.command)
             .map_err(|_| LspError::NotFound(config.command.display().to_string()))?;
         let mut command = Command::new(program);
         command
             .args(&config.args)
+            .envs(env.iter().map(|(name, value)| (name, value)))
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -138,4 +150,32 @@ fn kill_child(child: &mut Child) {
             .status();
     }
     let _ = child.kill();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_starts_with_the_variables_it_is_given() {
+        let (command, args) = if cfg!(windows) {
+            ("cmd", ["/C", "echo %VIREO_PIN%"])
+        } else {
+            ("sh", ["-c", "echo $VIREO_PIN"])
+        };
+        let config = ServerConfig {
+            name: "echo".to_owned(),
+            command: command.into(),
+            args: args.map(str::to_owned).to_vec(),
+            language_ids: Vec::new(),
+        };
+        let env = [("VIREO_PIN".to_owned(), "pinned".to_owned())];
+        let mut launched = LocalLauncher
+            .launch(&config, &std::env::temp_dir(), &env)
+            .expect("started");
+        let mut printed = String::new();
+        launched.reader.read_to_string(&mut printed).expect("read");
+        assert_eq!(printed.trim(), "pinned");
+        launched.process.wait();
+    }
 }

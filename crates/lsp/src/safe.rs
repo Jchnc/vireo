@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::toolchain::Toolchain;
+
 /// How a server is started for a folder that is not trusted.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -32,6 +34,8 @@ pub struct Safe {
     pub initialization_options: Option<Value>,
     /// Merged over the settings it asks for with `workspace/configuration`.
     pub settings: Option<Value>,
+    /// Set in the environment of the server's process.
+    pub env: Vec<(String, String)>,
     /// What is off, in a few words, for the status bar.
     pub note: &'static str,
 }
@@ -41,6 +45,8 @@ pub type ProjectFile<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 /// What a decision looks at besides the name of the server.
 pub struct Surroundings<'a> {
+    /// The folder the server is started for.
+    pub root: &'a Path,
     /// Where the server's executable is.
     pub command: &'a Path,
     /// The text of a file of the project by its name from the project's folder, `None` for a file
@@ -49,13 +55,18 @@ pub struct Surroundings<'a> {
     pub project: Option<&'a ProjectFile<'a>>,
     /// Whether a file is there, where the server runs.
     pub exists: &'a dyn Fn(&Path) -> bool,
+    /// The names of the folders inside the folder, where the server runs.
+    pub folders: &'a dyn Fn() -> Vec<String>,
+    /// The Rust toolchain the user chose, which a server that runs the compiler is pinned to.
+    /// Asked only by a server that needs it, as it can take a moment.
+    pub toolchain: &'a dyn Fn() -> Toolchain,
 }
 
 /// How the server called `server` is started for a folder that is not trusted.
 #[must_use]
 pub fn plan(server: &str, around: &Surroundings<'_>) -> Plan {
     match server {
-        "rust-analyzer" => Plan::Safer(rust_analyzer()),
+        "rust-analyzer" => rust_analyzer(around),
         "typescript-language-server" => typescript(around),
         "pyright" | "basedpyright" => pyright(around),
         "pylsp" => Plan::Safer(pylsp()),
@@ -70,8 +81,37 @@ pub fn plan(server: &str, around: &Surroundings<'_>) -> Plan {
 
 /// rust-analyzer without the three things that run the project: build scripts, procedural
 /// macros and the check on save, which compiles and so runs both. Cargo is also told to use the
-/// plain compiler, not one a `.cargo/config.toml` of the project names.
-fn rust_analyzer() -> Safe {
+/// plain compiler, not one a `.cargo/config.toml` of the project names, and everything it runs is
+/// pinned to the toolchain the user chose, which a `rust-toolchain.toml` of the project cannot
+/// replace by one of its own. A `rust-analyzer.toml` of the project cannot be overridden from the
+/// editor, as it is read after what the editor sends, so a server is not started for one that
+/// sets more than how code is read or shown.
+fn rust_analyzer(around: &Surroundings<'_>) -> Plan {
+    let Some(project) = around.project else {
+        return Plan::Held(
+            "the project's rust-analyzer.toml cannot be looked at from here".to_owned(),
+        );
+    };
+    let named = configuration_files(around, project)
+        .into_iter()
+        .filter_map(|file| project(&file).map(|text| (file, text)))
+        .find_map(|(file, text)| setting_that_runs(&text).map(|setting| (file, setting)));
+    if let Some((file, setting)) = named {
+        return Plan::Held(format!(
+            "{file} sets {setting}, which can run programs or turn on what a safe start leaves off"
+        ));
+    }
+    let env = match (around.toolchain)() {
+        Toolchain::Default(name) => vec![("RUSTUP_TOOLCHAIN".to_owned(), name)],
+        Toolchain::Unmanaged => Vec::new(),
+        Toolchain::Unknown => {
+            return Plan::Held(
+                "rustup did not say which toolchain is your default, and the project may name \
+                 one of its own to run"
+                    .to_owned(),
+            );
+        }
+    };
     let options = json!({
         "cargo": {
             "buildScripts": { "enable": false },
@@ -84,11 +124,105 @@ fn rust_analyzer() -> Safe {
         "procMacro": { "enable": false },
         "checkOnSave": false
     });
-    Safe {
+    Plan::Safer(Safe {
         settings: Some(json!({ "rust-analyzer": options })),
         initialization_options: Some(options),
+        env,
         note: "no build scripts, procedural macros or check on save",
+    })
+}
+
+/// The settings of a `rust-analyzer.toml` that only change how code is read or shown, by the
+/// first part of their names, which is what the file's tables and dotted keys start with. A
+/// project's file is read after what the editor sends and wins over it, so one that sets more
+/// than these can name the programs to run instead of the compiler, switch build scripts and
+/// procedural macros back on, or undo anything else set here. A server asked to start with such
+/// a file is held back, as a setting that is not listed may run something.
+const READING_SETTINGS: [&str; 13] = [
+    "assist",
+    "completion",
+    "diagnostics",
+    "gotoImplementations",
+    "highlightRelated",
+    "hover",
+    "imports",
+    "inlayHints",
+    "joinLines",
+    "semanticHighlighting",
+    "signatureInfo",
+    "typing",
+    "workspace.symbol",
+];
+
+/// The settings of the build that only choose what is built, which a project may keep in its file.
+const BUILD_CHOICES: [&str; 6] = [
+    "cargo.allTargets",
+    "cargo.cfgs",
+    "cargo.features",
+    "cargo.noDefaultFeatures",
+    "cargo.noDeps",
+    "cargo.target",
+];
+
+/// The name of the first setting of the `rust-analyzer.toml` in `text` that may run something, or
+/// a word for why the file cannot be told; `None` when every setting only changes how code is
+/// read or shown.
+fn setting_that_runs(text: &str) -> Option<String> {
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return Some("a file that cannot be read".to_owned());
+    };
+    let mut settings = Vec::new();
+    setting_names("", &table, &mut settings);
+    let within = |name: &str, group: &str| {
+        name == group
+            || name
+                .strip_prefix(group)
+                .is_some_and(|rest| rest.starts_with('.'))
+    };
+    settings.into_iter().find(|name| {
+        !READING_SETTINGS
+            .iter()
+            .chain(&BUILD_CHOICES)
+            .any(|group| within(name, group))
+    })
+}
+
+/// The dotted names of the settings in `table`, tables and dotted keys alike.
+fn setting_names(prefix: &str, table: &toml::Table, found: &mut Vec<String>) {
+    for (key, value) in table {
+        let name = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value {
+            toml::Value::Table(inner) if !inner.is_empty() => setting_names(&name, inner, found),
+            _ => found.push(name),
+        }
     }
+}
+
+/// Where rust-analyzer may read a project's file from, as paths from the folder: the folder, the
+/// folders above it that hold a Cargo manifest, whose workspace may be the one it opens, and the
+/// folders inside it, which it looks in when there is no manifest above.
+fn configuration_files(around: &Surroundings<'_>, project: &ProjectFile<'_>) -> Vec<String> {
+    let names = ["rust-analyzer.toml", ".rust-analyzer.toml"];
+    let mut places = vec![String::new()];
+    for level in 1..around.root.ancestors().count() {
+        let up = "../".repeat(level);
+        if project(&format!("{up}Cargo.toml")).is_some() {
+            places.push(up);
+        }
+    }
+    places.extend(
+        (around.folders)()
+            .into_iter()
+            .map(|name| format!("{name}/")),
+    );
+    places
+        .iter()
+        .flat_map(|place| names.iter().map(move |name| format!("{place}{name}")))
+        .collect()
 }
 
 /// pylsp without the plugins that run what the project configures: pylint and mypy load plugins
@@ -105,6 +239,7 @@ fn pylsp() -> Safe {
             "rope_autoimport": { "enabled": false },
             "jedi": { "environment": null }
         } } })),
+        env: Vec::new(),
         note: "no pylint, flake8, mypy or rope, and not the project's environment",
     }
 }
@@ -186,6 +321,7 @@ fn typescript(around: &Surroundings<'_>) -> Plan {
                 "tsserver": { "path": lib.display().to_string() }
             })),
             settings: None,
+            env: Vec::new(),
             note: "the TypeScript that comes with the server, not the project's",
         }),
         None => Plan::Held(
@@ -233,6 +369,21 @@ mod tests {
     struct World {
         files: HashMap<String, String>,
         installed: Vec<PathBuf>,
+        toolchain: Toolchain,
+    }
+
+    /// The folders a file name of the project is in, as a listing of the folder gives them.
+    fn folders_of(files: &HashMap<String, String>) -> Vec<String> {
+        let mut found: Vec<String> = files
+            .keys()
+            .filter_map(|name| name.split_once('/'))
+            .map(|(folder, _)| folder)
+            .filter(|folder| *folder != "..")
+            .map(str::to_owned)
+            .collect();
+        found.sort();
+        found.dedup();
+        found
     }
 
     impl World {
@@ -243,18 +394,30 @@ mod tests {
                     .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
                     .collect(),
                 installed: installed.iter().map(PathBuf::from).collect(),
+                toolchain: Toolchain::Unmanaged,
             }
+        }
+
+        /// The same, for a user whose toolchain is `toolchain`.
+        fn on(mut self, toolchain: Toolchain) -> Self {
+            self.toolchain = toolchain;
+            self
         }
 
         fn plan(&self, server: &str, command: &str) -> Plan {
             let read = |name: &str| self.files.get(name).cloned();
             let exists = |path: &Path| self.installed.iter().any(|known| known == path);
+            let toolchain = || self.toolchain.clone();
+            let folders = || folders_of(&self.files);
             plan(
                 server,
                 &Surroundings {
+                    root: Path::new("/a/b/c"),
                     command: Path::new(command),
                     project: Some(&read),
                     exists: &exists,
+                    folders: &folders,
+                    toolchain: &toolchain,
                 },
             )
         }
@@ -279,6 +442,175 @@ mod tests {
         assert_eq!(options["cargo"]["extraEnv"]["RUSTC_WRAPPER"], json!(""));
         // The same, for a server that asks for its settings instead.
         assert_eq!(safe.settings.expect("settings")["rust-analyzer"], options);
+    }
+
+    #[test]
+    fn rust_analyzer_runs_on_the_toolchain_the_user_chose_not_the_one_the_project_names() {
+        let world = World::new(
+            &[(
+                "rust-toolchain.toml",
+                "[toolchain]\npath = \"./tools/rust\"\n",
+            )],
+            &[],
+        )
+        .on(Toolchain::Default(
+            "stable-x86_64-pc-windows-msvc".to_owned(),
+        ));
+        let Plan::Safer(safe) = world.plan("rust-analyzer", "ra") else {
+            panic!("rust-analyzer has a safe mode");
+        };
+        assert_eq!(
+            safe.env,
+            [(
+                "RUSTUP_TOOLCHAIN".to_owned(),
+                "stable-x86_64-pc-windows-msvc".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn rust_analyzer_has_nothing_to_pin_where_the_environment_or_no_rustup_decides() {
+        let Plan::Safer(safe) = World::new(&[], &[]).plan("rust-analyzer", "ra") else {
+            panic!("rust-analyzer has a safe mode");
+        };
+        assert_eq!(safe.env, Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn rust_analyzer_is_held_back_when_the_default_toolchain_is_not_known() {
+        let plan = World::new(&[], &[])
+            .on(Toolchain::Unknown)
+            .plan("rust-analyzer", "ra");
+        assert!(held(&plan).is_some_and(|reason| reason.contains("toolchain")));
+    }
+
+    #[test]
+    fn rust_analyzer_is_held_back_for_a_file_that_names_what_to_run() {
+        for text in [
+            "[rustfmt]
+overrideCommand = [\"./fmt.sh\"]
+",
+            "[check]
+overrideCommand = [\"./check.sh\"]
+",
+            "cargo.buildScripts.overrideCommand = [\"./build.sh\"]
+",
+            "[cargo.buildScripts]
+enable = true
+",
+            "[procMacro]
+enable = true
+",
+            "checkOnSave = true
+",
+            "[cargo.extraEnv]
+RUSTC_WRAPPER = \"./wrap.sh\"
+",
+            "[runnables]
+command = \"./run.sh\"
+",
+            "cargo.extraArgs = [\"--config\", \"build.rustc-wrapper='x'\"]
+",
+            "[hover]
+actions.enable = true
+[rustc]
+source = \"discover\"
+",
+            "not toml at all [
+",
+        ] {
+            for file in ["rust-analyzer.toml", ".rust-analyzer.toml"] {
+                let plan = World::new(&[(file, text)], &[]).plan("rust-analyzer", "ra");
+                assert!(
+                    held(&plan).is_some_and(|reason| reason.contains(file)),
+                    "{file}: {text}: {plan:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rust_analyzer_starts_with_a_file_that_only_changes_how_code_is_shown() {
+        let text = "[completion]
+autoimport.enable = false
+
+[inlayHints]
+parameterHints.enable = false
+
+[diagnostics]
+disabled = [\"unresolved-proc-macro\"]
+
+[cargo]
+features = \"all\"
+noDefaultFeatures = false
+
+[workspace.symbol.search]
+limit = 64
+";
+        let plan = World::new(&[("rust-analyzer.toml", text)], &[]).plan("rust-analyzer", "ra");
+        assert!(matches!(plan, Plan::Safer(_)), "{plan:?}");
+        let empty = World::new(&[("rust-analyzer.toml", "")], &[]).plan("rust-analyzer", "ra");
+        assert!(matches!(empty, Plan::Safer(_)), "{empty:?}");
+    }
+
+    /// A `rust-analyzer.toml` that names the formatter to run.
+    const FORMATTER: &str = "[rustfmt]
+overrideCommand = [\"./fmt.sh\"]
+";
+
+    #[test]
+    fn the_file_of_the_cargo_project_above_the_folder_is_read_too() {
+        // A workspace, and a package that is no workspace: the folder may be one of its folders,
+        // and rust-analyzer reads the file next to the manifest it finds.
+        for manifest in [
+            "[workspace]
+members = [\"app\"]
+",
+            "[package]
+name = \"app\"
+",
+        ] {
+            let plan = World::new(
+                &[
+                    ("../Cargo.toml", manifest),
+                    ("../rust-analyzer.toml", FORMATTER),
+                ],
+                &[],
+            )
+            .plan("rust-analyzer", "ra");
+            assert!(
+                held(&plan).is_some_and(|reason| reason.contains("../rust-analyzer.toml")),
+                "{plan:?}"
+            );
+        }
+        let higher = World::new(
+            &[
+                (
+                    "../../Cargo.toml",
+                    "[workspace]
+",
+                ),
+                ("../../.rust-analyzer.toml", FORMATTER),
+            ],
+            &[],
+        )
+        .plan("rust-analyzer", "ra");
+        assert!(held(&higher).is_some(), "{higher:?}");
+        // A folder above that holds no manifest has nothing rust-analyzer reads.
+        let beside =
+            World::new(&[("../rust-analyzer.toml", FORMATTER)], &[]).plan("rust-analyzer", "ra");
+        assert!(matches!(beside, Plan::Safer(_)), "{beside:?}");
+    }
+
+    #[test]
+    fn the_file_of_a_project_inside_the_folder_is_read_too() {
+        // With no manifest above, rust-analyzer looks in the folders inside.
+        let plan =
+            World::new(&[("app/rust-analyzer.toml", FORMATTER)], &[]).plan("rust-analyzer", "ra");
+        assert!(
+            held(&plan).is_some_and(|reason| reason.contains("app/rust-analyzer.toml")),
+            "{plan:?}"
+        );
     }
 
     #[test]
@@ -404,19 +736,24 @@ mod tests {
     #[test]
     fn a_project_that_cannot_be_read_holds_back_the_servers_that_need_to_look() {
         let exists = |_: &Path| false;
+        let toolchain = || Toolchain::Unmanaged;
+        let folders = Vec::new;
         let unreadable = |server: &str| {
             plan(
                 server,
                 &Surroundings {
+                    root: Path::new("/a/b/c"),
                     command: Path::new("x"),
                     project: None,
                     exists: &exists,
+                    folders: &folders,
+                    toolchain: &toolchain,
                 },
             )
         };
         assert!(held(&unreadable("pyright")).is_some());
         assert!(held(&unreadable("lua-language-server")).is_some());
-        assert!(matches!(unreadable("rust-analyzer"), Plan::Safer(_)));
+        assert!(held(&unreadable("rust-analyzer")).is_some());
         assert_eq!(unreadable("gopls"), Plan::Unchanged);
     }
 

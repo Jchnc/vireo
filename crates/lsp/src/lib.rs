@@ -24,6 +24,7 @@ mod registry;
 pub mod safe;
 mod server;
 mod symbols;
+pub mod toolchain;
 mod transport;
 mod uri;
 

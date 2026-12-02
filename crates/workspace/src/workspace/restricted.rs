@@ -35,6 +35,10 @@ pub(super) struct Restricted {
     /// The folders whose bar was answered with Keep Restricted in this window, whether or not the
     /// answer could be written to the settings; the settings keep it for the next time.
     kept: HashSet<PathBuf>,
+    /// The folders of this window the settings had as kept restricted when they were last
+    /// looked at, to tell the ones that were forgotten since from the ones whose answer could
+    /// not be written.
+    written: HashSet<PathBuf>,
     /// The folders where the tests were not listed because the folder is restricted, which are
     /// listed when it is trusted.
     unlisted: HashSet<PathBuf>,
@@ -46,6 +50,18 @@ pub(super) struct Restricted {
     tasks_bare: HashSet<PathBuf>,
     /// A notice that something is off was shown and may still be up.
     noticed: bool,
+}
+
+impl Restricted {
+    /// Takes in which of the window's folders the settings keep restricted now: the folders they
+    /// had before and no longer have are asked about again by the bar, wherever the answer was
+    /// forgotten, as in Settings → Security. A folder whose answer was never written stays
+    /// answered for this window.
+    fn follow_settings(&mut self, now: HashSet<PathBuf>) {
+        self.kept
+            .retain(|root| !self.written.contains(root) || now.contains(root));
+        self.written = now;
+    }
 }
 
 /// What Manage Trust offers.
@@ -297,6 +313,13 @@ impl Workspace {
         self.restricted
             .kept
             .retain(|root| restricted.contains(root));
+        self.restricted.follow_settings(
+            restricted
+                .iter()
+                .filter(|root| trust::is_kept(cx, root))
+                .cloned()
+                .collect(),
+        );
         let trusted: Vec<PathBuf> = self
             .restricted
             .unlisted
@@ -502,6 +525,34 @@ mod tests {
             "/work/app"
         };
         assert_eq!(folder_name(Path::new(path)), "app");
+    }
+
+    fn folders(names: &[&str]) -> HashSet<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn a_folder_forgotten_in_the_settings_is_asked_about_again() {
+        let mut state = Restricted::default();
+        state.kept.extend(folders(&["a", "b"]));
+        // Both were written and read back.
+        state.follow_settings(folders(&["a", "b"]));
+        assert_eq!(state.kept, folders(&["a", "b"]));
+        // The user forgets one in Settings → Security.
+        state.follow_settings(folders(&["b"]));
+        assert_eq!(state.kept, folders(&["b"]));
+        state.follow_settings(folders(&[]));
+        assert!(state.kept.is_empty());
+    }
+
+    #[test]
+    fn an_answer_that_was_never_written_stays_for_the_window() {
+        let mut state = Restricted::default();
+        state.kept.extend(folders(&["a"]));
+        // The settings file could not be written, so they never held it.
+        state.follow_settings(folders(&[]));
+        state.follow_settings(folders(&[]));
+        assert_eq!(state.kept, folders(&["a"]));
     }
 
     #[test]

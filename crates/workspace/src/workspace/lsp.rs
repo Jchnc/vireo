@@ -20,6 +20,7 @@ use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_extensions::{Provided, ProviderKind, Query};
 use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
 use vireo_lsp::safe::{self, Plan as SafePlan, Surroundings};
+use vireo_lsp::toolchain::{self, Toolchain};
 use vireo_lsp::{
     LanguageServer, Launcher, LocalLauncher, PositionEncoding, ServerEvent, ServerOptions,
     ServerRegistry, hover_markdown, install_hint, offset_from_lsp, path_from_uri,
@@ -399,6 +400,7 @@ impl Workspace {
             .as_ref()
             .and_then(|safe| safe.initialization_options.clone());
         let safe_settings = safe.as_ref().and_then(|safe| safe.settings.clone());
+        let safe_env = safe.map(|safe| safe.env).unwrap_or_default();
         let sender = self.lsp_events(window, cx);
         let name = key.clone();
         let generation = self.lsp.generation;
@@ -419,6 +421,7 @@ impl Workspace {
                     ),
                     safe_settings.as_ref(),
                 ),
+                env: safe_env,
             },
             move |event| {
                 let _ = sender.unbounded_send((name.clone(), generation, event));
@@ -1695,13 +1698,33 @@ fn restricted_plan(config: &vireo_lsp::ServerConfig, root: &Path) -> SafePlan {
     let local = !vireo_remote::is_remote_path(root);
     let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
     let exists = |path: &Path| local && path.exists();
+    let folders = || {
+        std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect()
+    };
+    // The toolchain a host has chosen is not known from here either.
+    let toolchain = || {
+        if local {
+            toolchain::user_default(vireo_platform::home_dir().as_deref())
+        } else {
+            Toolchain::Unmanaged
+        }
+    };
     safe::plan(
         &config.name,
         &Surroundings {
+            root,
             command: &config.command,
             // What a host's project holds is not known from here.
             project: local.then_some(&read as &dyn Fn(&str) -> Option<String>),
             exists: &exists,
+            folders: &folders,
+            toolchain: &toolchain,
         },
     )
 }

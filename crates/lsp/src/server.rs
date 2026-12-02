@@ -61,6 +61,9 @@ pub struct ServerOptions {
     /// `workspace/configuration`: `{"evenBetterToml": {"schema": {...}}}` answers a request for
     /// the section `evenBetterToml`, and one for `evenBetterToml.schema` its `schema`.
     pub settings: Option<Value>,
+    /// Variables set in the environment of the server's process, such as the toolchain a
+    /// server that runs the compiler is pinned to.
+    pub env: Vec<(String, String)>,
 }
 
 /// Something the server reported on its own initiative.
@@ -315,7 +318,7 @@ impl LanguageServer {
             process,
             uri_map,
             local,
-        } = launcher.launch(config, root)?;
+        } = launcher.launch(config, root, &options.env)?;
         let tail = drain_stderr(&config.name, stderr);
         let process = Arc::new(Mutex::new(process));
         let wiring = Wiring {
@@ -355,9 +358,11 @@ impl LanguageServer {
             local,
             options,
         } = wiring;
+        // The environment was for the launcher, which has started the process by now.
         let ServerOptions {
             initialization_options,
             settings,
+            env: _,
         } = options;
         let (process, stderr) = process.unzip();
         let pushed = settings.clone();

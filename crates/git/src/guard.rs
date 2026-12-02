@@ -7,12 +7,15 @@
 //! overridden on the command line, which wins over every configuration file.
 //!
 //! Which folders are restricted is the application's to say, through [`restrict_where`]; until
-//! it does nothing is restricted. Reading a repository with gix runs none of this and is not
-//! affected.
+//! it does nothing is restricted. Reading a repository with gix starts no program, except that
+//! its status runs the filters of the repository to compare files with the index, so there
+//! [`without_local_filters`] leaves the repository's own filters out.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+
+use crate::error::GitError;
 
 /// Whether a folder is restricted.
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -66,14 +69,56 @@ pub fn arguments(folder: &Path, place: Place) -> Vec<OsString> {
     args
 }
 
+/// The name of the folder of hooks that is empty. Earlier versions added the number of the
+/// process to it, for a folder of their own in each run.
+const NO_HOOKS: &str = "vireo-no-hooks";
+
+/// Where the application keeps the empty folder of hooks, once it has said.
+static HOOKS_PARENT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Says which folder the empty folder of hooks is kept in, on a system that has no device to
+/// stand in for it: it is made there once and stays, so that no run leaves one behind. Only the
+/// first call counts, and it also removes what earlier versions left in the temporary folder,
+/// which is searched in the background as it can hold many files.
+pub fn keep_empty_hooks_in(folder: impl Into<PathBuf>) {
+    if HOOKS_PARENT.set(folder.into()).is_ok() {
+        let _ = std::thread::Builder::new()
+            .name("vireo-stale-hooks".to_owned())
+            .spawn(|| remove_stale_folders(&std::env::temp_dir()));
+    }
+}
+
+/// Removes the empty folders of hooks that earlier versions made in `temp`, one for each run.
+/// A folder that holds anything is left, as it is not one of ours.
+fn remove_stale_folders(temp: &Path) {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let stale = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(NO_HOOKS)?.strip_prefix('-'))
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
+        if stale {
+            // Fails, and so removes nothing, for a folder that is not empty.
+            let _ = std::fs::remove_dir(entry.path());
+        }
+    }
+}
+
 /// A folder that holds no hooks, to be where git looks for them.
 fn empty_folder() -> String {
     static FOLDER: OnceLock<String> = OnceLock::new();
     FOLDER
         .get_or_init(|| {
             if cfg!(windows) {
-                let path =
-                    std::env::temp_dir().join(format!("vireo-no-hooks-{}", std::process::id()));
+                // Without a place from the application, the temporary folder holds the one.
+                let path = HOOKS_PARENT
+                    .get()
+                    .cloned()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join(NO_HOOKS);
                 if std::fs::create_dir_all(&path).is_ok() {
                     return path.display().to_string();
                 }
@@ -173,6 +218,41 @@ pub(crate) fn overrides(entries: &[Entry], hooks: &str) -> Vec<(String, String)>
         }
     }
     all
+}
+
+/// The repository as gix reads it, for a folder that is restricted: a copy that knows none of the
+/// filters the repository's own configuration defines, or `None` when the folder is not
+/// restricted and `repo` is read as it is. gix runs the `clean` and `smudge` programs of a
+/// filter, and a driver process, to compare a file with the index, so reading the status would
+/// start whatever the configuration names. The filters of the user's own configuration stay, and
+/// with them what the user relies on, such as a repository that stores large files elsewhere.
+pub(crate) fn without_local_filters(
+    repo: &gix::Repository,
+    folder: &Path,
+) -> Result<Option<gix::Repository>, GitError> {
+    if !is_restricted(folder) {
+        return Ok(None);
+    }
+    let mut copy = repo.clone();
+    let mut snapshot = copy.config_snapshot_mut();
+    let ours: Vec<_> = snapshot
+        .sections_and_ids()
+        .filter(|(section, _)| {
+            section.header().name().eq_ignore_ascii_case(b"filter")
+                && matches!(
+                    section.meta().source,
+                    gix::config::Source::Local | gix::config::Source::Worktree
+                )
+        })
+        .map(|(_, id)| id)
+        .collect();
+    for id in ours {
+        snapshot.remove_section_by_id(id);
+    }
+    // A configuration that cannot be put back together fails the read: using the repository as it
+    // is would run the filters.
+    snapshot.commit().map_err(|e| GitError::backend(&e))?;
+    Ok(Some(copy))
 }
 
 /// The settings of the repository that holds `folder`, with where each one comes from. Empty
@@ -312,6 +392,29 @@ mod tests {
         assert_eq!(get(&all, "core.sshcommand"), ["ssh"]);
     }
 
+    #[test]
+    fn the_empty_folders_earlier_runs_left_are_removed_and_nothing_else() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let make = |name: &str| {
+            let path = temp.path().join(name);
+            std::fs::create_dir(&path).expect("mkdir");
+            path
+        };
+        let stale = [make("vireo-no-hooks-4120"), make("vireo-no-hooks-7")];
+        let kept = [
+            make("vireo-no-hooks"),
+            make("vireo-no-hooks-abc"),
+            make("vireo-no-hooks-"),
+            make("other-4120"),
+        ];
+        let used = make("vireo-no-hooks-99");
+        std::fs::write(used.join("pre-commit"), "x").expect("write");
+        remove_stale_folders(temp.path());
+        assert!(stale.iter().all(|path| !path.exists()), "stale folders");
+        assert!(kept.iter().all(|path| path.exists()), "other folders");
+        assert!(used.exists(), "a folder with something in it");
+    }
+
     /// The tests that set which folders are restricted take turns: the setting is the process's.
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -392,6 +495,56 @@ touch hook-ran
         );
         repo.stage(&[sb.at("b.txt")]).expect("staged");
         assert!(sb.at("filter-ran").exists(), "the filter is a working one");
+    }
+
+    /// A repository with a committed `a.txt` that has since been changed to another content of
+    /// the same size, with a filter that leaves a file behind when it runs on `*.txt`.
+    fn with_changed_file_and_filter() -> Option<Sandbox> {
+        let sb = Sandbox::new(true)?;
+        sb.commit_files(&[("a.txt", "a\n")]);
+        sb.git(&["config", "filter.mark.clean", "touch filter-ran && cat"]);
+        sb.git(&["config", "filter.mark.smudge", "touch smudge-ran && cat"]);
+        sb.write(".gitattributes", "*.txt filter=mark\n");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        sb.write("a.txt", "b\n");
+        Some(sb)
+    }
+
+    #[test]
+    fn reading_the_status_runs_no_filter_the_repository_names() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sb) = with_changed_file_and_filter() else {
+            return;
+        };
+        let folder = sb.at(".");
+        restrict_where(move |asked| asked.starts_with(&folder));
+        let status = sb.repo().status().expect("status");
+        assert!(!status.is_empty(), "the change is seen");
+        for marker in ["filter-ran", "smudge-ran"] {
+            assert!(
+                !sb.at(marker).exists(),
+                "{marker}: a filter ran for a status read in a restricted folder"
+            );
+        }
+        restrict_where(|_| false);
+        sb.repo().status().expect("status");
+        assert!(sb.at("filter-ran").exists(), "the filter is a working one");
+    }
+
+    #[test]
+    fn a_required_filter_with_a_driver_process_does_not_fail_a_restricted_status() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sb) = with_changed_file_and_filter() else {
+            return;
+        };
+        sb.git(&["config", "filter.mark.process", "touch process-ran"]);
+        sb.git(&["config", "filter.mark.required", "true"]);
+        let folder = sb.at(".");
+        restrict_where(move |asked| asked.starts_with(&folder));
+        let status = sb.repo().status().expect("status");
+        restrict_where(|_| false);
+        assert!(!status.is_empty(), "the change is seen");
+        assert!(!sb.at("process-ran").exists(), "a driver process started");
     }
 
     #[test]
