@@ -689,7 +689,7 @@ fn kotlin_greeter(mut run: Run, work: &Path) {
         source
             .path
             .as_ref()
-            .is_some_and(|path| path.ends_with("Greeter.kt"))
+            .is_some_and(|path| is_file_named(path, "Greeter.kt"))
     }));
     let items = run.locals(top.id, "locals");
     assert_eq!(run.evaluate(top.id, "items.size()", "watch"), "2");
@@ -1324,6 +1324,12 @@ fn node_typescript_plan(work: &Path) -> Plan {
     plan("js-debug", node_arguments(&app, &json!({})), breakpoints)
 }
 
+/// Whether `path` names a file called `name`. A recording made on Windows has `\` in its paths,
+/// which `Path::ends_with` does not take for a separator on any other system.
+fn is_file_named(path: &Path, name: &str) -> bool {
+    path.to_string_lossy().ends_with(name)
+}
+
 fn node_typescript(mut run: Run, work: &Path) {
     let _ = work;
     let stop = run.stops("breakpoint");
@@ -1335,7 +1341,7 @@ fn node_typescript(mut run: Run, work: &Path) {
         .as_ref()
         .and_then(|source| source.path.as_deref());
     assert!(
-        source.is_some_and(|path| path.ends_with("app.ts")),
+        source.is_some_and(|path| is_file_named(path, "app.ts")),
         "{top:?}"
     );
     let locals = run.locals(top.id, "local");
