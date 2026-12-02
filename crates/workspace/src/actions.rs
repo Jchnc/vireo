@@ -42,6 +42,8 @@ actions!(
         CheckForUpdates,
         RestartToUpdate,
         ShowUpdate,
+        InstallShellCommand,
+        UninstallShellCommand,
         CloseTab,
         NextTab,
         PreviousTab,

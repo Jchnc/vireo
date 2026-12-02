@@ -14,6 +14,7 @@ pub mod launch;
 pub mod open;
 pub mod priority;
 pub mod process;
+pub mod shell_command;
 pub mod usage;
 
 use std::path::PathBuf;
