@@ -9,7 +9,12 @@
 ;
 ; The installer needs no administrator: it installs for the current user
 ; (under %LOCALAPPDATA%\Programs) and writes only to the user's part of the
-; registry. Updating Vireo runs it again with /VERYSILENT /RELAUNCH=1.
+; registry. Updating Vireo runs it again with /VERYSILENT; a Vireo of 0.29.0
+; adds /RELAUNCH=1, and later versions start the program themselves.
+;
+; A build for testing updates passes /DTestId=<name>: it then has an identity of
+; its own, so that installing and removing it never touches a Vireo that is
+; installed for real (see "Testing updates" in CONTRIBUTING.md).
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -33,21 +38,29 @@
   #define IconFile SourceDir + "\vireo.ico"
 #endif
 
+#ifdef TestId
+  #define InstallerId "VireoTest-" + TestId
+  #define ShownName "Vireo test " + TestId
+#else
+  ; Never change the id: it is how a newer installer finds the copy to update.
+  #define InstallerId "{{B5E1C7A4-3F0D-4C86-9A52-6D1E8F47A9C3}"
+  #define ShownName "Vireo"
+#endif
+
 ; The files a double click can open that Vireo offers to take over.
 #define Assoc(Ext) \
   "Root: HKCU; Subkey: ""Software\Classes\." + Ext + "\OpenWithProgids""; ValueType: string; ValueName: ""Vireo.File""; ValueData: """"; Flags: uninsdeletevalue; Tasks: associate"
 
 [Setup]
-; Never change the AppId: it is how a newer installer finds the copy to update.
-AppId={{B5E1C7A4-3F0D-4C86-9A52-6D1E8F47A9C3}
-AppName=Vireo
+AppId={#InstallerId}
+AppName={#ShownName}
 AppVersion={#AppVersion}
-AppVerName=Vireo {#AppVersion}
+AppVerName={#ShownName} {#AppVersion}
 AppPublisher=Vireo
 VersionInfoVersion={#NumericVersion}
 VersionInfoDescription=Vireo setup
 DefaultDirName={autopf}\Vireo
-DefaultGroupName=Vireo
+DefaultGroupName={#ShownName}
 DisableProgramGroupPage=yes
 DisableReadyPage=no
 PrivilegesRequired=lowest
@@ -58,7 +71,7 @@ OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBase}
 SetupIconFile={#IconFile}
 UninstallDisplayIcon={app}\vireo.exe
-UninstallDisplayName=Vireo
+UninstallDisplayName={#ShownName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -84,8 +97,8 @@ Source: "{#SourceDir}\THIRD-PARTY-LICENSES.html"; DestDir: "{app}"; Flags: ignor
 Source: "{#ShimDir}\vireo.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Vireo"; Filename: "{app}\vireo.exe"
-Name: "{autodesktop}\Vireo"; Filename: "{app}\vireo.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#ShownName}"; Filename: "{app}\vireo.exe"
+Name: "{autodesktop}\{#ShownName}"; Filename: "{app}\vireo.exe"; Tasks: desktopicon
 
 [Registry]
 ; "Open with Vireo" for files, folders and the background of a folder window.

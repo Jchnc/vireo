@@ -1,0 +1,216 @@
+name: Update check
+
+# Proves that a copy of Vireo updates itself, on each system and for each way it can be installed,
+# without anybody uninstalling and installing again. On every system it builds the program twice with
+# a throwaway signing key (versions 0.99.0-test.1 and 0.99.0-test.2, made by `cargo xtask dist`),
+# installs the older build as a person does, serves a signed feed from the machine itself, and runs
+# `vireo update`. Then it checks that `vireo --version` says the newer version, that the settings
+# are untouched, that the program starts, and that a damaged download, a truncated one and a wrong
+# signature are each refused with the old version intact. See .github/scripts/update-e2e.sh.
+#
+# The release workflow runs it before it publishes, so that no release goes out with an update
+# path that does not work.
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - 'crates/update/**'
+      - 'crates/app/**'
+      - 'xtask/**'
+      - 'packaging/**'
+      - '.github/workflows/update-check.yml'
+      - '.github/scripts/update-e2e.sh'
+
+concurrency:
+  group: update-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  # Fontconfig is opened when the program runs, so it is not linked.
+  RUST_FONTCONFIG_DLOPEN: "1"
+  OLD_VERSION: 0.99.0-test.1
+  NEW_VERSION: 0.99.0-test.2
+  # The programs only have to start and update, so they are built quickly: no link-time
+  # optimization, many code generation units and little optimization.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+  # The builds look for updates here, which is a server the test starts on its own machine.
+  VIREO_UPDATE_FEED_URL: http://127.0.0.1:8765/feed-2.json
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version --verbose
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: update-check
+          cache-on-failure: true
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.2
+
+      - name: Install Inno Setup
+        run: |
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$iscc" ] || choco install innosetup --yes --no-progress
+          [ -f "$iscc" ] || { echo "::error::Inno Setup 6 is not installed."; exit 1; }
+
+      - name: Make a throwaway key and build the two versions
+        run: |
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          cargo xtask keygen "$tmp/keys"
+          export VIREO_UPDATE_PUBLIC_KEY="$(cat "$tmp/keys/vireo-update.pub")"
+          for step in old new; do
+            version="$OLD_VERSION"; sign=()
+            if [ "$step" = new ]; then version="$NEW_VERSION"; sign=(--sign-key "$tmp/keys/vireo-update.key"); fi
+            cargo xtask dist --version "$version" "${sign[@]}"
+            rm -rf "$tmp/dist-$step"
+            mkdir -p "$tmp/dist-$step"
+            for file in target/dist/*; do
+              if [ -f "$file" ]; then
+                case "$file" in *-symbols.zip) ;; *) cp "$file" "$tmp/dist-$step"/ ;; esac
+              fi
+            done
+          done
+
+      - name: Update an installed copy
+        timeout-minutes: 20
+        run: .github/scripts/update-e2e.sh windows-installer "$OLD_VERSION" "$NEW_VERSION" "$(cygpath -u "$RUNNER_TEMP")/dist-old" "$(cygpath -u "$RUNNER_TEMP")/dist-new"
+
+      - name: Update a portable copy
+        timeout-minutes: 20
+        run: .github/scripts/update-e2e.sh windows-portable "$OLD_VERSION" "$NEW_VERSION" "$(cygpath -u "$RUNNER_TEMP")/dist-old" "$(cygpath -u "$RUNNER_TEMP")/dist-new"
+
+  linux:
+    name: Linux
+    # The oldest runner image there is, like the release: a program needs the C library of the
+    # machine that built it, or a newer one.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version --verbose
+
+      # What the program links against, and a display with a software renderer to open its window on.
+      - name: Install the Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libwayland-dev libfontconfig-dev pkg-config cmake \
+            xvfb mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: update-check-linux
+          cache-on-failure: true
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.2
+
+      - name: Make a throwaway key and build the two versions
+        run: |
+          cargo xtask keygen "$RUNNER_TEMP/keys"
+          export VIREO_UPDATE_PUBLIC_KEY="$(cat "$RUNNER_TEMP/keys/vireo-update.pub")"
+          for step in old new; do
+            version="$OLD_VERSION"; sign=()
+            if [ "$step" = new ]; then version="$NEW_VERSION"; sign=(--sign-key "$RUNNER_TEMP/keys/vireo-update.key"); fi
+            cargo xtask dist --version "$version" "${sign[@]}"
+            rm -rf "$RUNNER_TEMP/dist-$step"
+            mkdir -p "$RUNNER_TEMP/dist-$step"
+            for file in target/dist/*; do
+              if [ -f "$file" ]; then
+                case "$file" in *-symbols.zip) ;; *) cp "$file" "$RUNNER_TEMP/dist-$step"/ ;; esac
+              fi
+            done
+          done
+
+      # The runner has no desktop, so the package tools are run with sudo, which takes no password
+      # there: a person's copy asks with pkexec, the desktop's own dialog.
+      - name: Update an installed Debian package
+        timeout-minutes: 20
+        run: .github/scripts/update-e2e.sh linux-deb "$OLD_VERSION" "$NEW_VERSION" "$RUNNER_TEMP/dist-old" "$RUNNER_TEMP/dist-new"
+
+      - name: Update a copy that install.sh put in place
+        timeout-minutes: 20
+        run: .github/scripts/update-e2e.sh linux-archive "$OLD_VERSION" "$NEW_VERSION" "$RUNNER_TEMP/dist-old" "$RUNNER_TEMP/dist-new"
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin
+          rustc --version --verbose
+
+      # GPUI builds its Metal shaders with the compiler of the Xcode on the runner, which newer
+      # images ship without.
+      - name: Install the Metal toolchain
+        run: |
+          xcrun --find metal > /dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: update-check-macos
+          cache-on-failure: true
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.2
+
+      - name: Make a throwaway key and build the two versions
+        run: |
+          cargo xtask keygen "$RUNNER_TEMP/keys"
+          export VIREO_UPDATE_PUBLIC_KEY="$(cat "$RUNNER_TEMP/keys/vireo-update.pub")"
+          for step in old new; do
+            version="$OLD_VERSION"; sign=()
+            if [ "$step" = new ]; then version="$NEW_VERSION"; sign=(--sign-key "$RUNNER_TEMP/keys/vireo-update.key"); fi
+            cargo xtask dist --version "$version" --target aarch64-apple-darwin "${sign[@]}"
+            rm -rf "$RUNNER_TEMP/dist-$step"
+            mkdir -p "$RUNNER_TEMP/dist-$step"
+            for file in target/dist/*; do
+              if [ -f "$file" ]; then
+                case "$file" in *-symbols.zip) ;; *) cp "$file" "$RUNNER_TEMP/dist-$step"/ ;; esac
+              fi
+            done
+          done
+
+      # The disk image is mounted and the application copied out, as a person installs it.
+      - name: Update an installed application
+        timeout-minutes: 20
+        run: .github/scripts/update-e2e.sh macos-app "$OLD_VERSION" "$NEW_VERSION" "$RUNNER_TEMP/dist-old" "$RUNNER_TEMP/dist-new"

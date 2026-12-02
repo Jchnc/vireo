@@ -118,6 +118,15 @@ jobs:
             echo "::warning::No signing key: this release is published without feed.json. Set the secret VIREO_UPDATE_SIGNING_KEY and the variable VIREO_UPDATE_PUBLIC_KEY."
           fi
 
+  # Copies of Vireo that are installed must update themselves without being installed again. This
+  # builds the program twice with a throwaway key, installs the older one every way a person does,
+  # and updates it, so that no release goes out with an update path that does not work. It runs
+  # beside the builds and holds up only the publishing.
+  update-check:
+    name: Update check
+    needs: tag
+    uses: ./.github/workflows/update-check.yml
+
   build:
     name: Build
     needs: tag
@@ -552,12 +561,12 @@ jobs:
   # which the job that runs the build, and has the signing key, does not.
   publish:
     name: Publish
-    needs: [tag, build, linux, macos, feed]
+    needs: [tag, build, linux, macos, feed, update-check]
     # The Windows files are published even when the Linux archive or a macOS zip failed to
     # build; the job summary says what is missing. They join the required set once proven. The
     # feed is skipped when nothing is signed, and a feed that was meant to be and failed to be
     # written stops the release, so that no release goes out without the updates it promises.
-    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' && (needs.feed.result == 'success' || needs.feed.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' && needs.update-check.result == 'success' && (needs.feed.result == 'success' || needs.feed.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
