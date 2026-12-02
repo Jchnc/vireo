@@ -271,12 +271,16 @@ impl Run {
 
     /// The next stop, which must be of `reason`, and the connection the questions are asked of
     /// from then on.
+    ///
+    /// The end of a connection that is not the one being debugged, nor the session's own, is not
+    /// the end of the program: it is a program that was started over, whose end may be heard
+    /// after the new one has begun.
     pub fn stops(&mut self, reason: &str) -> StoppedEvent {
-        let (from, event) = self.until_from(|_, event| {
-            matches!(
-                event,
-                Event::Stopped(_) | Event::Terminated | Event::AdapterExited { .. }
-            )
+        let debugged = self.focus;
+        let (from, event) = self.until_from(|from, event| {
+            matches!(event, Event::Stopped(_))
+                || (matches!(event, Event::Terminated | Event::AdapterExited { .. })
+                    && (from == 0 || from == debugged))
         });
         let Event::Stopped(stop) = event else {
             panic!("the program ended while a stop for {reason} was expected");
