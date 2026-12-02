@@ -276,9 +276,16 @@ fn javascript(
         .map(|title| regex_escape(title))
         .collect::<Vec<_>>()
         .join(join);
+    // Playwright matches the pattern with the project and the file before the titles, so a
+    // title is found by the space before it and not by the start of the text.
+    let start = if runner == JsRunner::Playwright {
+        "(?:^| )"
+    } else {
+        "^"
+    };
     let pattern = match item.kind {
-        RunnableKind::Group => format!("^{name}{join}"),
-        _ => format!("^{name}$"),
+        RunnableKind::Group => format!("{start}{name}{join}"),
+        _ => format!("{start}{name}$"),
     };
     let command = match runner {
         JsRunner::Vitest => Command::new("npx", &["vitest", "run"], MatcherKind::Auto).then([
@@ -482,7 +489,7 @@ mod tests {
         );
         assert_eq!(
             line_of(JsRunner::Playwright),
-            "npx playwright test src/math.test.ts --grep '^math adds$'"
+            "npx playwright test src/math.test.ts --grep '(?:^| )math adds$'"
         );
         assert_eq!(
             line_of(JsRunner::NodeTest),
@@ -501,6 +508,22 @@ mod tests {
         assert_eq!(
             line(&group, &js_setup(Some(JsRunner::Vitest))),
             "npx vitest run src/math.test.ts -t '^math(?: > | )'"
+        );
+        // Playwright's text starts with the project and the file, so the title is found after a
+        // space.
+        assert_eq!(
+            line(&group, &js_setup(Some(JsRunner::Playwright))),
+            "npx playwright test src/math.test.ts --grep '(?:^| )math '"
+        );
+    }
+
+    #[test]
+    fn a_top_level_playwright_test_is_found_after_the_file_it_is_in() {
+        let test = item(RunnableKind::Test, &["adds numbers"]);
+
+        assert_eq!(
+            line(&test, &js_setup(Some(JsRunner::Playwright))),
+            "npx playwright test src/math.test.ts --grep '(?:^| )adds numbers$'"
         );
     }
 
