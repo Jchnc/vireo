@@ -1,0 +1,20 @@
+id = "check.web-chart"
+name = "Web Chart"
+version = "1.0.0"
+api = "1"
+description = "Opens *.chart.json files as a bar chart drawn by a web page of the extension."
+main = "init.luau"
+permissions = ["webview"]
+
+[[pages]]
+id = "check.web-chart.view"
+title = "Chart"
+icon = "activity"
+webview = "web/index.html"
+
+[[editors]]
+id = "check.web-chart.editor"
+title = "Bar Chart"
+patterns = ["*.chart.json"]
+page = "check.web-chart.view"
+default = true
