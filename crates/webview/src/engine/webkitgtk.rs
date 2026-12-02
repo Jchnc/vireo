@@ -1,16 +1,18 @@
-//! The web view on `WebKitGTK`, for the window of an X11 session.
+//! The web view on `WebKitGTK`, for Wayland and X11 alike.
 //!
 //! GPUI is not GTK, and `WebKitGTK` is a GTK widget that needs GTK's main loop. So the page lives
-//! on a thread of its own that runs that loop ([`runtime`]), in a GTK window that is embedded in
-//! the interface's own X window as a child of it (`GtkPlug`, which is what `XEmbed` is). That
-//! window is moved, sized and cut to follow a rectangle of the interface, as `WebView2`'s host
-//! window is on Windows. Every call here is made on the interface's thread and handed over as a
-//! job; what happens in the page comes back as [`Event`]s from the GTK thread.
+//! on a thread of its own that runs that loop ([`runtime`]), in a GTK window that is never shown on
+//! any screen: a `GtkOffscreenWindow`, which draws its widgets into a picture in memory. Each time
+//! it is drawn the picture is read out ([`picture`]) and handed to the interface, which draws it
+//! where the page goes, so the page is part of the interface's own frame and not a window of its
+//! own, which is what Wayland cannot have. Menus, dialogs and toasts then lie over the page as they
+//! lie over anything, and need no cutting out of it.
 //!
-//! A Wayland window cannot hold another window, so there the page is reported as not available
-//! ([`Failure::Wayland`]): the compositor places a surface of its own where it likes, and that
-//! cannot follow a rectangle of ours. Under `XWayland`, which a session offers when Vireo is started
-//! with `WAYLAND_DISPLAY` unset, the window is an X11 one and it works.
+//! What the user does to the page comes the other way: the interface sees the pointer and the
+//! keyboard, and tells the page ([`input`]) what they did, as the events GTK would have had.
+//!
+//! Every call here is made on the interface's thread and handed over as a job; what happens in the
+//! page comes back as [`Event`]s from the GTK thread.
 //!
 //! None of the libraries are linked: they are opened when the first page asks ([`api`]), so Vireo
 //! starts on a system that has none of them, and the page says what to install.
@@ -21,44 +23,42 @@
 #![allow(unsafe_code)]
 
 mod api;
+mod input;
 mod page;
+mod picture;
 mod runtime;
 
 use std::cell::RefCell;
-use std::ffi::c_ulong;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
 
-use self::api::{Api, CairoRect, Ptr};
+use self::api::Api;
 use self::page::{Page, Widgets};
-use super::cutout::relative_holes;
+use super::keys::keyval_of;
 use super::serve::deliver_script;
-use super::{Chords, Emulation, Event, Failure, Hole, Layout, Options, Rect};
+use super::{Chords, Emulation, Event, Frame, Layout, Modifiers, Options, Pointer};
 
 /// What was last asked of the window, to hand over only what changed.
 #[derive(Default)]
 struct Placed {
-    rect: Option<Rect>,
+    size: Option<(i32, i32)>,
     visible: Option<bool>,
     zoom: Option<f64>,
-    /// What the window was cut to, with the size it was cut for.
-    cut: Option<(Vec<Hole>, (i32, i32))>,
     /// The user agent that was last asked for.
     agent: Option<String>,
 }
 
 /// What changed in the window's place, which the GTK thread carries out.
 struct Update {
-    rect: Option<Rect>,
+    size: Option<(i32, i32)>,
     visible: Option<bool>,
     zoom: Option<f64>,
-    cut: Option<(Vec<Hole>, (i32, i32))>,
 }
 
-/// A web view in a GTK window inside the interface's.
+/// A web view in a GTK window that is drawn but not shown.
 pub struct WebView {
     page: Arc<Page>,
     placed: RefCell<Placed>,
@@ -72,40 +72,36 @@ impl std::fmt::Debug for WebView {
 
 impl WebView {
     /// Whether this platform can show web pages in the window that has the native handle
-    /// `parent`: an X11 window has one, a Wayland window does not.
-    pub fn available(parent: isize) -> bool {
-        parent != 0
+    /// `parent`: it can in any, as the page is not a window of its own.
+    pub fn available(_parent: isize) -> bool {
+        true
     }
 
-    /// Starts a web view inside the X11 window `options.parent`.
+    /// Starts a web view. `options.parent` is not used: the page is not inside a window.
     ///
     /// It is ready once [`Event::Ready`] arrives, which is some moments later: the libraries are
     /// opened and GTK started first, the first time. Until then commands wait. When there is no
     /// web view to be had, [`Event::Failed`] arrives instead.
     pub fn create(options: &Options, events: UnboundedSender<Event>) -> Self {
-        let parent = c_ulong::try_from(options.parent).unwrap_or(0);
         let page = Arc::new(Page {
             events,
             panel: options.panel.clone(),
-            chords: Mutex::new(Chords::new()),
-            parent,
             widgets: Mutex::new(None),
             own_user_agent: Mutex::new(None),
-            focused: AtomicBool::new(false),
+            picture: Mutex::new(None),
+            previous: Mutex::new(Vec::new()),
+            announced: std::sync::atomic::AtomicBool::new(false),
+            held: AtomicU32::new(0),
         });
-        if Self::available(options.parent) {
-            let (made, options) = (Arc::clone(&page), options.clone());
-            let job = Box::new(move |api: &'static Api| {
-                page::set_dark(api, options.dark);
-                page::create(api, &made, &options);
-                made.with_widgets(|widgets| {
-                    page::set_background(api, widgets.view, options.background);
-                });
+        let (made, options) = (Arc::clone(&page), options.clone());
+        let job = Box::new(move |api: &'static Api| {
+            page::set_dark(api, options.dark);
+            page::create(api, &made, &options);
+            made.with_widgets(|widgets| {
+                page::set_background(api, widgets.view, options.background);
             });
-            runtime::post(job, Some(&page.events));
-        } else {
-            page.send(Event::Failed(Failure::Wayland));
-        }
+        });
+        runtime::post(job, Some(&page.events));
         Self {
             page,
             placed: RefCell::new(Placed::default()),
@@ -161,52 +157,34 @@ impl WebView {
         });
     }
 
-    /// Puts the page where `layout` says and cuts away what it covers. Moving and cutting a
-    /// window is cheap, so every change is carried out at once and nobody has to wait.
+    /// Makes the page the size and the zoom `layout` says. Where the page goes is the interface's
+    /// to say, since it draws the picture; the holes need no cutting for the same reason.
     pub fn set_layout(&self, layout: &Layout) -> Option<Duration> {
-        let rect = Rect {
-            width: layout.bounds.width.max(1),
-            height: layout.bounds.height.max(1),
-            ..layout.bounds
-        };
-        let size = (rect.width, rect.height);
+        let size = (layout.bounds.width.max(1), layout.bounds.height.max(1));
         // The page is drawn at the zoom of the interface, which is also the scale of its screen:
-        // GTK has no scale of its own to draw an X window at, as GPUI has.
+        // GTK has no scale of its own to draw an offscreen window at, as GPUI has.
         let zoom = layout.zoom * layout.dpi;
-        let holes = relative_holes(layout, size);
         let mut placed = self.placed.borrow_mut();
         let update = Update {
-            rect: (placed.rect != Some(rect)).then_some(rect),
+            size: (placed.size != Some(size)).then_some(size),
             visible: (placed.visible != Some(layout.visible)).then_some(layout.visible),
             zoom: placed
                 .zoom
                 .is_none_or(|before| (before - zoom).abs() > f64::EPSILON)
                 .then_some(zoom),
-            cut: placed
-                .cut
-                .as_ref()
-                .is_none_or(|(before, was)| (before, *was) != (&holes, size))
-                .then_some((holes, size)),
         };
-        placed.rect = Some(rect);
+        placed.size = Some(size);
         placed.visible = Some(layout.visible);
         placed.zoom = Some(zoom);
-        if let Some(cut) = &update.cut {
-            placed.cut = Some(cut.clone());
-        }
         drop(placed);
-        if update.rect.is_some()
-            || update.visible.is_some()
-            || update.zoom.is_some()
-            || update.cut.is_some()
-        {
+        if update.size.is_some() || update.visible.is_some() || update.zoom.is_some() {
             self.run(move |api, widgets| apply(api, widgets, &update));
         }
         None
     }
 
-    /// Asks for a picture of the page, which `WebKitGTK` could give as a surface of cairo's but
-    /// that this does not read yet: the answer is that there is none.
+    /// Asks for a picture of the page for a dialog to stand it in for: the interface draws the page
+    /// itself, so what covers it covers a picture, and none is needed.
     pub fn capture(&self) {
         self.page.send(Event::Snapshot(None));
     }
@@ -218,8 +196,8 @@ impl WebView {
             placed.visible = Some(false);
             drop(placed);
             self.run(|api, widgets| {
-                // SAFETY: a live plug, on the GTK thread.
-                unsafe { (api.widget_hide)(widgets.plug) };
+                // SAFETY: a live window, on the GTK thread.
+                unsafe { (api.widget_hide)(widgets.window) };
             });
         }
     }
@@ -227,18 +205,66 @@ impl WebView {
     /// Gives the keyboard to the page.
     pub fn focus(&self) {
         self.run(|api, widgets| {
-            // SAFETY: a live view, on the GTK thread.
-            unsafe { (api.widget_grab_focus)(widgets.view) };
-            page::give_keyboard(api, widgets.xid);
+            let window = page::view_window(api, widgets);
+            input::focus(api, widgets.view, window, true);
         });
     }
 
     /// Takes the keyboard back for the interface, if the page has it.
     pub fn release_focus(&self) {
+        self.run(|api, widgets| {
+            let window = page::view_window(api, widgets);
+            input::focus(api, widgets.view, window, false);
+        });
+    }
+
+    /// Takes the picture of the page that is waiting, if there is one: the interface does so when
+    /// it hears [`Event::Frame`], and again whenever it draws.
+    pub fn take_frame(&self) -> Option<Frame> {
+        // Cleared first, so that a picture that arrives meanwhile is announced again.
+        self.page.announced.store(false, Ordering::Release);
+        self.page
+            .picture
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// Lets the page hear what the pointer does, in the pixels of the page.
+    pub fn pointer(&self, pointer: Pointer, modifiers: Modifiers) {
         let page = Arc::clone(&self.page);
-        self.run(move |api, _| {
-            if page.focused.load(std::sync::atomic::Ordering::Relaxed) {
-                page::give_keyboard(api, page.parent);
+        self.run(move |api, widgets| {
+            let window = page::view_window(api, widgets);
+            if !window.is_null() {
+                input::pointer(api, window, &page.held, pointer, modifiers);
+            }
+        });
+    }
+
+    /// Lets the page hear a key go down or come up, named as the keymap names it, with the text it
+    /// types if it types any. Whether the page has a use for the key: a key that is only a
+    /// modifier, or that has no name, is not sent.
+    pub fn key(&self, key: &str, text: Option<&str>, pressed: bool, modifiers: Modifiers) -> bool {
+        let Some(symbol) = keyval_of(key, text, modifiers.shift) else {
+            return false;
+        };
+        self.run(move |api, widgets| {
+            let window = page::view_window(api, widgets);
+            if !window.is_null() {
+                input::key(api, window, symbol, pressed, modifiers);
+            }
+        });
+        true
+    }
+
+    /// Types `text` into the page, which is what an input method hands over once the user has
+    /// composed it.
+    pub fn insert_text(&self, text: &str) {
+        let text = text.to_owned();
+        self.run(move |api, widgets| {
+            let window = page::view_window(api, widgets);
+            if !window.is_null() {
+                input::text(api, window, &text);
             }
         });
     }
@@ -285,14 +311,9 @@ impl WebView {
         self.run(move |api, widgets| page::set_background(api, widgets.view, background));
     }
 
-    /// Sets the keys that belong to the interface.
-    pub fn set_chords(&self, chords: Chords) {
-        *self
-            .page
-            .chords
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = chords;
-    }
+    /// Does nothing: the keys that belong to the interface are the interface's before the page
+    /// is asked, since it is the interface that sees the keyboard.
+    pub fn set_chords(&self, _chords: Chords) {}
 
     /// Sends a message, as JSON, to the page of a panel, where `vireo.onmessage` hears it.
     pub fn post(&self, json: &str) {
@@ -319,55 +340,18 @@ impl Drop for WebView {
 
 /// Carries out a change of the window's place, on the GTK thread.
 fn apply(api: &Api, widgets: &Widgets, update: &Update) {
-    // SAFETY: a live plug and view on the GTK thread, which has a window since it was realized.
+    // SAFETY: a live window and view on the GTK thread.
     unsafe {
-        let window = (api.widget_window)(widgets.plug);
-        if let Some(rect) = update.rect {
-            (api.window_move_resize)(window, rect.x, rect.y, rect.width, rect.height);
+        if let Some((width, height)) = update.size {
+            (api.widget_size)(widgets.view, width, height);
         }
         match update.visible {
-            Some(true) => (api.widget_show_all)(widgets.plug),
-            Some(false) => (api.widget_hide)(widgets.plug),
+            Some(true) => (api.widget_show_all)(widgets.window),
+            Some(false) => (api.widget_hide)(widgets.window),
             None => {}
         }
         if let Some(zoom) = update.zoom {
             (api.set_zoom)(widgets.view, zoom);
         }
-        if let Some((holes, size)) = &update.cut {
-            cut(api, window, holes, *size);
-        }
-    }
-}
-
-/// Cuts `holes` out of the window of `size`, or the whole of it back in when there are none.
-///
-/// # Safety
-/// `window` is a live `GdkWindow`, and this runs on the GTK thread.
-unsafe fn cut(api: &Api, window: Ptr, holes: &[Hole], size: (i32, i32)) {
-    // SAFETY: as the caller promises; the region is made here and given back after the window
-    // has taken its own copy of it.
-    unsafe {
-        if holes.is_empty() {
-            (api.window_shape)(window, std::ptr::null_mut(), 0, 0);
-            return;
-        }
-        let whole = CairoRect {
-            x: 0,
-            y: 0,
-            width: size.0,
-            height: size.1,
-        };
-        let region = (api.region_new)(&raw const whole);
-        for hole in holes {
-            let part = CairoRect {
-                x: hole.rect.x,
-                y: hole.rect.y,
-                width: hole.rect.width,
-                height: hole.rect.height,
-            };
-            (api.region_subtract)(region, &raw const part);
-        }
-        (api.window_shape)(window, region, 0, 0);
-        (api.region_destroy)(region);
     }
 }
