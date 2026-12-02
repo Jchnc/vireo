@@ -108,7 +108,7 @@ pub(crate) fn init(cx: &mut App) {
             context,
         ),
         KeyBinding::new("alt-enter", ConfirmAlternative, context),
-        KeyBinding::new("ctrl-r", Regenerate, context),
+        KeyBinding::new(vireo_ui::secondary!("r"), Regenerate, context),
         KeyBinding::new("escape", Cancel, context),
     ]);
 }

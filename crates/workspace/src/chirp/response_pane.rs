@@ -111,9 +111,9 @@ impl ChirpView {
                 .child(
                     v_flex()
                         .gap_1p5()
-                        .child(tip(vec!["Ctrl", "Enter"], "Send"))
-                        .child(tip(vec!["Ctrl", "S"], "Save the request"))
-                        .child(tip(vec!["Ctrl", "L"], "Go to the address")),
+                        .child(tip(vec![vireo_ui::PRIMARY_KEY, "Enter"], "Send"))
+                        .child(tip(vec![vireo_ui::PRIMARY_KEY, "S"], "Save the request"))
+                        .child(tip(vec![vireo_ui::PRIMARY_KEY, "L"], "Go to the address")),
                 ),
         )
     }
@@ -400,7 +400,10 @@ impl ChirpView {
             .child(
                 IconButton::new("chirp-find", IconName::Search)
                     .size(FieldSize::Small)
-                    .tooltip("Find in the Body (Ctrl+F)")
+                    .tooltip(format!(
+                        "Find in the Body ({})",
+                        vireo_ui::primary("Ctrl+F")
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.find_in_response(window, cx);
                     })),

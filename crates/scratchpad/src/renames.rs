@@ -44,9 +44,9 @@ pub fn slashed(path: &Path) -> String {
     out
 }
 
-/// What two paths are compared by: Windows does not tell `Src` from `src`.
+/// What two paths are compared by: Windows and macOS do not tell `Src` from `src`.
 fn key(path: &str) -> String {
-    if cfg!(windows) {
+    if vireo_platform::PATHS_IGNORE_CASE {
         path.to_lowercase()
     } else {
         path.to_owned()

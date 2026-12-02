@@ -18,10 +18,11 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 /// The folder name of a file's copies: a digest of where the file lives.
 ///
 /// Spellings of one path that name the same file on the platform give the
-/// same key: both slashes on Windows, and any case there.
+/// same key: both slashes on Windows, and any case where file names have none
+/// ([`vireo_platform::PATHS_IGNORE_CASE`]).
 pub(super) fn file_key(path: &str) -> String {
     let normalized = path.replace('\\', "/");
-    if cfg!(windows) {
+    if vireo_platform::PATHS_IGNORE_CASE {
         digest(normalized.to_lowercase().as_bytes())
     } else {
         digest(normalized.as_bytes())
@@ -55,6 +56,6 @@ mod tests {
     #[test]
     fn a_key_ignores_case_only_where_paths_do() {
         let same = file_key("Src/Lib.rs") == file_key("src/lib.rs");
-        assert_eq!(same, cfg!(windows));
+        assert_eq!(same, vireo_platform::PATHS_IGNORE_CASE);
     }
 }

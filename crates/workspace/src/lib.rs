@@ -47,6 +47,7 @@ mod keymap;
 mod local_history;
 mod markdown_preview;
 mod menus;
+mod native_menu;
 mod nav_history;
 mod path_drop;
 mod perf_overlay;
@@ -178,4 +179,6 @@ pub fn init(cx: &mut App) {
     // Last, so that every default binding is in place to override.
     keybindings::init(cx);
     vireo_ui::menu::set_shortcut_lookup(keybindings::shortcut, cx);
+    // After the keys, which the system's menus show beside their commands.
+    native_menu::init(cx);
 }

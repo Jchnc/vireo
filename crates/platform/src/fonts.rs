@@ -50,7 +50,7 @@ fn installed(family: &str) -> Option<PathBuf> {
 
 /// Where Unix lists its fonts: fontconfig answers for the family, and what it hands back for one
 /// that is not installed is another font, which [`from_fontconfig`] tells from a match.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn installed(family: &str) -> Option<PathBuf> {
     let output = std::process::Command::new("fc-match")
         .args(["--format", "%{family}|%{file}"])
@@ -63,16 +63,49 @@ fn installed(family: &str) -> Option<PathBuf> {
     from_fontconfig(family, &String::from_utf8_lossy(&output.stdout)).filter(|file| file.is_file())
 }
 
+/// macOS has no list of its fonts to ask, and no fontconfig: its fonts are files in a few folders,
+/// most of them named like their family.
+#[cfg(target_os = "macos")]
+fn installed(family: &str) -> Option<PathBuf> {
+    let user = crate::home_dir().map(|home| home.join("Library/Fonts"));
+    let folders = [
+        "/System/Library/Fonts",
+        "/System/Library/Fonts/Supplemental",
+        "/Library/Fonts",
+    ]
+    .map(PathBuf::from)
+    .into_iter()
+    .chain(user);
+    named_like(family, folders)
+}
+
 #[cfg(not(any(windows, unix)))]
 fn installed(_family: &str) -> Option<PathBuf> {
     None
+}
+
+/// The file in one of `folders` that is named like `family`, with the spaces of the name or
+/// without them (`Courier New.ttf`, `Menlo.ttc`, `SFNSMono.ttf`), the first of the folders that
+/// has one first. Only the files a picture can be drawn with count, as for fontconfig.
+#[cfg(any(target_os = "macos", test))]
+fn named_like(family: &str, folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    let family = family.trim();
+    let joined = family.replace(' ', "");
+    folders.into_iter().find_map(|folder| {
+        [family, joined.as_str()].into_iter().find_map(|name| {
+            ["ttf", "otf", "ttc"]
+                .into_iter()
+                .map(|extension| folder.join(format!("{name}.{extension}")))
+                .find(|file| !name.is_empty() && file.is_file())
+        })
+    })
 }
 
 /// The file in the answer of `fc-match --format '%{family}|%{file}'`, when the font it names is
 /// `family` itself. A font lists its family under several names, separated by commas, and a
 /// request for a family that is missing is answered with the closest font, which does not
 /// count. Only the files a picture can be drawn with count: `.ttf`, `.otf` and `.ttc`.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn from_fontconfig(family: &str, answer: &str) -> Option<PathBuf> {
     let (families, file) = answer.trim().split_once('|')?;
     let wanted = family.trim().to_lowercase();
@@ -179,6 +212,33 @@ mod tests {
             None
         );
         assert_eq!(from_fontconfig("Fixed", "garbage"), None);
+    }
+
+    #[test]
+    fn a_font_folder_is_searched_for_a_file_named_like_the_family() {
+        let first = tempfile::tempdir().expect("folder");
+        let second = tempfile::tempdir().expect("folder");
+        std::fs::write(second.path().join("Courier New.ttf"), b"").expect("file");
+        std::fs::write(second.path().join("SFNSMono.ttf"), b"").expect("file");
+        std::fs::write(second.path().join("Menlo.ttc"), b"").expect("file");
+        std::fs::write(second.path().join("Notes.txt"), b"").expect("file");
+        let folders = || [first.path().to_owned(), second.path().to_owned()];
+        assert_eq!(
+            named_like("Courier New", folders()),
+            Some(second.path().join("Courier New.ttf"))
+        );
+        assert_eq!(
+            named_like("SFNS Mono", folders()),
+            Some(second.path().join("SFNSMono.ttf"))
+        );
+        assert_eq!(
+            named_like("Menlo", folders()),
+            Some(second.path().join("Menlo.ttc"))
+        );
+        // A file that is not a font, a family that is missing and a name that is empty.
+        assert_eq!(named_like("Notes", folders()), None);
+        assert_eq!(named_like("Inter", folders()), None);
+        assert_eq!(named_like(" ", folders()), None);
     }
 
     #[test]

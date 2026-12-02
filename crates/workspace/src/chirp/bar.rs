@@ -227,11 +227,15 @@ impl ChirpView {
         IconButton::new("chirp-save", IconName::Save)
             .size(FieldSize::Medium)
             .toggled(dirty)
-            .tooltip(if dirty {
-                "Save the Changes (Ctrl+S)"
-            } else {
-                "Save the Request (Ctrl+S)"
-            })
+            .tooltip(format!(
+                "{} ({})",
+                if dirty {
+                    "Save the Changes"
+                } else {
+                    "Save the Request"
+                },
+                vireo_ui::primary("Ctrl+S")
+            ))
             .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
             .into_any_element()
     }
@@ -251,7 +255,10 @@ impl ChirpView {
                 .kind(ButtonKind::Primary)
                 .size(FieldSize::Medium)
                 .icon(IconName::SendHorizontal)
-                .tooltip("Send the Request (Ctrl+Enter)")
+                .tooltip(format!(
+                    "Send the Request ({})",
+                    vireo_ui::primary("Ctrl+Enter")
+                ))
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                 .into_any_element()
         }

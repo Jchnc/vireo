@@ -11341,6 +11341,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "windows-sys 0.61.2",
  "winreg",
 ]
@@ -11404,6 +11405,7 @@ dependencies = [
  "tracing",
  "ttf-parser",
  "vireo-fs",
+ "vireo-platform",
 ]
 
 [[package]]

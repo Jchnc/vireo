@@ -361,25 +361,25 @@ impl DrawView {
             menu.item(
                 MenuItem::new("Bring to Front")
                     .icon(IconName::BringToFront)
-                    .keys("Ctrl+Shift+]")
+                    .keys(vireo_ui::primary("Ctrl+Shift+]"))
                     .on_view(&view, |this, _, cx| this.order(Order::Front, cx)),
             )
             .item(
                 MenuItem::new("Bring Forward")
                     .icon(IconName::ChevronUp)
-                    .keys("Ctrl+]")
+                    .keys(vireo_ui::primary("Ctrl+]"))
                     .on_view(&view, |this, _, cx| this.order(Order::Forward, cx)),
             )
             .item(
                 MenuItem::new("Send Backward")
                     .icon(IconName::ChevronDown)
-                    .keys("Ctrl+[")
+                    .keys(vireo_ui::primary("Ctrl+["))
                     .on_view(&view, |this, _, cx| this.order(Order::Backward, cx)),
             )
             .item(
                 MenuItem::new("Send to Back")
                     .icon(IconName::SendToBack)
-                    .keys("Ctrl+Shift+[")
+                    .keys(vireo_ui::primary("Ctrl+Shift+["))
                     .on_view(&view, |this, _, cx| this.order(Order::Back, cx)),
             )
         }
@@ -403,27 +403,27 @@ impl DrawView {
             .item(
                 MenuItem::new("Copy")
                     .icon(IconName::Copy)
-                    .keys("Ctrl+C")
+                    .keys(vireo_ui::primary("Ctrl+C"))
                     .disabled(!picked)
                     .on_view(view, |this, window, cx| this.copy(&CopyPicked, window, cx)),
             )
             .item(
                 MenuItem::new("Cut")
                     .icon(IconName::Scissors)
-                    .keys("Ctrl+X")
+                    .keys(vireo_ui::primary("Ctrl+X"))
                     .disabled(!picked)
                     .on_view(view, |this, window, cx| this.cut(&CutPicked, window, cx)),
             )
             .item(
                 MenuItem::new("Paste")
                     .icon(IconName::ClipboardPaste)
-                    .keys("Ctrl+V")
+                    .keys(vireo_ui::primary("Ctrl+V"))
                     .on_view(view, |this, window, cx| this.paste(&Paste, window, cx)),
             )
             .item(
                 MenuItem::new("Duplicate")
                     .icon(IconName::CopyPlus)
-                    .keys("Ctrl+D")
+                    .keys(vireo_ui::primary("Ctrl+D"))
                     .disabled(!picked)
                     .on_view(view, |this, window, cx| {
                         this.duplicate(&Duplicate, window, cx);
@@ -433,7 +433,7 @@ impl DrawView {
             .item(
                 MenuItem::new("Group")
                     .icon(IconName::Group)
-                    .keys("Ctrl+G")
+                    .keys(vireo_ui::primary("Ctrl+G"))
                     .disabled(!can_group)
                     .on_view(view, |this, window, cx| {
                         this.group_picked(&GroupPicked, window, cx);
@@ -442,7 +442,7 @@ impl DrawView {
             .item(
                 MenuItem::new("Ungroup")
                     .icon(IconName::Ungroup)
-                    .keys("Ctrl+Shift+G")
+                    .keys(vireo_ui::primary("Ctrl+Shift+G"))
                     .disabled(!can_ungroup)
                     .on_view(view, |this, window, cx| {
                         this.ungroup_picked(&UngroupPicked, window, cx);
@@ -453,7 +453,7 @@ impl DrawView {
             })
             .item(
                 MenuItem::new("Select All")
-                    .keys("Ctrl+A")
+                    .keys(vireo_ui::primary("Ctrl+A"))
                     .on_view(view, |this, window, cx| {
                         this.select_all(&SelectAll, window, cx);
                     }),

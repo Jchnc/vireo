@@ -81,16 +81,16 @@ pub(crate) fn init(cx: &mut App) {
     home::init(cx);
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
-        KeyBinding::new("ctrl-l", FocusAddress, context),
+        KeyBinding::new(vireo_ui::secondary!("l"), FocusAddress, context),
         KeyBinding::new("alt-d", FocusAddress, context),
         KeyBinding::new("f5", Reload, context),
-        KeyBinding::new("ctrl-r", Reload, context),
+        KeyBinding::new(vireo_ui::secondary!("r"), Reload, context),
         KeyBinding::new("escape", StopLoading, context),
         KeyBinding::new("alt-left", GoBack, context),
         KeyBinding::new("alt-right", GoForward, context),
-        KeyBinding::new("ctrl-shift-m", ToggleResponsive, context),
+        KeyBinding::new(vireo_ui::secondary!("shift-m"), ToggleResponsive, context),
         KeyBinding::new("f12", ToggleDevTools, context),
-        KeyBinding::new("ctrl-shift-i", ToggleDevTools, context),
+        KeyBinding::new(vireo_ui::secondary!("shift-i"), ToggleDevTools, context),
     ]);
 }
 

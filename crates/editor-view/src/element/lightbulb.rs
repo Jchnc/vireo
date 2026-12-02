@@ -254,7 +254,7 @@ impl EditorView {
             tint,
         ));
         out.hits.push((hit, ()));
-        let tip = Tip::new("Show Quick Fixes").keys("Ctrl+.");
+        let tip = Tip::new("Show Quick Fixes").keys(vireo_ui::primary("Ctrl+."));
         out.tip = Some((
             hit,
             if bookmarked && place == BulbPlace::Strip {

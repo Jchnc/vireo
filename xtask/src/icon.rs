@@ -39,6 +39,22 @@ pub fn pngs(root: &Path, sizes: &[u32]) -> Result<Vec<(u32, Vec<u8>)>> {
         .collect()
 }
 
+/// The icon as a PNG at each of `sizes`, drawn the way macOS wants an icon: the tile fills 80% of
+/// the square and a clear margin is left around it, which the system's own icons have, and which
+/// keeps Vireo from looking larger than the applications beside it in the Dock.
+pub fn padded_pngs(root: &Path, sizes: &[u32]) -> Result<Vec<(u32, Vec<u8>)>> {
+    let resources = resources(root);
+    let large = read(&resources.join("icon.svg"))?;
+    let small = read(&resources.join("icon-small.svg"))?;
+    sizes
+        .iter()
+        .map(|&size| {
+            let design = if size <= LAST_SMALL { &small } else { &large };
+            render_padded(design, size).map(|png| (size, png))
+        })
+        .collect()
+}
+
 pub fn run(root: &Path) -> Result<()> {
     let resources = resources(root);
     let images = pngs(root, &SIZES)?;
@@ -53,6 +69,26 @@ fn read(path: &Path) -> Result<Tree> {
     let text =
         fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
     Tree::from_str(&text, &Options::default()).map_err(|err| anyhow!("{}: {err}", path.display()))
+}
+
+/// How much of the square the tile fills in an icon of macOS: 824 of 1024 points.
+const TILE_SHARE: f32 = 824.0 / 1024.0;
+
+/// The drawing as a PNG of `size` pixels square, with a margin around it.
+fn render_padded(tree: &Tree, size: u32) -> Result<Vec<u8>> {
+    let mut pixmap = Pixmap::new(size, size).ok_or_else(|| anyhow!("cannot draw {size} pixels"))?;
+    #[expect(clippy::cast_precision_loss, reason = "sizes are small")]
+    let pixels = size as f32;
+    let scale = pixels * TILE_SHARE / tree.size().width();
+    let margin = pixels * (1.0 - TILE_SHARE) / 2.0;
+    resvg::render(
+        tree,
+        Transform::from_scale(scale, scale).post_translate(margin, margin),
+        &mut pixmap.as_mut(),
+    );
+    pixmap
+        .encode_png()
+        .map_err(|err| anyhow!("cannot encode the icon: {err}"))
 }
 
 /// The drawing as a PNG of `size` pixels square.

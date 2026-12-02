@@ -1,6 +1,7 @@
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::gpui;
 use vireo_ui::gpui::{App, KeyBinding, actions};
+use vireo_ui::{chord, secondary};
 
 pub(crate) const KEY_CONTEXT: &str = "Workspace";
 
@@ -31,6 +32,12 @@ actions!(
         SaveAll,
         ToggleAutoSave,
         Exit,
+        HideApp,
+        HideOtherApps,
+        ShowAllApps,
+        MinimizeWindow,
+        ZoomWindow,
+        BringAllToFront,
         ShowAbout,
         CheckForUpdates,
         RestartToUpdate,
@@ -210,18 +217,6 @@ actions!(
 /// The key context of the breadcrumbs while they have the focus.
 pub(crate) const BREADCRUMBS_CONTEXT: &str = "Breadcrumbs";
 
-// `KeyBinding::new` takes literal platform modifiers, so the primary
-// modifier is picked here: Ctrl on Windows and Linux, Cmd on macOS.
-macro_rules! secondary {
-    ($keys:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $keys)
-        } else {
-            concat!("ctrl-", $keys)
-        }
-    };
-}
-
 pub(crate) fn init(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
@@ -229,24 +224,6 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(secondary!("shift-n"), NewWindow, context),
         KeyBinding::new(secondary!("shift-w"), CloseWindow, context),
         KeyBinding::new(secondary!("o"), Open, context),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-k cmd-o"
-            } else {
-                "ctrl-k ctrl-o"
-            },
-            OpenFolder,
-            context,
-        ),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-k cmd-r"
-            } else {
-                "ctrl-k ctrl-r"
-            },
-            ConnectToHost,
-            context,
-        ),
         KeyBinding::new(secondary!("s"), Save, context),
         KeyBinding::new(secondary!("shift-s"), SaveAs, context),
         KeyBinding::new(secondary!("w"), CloseTab, context),
@@ -280,33 +257,28 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("shift-f6", FocusPreviousPart, context),
         KeyBinding::new("alt-z", ToggleWordWrap, context),
         KeyBinding::new(secondary!("shift-."), FocusBreadcrumbs, context),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-k cmd-t"
-            } else {
-                "ctrl-k ctrl-t"
-            },
-            SelectTheme,
-            context,
-        ),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-k cmd-s"
-            } else {
-                "ctrl-k ctrl-s"
-            },
-            ShowKeybindings,
-            context,
-        ),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-k cmd-w"
-            } else {
-                "ctrl-k ctrl-w"
-            },
-            CloseAllTabs,
-            context,
-        ),
+    ]);
+
+    bind_chords(cx, context);
+    bind_breadcrumbs(cx);
+    if cfg!(target_os = "macos") {
+        bind_application(cx);
+    } else {
+        cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);
+    }
+    bind_navigation(cx, context);
+    bind_debugging(cx, context);
+    bind_zoom(cx, context);
+}
+
+/// The keys that are `ctrl-k`, or `cmd-k` on macOS, and then another chord.
+fn bind_chords(cx: &mut App, context: Option<&str>) {
+    cx.bind_keys([
+        KeyBinding::new(chord!("o"), OpenFolder, context),
+        KeyBinding::new(chord!("r"), ConnectToHost, context),
+        KeyBinding::new(chord!("t"), SelectTheme, context),
+        KeyBinding::new(chord!("s"), ShowKeybindings, context),
+        KeyBinding::new(chord!("w"), CloseAllTabs, context),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-k v"
@@ -317,14 +289,16 @@ pub(crate) fn init(cx: &mut App) {
             context,
         ),
     ]);
+}
 
-    bind_breadcrumbs(cx);
-    if cfg!(not(target_os = "macos")) {
-        cx.bind_keys([KeyBinding::new("ctrl-f4", CloseTab, context)]);
-    }
-    bind_navigation(cx, context);
-    bind_debugging(cx, context);
-    bind_zoom(cx, context);
+/// The keys every Mac application has for quitting, hiding and minimizing, from anywhere in the
+/// window. Hiding the other applications has none: Cmd+Alt+H is taken by a new request.
+fn bind_application(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Exit, None),
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
+    ]);
 }
 
 /// Starting and stopping the debugger, stepping, the breakpoint and console commands, and the

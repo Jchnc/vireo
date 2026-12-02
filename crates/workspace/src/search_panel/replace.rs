@@ -298,7 +298,7 @@ impl SearchPanel {
         IconButton::new("toggle-replace", IconName::Replace)
             .size(FieldSize::Small)
             .tooltip("Toggle Replace")
-            .shortcut("Ctrl+Shift+H")
+            .shortcut(vireo_ui::primary("Ctrl+Shift+H"))
             .toggled(self.show_replace)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_replace(cx)))
     }
@@ -308,7 +308,7 @@ impl SearchPanel {
         IconButton::new("replace-all", IconName::ReplaceAll)
             .inside(FieldSize::Small)
             .tooltip("Replace All")
-            .shortcut("Ctrl+Alt+Enter")
+            .shortcut(vireo_ui::primary("Ctrl+Alt+Enter"))
             .disabled(!self.can_replace())
             .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx)))
     }

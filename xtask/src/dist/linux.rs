@@ -67,7 +67,7 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
         println!("-- Linux does not update itself yet, so there is no feed to sign");
     }
 
-    let built = build(root, target, version)?;
+    let built = build(root, target, version, None)?;
     fs::copy(&built, stage.join("vireo"))
         .with_context(|| format!("could not copy {}", built.display()))?;
     licenses(root, &stage)?;

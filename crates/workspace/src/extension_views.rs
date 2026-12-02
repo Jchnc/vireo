@@ -61,9 +61,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("space", Activate, context),
         KeyBinding::new("shift-up", ExtendPrevious, context),
         KeyBinding::new("shift-down", ExtendNext, context),
-        KeyBinding::new("ctrl-a", SelectAll, context),
-        KeyBinding::new("ctrl-z", UndoDocument, context),
-        KeyBinding::new("ctrl-y", RedoDocument, context),
-        KeyBinding::new("ctrl-shift-z", RedoDocument, context),
+        KeyBinding::new(vireo_ui::secondary!("a"), SelectAll, context),
+        KeyBinding::new(vireo_ui::secondary!("z"), UndoDocument, context),
+        KeyBinding::new(vireo_ui::secondary!("y"), RedoDocument, context),
+        KeyBinding::new(vireo_ui::secondary!("shift-z"), RedoDocument, context),
     ]);
 }

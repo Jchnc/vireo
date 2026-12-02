@@ -386,7 +386,7 @@ impl ExtensionView {
             .tables
             .get(id)
             .is_some_and(|state| state.table.multiple);
-        let how = if multiple && modifiers.control {
+        let how = if multiple && vireo_ui::primary_held(&modifiers) {
             Selecting::Toggle
         } else if multiple && modifiers.shift {
             Selecting::Extend

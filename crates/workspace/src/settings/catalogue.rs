@@ -253,7 +253,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::Folder,
         group: "Font",
         title: "Zoom with the Mouse Wheel",
-        description: "Zoom the text of the editor with the mouse wheel while Ctrl is held. Ctrl+0 sets it back.",
+        description: "Zoom the text of the editor with the mouse wheel while Ctrl is held (Cmd on macOS). Ctrl+0 sets it back.",
         kind: Kind::Bool,
     },
     SettingSpec {
@@ -495,7 +495,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::Folder,
         group: "Language Features",
         title: "Code Action Lightbulb",
-        description: "Show a lightbulb in the gutter beside the line of the cursor when the language server has fixes or refactorings there. Clicking it lists them, as Ctrl+. does.",
+        description: "Show a lightbulb in the gutter beside the line of the cursor when the language server has fixes or refactorings there. Clicking it lists them, as Ctrl+. (Cmd+. on macOS) does.",
         kind: Kind::Bool,
     },
     SettingSpec {
@@ -1135,7 +1135,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Appearance",
         title: "Zoom",
-        description: "How large the whole window is drawn, as a multiple of its usual size. Ctrl+= and Ctrl+- change it and Ctrl+0 sets it back to 1.",
+        description: "How large the whole window is drawn, as a multiple of its usual size. Ctrl+= and Ctrl+- change it and Ctrl+0 sets it back to 1 (Cmd instead of Ctrl on macOS).",
         kind: Kind::Number {
             min: 0.5,
             max: 2.0,

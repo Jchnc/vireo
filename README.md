@@ -12,7 +12,7 @@ GPU-rendered, extensible in Luau, and as comfortable on a remote host as on your
 [![Release](https://img.shields.io/github/v/release/Jchnc/vireo?sort=semver&style=flat-square&label=release&color=3d6fe0)](https://github.com/Jchnc/vireo/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-3d6fe0?style=flat-square)](#license)
 [![Rust](https://img.shields.io/badge/rust-1.99-3d6fe0?style=flat-square&logo=rust&logoColor=white)](rust-toolchain.toml)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-3d6fe0?style=flat-square)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-3d6fe0?style=flat-square)](#requirements)
 [![Last commit](https://img.shields.io/github/last-commit/Jchnc/vireo?style=flat-square&color=3d6fe0)](https://github.com/Jchnc/vireo/commits/main)
 
 [Highlights](#highlights) · [Getting started](#getting-started) · [Documentation](#documentation) · [Extensions](docs/extensions/README.md) · [Architecture](ARCHITECTURE.md)
@@ -30,10 +30,10 @@ Vireo is a desktop editor built from scratch on [GPUI](https://www.gpui.rs). The
 | Debug console receiving 40,000 lines per second | 3.8 ms median frame |
 | Idle window | 0.3 to 0.7% of one core |
 
-**Download** the installer or the portable zip for Windows, or the archive for Linux, from [Releases](https://github.com/Jchnc/vireo/releases/latest), or [build it yourself](#getting-started).
+**Download** the installer or the portable zip for Windows, the archive for Linux, or the zip for macOS (Apple silicon or Intel), from [Releases](https://github.com/Jchnc/vireo/releases/latest), or [build it yourself](#getting-started).
 
 > [!NOTE]
-> Vireo is in active development ahead of 1.0. Windows 10 and 11 are supported today. Linux (x86_64, X11 and Wayland) is a preview: it builds, ships and is tested in CI, but it has had far less use than Windows, and the browser tab and the web pages of extensions are not available there yet ([what differs](docs/user-guide.md#linux)). macOS is next.
+> Vireo is in active development ahead of 1.0. Windows 10 and 11 are supported today. Linux (x86_64, X11 and Wayland) is a preview: it builds, ships and is tested in CI, but it has had far less use than Windows, and the browser tab and the web pages of extensions are not available there yet ([what differs](docs/user-guide.md#linux)). macOS (Apple silicon and Intel) is a preview too, and a newer one: it was written without a Mac to run it on and is built and tested by CI ([what differs](docs/user-guide.md#macos)).
 
 ## Highlights
 
@@ -87,6 +87,7 @@ Extensions are published to registries you host yourself, as signed packages wit
   ```
 
   Set `RUST_FONTCONFIG_DLOPEN=1` when building so that fontconfig is loaded when Vireo runs, not linked; without it, also install `libfontconfig-dev`. To run, a font such as DejaVu or Noto and, for saved passwords, a Secret Service provider such as GNOME Keyring or KWallet.
+- **macOS 11 or later**, on Apple silicon or Intel. To build, the Xcode command line tools (`xcode-select --install`) and, for GPUI's Metal shaders, the Metal toolchain that comes with Xcode (`xcodebuild -downloadComponent MetalToolchain` on the newest versions). Nothing else is needed to run: fonts and the keychain are the system's. Vireo is not signed with an Apple developer certificate, so the system asks you to allow it the first time ([how](docs/user-guide.md#macos)).
 
 ### Build and run
 
@@ -106,7 +107,7 @@ cargo xtask dist
 
 On Windows this builds a portable zip and, when [Inno Setup 6](https://jrsoftware.org/isdl.php) is installed, a per-user installer that needs no administrator rights. See [Installing and updating](docs/user-guide.md#installing-and-updating) for the details.
 
-On Linux it builds `Vireo-<version>-x86_64-linux.tar.gz`: the program, its licenses, a desktop entry, the icons and an `install.sh` that installs for you or for everyone and removes it again. [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) must be installed on both systems, as it writes the licenses of the dependencies.
+On Linux it builds `Vireo-<version>-x86_64-linux.tar.gz`: the program, its licenses, a desktop entry, the icons and an `install.sh` that installs for you or for everyone and removes it again. On macOS it builds `Vireo-<version>-macos-arm64.zip` (or `-macos-x64.zip` with `--target x86_64-apple-darwin`): `Vireo.app` with its icon and version, and a README that says how to open an application that is not notarized. [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) must be installed on each system, as it writes the licenses of the dependencies.
 
 ## Documentation
 

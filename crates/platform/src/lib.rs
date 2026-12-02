@@ -6,9 +6,11 @@ pub mod attention;
 pub mod clock;
 pub mod console;
 pub mod diagnostics;
+pub mod environment;
 pub mod fonts;
 pub mod frame;
 pub mod instance;
+pub mod open;
 pub mod priority;
 pub mod process;
 
@@ -25,6 +27,11 @@ pub const CONFIG_DIR_VAR: &str = "VIREO_CONFIG_DIR";
 pub fn config_dir() -> Option<PathBuf> {
     config_override(std::env::var_os(CONFIG_DIR_VAR)).or_else(platform_config_dir)
 }
+
+/// Whether the file systems of this platform, set up as they usually are, take `Src` and `src` for
+/// one name: they do on Windows and macOS, and not on Linux. A volume can be set up the other way
+/// (a case-sensitive one on a Mac), which the paths Vireo compares do not tell.
+pub const PATHS_IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
 
 /// The user's home folder; `None` when the platform's variable for it is unset or empty.
 pub fn home_dir() -> Option<PathBuf> {
