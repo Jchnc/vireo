@@ -82,7 +82,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
 
   # Licenses, advisories and sources, from deny.toml. Nothing here depends on
   # the platform, so it runs once.
