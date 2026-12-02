@@ -744,28 +744,51 @@ The command needs `cargo install cargo-about` for the licenses. It makes no inst
 
 ### Updates
 
-Vireo looks for a newer version a little after it starts and every six hours, and from Help, Check for Updates. It does so only where there is a feed to look at: `update.feed_url` in the settings (Updates page), or else the address built into the program from the variable `VIREO_UPDATE_FEED_URL` when it was built. With neither, or with `update.channel` set to `none`, Vireo makes no network request at all.
+Vireo looks for a newer version a little after it starts, every six hours while it stays open, when a window comes back to the front after a long while (a laptop that slept), and from Help, Check for Updates. It does so only where there is a feed to look at: `update.feed_url` in the settings (Updates page), or else the address built into the program from the variable `VIREO_UPDATE_FEED_URL` when it was built. With neither, or with `update.channel` set to `none`, Vireo makes no network request at all.
 
 | Setting | Meaning |
 | --- | --- |
 | `update.channel` | `stable` (the default) offers releases without a pre-release part; `preview` offers pre-releases such as `0.30.0-preview.2` too; `none` never looks. |
 | `update.feed_url` | The address of the feed, which must be `https` (or `http` to this computer, for a local mirror). Empty uses the built-in one. |
 
-A newer version is downloaded in the background into the temporary folder, continuing after an interruption with `Range` requests, and is trusted only when its SHA-256 digest matches the feed's and its Ed25519 signature checks against the public key compiled into Vireo. Then a pill, "Update available", shows in the title bar and a toast offers Restart to Update, Later and Release Notes (the notes are Markdown, drawn like the Markdown preview). Restart to Update asks about unsaved files as Exit does, then:
+A newer version is downloaded in the background into the temporary folder, continuing after an interruption with `Range` requests, and is trusted only when its SHA-256 digest matches the feed's and its Ed25519 signature checks against the public key compiled into Vireo. While it downloads a pill in the title bar says "Downloading… 42%". When it is ready, the pill says "Restart to update" and a toast says "Vireo 0.30.0 is ready" with Restart to Update, Later and Release Notes (the notes are Markdown, drawn like the Markdown preview), so the restart is instant: nothing is left to download. Later puts it off: the toast comes back once when you start Vireo again, and once a day for as long as Vireo stays open, never more often, and the pill stays. A download that breaks says so in the pill ("Update failed", click it for the reason and a Retry button) and is tried again at the next check; a feed that cannot be reached is only said when you asked.
 
-- a copy set up by the installer runs the new installer silently, which replaces the program and starts it again;
+Restart to Update asks about unsaved files as Exit does, then:
+
+- a copy set up by the installer runs the new installer silently, over the installed copy, once Vireo has quit, and starts the new version;
 - a portable copy (the one with `vireo.portable` beside it) unpacks the zip next to itself and a helper, a copy of the program that runs without a window, swaps the files in once Vireo has quit, undoes the swap if any file cannot be replaced, and starts the new version;
-- a Linux copy that `install.sh` put in a folder you may write replaces its program with the one of the new archive, atomically, and starts it; a macOS application in a folder you may change swaps its bundle for the new one and opens it with `open -n`. Both are done by the same helper as the portable swap;
-- a copy that may not change its own files, such as the `.deb`'s, or `Vireo.app` in a folder that is not yours, gets the checked download handed over instead: the toast offers Open Installer or Show in Finder and Copy Command, Vireo goes on running, and nothing asks for a password on its behalf;
+- a Linux copy that `install.sh` put in a folder you may write replaces its program with the one of the new archive, atomically, and starts it; a macOS application in a folder you may change swaps its bundle for the new one and opens it. Both are done by the same helper as the portable swap;
+- the copy of the `.deb` installs the new package with the system's own tools, which ask for permission the way any other software update does: the desktop's authentication dialog (`pkexec`), or `sudo` in a terminal. If neither exists, the toast gives the command to run instead (`sudo apt install <file>`), with a Copy Command button;
+- a macOS application that Vireo may not change where it is (a read-only folder, or a copy that macOS runs from a temporary place because it was opened straight from the download) is told to move to the Applications folder once; from there it updates itself;
 - a copy built from the sources hears of updates, and shows their notes, but does not change its own files.
+
+Before it takes the place of the old one, the new program of a portable, archive or application update has to start and say its version; and whatever goes wrong, the old version is kept and Vireo starts again. A failure is written to `update.log` in the configuration folder, and the next start tells you why with a Retry button.
+
+#### `vireo update`
+
+The same update from a terminal, with the same steps, files and checks as the window:
+
+```text
+vireo update [--check] [--channel stable|preview] [--feed-url <address>]
+```
+
+It looks for a newer version, downloads it, checks the digest and the signature, and installs it, without opening a window or starting Vireo again; `--check` only says whether there is one. On Windows a program in use cannot be replaced, so the installation finishes a moment after the command ends; everywhere else it is done when the command returns. The `.deb`'s copy installs with `sudo` where there is no desktop (`VIREO_UPDATE_PRIVILEGE=sudo|pkexec|none` chooses). The exit code says how it ended:
+
+| Code | Meaning |
+| ---: | --- |
+| 0 | Up to date, or the update was installed. |
+| 1 | It failed (the feed, the download, the signature or the installation); the copy is as it was. |
+| 2 | The command line is wrong. |
+| 3 | A newer version exists that this copy does not install by itself; what to do is printed. |
+| 10 | With `--check`: a newer version is available. |
 
 #### The feed
 
-The feed is one JSON file for the whole release, listing the files of every system, each signed once; the files it lists may be beside it, since a link without a scheme is relative to the feed:
+The feed is one JSON file for the whole release, listing the files of every system, each signed once; the files it lists may be beside it, since a link without a scheme is relative to the feed. A release publishes two: `feed-2.json`, which builds from 0.30.0 on look for, and `feed.json`, which lists the Windows files alone in the layout of 0.29.0, whose copies read nothing else and fail on a kind of file they do not know (see "Never break an older copy's feed" in CONTRIBUTING.md):
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "releases": [
     {
       "version": "0.29.0",
@@ -787,7 +810,7 @@ The feed is one JSON file for the whole release, listing the files of every syst
 }
 ```
 
-`platform` is `windows-x86_64`, `linux-x86_64`, `macos-aarch64` or `macos-x86_64`, as the running program names its own. `kind` is how the file updates Vireo: `installer` (run silently over an installed copy) and `portable` (a zip whose files replace a portable copy's) on Windows, `archive` (the `.tar.gz`, whose program replaces the one `install.sh` put in place) and `package` (a `.deb`, opened in the system's installer) on Linux, and `bundle` (the zip of `Vireo.app`) on macOS. A copy takes the file of its own platform and of the kind that fits how it was installed, and skips a file of a kind it does not know, so a later version may add kinds.
+`platform` is `windows-x86_64`, `linux-x86_64`, `macos-aarch64` or `macos-x86_64`, as the running program names its own. `kind` is how the file updates Vireo: `installer` (run silently over an installed copy) and `portable` (a zip whose files replace a portable copy's) on Windows, `archive` (the `.tar.gz`, whose program replaces the one `install.sh` put in place) and `package` (a `.deb`, installed with the system's package tools) on Linux, and `bundle` (the zip of `Vireo.app`) on macOS. A copy takes the file of its own platform and of the kind that fits how it was installed, and skips a file of a kind it does not know, a field it does not know or a platform it does not know, so a later version may add them. A copy reads layouts 1 and 2.
 
 Every `cargo xtask dist` describes the files it made, with digest and size but no signature, in `assets-<platform>.json` (`--notes`, `--notes-url`, `--assets-url` and the key apply to the feed, below). With `--sign-key <file>` it also writes the feeds `feed-2.json` and `feed.json` that list just those files. A release built on several machines is put together by `cargo xtask feed --sign-key <file> [--version V] [--notes <file>] [--notes-url <https link>] [--assets-url <https folder>] [--out <folder>] assets-*.json`, which writes `feed-2.json` listing every file that the descriptions name, signed once (and `feed.json`, which lists only the Windows files, for copies of Vireo 0.29.0, which cannot read more): `--notes` is the Markdown shown with the update, `--notes-url` the page that the Release Notes button opens, and `--assets-url` the folder the files are linked in (without it they are linked by name, beside the feed). It refuses descriptions of another version, two files of one kind for one platform, and a key that is not the pair of `VIREO_UPDATE_PUBLIC_KEY`. A system that was not built is just not listed, and its copies hear nothing of the release. Keep the older releases' entries when you publish a new one by hand; a feed that always lists the latest release only needs that one.
 
