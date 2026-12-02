@@ -29,6 +29,9 @@ fn main() -> Result<()> {
         std::process::exit(code);
     }
 
+    // A copy that Finder started has the path of the system, not the one of the person.
+    vireo_platform::environment::adopt_login_path();
+
     init_tracing();
     record_crashes();
     diagnostics::watch_fatal_errors();
@@ -73,7 +76,16 @@ fn main() -> Result<()> {
         Themes::load(vireo_platform::config_dir().map(|dir| dir.join("themes")))
     });
 
-    vireo_ui::application().run(move |cx| {
+    // What the system opens with Vireo, which Finder does by handing over URLs once it runs.
+    let application = vireo_ui::application();
+    let (opened_sender, opened) = unbounded();
+    application.on_open_urls(move |urls| {
+        let paths = vireo_platform::open::paths_of_urls(&urls);
+        if !paths.is_empty() {
+            let _ = opened_sender.unbounded_send(paths);
+        }
+    });
+    application.run(move |cx| {
         // Closing the last window ends the application on every platform.
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         phase.time("interface initialised", || vireo_ui::init(cx));
@@ -97,6 +109,7 @@ fn main() -> Result<()> {
         if let Some(requests) = requests {
             serve_launches(requests, cx);
         }
+        serve_opened(opened, cx);
 
         let _ = window.update(cx, move |_, window, _| {
             window.on_next_frame(move |_, cx| {
@@ -180,6 +193,17 @@ fn serve_launches(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
                 "another launch handed over {paths} path(s) to this Vireo"
             ));
             cx.update(|cx| vireo_workspace::open_requested(request.open, cx));
+        }
+    })
+    .detach();
+}
+
+/// Opens what the system hands over to the running Vireo to open.
+fn serve_opened(mut opened: UnboundedReceiver<Vec<PathBuf>>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(paths) = opened.next().await {
+            info!("the system handed over {} path(s) to open", paths.len());
+            cx.update(|cx| vireo_workspace::open_requested(paths, cx));
         }
     })
     .detach();
@@ -280,9 +304,10 @@ fn symbols_present() -> bool {
 }
 
 /// What the end of a crash report says when the symbols are missing: where to get them. Nothing
-/// when they are there.
+/// when they are there, and nothing where the symbols are not a file of their own: only Windows
+/// has a `vireo.pdb` to download.
 fn symbols_note(present: bool, version: &str) -> String {
-    if present {
+    if present || cfg!(not(windows)) {
         return String::new();
     }
     format!(
@@ -323,6 +348,10 @@ mod tests {
     #[test]
     fn a_crash_without_symbols_says_where_to_get_them() {
         assert_eq!(symbols_note(true, "0.29.0"), "");
+        if cfg!(not(windows)) {
+            assert_eq!(symbols_note(false, "0.29.0"), "");
+            return;
+        }
         let note = symbols_note(false, "0.29.0");
         assert!(note.contains("Vireo-0.29.0-x64-symbols.zip"), "{note}");
         assert!(note.contains("next to vireo.exe"), "{note}");
