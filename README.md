@@ -33,7 +33,7 @@ Vireo is a desktop editor built from scratch on [GPUI](https://www.gpui.rs). The
 **Download** the installer or the portable zip for Windows, the archive for Linux, or the zip for macOS (Apple silicon or Intel), from [Releases](https://github.com/Jchnc/vireo/releases/latest), or [build it yourself](#getting-started).
 
 > [!NOTE]
-> Vireo is in active development ahead of 1.0. Windows 10 and 11 are supported today. Linux (x86_64, X11 and Wayland) is a preview: it builds, ships and is tested in CI, but it has had far less use than Windows, and the browser tab and the web pages of extensions are not available there yet ([what differs](docs/user-guide.md#linux)). macOS (Apple silicon and Intel) is a preview too, and a newer one: it was written without a Mac to run it on and is built and tested by CI ([what differs](docs/user-guide.md#macos)).
+> Vireo is in active development ahead of 1.0. Windows 10 and 11 are supported today. Linux (x86_64, X11 and Wayland) is a preview: it builds, ships and is tested in CI, but it has had far less use than Windows, and the browser tab and the web pages of extensions work only in an X11 session with WebKitGTK installed ([what differs](docs/user-guide.md#linux)). macOS (Apple silicon and Intel) is a preview too, and a newer one: it was written without a Mac to run it on and is built and tested by CI, and its browser tab is the system's WKWebView ([what differs](docs/user-guide.md#macos)).
 
 ## Highlights
 

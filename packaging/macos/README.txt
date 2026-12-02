@@ -26,5 +26,5 @@ does not do itself. The passwords of remote connections are kept in your keychai
 Vireo does not update itself on macOS: when a newer version is out it says so, and you
 download it from the releases page above.
 
-The browser tab and the web pages of extensions need a web view that Vireo does not have on
-macOS yet; links open in your own browser instead.
+The browser tab and the web pages of extensions are shown by the system's web view
+(WKWebView), which is part of macOS.
