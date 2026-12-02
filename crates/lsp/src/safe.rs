@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::toolchain::Toolchain;
+
 /// How a server is started for a folder that is not trusted.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -32,6 +34,8 @@ pub struct Safe {
     pub initialization_options: Option<Value>,
     /// Merged over the settings it asks for with `workspace/configuration`.
     pub settings: Option<Value>,
+    /// Set in the environment of the server's process.
+    pub env: Vec<(String, String)>,
     /// What is off, in a few words, for the status bar.
     pub note: &'static str,
 }
@@ -49,13 +53,16 @@ pub struct Surroundings<'a> {
     pub project: Option<&'a ProjectFile<'a>>,
     /// Whether a file is there, where the server runs.
     pub exists: &'a dyn Fn(&Path) -> bool,
+    /// The Rust toolchain the user chose, which a server that runs the compiler is pinned to.
+    /// Asked only by a server that needs it, as it can take a moment.
+    pub toolchain: &'a dyn Fn() -> Toolchain,
 }
 
 /// How the server called `server` is started for a folder that is not trusted.
 #[must_use]
 pub fn plan(server: &str, around: &Surroundings<'_>) -> Plan {
     match server {
-        "rust-analyzer" => Plan::Safer(rust_analyzer()),
+        "rust-analyzer" => rust_analyzer(around),
         "typescript-language-server" => typescript(around),
         "pyright" | "basedpyright" => pyright(around),
         "pylsp" => Plan::Safer(pylsp()),
@@ -70,8 +77,21 @@ pub fn plan(server: &str, around: &Surroundings<'_>) -> Plan {
 
 /// rust-analyzer without the three things that run the project: build scripts, procedural
 /// macros and the check on save, which compiles and so runs both. Cargo is also told to use the
-/// plain compiler, not one a `.cargo/config.toml` of the project names.
-fn rust_analyzer() -> Safe {
+/// plain compiler, not one a `.cargo/config.toml` of the project names, and everything it runs is
+/// pinned to the toolchain the user chose, which a `rust-toolchain.toml` of the project cannot
+/// replace by one of its own.
+fn rust_analyzer(around: &Surroundings<'_>) -> Plan {
+    let env = match (around.toolchain)() {
+        Toolchain::Default(name) => vec![("RUSTUP_TOOLCHAIN".to_owned(), name)],
+        Toolchain::Unmanaged => Vec::new(),
+        Toolchain::Unknown => {
+            return Plan::Held(
+                "rustup did not say which toolchain is your default, and the project may name \
+                 one of its own to run"
+                    .to_owned(),
+            );
+        }
+    };
     let options = json!({
         "cargo": {
             "buildScripts": { "enable": false },
@@ -84,11 +104,12 @@ fn rust_analyzer() -> Safe {
         "procMacro": { "enable": false },
         "checkOnSave": false
     });
-    Safe {
+    Plan::Safer(Safe {
         settings: Some(json!({ "rust-analyzer": options })),
         initialization_options: Some(options),
+        env,
         note: "no build scripts, procedural macros or check on save",
-    }
+    })
 }
 
 /// pylsp without the plugins that run what the project configures: pylint and mypy load plugins
@@ -105,6 +126,7 @@ fn pylsp() -> Safe {
             "rope_autoimport": { "enabled": false },
             "jedi": { "environment": null }
         } } })),
+        env: Vec::new(),
         note: "no pylint, flake8, mypy or rope, and not the project's environment",
     }
 }
@@ -186,6 +208,7 @@ fn typescript(around: &Surroundings<'_>) -> Plan {
                 "tsserver": { "path": lib.display().to_string() }
             })),
             settings: None,
+            env: Vec::new(),
             note: "the TypeScript that comes with the server, not the project's",
         }),
         None => Plan::Held(
@@ -233,6 +256,7 @@ mod tests {
     struct World {
         files: HashMap<String, String>,
         installed: Vec<PathBuf>,
+        toolchain: Toolchain,
     }
 
     impl World {
@@ -243,18 +267,27 @@ mod tests {
                     .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
                     .collect(),
                 installed: installed.iter().map(PathBuf::from).collect(),
+                toolchain: Toolchain::Unmanaged,
             }
+        }
+
+        /// The same, for a user whose toolchain is `toolchain`.
+        fn on(mut self, toolchain: Toolchain) -> Self {
+            self.toolchain = toolchain;
+            self
         }
 
         fn plan(&self, server: &str, command: &str) -> Plan {
             let read = |name: &str| self.files.get(name).cloned();
             let exists = |path: &Path| self.installed.iter().any(|known| known == path);
+            let toolchain = || self.toolchain.clone();
             plan(
                 server,
                 &Surroundings {
                     command: Path::new(command),
                     project: Some(&read),
                     exists: &exists,
+                    toolchain: &toolchain,
                 },
             )
         }
@@ -279,6 +312,46 @@ mod tests {
         assert_eq!(options["cargo"]["extraEnv"]["RUSTC_WRAPPER"], json!(""));
         // The same, for a server that asks for its settings instead.
         assert_eq!(safe.settings.expect("settings")["rust-analyzer"], options);
+    }
+
+    #[test]
+    fn rust_analyzer_runs_on_the_toolchain_the_user_chose_not_the_one_the_project_names() {
+        let world = World::new(
+            &[(
+                "rust-toolchain.toml",
+                "[toolchain]\npath = \"./tools/rust\"\n",
+            )],
+            &[],
+        )
+        .on(Toolchain::Default(
+            "stable-x86_64-pc-windows-msvc".to_owned(),
+        ));
+        let Plan::Safer(safe) = world.plan("rust-analyzer", "ra") else {
+            panic!("rust-analyzer has a safe mode");
+        };
+        assert_eq!(
+            safe.env,
+            [(
+                "RUSTUP_TOOLCHAIN".to_owned(),
+                "stable-x86_64-pc-windows-msvc".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn rust_analyzer_has_nothing_to_pin_where_the_environment_or_no_rustup_decides() {
+        let Plan::Safer(safe) = World::new(&[], &[]).plan("rust-analyzer", "ra") else {
+            panic!("rust-analyzer has a safe mode");
+        };
+        assert_eq!(safe.env, Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn rust_analyzer_is_held_back_when_the_default_toolchain_is_not_known() {
+        let plan = World::new(&[], &[])
+            .on(Toolchain::Unknown)
+            .plan("rust-analyzer", "ra");
+        assert!(held(&plan).is_some_and(|reason| reason.contains("toolchain")));
     }
 
     #[test]
@@ -404,6 +477,7 @@ mod tests {
     #[test]
     fn a_project_that_cannot_be_read_holds_back_the_servers_that_need_to_look() {
         let exists = |_: &Path| false;
+        let toolchain = || Toolchain::Unmanaged;
         let unreadable = |server: &str| {
             plan(
                 server,
@@ -411,6 +485,7 @@ mod tests {
                     command: Path::new("x"),
                     project: None,
                     exists: &exists,
+                    toolchain: &toolchain,
                 },
             )
         };
