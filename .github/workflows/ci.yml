@@ -39,12 +39,9 @@ jobs:
           - name: Windows
             os: windows-latest
             experimental: false
-          # Linux has never run the tests of the suite on a real machine: the
-          # code was only built for it from Windows. Once this entry is green,
-          # set experimental to false so that it is required too.
           - name: Linux
             os: ubuntu-latest
-            experimental: true
+            experimental: false
     defaults:
       run:
         shell: bash
