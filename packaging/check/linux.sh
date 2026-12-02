@@ -104,13 +104,9 @@ wait_ready() {
 
 # `smoke <label> <program> [x11|wayland] [first-run]` starts the program on a fresh project and configuration,
 # shows it a file, a page and the pages of two extensions, and keeps a picture after each. Another
-# launch of the same program hands each of them over, as the person's terminal does. Under Wayland
-# a page cannot be shown (see "Browser and web pages" of the user guide), so the run does not ask
-# the web page of the extension to draw.
-# Under Xvfb the pictures show a web view as white: it paints with the graphics stack, which the
-# runner's X server (no DRI3) does not give it, and WebKit's own browser is as blank there. That it
-# ran is known from the title of the tab and from the script of the extension, which the page
-# answers.
+# launch of the same program hands each of them over, as the person's terminal does. The pages are
+# drawn by the program itself from what WebKitGTK paints off screen, so they show in the pictures
+# under X11 and under Wayland alike.
 smoke() {
     local label=$1 program=$2
     session=${3:-x11}
@@ -180,10 +176,8 @@ smoke() {
     shot "$logs/5-board.png"
     check "$label is still running with the page of an extension" kill -0 "$pid"
 
-    if [ "$session" = x11 ]; then
-        check "the web page of the extension drew its chart and told the script" \
-            grep -q 'web chart drew 6 bars' "$logs/stdout.log"
-    fi
+    check "the web page of the extension drew its chart and told the script" \
+        grep -q 'web chart drew 6 bars' "$logs/stdout.log"
     # The program has an empty crash.log ready while it runs, and takes it away when it ends on
     # its own; one with something in it is a crash.
     check "$label has written nothing to crash.log" test ! -s "$box/config/crash.log"
