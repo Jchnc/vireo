@@ -6,7 +6,8 @@
 //! ```text
 //! debian-binary     "2.0"
 //! control.tar.gz    control, md5sums, postinst, postrm
-//! data.tar.gz       usr/bin/vireo, usr/share/applications, usr/share/icons, usr/share/doc/vireo
+//! data.tar.gz       usr/bin/vireo, usr/share/applications, usr/share/icons, usr/share/doc/vireo,
+//!                   usr/lib/vireo/packaged-by
 //! ```
 //!
 //! The program goes to `/usr/bin`, so `vireo .` works from a terminal as soon as it is installed.
@@ -23,6 +24,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use vireo_update::Version;
+use vireo_update::install::{PACKAGED_BY, PACKAGED_BY_DEB};
 
 use super::linux::{Entry, FILE, PROGRAM, made_at, tar_header};
 
@@ -137,6 +139,13 @@ fn data_entries(entries: Vec<Entry>) -> Result<Vec<Entry>> {
     data.push(Entry::new(
         format!("{docs}/copyright"),
         COPYRIGHT.as_bytes().to_vec(),
+        FILE,
+    ));
+    // How the program tells that the package put it there, and hands its updates to the
+    // system's installer instead of replacing itself.
+    data.push(Entry::new(
+        format!("usr/lib/{PACKAGE}/{PACKAGED_BY}"),
+        format!("{PACKAGED_BY_DEB}\n").into_bytes(),
         FILE,
     ));
     Ok(data)
@@ -489,9 +498,11 @@ mod tests {
             "./usr/share/doc/vireo/LICENSE-APACHE",
             "./usr/share/doc/vireo/THIRD-PARTY-LICENSES.html",
             "./usr/share/doc/vireo/copyright",
+            "./usr/lib/vireo/packaged-by",
         ] {
             assert_eq!(find(file).1, FILE, "{file}");
         }
+        assert_eq!(find("./usr/lib/vireo/packaged-by").2, b"deb\n");
         // What only the archive needs is not installed.
         assert!(files.iter().all(|(name, ..)| !name.contains("install.sh")));
         assert!(files.iter().all(|(name, ..)| !name.contains("README.txt")));
