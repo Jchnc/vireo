@@ -263,7 +263,11 @@ mod tests {
     fn the_values_named_like_secrets_become_placeholders_and_the_rest_stays_as_written() {
         let mut keep = counting();
         let text = conceal(FILE, &mut keep).unwrap();
-        assert!(!text.contains("abc") && !text.contains("k-1"), "{text}");
+        // The values, quoted as JSON writes them: a random id can hold `abc` too.
+        assert!(
+            !text.contains("\"abc\"") && !text.contains("\"k-1\""),
+            "{text}"
+        );
         assert!(
             text.contains("\"token\": \"{{vireo-secret:s1}}\""),
             "{text}"
@@ -341,7 +345,11 @@ mod tests {
         assert!(first.is_secret(Some("dev"), "auth.token"));
         assert!(!first.is_secret(Some("dev"), "keyboard"));
         let text = written(dir.path());
-        assert!(!text.contains("abc") && !text.contains("k-1"), "{text}");
+        // The values, quoted as JSON writes them: a random id can hold `abc` too.
+        assert!(
+            !text.contains("\"abc\"") && !text.contains("\"k-1\""),
+            "{text}"
+        );
         let ids = ids_in(&text);
         assert_eq!(ids.len(), 2);
         assert!(ids.iter().all(|id| store.get("vireo-chirp", id).is_some()));
