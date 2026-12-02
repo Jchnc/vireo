@@ -7,7 +7,8 @@
 //! debian-binary     "2.0"
 //! control.tar.gz    control, md5sums, postinst, postrm
 //! data.tar.gz       usr/bin/vireo, usr/share/applications, usr/share/icons, usr/share/doc/vireo
-//!                   (licenses, copyright, changelog.gz), usr/lib/vireo/packaged-by
+//!                   (licenses, copyright, changelog.gz), usr/share/man, usr/share/lintian,
+//!                   usr/lib/vireo/packaged-by
 //! ```
 //!
 //! The program goes to `/usr/bin`, so `vireo .` works from a terminal as soon as it is installed.
@@ -32,6 +33,7 @@ use super::linux::{Entry, FILE, PROGRAM, made_at, tar_header};
 const POSTINST: &str = include_str!("../../../packaging/linux/deb/postinst");
 const POSTRM: &str = include_str!("../../../packaging/linux/deb/postrm");
 const COPYRIGHT: &str = include_str!("../../../packaging/linux/deb/copyright");
+const LINTIAN_OVERRIDES: &str = include_str!("../../../packaging/linux/deb/lintian-overrides");
 
 /// The packages the program cannot start without.
 ///
@@ -70,11 +72,13 @@ const SUGGESTS: [&str; 1] = ["gnome-keyring | kwalletmanager | keepassxc"];
 const PACKAGE: &str = "vireo";
 const MAINTAINER: &str = "Jchnc <jchrisnc@gmail.com>";
 const HOMEPAGE: &str = "https://github.com/Jchnc/vireo";
-const SUMMARY: &str = "A fast code editor with a debugger, terminal and remote development";
-const DESCRIPTION: &str = "Vireo is a native code editor drawn by the GPU, with nothing heavy \
-running before its first frame. It has syntax highlighting and language servers, a debugger \
-for several languages, a terminal, git, tasks and tests, remote folders over SSH, and \
-extensions written in Luau.\n\
+const SUMMARY: &str = "Fast code editor with a debugger, terminal and remote development";
+/// The lines are broken by hand: the fields of a package are read by people on terminals of 80
+/// columns.
+const DESCRIPTION: &str = "Vireo is a native code editor drawn by the GPU, with nothing heavy\n\
+running before its first frame. It has syntax highlighting and language\n\
+servers, a debugger for several languages, a terminal, git, tasks and tests,\n\
+remote folders over SSH, and extensions written in Luau.\n\
 .\n\
 Start it from a terminal with: vireo . or vireo file.rs";
 
@@ -136,6 +140,15 @@ fn data_entries(entries: Vec<Entry>, version: &Version, time: u64) -> Result<Vec
             "LICENSE-MIT" | "LICENSE-APACHE" | "THIRD-PARTY-LICENSES.html" => {
                 format!("{docs}/{}", entry.path)
             }
+            // Manual pages are kept compressed.
+            page if page.starts_with("share/man/") => {
+                data.push(Entry::new(
+                    format!("usr/{page}.gz"),
+                    gzip(&entry.bytes)?,
+                    entry.mode,
+                ));
+                continue;
+            }
             share if share.starts_with("share/") => format!("usr/{share}"),
             other => bail!("the archive has {other}, which the package has no place for"),
         };
@@ -144,6 +157,11 @@ fn data_entries(entries: Vec<Entry>, version: &Version, time: u64) -> Result<Vec
     data.push(Entry::new(
         format!("{docs}/copyright"),
         COPYRIGHT.as_bytes().to_vec(),
+        FILE,
+    ));
+    data.push(Entry::new(
+        format!("usr/share/lintian/overrides/{PACKAGE}"),
+        LINTIAN_OVERRIDES.as_bytes().to_vec(),
         FILE,
     ));
     data.push(Entry::new(
@@ -390,6 +408,7 @@ mod tests {
             ("share/applications/vireo.desktop", FILE),
             ("share/icons/hicolor/scalable/apps/vireo.svg", FILE),
             ("share/icons/hicolor/256x256/apps/vireo.png", FILE),
+            ("share/man/man1/vireo.1", FILE),
         ]
         .into_iter()
         .map(|(path, mode)| Entry::new(path, path.as_bytes().to_vec(), mode))
@@ -562,6 +581,8 @@ mod tests {
             "./usr/share/doc/vireo/THIRD-PARTY-LICENSES.html",
             "./usr/share/doc/vireo/copyright",
             "./usr/share/doc/vireo/changelog.gz",
+            "./usr/share/man/man1/vireo.1.gz",
+            "./usr/share/lintian/overrides/vireo",
             "./usr/lib/vireo/packaged-by",
         ] {
             assert_eq!(find(file).1, FILE, "{file}");
@@ -718,6 +739,45 @@ mod tests {
         assert_eq!(text, changelog(&version(), 1_700_000_000));
         // No date is in the header, so the file is the same each time.
         assert_eq!(&bytes[4..8], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_fields_of_the_package_fit_a_terminal() {
+        let text = control(&version(), "amd64", 1);
+        let description = text.split("Description: ").nth(1).expect("a description");
+        assert!(
+            description.lines().all(|line| line.len() <= 80),
+            "{description}"
+        );
+        // The first line says what the program is, without an article.
+        assert!(!description.starts_with("A "), "{description}");
+    }
+
+    #[test]
+    fn the_manual_is_compressed_and_the_overrides_say_why() {
+        let members = built();
+        let files = untar(member(&members, "data.tar.gz"));
+        let (_, _, page) = files
+            .iter()
+            .find(|(name, ..)| name == "./usr/share/man/man1/vireo.1.gz")
+            .expect("a manual page");
+        let mut text = String::new();
+        GzDecoder::new(page.as_slice())
+            .read_to_string(&mut text)
+            .expect("gzip");
+        assert_eq!(text, "share/man/man1/vireo.1");
+        assert!(
+            files
+                .iter()
+                .all(|(name, ..)| name != "./usr/share/man/man1/vireo.1")
+        );
+        // Each override is a comment and the tag it is for.
+        for line in LINTIAN_OVERRIDES.lines().filter(|line| !line.is_empty()) {
+            assert!(
+                line.starts_with('#') || line.starts_with("vireo: "),
+                "{line}"
+            );
+        }
     }
 
     #[test]
