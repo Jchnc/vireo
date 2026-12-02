@@ -1,4 +1,4 @@
-//! The macOS release: an application bundle in a zip.
+//! The macOS release: an application bundle in a zip and in a disk image.
 //!
 //! ```text
 //! Vireo-0.29.0-macos-arm64.zip
@@ -6,8 +6,11 @@
 //!   Vireo.app/Contents/MacOS/vireo
 //!   Vireo.app/Contents/Resources/vireo.icns, and the licenses
 //!   README.txt                    (how to open an application that is not notarized)
+//! Vireo-0.29.0-macos-arm64.dmg    (the same, and Applications to drag Vireo.app onto)
 //! SHA256SUMS.txt
 //! ```
+//!
+//! The disk image is what a person downloads; the zip is what an update unpacks.
 //!
 //! The bundle is not signed with a developer certificate, nor notarized, which needs an Apple
 //! developer account: the first time it is opened, the system asks the person to allow it, as the
@@ -18,9 +21,11 @@
 //! file `-macos-x64`.
 
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use vireo_update::Version;
@@ -91,6 +96,14 @@ fn zip_name(version: &Version, arch: &str) -> String {
     format!("Vireo-{version}-macos-{arch}.zip")
 }
 
+/// The name of the disk image, which is the zip's with another extension.
+fn dmg_name(version: &Version, arch: &str) -> String {
+    zip_name(version, arch).replace(".zip", ".dmg")
+}
+
+/// The name the disk image has when it is opened.
+const VOLUME_NAME: &str = "Vireo";
+
 /// What `cargo xtask dist` does on macOS.
 pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     let version = &options.version;
@@ -117,7 +130,11 @@ pub(super) fn run(root: &Path, target: &Path, options: &Options) -> Result<()> {
     println!("-- {name}");
     let archive = dist.join(&name);
     write_zip(&archive, &entries)?;
-    write_checksums(&dist, [archive.as_path()])?;
+    let name = dmg_name(version, arch);
+    println!("-- {name}");
+    let image = dist.join(&name);
+    disk_image(&image, &dist.join("image"), &entries)?;
+    write_checksums(&dist, [archive.as_path(), image.as_path()])?;
     println!("== done: {}", dist.display());
     Ok(())
 }
@@ -208,13 +225,88 @@ fn write_zip(path: &Path, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
+/// Makes the disk image at `image`: the files of `entries` and, to drag the application onto, a
+/// link to the Applications folder, as they are in `folder`, which is made for it and removed.
+fn disk_image(image: &Path, folder: &Path, entries: &[Entry]) -> Result<()> {
+    if folder.exists() {
+        fs::remove_dir_all(folder)?;
+    }
+    fs::create_dir_all(folder)?;
+    unpack(folder, entries)?;
+    link_applications(folder)?;
+    // A copy of an earlier run is replaced, not an error.
+    drop(fs::remove_file(image));
+    let status = Command::new("hdiutil")
+        .args(hdiutil_args(image, folder))
+        .status()
+        .context("failed to run hdiutil")?;
+    if !status.success() {
+        bail!("hdiutil exited with {status}");
+    }
+    fs::remove_dir_all(folder)?;
+    Ok(())
+}
+
+/// The arguments that make `hdiutil` pack `folder` into a compressed image, `image`, named
+/// [`VOLUME_NAME`]. The older file system, which every version of macOS Vireo runs on opens, and
+/// the best compression, as the image is downloaded.
+fn hdiutil_args(image: &Path, folder: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["create", "-quiet", "-volname", VOLUME_NAME, "-srcfolder"]
+        .map(OsString::from)
+        .into();
+    args.push(folder.into());
+    args.extend(
+        [
+            "-fs",
+            "HFS+",
+            "-format",
+            "UDZO",
+            "-imagekey",
+            "zlib-level=9",
+        ]
+        .map(OsString::from),
+    );
+    args.push(image.into());
+    args
+}
+
+/// Writes `entries` in `folder`, each with its mode.
+fn unpack(folder: &Path, entries: &[Entry]) -> Result<()> {
+    for entry in entries {
+        let path: PathBuf = folder.join(&entry.path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, &entry.bytes)
+            .with_context(|| format!("could not write {}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&path, fs::Permissions::from_mode(entry.mode))?;
+        }
+    }
+    Ok(())
+}
+
+/// Adds `Applications` to `folder`, a link to the folder that applications are kept in.
+#[cfg(unix)]
+fn link_applications(folder: &Path) -> Result<()> {
+    std::os::unix::fs::symlink("/Applications", folder.join("Applications"))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn link_applications(_: &Path) -> Result<()> {
+    bail!("a disk image is made on macOS")
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
 
     use super::*;
 
-    fn root() -> std::path::PathBuf {
+    fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("the workspace")
@@ -336,6 +428,63 @@ mod tests {
         let mut bytes = Vec::new();
         program.read_to_end(&mut bytes).expect("bytes");
         assert_eq!(bytes, [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_image_is_named_like_the_zip() {
+        assert_eq!(
+            dmg_name(&version(), "arm64"),
+            "Vireo-0.29.0-macos-arm64.dmg"
+        );
+        assert_eq!(dmg_name(&version(), "x64"), "Vireo-0.29.0-macos-x64.dmg");
+    }
+
+    #[test]
+    fn hdiutil_packs_the_folder_into_a_compressed_image() {
+        let args: Vec<String> = hdiutil_args(Path::new("out.dmg"), Path::new("image"))
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[0], "create");
+        let value = |flag: &str| {
+            let at = args.iter().position(|arg| arg == flag).expect(flag);
+            args[at + 1].as_str()
+        };
+        assert_eq!(value("-volname"), "Vireo");
+        assert_eq!(value("-srcfolder"), "image");
+        assert_eq!(value("-format"), "UDZO");
+        // The image to make is the last argument.
+        assert_eq!(args.last().map(String::as_str), Some("out.dmg"));
+    }
+
+    #[test]
+    fn the_files_of_the_image_keep_their_places_and_modes() {
+        let dir = tempfile::tempdir().expect("a folder");
+        unpack(
+            dir.path(),
+            &[
+                Entry::new("Vireo.app/Contents/MacOS/vireo", vec![1, 2, 3], PROGRAM),
+                Entry::new("README.txt", b"hello".to_vec(), FILE),
+            ],
+        )
+        .expect("files");
+        let program = dir.path().join("Vireo.app/Contents/MacOS/vireo");
+        assert_eq!(fs::read(&program).expect("a file"), [1, 2, 3]);
+        assert_eq!(
+            fs::read(dir.path().join("README.txt")).expect("a file"),
+            b"hello"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&program).expect("a file").permissions().mode();
+            assert_eq!(mode & 0o777, PROGRAM);
+            link_applications(dir.path()).expect("a link");
+            assert_eq!(
+                fs::read_link(dir.path().join("Applications")).expect("a link"),
+                Path::new("/Applications")
+            );
+        }
     }
 
     #[test]
