@@ -13,6 +13,7 @@ pub mod instance;
 pub mod open;
 pub mod priority;
 pub mod process;
+pub mod usage;
 
 use std::path::PathBuf;
 

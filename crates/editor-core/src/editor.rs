@@ -248,6 +248,15 @@ impl Editor {
         Ok(self.replace_buffer(buffer))
     }
 
+    /// Puts the whole file, `loaded`, in the place of the start of it that the editor was made
+    /// from (see [`Buffer::open_start`]), keeping the cursors where they were as far as the new
+    /// text allows. The start is the same text, so what was on screen stays where it is.
+    ///
+    /// Returns whether the text changed; `false` for a file that was all there was.
+    pub fn finish_loading(&mut self, loaded: Buffer) -> bool {
+        self.replace_buffer(loaded)
+    }
+
     fn replace_buffer(&mut self, loaded: Buffer) -> bool {
         if !self.shared.buffer_mut().replace_with(loaded) {
             return false;

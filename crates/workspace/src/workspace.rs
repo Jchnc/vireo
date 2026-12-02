@@ -854,31 +854,74 @@ impl Workspace {
         }
     }
 
-    /// Reads a large file in the background and opens it once it is
-    /// loaded, so the window keeps responding meanwhile.
+    /// Opens a large file in two steps, so that its first screen is there at once: the start
+    /// of it is read and shown, and cannot be edited or saved while it is all there is, and the
+    /// whole file is read in the background, once the first screen is there so that the two do
+    /// not compete for the disk, and takes its place when it arrives, with what was on screen
+    /// where it was. The window keeps responding meanwhile.
     fn open_large(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let reading = cx.background_executor().spawn({
+        let start = cx.background_executor().spawn({
             let path = path.clone();
-            async move { load(&path) }
+            async move { load_start(&path) }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let loaded = reading.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                // Opened twice while the first read was in flight.
+            let start = start.await;
+            let shown = this.update_in(cx, |this, window, cx| {
+                // Opened twice while the first read was in flight: the first open reads it.
                 if let Some(editor) = this.open_editor(&path, cx) {
                     this.activate_editor(&editor, window, cx);
-                } else {
-                    match loaded.map(Editor::new) {
-                        Ok(editor) => this.add_item(editor, Some(path.clone()), true, window, cx),
-                        Err(message) => {
-                            alert(window, cx, "The file could not be opened.", &message);
-                        }
+                    return false;
+                }
+                match start.map(Editor::new) {
+                    Ok(editor) => this.add_item(editor, Some(path.clone()), true, window, cx),
+                    Err(message) => {
+                        alert(window, cx, "The file could not be opened.", &message);
+                        this.file_arrived(&path, window, cx);
+                        return false;
                     }
                 }
-                this.file_arrived(&path, window, cx);
+                true
+            });
+            if shown.ok() != Some(true) {
+                return;
+            }
+            let whole = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { load(&path) }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.large_file_read(&path, whole, window, cx);
             });
         })
         .detach();
+    }
+
+    /// Gives the editor that shows the start of a large file the whole of it, or closes it and
+    /// says why when the rest cannot be read, which a file that is not text all through can be.
+    fn large_file_read(
+        &mut self,
+        path: &Path,
+        whole: Result<Buffer, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Closed meanwhile: nothing waits for it.
+        let Some(editor) = self.open_editor(path, cx) else {
+            return;
+        };
+        match whole {
+            Ok(buffer) => {
+                editor.update(cx, |view, cx| view.finish_loading(buffer, window, cx));
+            }
+            Err(message) => {
+                alert(window, cx, "The file could not be opened.", &message);
+                self.remove_item(&editor, window, cx);
+            }
+        }
+        self.file_arrived(path, window, cx);
     }
 
     /// Reads a file over the network and opens it once it arrives.
@@ -2030,6 +2073,15 @@ const LARGE_FILE_BYTES: u64 = 4 << 20;
 
 fn is_large(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.len() >= LARGE_FILE_BYTES)
+}
+
+/// What of a large file is read first, enough for a screen of it and a long way beyond.
+const FIRST_SCREEN_BYTES: usize = 256 << 10;
+
+/// Reads the start of a large file into a buffer that cannot be edited or saved, which is the
+/// first screen of it; see [`Buffer::open_start`].
+fn load_start(path: &Path) -> Result<Buffer, String> {
+    Buffer::open_start(path, FIRST_SCREEN_BYTES).map_err(|err| err.to_string())
 }
 
 /// Reads a file into a buffer, which can cross threads where an editor, with

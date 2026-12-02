@@ -11333,6 +11333,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-perf"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "tempfile",
+ "vireo-editor-core",
+ "vireo-language",
+ "vireo-theme",
+]
+
+[[package]]
 name = "vireo-platform"
 version = "0.29.0"
 dependencies = [

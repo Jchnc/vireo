@@ -27,17 +27,20 @@ Existing crates: `app`, `workspace`, `editor-view`, `ui`, `extensions`, `chirp`,
 
 ## Performance budgets
 
-Initial targets, to be recalibrated against measurements. A change that breaks a budget needs a justification in its commit message.
+A change that breaks a budget needs a justification in its commit message. `cargo xtask perf` measures every budget below on a release build and fails when one is exceeded by more than a tolerance (see `CONTRIBUTING.md`, "Speed budgets"); the figures come from its runs on a Windows 11 development machine with 16 logical cores, a warm file cache and other programs running on the side, so they carry that noise.
 
-| Metric | Target |
-| --- | --- |
-| Cold start to first frame | < 150 ms |
-| Key press to screen | <= 1 frame |
-| Open a 1 GB file, first screen | < 300 ms |
-| Scrolling a large file | No dropped frames at 120 Hz |
-| Idle RAM, medium project | < 150 MB |
+| Metric | Budget | Measured | How it is measured |
+| --- | --- | --- | --- |
+| Cold start to first frame | < 150 ms | 119 to 122 ms median, 126 ms at worst | Median of 15 launches of `vireo --startup-time`, after 2 that warm the caches |
+| Key press to screen | one frame of 120 Hz, 8.33 ms | 4.6 ms median and 6.0 ms at the 95th percentile, typing in a file of 1 GB | 120 keys through the window's own key dispatch, from the key to the end of its frame |
+| Open a 1 GB file, first screen | < 300 ms | 28 to 171 ms (60 ms usually); the rest of the file is read in the background in 1.1 to 4 s | From the open command to the first frame that draws the editor |
+| Scrolling a large file | no frame over 8.33 ms | 99th percentile 1.9 to 4.7 ms, worst frame 5.5 ms in 600 frames of 4.5 lines | Frame time of a scripted scroll through the 1 GB file |
+| Idle RAM, medium project | < 150 MB | 79 MB private (84 to 96 MB in RAM, shared pages included) with a project of 816 Rust files | Private bytes of the process, after the project is indexed and 3 seconds have passed |
+| Idle processor, medium project | < 1% of a core | 0.3 to 0.5% | Over 6 seconds at rest |
 
-Everything that can be measured without a window is, by benchmarks and timing tests that run through `cargo xtask bench` (see `CONTRIBUTING.md`). The figures below come from a release build on a Windows 11 development machine with a warm file cache; they show orders of magnitude and where the costs are, not guarantees. Text shaping, painting, window creation and the time to the first frame need a window and are not covered; run with `VIREO_LOG=debug` to see how long each startup step took and `ready in N ms` at info.
+What these are and are not. A frame is timed by the performance overlay from the start of `Workspace::render` to the last paint, on the interface thread; the graphics driver's own work and the display's refresh are not in it, so "no frame over 8.33 ms" says the program is never late to hand a frame over, not that the screen showed every one. The first launch after a boot or after a long idle reads the program from a cold disk and takes longer than the median. Two budgets missed before the measurements existed and were fixed with them: the first screen of a file of 1 GB waited for the whole file to be read and took 2.65 s (it now shows the first 256 KB, which the file takes the place of when it has been read), and each key typed in it copied all of its text to look for mistakes in configuration files, which took 463 ms and now takes nothing for a file that is not one.
+
+Everything that can be measured without a window is, by benchmarks and timing tests that run through `cargo xtask bench` (see `CONTRIBUTING.md`); the figures below come from the same kind of machine and show orders of magnitude and where the costs are, not guarantees. Text shaping, painting and window creation need a window and are covered by the figures above; run with `VIREO_LOG=debug` to see how long each startup step took and `ready in N ms` at info.
 
 | Operation | Budget | Measured |
 | --- | --- | --- |

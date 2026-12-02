@@ -92,6 +92,61 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace --no-fail-fast
 
+  # The speed budgets that need no window (ARCHITECTURE.md, "Performance budgets"): the first
+  # screen of a large file, the cost of a key in the editing core, the steps before the first
+  # frame. A shared runner is slower and noisier than a development machine, so the gate is
+  # loose (a budget may be exceeded fourfold before this fails) and the figures are kept as an
+  # artifact to read the trend from. The budgets of the window itself are gated on a machine
+  # with a display: see CONTRIBUTING.md. Not part of the "CI" check, which a noisy neighbour
+  # on a runner should not hold up.
+  perf:
+    name: Speed budgets (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            experimental: false
+          - name: Linux
+            os: ubuntu-latest
+            experimental: true
+          - name: macOS
+            os: macos-latest
+            experimental: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version --verbose
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: perf-${{ matrix.name }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Measure
+        run: cargo xtask perf --headless --tolerance 4 --large-mb 512
+
+      - name: Keep the figures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-${{ matrix.name }}
+          path: |
+            target/perf/perf.json
+            target/perf/headless.json
+          if-no-files-found: ignore
+
   # Licenses, advisories and sources, from deny.toml. Nothing here depends on
   # the platform, so it runs once.
   deny:

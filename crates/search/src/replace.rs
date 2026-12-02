@@ -61,6 +61,11 @@ impl From<SaveError> for ReplaceError {
         match error {
             SaveError::ReadOnly { .. } => Self::ReadOnly,
             SaveError::Io { source, .. } => Self::Write(source),
+            // Replacements read a file whole; this cannot happen, and is said as a failure to
+            // write if it ever does.
+            SaveError::StillLoading { .. } => {
+                Self::Write(io::Error::other("the file is still being read"))
+            }
         }
     }
 }

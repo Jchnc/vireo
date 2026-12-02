@@ -80,6 +80,10 @@ pub enum EditError {
         /// The later of the two ranges.
         second: Range<usize>,
     },
+    /// The buffer holds only the start of a file that is still being read; see
+    /// [`Buffer::open_start`].
+    #[error("the file is still being read")]
+    StillLoading,
 }
 
 /// Text buffer with undo history and dirty tracking.
@@ -96,6 +100,8 @@ pub struct Buffer {
     changes: VecDeque<(u64, Vec<TextChange>)>,
     /// What the disk held when the buffer last read or wrote its file.
     disk: Option<DiskStamp>,
+    /// Holds only the start of a file that is still being read.
+    partial: bool,
 }
 
 impl Default for Buffer {
@@ -121,7 +127,25 @@ impl Buffer {
             version: 0,
             changes: VecDeque::new(),
             disk: None,
+            partial: false,
         }
+    }
+
+    /// A buffer of the first `max_bytes` or so of the file at `path`, cut at a line break, so
+    /// that its first screen can be shown before the whole file has been read. It refuses edits
+    /// and cannot be saved, which would lose the rest; [`Buffer::replace_with`] it with the
+    /// whole file once that is read, and the lines shown stay the lines of the file.
+    pub fn open_start(path: &Path, max_bytes: usize) -> Result<Self, LoadError> {
+        let loaded = io::load_preview(path, max_bytes)?;
+        Ok(Self {
+            partial: true,
+            ..Self::from(loaded)
+        })
+    }
+
+    /// Whether the buffer holds only the start of a file that is still being read.
+    pub fn is_partial(&self) -> bool {
+        self.partial
     }
 
     /// Opens a file; see [`crate::load`] for the accepted formats.
@@ -159,6 +183,11 @@ impl Buffer {
     /// Writes the content atomically with the original line ending and byte
     /// order mark, then marks the buffer as saved.
     pub fn save(&mut self, path: &Path) -> Result<(), SaveError> {
+        if self.partial {
+            return Err(SaveError::StillLoading {
+                path: path.to_path_buf(),
+            });
+        }
         io::save(path, &self.rope, self.line_ending, self.bom)?;
         self.mark_saved();
         self.disk = fs::metadata(path).ok().map(|metadata| {
@@ -330,8 +359,10 @@ impl Buffer {
     pub fn replace_with(&mut self, other: Buffer) -> bool {
         if self.rope == other.rope && self.line_ending == other.line_ending && self.bom == other.bom
         {
-            // The same text, but the file may have been written again.
+            // The same text, but the file may have been written again, or have been all there
+            // was to read.
             self.disk = other.disk;
+            self.partial = false;
             return false;
         }
         let version = self.version + 1;
@@ -410,6 +441,9 @@ impl Buffer {
         now: Instant,
         joined: bool,
     ) -> Result<Vec<Range<usize>>, EditError> {
+        if self.partial {
+            return Err(EditError::StillLoading);
+        }
         let mut edits: Vec<Edit> = edits.into_iter().collect();
         for edit in &mut edits {
             if let Cow::Owned(text) = LineEnding::normalize(&edit.text) {
@@ -608,6 +642,8 @@ fn apply(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use proptest::prelude::*;
 
     use super::*;
@@ -1033,6 +1069,61 @@ mod tests {
         buffer.save(&path).unwrap();
         assert!(!buffer.is_dirty());
         assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFhi!\r\n");
+    }
+
+    /// A file of `lines` numbered lines, for the tests of reading the start of one.
+    fn numbered_file(lines: usize) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("numbered.txt");
+        let mut text = String::new();
+        for n in 0..lines {
+            writeln!(text, "line {n}").unwrap();
+        }
+        fs::write(&path, text).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn the_start_of_a_file_is_cut_at_a_line_and_refuses_edits_and_saves() {
+        let (_dir, path) = numbered_file(1000);
+        let mut start = Buffer::open_start(&path, 100).unwrap();
+        assert!(start.is_partial());
+        let shown = text(&start);
+        assert!(shown.len() <= 100 && shown.ends_with('\n'), "{shown:?}");
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&shown));
+        let before = start.version();
+        assert_eq!(start.edit([ins(0, "x")]), Err(EditError::StillLoading));
+        assert_eq!(start.version(), before);
+        assert_eq!(text(&start), shown, "the text is untouched");
+        assert!(matches!(
+            start.save(&path),
+            Err(SaveError::StillLoading { .. })
+        ));
+        // The file on disk was not overwritten with its start.
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1000);
+    }
+
+    #[test]
+    fn the_whole_file_takes_the_place_of_its_start_and_can_be_edited() {
+        let (_dir, path) = numbered_file(1000);
+        let mut buffer = Buffer::open_start(&path, 100).unwrap();
+        assert!(buffer.replace_with(Buffer::open(&path).unwrap()));
+        assert!(!buffer.is_partial());
+        assert_eq!(buffer.line_count(), 1001);
+        assert!(!buffer.is_dirty());
+        buffer.edit([ins(0, "x")]).unwrap();
+        buffer.save(&path).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().starts_with("xline 0\n"));
+    }
+
+    #[test]
+    fn a_file_that_was_all_there_was_stops_being_partial_when_read_again() {
+        let (_dir, path) = numbered_file(3);
+        let mut buffer = Buffer::open_start(&path, 1 << 20).unwrap();
+        assert!(buffer.is_partial());
+        assert!(!buffer.replace_with(Buffer::open(&path).unwrap()));
+        assert!(!buffer.is_partial());
+        buffer.edit([ins(0, "x")]).unwrap();
     }
 
     fn saved(buffer: &mut Buffer) -> Vec<u8> {

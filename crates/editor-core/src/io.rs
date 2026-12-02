@@ -61,6 +61,12 @@ pub enum SaveError {
         /// The underlying error.
         source: io::Error,
     },
+    /// Only the start of the file has been read; writing that would lose the rest.
+    #[error("{} is still being read and cannot be saved yet", path.display())]
+    StillLoading {
+        /// The file being written.
+        path: PathBuf,
+    },
 }
 
 /// Incremental UTF-8 decoder and line-break normalizer.

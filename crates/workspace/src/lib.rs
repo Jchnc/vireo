@@ -51,6 +51,7 @@ mod native_menu;
 mod nav_history;
 mod path_drop;
 mod perf_overlay;
+mod perf_run;
 mod persist;
 mod problems_panel;
 mod profile;
@@ -132,6 +133,7 @@ pub(crate) fn jvm_cache_dir() -> std::path::PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("jvm")
 }
+pub use perf_run::start_if_asked as run_perf_script;
 pub use windows::{open_requested, open_startup_windows};
 pub use workspace::Workspace;
 

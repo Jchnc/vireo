@@ -50,21 +50,28 @@ impl Workspace {
     }
 
     /// Reads the text of the configuration file at `path` for mistakes, when
-    /// it is one: `None` for any other file.
-    fn config_problems(&self, path: &Path, text: &str, cx: &Context<Self>) -> Option<Vec<Problem>> {
+    /// it is one: `None` for any other file. `text` hands over the text, and is
+    /// called only for a configuration file, since copying the text of a large
+    /// file on each key would take most of a second.
+    fn config_problems(
+        &self,
+        path: &Path,
+        text: impl FnOnce() -> String,
+        cx: &Context<Self>,
+    ) -> Option<Vec<Problem>> {
         if settings_path().as_deref() == Some(path) {
-            return Some(layers::analyze(text, Origin::User).problems);
+            return Some(layers::analyze(&text(), Origin::User).problems);
         }
         if let Some(root) = self.folder_with_settings_file(path) {
             let trusted = crate::trust::standing(cx, root).is_trusted();
-            return Some(layers::analyze(text, Origin::of_folder(trusted)).problems);
+            return Some(layers::analyze(&text(), Origin::of_folder(trusted)).problems);
         }
         if keybindings::is_keybindings_file(path) {
             let names = keymap::Names(cx.all_action_names().iter().copied().collect());
-            return Some(keymap::parse(text, &names).problems);
+            return Some(keymap::parse(&text(), &names).problems);
         }
         if let Some(root) = self.folder_with_project_file(path, tasks_file::FILE) {
-            return Some(tasks_file::parse(text, root).problems);
+            return Some(tasks_file::parse(&text(), root).problems);
         }
         if self
             .folder_with_project_file(path, launch_file::FILE)
@@ -74,10 +81,10 @@ impl Workspace {
                 .into_iter()
                 .map(|spec| spec.debugger.kind)
                 .collect();
-            return Some(launch_file::parse_with(text, &adapters).problems);
+            return Some(launch_file::parse_with(&text(), &adapters).problems);
         }
         let folder = snippets::snippets_dir()?;
-        snippets::is_snippet_file(path, &folder).then(|| snippets::problems_in(text))
+        snippets::is_snippet_file(path, &folder).then(|| snippets::problems_in(&text()))
     }
 
     /// Marks the mistakes of a configuration file open in `editor` in its
@@ -91,8 +98,8 @@ impl Workspace {
         let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else {
             return;
         };
-        let text = editor.read(cx).editor().buffer().rope().to_string();
-        let Some(problems) = self.config_problems(&path, &text, cx) else {
+        let rope = editor.read(cx).editor().buffer().rope().clone();
+        let Some(problems) = self.config_problems(&path, || rope.to_string(), cx) else {
             return;
         };
         editor.update(cx, |view, cx| {
