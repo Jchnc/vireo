@@ -47,6 +47,7 @@ fn main() -> Result<()> {
         print_startup_only,
         new_instance,
         path,
+        urls,
         ..
     } = parsed;
 
@@ -55,9 +56,9 @@ fn main() -> Result<()> {
     let (_instance, requests) = if print_startup_only || new_instance {
         (None, None)
     } else {
-        match claim_instance(path.as_deref()) {
+        match claim_instance(path.as_deref(), &urls) {
             Launch::Delegated => {
-                record_handoff(path.as_deref());
+                record_handoff(path.as_deref(), urls.len());
                 return Ok(());
             }
             Launch::Instance(server, requests) => (Some(server), Some(requests)),
@@ -109,6 +110,7 @@ fn main() -> Result<()> {
             }
         };
 
+        vireo_workspace::open_urls(urls, cx);
         if let Some(requests) = requests {
             serve_launches(requests, cx);
         }
@@ -160,13 +162,13 @@ impl Phases {
     }
 }
 
-/// Notes in the logs that this launch handed `path` over, since without a window of its own it
-/// looks like a window that vanished.
-fn record_handoff(path: Option<&Path>) {
+/// Notes in the logs that this launch handed `path` and `urls` web addresses over, since without
+/// a window of its own it looks like a window that vanished.
+fn record_handoff(path: Option<&Path>, urls: usize) {
     let paths = usize::from(path.is_some());
-    info!("handed {paths} path(s) to the running Vireo");
+    info!("handed {paths} path(s) and {urls} address(es) to the running Vireo");
     diagnostics::record_session(&format!(
-        "handed {paths} path(s) to the running Vireo and exited"
+        "handed {paths} path(s) and {urls} address(es) to the running Vireo and exited"
     ));
 }
 
@@ -180,12 +182,12 @@ enum Launch {
     Alone,
 }
 
-/// Hands `path` to the running Vireo of this profile, or becomes it.
-fn claim_instance(path: Option<&Path>) -> Launch {
+/// Hands `path` and the web addresses `urls` to the running Vireo of this profile, or becomes it.
+fn claim_instance(path: Option<&Path>, urls: &[String]) -> Launch {
     let Some(profile) = vireo_platform::config_dir() else {
         return Launch::Alone;
     };
-    let request = Request::open(path.map(absolute_path));
+    let request = Request::open(path.map(absolute_path)).with_urls(urls.iter().cloned());
     let (sender, receiver) = unbounded();
     let role = instance::claim(&Endpoint::for_profile(&profile), &request, move |request| {
         let _ = sender.unbounded_send(request);
@@ -206,12 +208,18 @@ fn absolute_path(path: &Path) -> PathBuf {
 fn serve_launches(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(request) = requests.next().await {
-            let paths = request.open.len();
-            info!("another launch handed over {paths} path(s)");
+            let (paths, urls) = (request.open.len(), request.urls.len());
+            info!("another launch handed over {paths} path(s) and {urls} address(es)");
             diagnostics::record_session(&format!(
-                "another launch handed over {paths} path(s) to this Vireo"
+                "another launch handed over {paths} path(s) and {urls} address(es) to this Vireo"
             ));
-            cx.update(|cx| vireo_workspace::open_requested(request.open, cx));
+            cx.update(|cx| {
+                // With only addresses to show, the window comes forward for them.
+                if !request.open.is_empty() || request.urls.is_empty() {
+                    vireo_workspace::open_requested(request.open, cx);
+                }
+                vireo_workspace::open_urls(request.urls, cx);
+            });
         }
     })
     .detach();
@@ -263,6 +271,14 @@ struct Args {
     new_instance: bool,
     foreground: bool,
     path: Option<PathBuf>,
+    /// Web addresses to show in browser tabs, as `vireo https://localhost:5173` does.
+    urls: Vec<String>,
+}
+
+/// Whether `arg` is a web address that Vireo's browser shows, rather than a file or a folder.
+fn is_web_address(arg: &std::ffi::OsStr) -> bool {
+    let arg = arg.to_string_lossy().to_ascii_lowercase();
+    arg.starts_with("http://") || arg.starts_with("https://")
 }
 
 /// Gives the terminal this launch was started from back at once, when it is to, by running as
@@ -298,9 +314,12 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args> {
         new_instance: false,
         foreground: false,
         path: None,
+        urls: Vec::new(),
     };
     for arg in args {
-        if arg == STARTUP_TIME_FLAG {
+        if is_web_address(&arg) {
+            parsed.urls.push(arg.to_string_lossy().into_owned());
+        } else if arg == STARTUP_TIME_FLAG {
             parsed.print_startup_only = true;
         } else if arg == NEW_INSTANCE_FLAG {
             parsed.new_instance = true;
@@ -406,6 +425,26 @@ mod tests {
         assert_eq!(launch.path, Some(PathBuf::from("project")));
         assert!(parse_args(args(&["--wait"]).into_iter()).is_err());
         assert!(parse_args(args(&["a", "b"]).into_iter()).is_err());
+    }
+
+    #[test]
+    fn web_addresses_open_in_the_browser_beside_a_path() {
+        let launch = parsed(&[
+            "project",
+            "http://localhost:5173/",
+            "HTTPS://example.com/a b",
+        ]);
+        assert_eq!(launch.path, Some(PathBuf::from("project")));
+        assert_eq!(
+            launch.urls,
+            ["http://localhost:5173/", "HTTPS://example.com/a b"]
+        );
+        let only = parsed(&["https://example.com"]);
+        assert_eq!(only.path, None);
+        assert_eq!(only.urls.len(), 1);
+        // A file that is only named like an address is still a file.
+        assert_eq!(parsed(&["./https.md"]).urls.len(), 0);
+        assert!(parse_args(args(&["a", "b", "https://c.example"]).into_iter()).is_err());
     }
 
     #[test]

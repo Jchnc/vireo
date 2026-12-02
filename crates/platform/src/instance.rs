@@ -36,6 +36,10 @@ pub struct Request {
     /// instance only comes to the front.
     #[serde(default)]
     pub open: Vec<PathBuf>,
+    /// The web addresses to show in a browser tab. An instance of an earlier version that does
+    /// not know the field only comes to the front.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
 }
 
 /// Why a message could not be read.
@@ -55,7 +59,15 @@ impl Request {
     pub fn open(paths: impl IntoIterator<Item = PathBuf>) -> Self {
         Self {
             open: paths.into_iter().collect(),
+            urls: Vec::new(),
         }
+    }
+
+    /// The request with the web addresses `urls` to show as well.
+    #[must_use]
+    pub fn with_urls(mut self, urls: impl IntoIterator<Item = String>) -> Self {
+        self.urls = urls.into_iter().collect();
+        self
     }
 
     /// The message to send: one line of JSON, with its line break.
@@ -397,6 +409,20 @@ mod tests {
         assert_eq!(
             Request::decode(&Request::default().encode()),
             Ok(Request::default())
+        );
+    }
+
+    #[test]
+    fn web_addresses_travel_with_the_paths_and_are_left_out_when_there_are_none() {
+        let request = Request::open([PathBuf::from("/work/api")])
+            .with_urls(["https://example.com/a?b=1".to_owned()]);
+        assert_eq!(Request::decode(&request.encode()), Ok(request));
+        // What an earlier version wrote and read has no such field.
+        let plain = Request::open([PathBuf::from("/a")]).encode();
+        assert!(!plain.contains("urls"), "{plain}");
+        assert_eq!(
+            Request::decode(r#"{"open":["/a"]}"#).expect("reads").urls,
+            Vec::<String>::new()
         );
     }
 

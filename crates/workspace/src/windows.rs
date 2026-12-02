@@ -450,6 +450,26 @@ pub fn open_requested(paths: Vec<PathBuf>, cx: &mut App) {
     }
 }
 
+/// Shows each web address of `urls` in a browser tab of the window used last, which comes
+/// forward; a window with nothing open is made first when there is none.
+pub fn open_urls(urls: Vec<String>, cx: &mut App) {
+    if urls.is_empty() {
+        return;
+    }
+    if last_used(cx).is_none() {
+        open_blank(cx);
+    }
+    let Some(target) = last_used(cx) else {
+        return;
+    };
+    target.update(cx, |workspace, window, cx| {
+        for url in urls {
+            workspace.open_browser(Some(url), window, cx);
+        }
+    });
+    target.activate(cx);
+}
+
 /// Where the folder `root` is, in any window: shows that window, or opens
 /// it in a window with nothing open, or in a new one.
 fn open_folder_anywhere(root: PathBuf, cx: &mut App) {
