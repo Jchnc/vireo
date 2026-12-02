@@ -62,6 +62,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface as _, PCWSTR, PWSTR, w};
 
+use super::cutout::relative_holes;
+use super::serve::{Answer, answer_for, navigable, panel_may_open, served_headers};
 use super::{Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, Panel, Rect};
 
 /// The least the web view draws a page at, in device pixels to a CSS pixel.
@@ -81,18 +83,6 @@ const RESIZE_COST_FACTOR: u32 = 3;
 /// wants it: blue, green and red. It is the page's own background, so a page that is being
 /// stretched shows no seam.
 static HOST_COLOR: AtomicU32 = AtomicU32::new(0);
-
-/// The schemes a page may be taken to. `edge:` and its relatives would open
-/// the browser's own pages, which can change the profile.
-const NAVIGABLE: &[&str] = &[
-    "http",
-    "https",
-    "file",
-    "about",
-    "data",
-    "blob",
-    "view-source",
-];
 
 /// What was asked of the web view, kept until it can be done and, for
 /// what is already done, to know what changed.
@@ -190,8 +180,11 @@ impl std::fmt::Debug for WebView {
 }
 
 impl WebView {
-    /// Whether this platform can show web pages at all.
-    pub const AVAILABLE: bool = true;
+    /// Whether this platform can show web pages in the window that has the native handle
+    /// `parent`: Windows always can.
+    pub fn available(_parent: isize) -> bool {
+        true
+    }
 
     /// Starts a web view in a child window of `options.parent`.
     ///
@@ -589,31 +582,7 @@ impl State {
 
     /// Cuts the holes out of the host window, when they changed.
     fn cut_host(&mut self, layout: &Layout, size: (i32, i32)) {
-        let origin = layout.bounds;
-        let holes: Vec<Hole> = layout
-            .holes
-            .iter()
-            .filter_map(|hole| {
-                let (end_x, end_y) = hole.rect.end();
-                let rect = Rect {
-                    x: (hole.rect.x - origin.x).max(0),
-                    y: (hole.rect.y - origin.y).max(0),
-                    width: 0,
-                    height: 0,
-                };
-                let (right, bottom) = (
-                    (end_x - origin.x).min(size.0),
-                    (end_y - origin.y).min(size.1),
-                );
-                (right > rect.x && bottom > rect.y).then_some(Hole {
-                    rect: Rect {
-                        width: right - rect.x,
-                        height: bottom - rect.y,
-                        ..rect
-                    },
-                })
-            })
-            .collect();
+        let holes = relative_holes(layout, size);
         // Without holes there is nothing to cut, whatever the size is.
         let size = if holes.is_empty() { (0, 0) } else { size };
         if self.cut == (holes.clone(), size) {
@@ -1135,20 +1104,6 @@ fn listen_to_navigation(shared: &Rc<Shared>, webview: &ICoreWebView2) -> windows
     }
 }
 
-/// Whether the page of a panel may be taken to `uri`: its own pages, and with the network
-/// permission the web.
-fn panel_may_open(panel: &Panel, uri: &str) -> bool {
-    let Ok(url) = url::Url::parse(uri) else {
-        return false;
-    };
-    match url.scheme() {
-        "https" if url.host_str() == Some(panel.host.as_str()) => true,
-        "http" | "https" => panel.network,
-        "about" | "data" | "blob" => true,
-        _ => false,
-    }
-}
-
 /// Serves the files of a panel from its folder, and refuses what leaves it: the pretend server
 /// `https://<host>/` is the folder of the extension and nothing else, so no page can read a
 /// file outside it, and a page without the network permission loads nothing from the network.
@@ -1188,27 +1143,23 @@ fn listen_to_panel(
                 let Some(environment) = environment else {
                     return Ok(());
                 };
-                let (status, reason, headers, body) = match answer_for(&panel, &uri) {
-                    Answer::Pass => return Ok(()),
-                    Answer::Serve {
-                        mime,
-                        bytes,
-                    } => (
-                        200,
-                        "OK",
-                        format!(
-                            "Content-Type: {mime}\r\nContent-Security-Policy: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff",
-                            csp(&panel)
-                        ),
+                let answer = answer_for(&panel, &uri);
+                let Some((status, reason)) = answer.status() else {
+                    return Ok(());
+                };
+                let (headers, body) = match answer {
+                    Answer::Serve { mime, bytes } => (
+                        served_headers(&panel, mime)
+                            .map(|(name, value)| format!("{name}: {value}"))
+                            .join("\r\n"),
                         Some(bytes),
                     ),
-                    Answer::Missing => (404, "Not Found", String::new(), None),
-                    Answer::Refuse => (403, "Blocked", String::new(), None),
+                    _ => (String::new(), None),
                 };
                 let stream = body.and_then(|bytes| memory_stream(&bytes));
                 let response = environment.CreateWebResourceResponse(
                     stream.as_ref(),
-                    status,
+                    i32::from(status),
                     &HSTRING::from(reason),
                     &HSTRING::from(headers),
                 )?;
@@ -1219,115 +1170,6 @@ fn listen_to_panel(
         )?;
     }
     Ok(())
-}
-
-/// What the pretend server says to a request.
-enum Answer {
-    /// The request is for the network and the page may: the system goes ahead.
-    Pass,
-    /// A file, or the document the script wrote.
-    Serve { mime: &'static str, bytes: Vec<u8> },
-    /// There is no such file.
-    Missing,
-    /// The page may not have it.
-    Refuse,
-}
-
-/// The rules the page of a panel loads by. Everything may come from its own pretend server, and
-/// from `data:` and `blob:`; with the network permission, also from the web.
-fn csp(panel: &Panel) -> String {
-    let remote = if panel.network { " https: http:" } else { "" };
-    format!(
-        "default-src 'self' data: blob:{remote}; script-src 'self' 'unsafe-inline' 'unsafe-eval'{remote}; \
-         style-src 'self' 'unsafe-inline'{remote}; img-src 'self' data: blob:{remote}; \
-         connect-src 'self'{remote}; frame-src 'none'; object-src 'none'; base-uri 'self'; \
-         form-action 'none'"
-    )
-}
-
-fn answer_for(panel: &Panel, uri: &str) -> Answer {
-    let Ok(url) = url::Url::parse(uri) else {
-        return Answer::Refuse;
-    };
-    if url.scheme() != "https" || url.host_str() != Some(panel.host.as_str()) {
-        return match url.scheme() {
-            "data" | "blob" | "about" => Answer::Pass,
-            "http" | "https" if panel.network => Answer::Pass,
-            _ => Answer::Refuse,
-        };
-    }
-    if url.path() == "/__html"
-        && let Some(html) = &panel.html
-    {
-        return Answer::Serve {
-            mime: "text/html; charset=utf-8",
-            bytes: html.as_bytes().to_vec(),
-        };
-    }
-    let decoded = percent_decode(url.path());
-    let relative = decoded.trim_start_matches('/');
-    let Ok(root) = std::fs::canonicalize(&panel.root) else {
-        return Answer::Missing;
-    };
-    let Ok(path) = std::fs::canonicalize(root.join(relative)) else {
-        return Answer::Missing;
-    };
-    // `..`, links and drive names all end up here: only what is inside the folder is served.
-    if !path.starts_with(&root) || !path.is_file() {
-        return Answer::Missing;
-    }
-    match std::fs::read(&path) {
-        Ok(bytes) => Answer::Serve {
-            mime: mime_of(&path),
-            bytes,
-        },
-        Err(_) => Answer::Missing,
-    }
-}
-
-/// `text` with its `%20`-style escapes turned back into characters.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%'
-            && let Some(byte) = text
-                .get(at + 1..at + 3)
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-        {
-            out.push(byte);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn mime_of(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("html" | "htm") => "text/html; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("woff2") => "font/woff2",
-        Some("woff") => "font/woff",
-        Some("ttf") => "font/ttf",
-        Some("txt") => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    }
 }
 
 /// A stream the system reads `bytes` from.
@@ -1513,13 +1355,6 @@ fn send_history(shared: &Shared, webview: &ICoreWebView2) {
     });
 }
 
-/// Whether a navigation may go ahead. An address that does not parse is
-/// left to the page's own error screen.
-fn navigable(uri: &str) -> bool {
-    uri.split_once(':')
-        .is_none_or(|(scheme, _)| NAVIGABLE.iter().any(|ok| scheme.eq_ignore_ascii_case(ok)))
-}
-
 /// Reads the page's icon and sends it.
 fn request_favicon(shared: Rc<Shared>, webview: &ICoreWebView2_15) {
     let handler = GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
@@ -1627,24 +1462,5 @@ mod tests {
         // Modifiers on their own are not chords.
         assert_eq!(chord_of(0x11, true, false, false), None);
         assert_eq!(chord_of(0x10, false, false, true), None);
-    }
-
-    #[test]
-    fn only_the_pages_browsers_show_may_be_navigated_to() {
-        for ok in [
-            "https://a.dev/",
-            "HTTP://a.dev",
-            "file:///c:/a.html",
-            "about:blank",
-        ] {
-            assert!(navigable(ok), "{ok}");
-        }
-        for blocked in [
-            "edge://settings",
-            "chrome://flags",
-            "microsoft-edge:https://a.dev",
-        ] {
-            assert!(!navigable(blocked), "{blocked}");
-        }
     }
 }

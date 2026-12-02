@@ -22,7 +22,10 @@ use vireo_ui::gpui::{
 use vireo_ui::loading::{Spinner, after_delay};
 use vireo_ui::occlusion;
 use vireo_ui::zoom::zoomed;
-use vireo_webview::{Event, Failure, Hole, Layout, Options, Panel, Rect, WebView};
+use vireo_webview::{
+    Event, Failure, Hole, Layout, Options, PANEL_SCHEME, Panel, RUNTIME, Rect, WAYLAND_HELP,
+    WebView,
+};
 
 use crate::browser;
 
@@ -149,7 +152,8 @@ impl WebPanel {
             Source::File(file) => (file.clone(), None),
             Source::Html(html) => ("__html".to_owned(), Some(Arc::clone(html))),
         };
-        let mut url = url::Url::parse(&format!("https://{host}/")).expect("a valid address");
+        let mut url =
+            url::Url::parse(&format!("{PANEL_SCHEME}://{host}/")).expect("a valid address");
         if let Ok(joined) = url.join(&path) {
             url = joined;
         }
@@ -159,7 +163,7 @@ impl WebPanel {
         );
         let (sender, mut receiver) = mpsc::unbounded();
         let options = Options {
-            parent: vireo_ui::native_window(window).unwrap_or_default(),
+            parent: vireo_ui::web_view_parent(window).unwrap_or_default(),
             profile: browser::profile_dir(),
             dark: cx.theme().is_dark(),
             background: browser::background_rgb(cx),
@@ -334,7 +338,15 @@ impl Render for WebPanel {
                 note(
                     IconName::TriangleAlert,
                     "The web view is not installed",
-                    "This page needs the Microsoft Edge WebView2 runtime, which comes with Windows 11 and Edge.",
+                    &format!("This page needs {}", RUNTIME.needs),
+                )
+                .into_any_element(),
+            ),
+            Status::Failed(Failure::Wayland) => Some(
+                note(
+                    IconName::Globe,
+                    "Web pages are not available on Wayland",
+                    WAYLAND_HELP,
                 )
                 .into_any_element(),
             ),
@@ -347,8 +359,12 @@ impl Render for WebPanel {
                 .into_any_element(),
             ),
             Status::Failed(Failure::Other(reason)) => Some(
-                note(IconName::TriangleAlert, "The web view did not start", reason)
-                    .into_any_element(),
+                note(
+                    IconName::TriangleAlert,
+                    "The web view did not start",
+                    reason,
+                )
+                .into_any_element(),
             ),
             Status::Crashed => Some(
                 note(

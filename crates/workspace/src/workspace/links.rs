@@ -22,6 +22,12 @@ use super::{TabKey, Workspace};
 use crate::browser;
 use crate::windows;
 
+/// What the web view of this window is made a child of, or zero where the window has nothing
+/// to hold one.
+fn web_view_parent(window: &Window) -> isize {
+    vireo_ui::web_view_parent(window).unwrap_or_default()
+}
+
 /// Makes the links of the whole interface go through the window used last.
 pub(crate) fn init(cx: &mut App) {
     vireo_ui::link::set_opener(cx, |url, cx| {
@@ -54,7 +60,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if place == Place::System || !WebView::AVAILABLE {
+        if place == Place::System || !WebView::available(web_view_parent(window)) {
             cx.open_url(url);
             return;
         }
@@ -150,7 +156,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !WebView::AVAILABLE {
+        if !WebView::available(web_view_parent(window)) {
             return;
         }
         // New tabs list it whether or not it is offered here.
