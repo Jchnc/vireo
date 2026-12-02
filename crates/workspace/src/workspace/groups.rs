@@ -803,6 +803,10 @@ impl Workspace {
             return;
         }
         self.area.groups.focus(group);
+        // The file of a host that is not connected yet is a tab that waits for it.
+        if self.open_offline_tab(file, window, cx) {
+            return;
+        }
         self.open_path(file.to_path_buf(), window, cx);
     }
 }

@@ -700,6 +700,7 @@ impl Workspace {
                 };
                 this.open_project(root, source, window, cx);
                 this.remote_projects_changed(cx);
+                this.resume_offline_tabs(window, cx);
             });
         })
         .detach();

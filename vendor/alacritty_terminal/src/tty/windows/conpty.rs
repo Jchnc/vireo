@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{Error, Result};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::IntoRawHandle;
+use std::os::windows::io::AsRawHandle;
+use std::thread::{self, JoinHandle};
 use std::{mem, ptr};
 
 use windows_sys::Win32::Foundation::{HANDLE, S_OK};
@@ -92,10 +93,36 @@ impl ConptyApi {
 pub struct Conpty {
     pub handle: HPCON,
     api: ConptyApi,
+    /// Whether the pseudoconsole was closed already, by [`Conpty::close_in_background`].
+    closed: bool,
+}
+
+impl Conpty {
+    /// Starts closing the pseudoconsole on a thread of its own, and returns that thread.
+    ///
+    /// `ClosePseudoConsole` ends the child and then waits until everything it printed has been
+    /// read from the output pipe, so whoever calls it has to keep reading, or it never returns.
+    /// Closing on another thread leaves the caller free to read until the pipe ends, which is
+    /// the only way to know that the last output has arrived. Does nothing, and returns none,
+    /// when the pseudoconsole is closed already.
+    pub fn close_in_background(&mut self) -> Option<JoinHandle<()>> {
+        if mem::replace(&mut self.closed, true) {
+            return None;
+        }
+        let (close, handle) = (self.api.close, self.handle);
+        thread::Builder::new()
+            .name("conpty-close".to_owned())
+            // SAFETY: the handle is open, and is closed only here from now on.
+            .spawn(move || unsafe { close(handle) })
+            .ok()
+    }
 }
 
 impl Drop for Conpty {
     fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
         // XXX: This will block until the conout pipe is drained. Will cause a deadlock if the
         // conout pipe has already been dropped by this point.
         //
@@ -122,14 +149,18 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
     let result = unsafe {
         (api.create)(
             window_size.into(),
-            conin_pty_handle.into_raw_handle() as HANDLE,
-            conout_pty_handle.into_raw_handle() as HANDLE,
+            conin_pty_handle.as_raw_handle() as HANDLE,
+            conout_pty_handle.as_raw_handle() as HANDLE,
             0,
             &mut pty_handle as *mut _,
         )
     };
 
     assert_eq!(result, S_OK);
+
+    // The pseudoconsole holds its own copies of its ends of the pipes. Ours would keep the output
+    // pipe open for ever, so that its reader never saw the end of what the child printed.
+    drop((conin_pty_handle, conout_pty_handle));
 
     let mut success;
 
@@ -238,7 +269,7 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
     let conout = UnblockedReader::new(conout, PIPE_CAPACITY);
 
     let child_watcher = ChildExitWatcher::new(proc_info.hProcess)?;
-    let conpty = Conpty { handle: pty_handle as HPCON, api };
+    let conpty = Conpty { handle: pty_handle as HPCON, api, closed: false };
 
     Ok(Pty::new(conpty, conout, conin, child_watcher))
 }

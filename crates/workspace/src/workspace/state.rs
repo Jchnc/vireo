@@ -362,6 +362,11 @@ impl Workspace {
         editor: &Entity<EditorView>,
         cx: &mut Context<Self>,
     ) -> Option<(PathBuf, FileState)> {
+        // A tab that waits for its host has an empty buffer, which is nothing of how the file was
+        // left: what was kept of it is what it is read back into.
+        if self.is_offline(editor.entity_id()) {
+            return None;
+        }
         let path = editor.read(cx).path()?.to_path_buf();
         let preview = self
             .preview
@@ -621,7 +626,13 @@ impl Workspace {
         // Only the panel comes back: the shell in it starts afresh.
         match layout.bottom {
             Some(BottomPane::Terminal) => {
-                self.ensure_terminal(window, cx);
+                if self.ensure_terminal(window, cx)
+                    && let Some((terminal, _)) = &self.terminal
+                {
+                    // Its shell is only a guess at where the person will work: see
+                    // `sync_terminal_hosts`.
+                    terminal.update(cx, |panel, _| panel.restored());
+                }
                 self.bottom = Some(Tab::Terminal);
             }
             Some(BottomPane::Problems) => self.bottom = Some(Tab::Problems),

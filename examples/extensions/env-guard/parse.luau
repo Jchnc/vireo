@@ -76,8 +76,13 @@ local function break_at(file: File, line: number, from: number, to: number, mess
 	table.insert(file.broken, { line = line, from = from, to = to, message = message })
 end
 
+-- How many blanks `text` has from byte `at`.
+local function blanks(text: string, at: number): number
+	return #(string.match(text, "^%s*", at) or "")
+end
+
 local function read_line(file: File, number: number, text: string)
-	local from = #string.match(text, "^%s*") + 1
+	local from = blanks(text, 1) + 1
 	local export = string.match(text, "^export%s+", from)
 	local key_from = from + (if export then #export else 0)
 	local key = string.match(text, "^[^=%s]+", key_from)
@@ -86,12 +91,12 @@ local function read_line(file: File, number: number, text: string)
 		return
 	end
 	local key_to = key_from + #key
-	local equals = key_to + #string.match(text, "^%s*", key_to)
+	local equals = key_to + blanks(text, key_to)
 	if string.sub(text, equals, equals) ~= "=" then
 		break_at(file, number, key_from, #text + 1, `{key} has no value: write {key}=value`)
 		return
 	end
-	local value_from = equals + 1 + #string.match(text, "^%s*", equals + 1)
+	local value_from = equals + 1 + blanks(text, equals + 1)
 	local value, value_to, quote = read_value(text, value_from)
 	if not value then
 		break_at(file, number, value_from, #text + 1, "This quote is never closed")
@@ -137,14 +142,14 @@ export type Reference = { name: string, from: number, to: number } -- `to` is ju
 
 -- The `${NAME}` references in `text`; a reference with a default (`${NAME:-x}`) is left out.
 function M.references(text: string): { Reference }
-	local found = {}
+	local found: { Reference } = {}
 	local at = 1
 	while true do
 		local from, to, name, tail = string.find(text, "%${([%a_][%w_]*)([^}]*)}", at)
-		if not from then
+		if not from or not to then
 			break
 		end
-		if tail == "" then
+		if name and tail == "" then
 			table.insert(found, { name = name, from = from, to = to + 1 })
 		end
 		at = to + 1

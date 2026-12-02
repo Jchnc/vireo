@@ -1069,3 +1069,52 @@ vireo.pages.register('acme.held.board', function() return {} end)
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// What an extension under development does over and over: it is stopped and started again each
+/// time one of its files is saved, with whatever its script had running.
+#[test]
+fn an_extension_can_be_reloaded_over_and_over() {
+    const RELOADS: usize = 50;
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let manifest = command_manifest("acme.busy", "run");
+    let script = r#"
+        local ticks = 0
+        vireo.commands.register("acme.busy.run", function() ticks += 1 end)
+        vireo.set_interval(50, function() ticks += 1 end)
+        vireo.set_timeout(60000, function() end)
+        vireo.workspace.watch({ "**/*.toml" }, function() ticks += 1 end)
+        vireo.on("save", function() ticks += 1 end)
+        vireo.window.show_message("up")
+    "#;
+    let ext = make(root.path(), "acme.busy", &manifest, script);
+    host.register(std::slice::from_ref(&ext));
+    let mut slowest = Duration::ZERO;
+    for round in 1..=RELOADS {
+        let started = Instant::now();
+        host.deactivate("acme.busy");
+        host.register(std::slice::from_ref(&ext));
+        host.activate(&ext).unwrap();
+        collector.wait_messages(round);
+        host.run_command("acme.busy.run", CommandContext::default())
+            .unwrap();
+        slowest = slowest.max(started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "reload {round} took {:?}",
+            started.elapsed()
+        );
+    }
+    assert!(
+        slowest < Duration::from_secs(2),
+        "slowest reload: {slowest:?}"
+    );
+    assert!(
+        !collector
+            .requests()
+            .iter()
+            .any(|request| matches!(request, Request::ScriptError { .. })),
+        "{:?}",
+        collector.requests()
+    );
+}

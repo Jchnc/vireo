@@ -196,7 +196,8 @@ impl Session {
         })
     }
 
-    /// The session without what lives on a remote host.
+    /// The session without the folders of remote hosts, which a connection has to come before.
+    /// The tabs of their files stay: they come back as pages that wait for their host.
     fn local(&self) -> Self {
         let local = |path: &Path| !vireo_remote::is_remote_path(path);
         // A page that edits a file of a host is no more there than the file is: it would be read
@@ -215,7 +216,7 @@ impl Session {
             .shape()
             .filter_map(&mut |file: PathBuf| match page_index(&file) {
                 Some(index) => (!on_host(index)).then_some(file),
-                None => local(&file).then_some(file),
+                None => Some(file),
             });
         Self {
             layout: self.layout.clone().map(Layout::without_remote_folders),
@@ -259,7 +260,11 @@ impl Sessions {
         // those an older version left in it are moved there.
         let vault = Vault::system();
         let moved = sessions.reveal(&vault);
-        let sessions = sessions.existing(Path::is_dir, Path::is_file);
+        // A path of a host is never asked of the disk: the system would look for a server.
+        let sessions = sessions.existing(
+            |dir| !vireo_remote::is_remote_path(dir) && dir.is_dir(),
+            |file| vireo_remote::is_remote_path(file) || file.is_file(),
+        );
         if moved {
             sessions.save();
         }
@@ -330,7 +335,7 @@ impl Sessions {
     }
 
     /// Writes the sessions in the background. Windows with nothing open
-    /// are left out, and so is what lives on a remote host, since its
+    /// are left out, and so are the folders on a remote host, since its
     /// host may not be reachable at the next start.
     pub(crate) fn save(&self) {
         let Some(path) = session_path() else {
@@ -871,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_files_are_left_out_of_every_view_of_them() {
+    fn the_tabs_of_files_on_a_host_stay_in_every_view_of_them() {
         let remote = vireo_remote::root_for("box").join("a.rs");
         let shape = Shape::Split {
             axis: Axis::Horizontal,
@@ -897,7 +902,62 @@ mod tests {
             ],
         };
         let local = Session::new(None, Some(shape)).local();
-        assert_eq!(local.files, files(&["b.rs"]));
+        let remote = vireo_remote::root_for("box").join("a.rs");
+        assert_eq!(
+            local.files,
+            [remote.clone(), PathBuf::from("b.rs"), remote.clone()]
+        );
+        let groups = local.shape();
+        let tabs: Vec<&[PathBuf]> = groups.groups().into_iter().map(|(tabs, _)| tabs).collect();
+        assert_eq!(
+            tabs,
+            [&[remote.clone(), PathBuf::from("b.rs")][..], &[remote][..]]
+        );
+    }
+
+    #[test]
+    fn a_window_of_a_host_comes_back_as_its_tabs_without_the_folder() {
+        let box_root = vireo_remote::root_for("box");
+        let file = box_root.join("srv").join("main.rs");
+        let session = Session::new(
+            Some(box_root.join("srv")),
+            Some(Shape::single(
+                vec![file.clone(), PathBuf::from("/w/b.rs")],
+                0,
+            )),
+        )
+        .with_more_folders(vec![box_root.join("etc")]);
+        let sessions = Sessions {
+            windows: vec![session],
+        };
+
+        // Written, read again and pruned as a start does: the folders are gone, the tab is not,
+        // and the path of the host is never asked of the disk.
+        let written = serde_json::to_string(&sessions.local()).expect("serializes");
+        let read = Sessions::parse(&written).expect("parses");
+        let kept = read.existing(
+            |dir| !vireo_remote::is_remote_path(dir),
+            |file| vireo_remote::is_remote_path(file) || file.starts_with("/w"),
+        );
+
+        assert_eq!(kept.windows.len(), 1);
+        assert_eq!(kept.windows[0].folder, None);
+        assert_eq!(kept.windows[0].more_folders, Vec::<PathBuf>::new());
+        assert_eq!(kept.windows[0].files, [file, PathBuf::from("/w/b.rs")]);
+    }
+
+    #[test]
+    fn a_window_with_only_the_tab_of_a_host_is_not_empty() {
+        let file = vireo_remote::root_for("box").join("a.rs");
+        let sessions = Sessions {
+            windows: vec![Session::new(
+                Some(vireo_remote::root_for("box")),
+                Some(Shape::single(vec![file.clone()], 0)),
+            )],
+        };
+        let local = sessions.local();
+        assert_eq!(local.windows.len(), 1);
+        assert_eq!(local.windows[0].files, [file]);
     }
     #[test]
     fn a_session_with_nothing_left_is_not_one() {

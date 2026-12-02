@@ -7,13 +7,14 @@
 //! will be, so that the text below it is where it will be. The first time a widget is drawn it
 //! tells its extension, which only then runs the function that describes it.
 
+use vireo_editor_view::actions as editor;
 use vireo_extensions::{Cell, InlineSpan, Node, ViewEvent};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::input::Escape;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use vireo_ui::gpui::{
-    AnyElement, ClipboardItem, Context, FocusHandle, InteractiveElement as _, IntoElement as _,
-    KeyDownEvent, ParentElement as _, Styled as _, Window, div,
+    Action, AnyElement, ClipboardItem, Context, Div, FocusHandle, InteractiveElement as _,
+    IntoElement as _, KeyDownEvent, ParentElement as _, Stateful, Styled as _, Window, div, px,
 };
 use vireo_ui::loading::SkeletonRows;
 use vireo_ui::menu::{Menu, MenuItem};
@@ -24,6 +25,11 @@ use super::view::{ExtensionView, Status};
 /// How far the text of a widget is in from the rule beside it, at a zoom of one.
 const INSET: f32 = 10.0;
 
+/// The size of the text of a widget as a part of the size of the code beside it, so that the
+/// widget grows and shrinks with the text of the editor, by the zoom of the window and by the
+/// mouse wheel alike.
+const TEXT_SCALE: f32 = 0.9;
+
 /// How tall the placeholder of a widget that has not been drawn yet is, in rows of text.
 const WAITING_ROWS: usize = 2;
 
@@ -31,17 +37,32 @@ const WAITING_ROWS: usize = 2;
 pub(super) struct Widget {
     /// The focus of the editor the widget is in, which Escape gives back.
     pub(super) home: FocusHandle,
+    /// A stop after the last control of the widget, so that Tab going on from the last control
+    /// lands in it and leaves, where it would otherwise go round to the first.
+    pub(super) end: FocusHandle,
     /// Whether the extension has been told that the widget is on screen.
     pub(super) seen: bool,
 }
 
 impl Widget {
-    pub(super) fn new(home: FocusHandle) -> Self {
-        Self { home, seen: false }
+    pub(super) fn new(home: FocusHandle, end: FocusHandle) -> Self {
+        Self {
+            home,
+            end,
+            seen: false,
+        }
     }
 }
 
 impl ExtensionView {
+    /// What holds the focus while anything in the widget does, and the stop after its last
+    /// control, which the editor moves into with Tab; none for a view that is not a widget.
+    pub(crate) fn widget_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
+        self.widget
+            .as_ref()
+            .map(|widget| (self.focus.clone(), widget.end.clone()))
+    }
+
     /// Roughly how tall the widget will be, in pixels at a zoom of one; none while the extension
     /// has not drawn it.
     pub(crate) fn widget_height(&self) -> Option<f32> {
@@ -88,11 +109,24 @@ impl ExtensionView {
             .pr(zoomed(6.0))
             .border_l_2()
             .border_color(theme.border)
-            .text_size(zoomed(12.5))
+            .track_focus(&self.focus)
+            .text_size(px(vireo_ui::editor_font(window, cx).size * TEXT_SCALE))
             .text_color(theme.foreground)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.give_back(window, cx)))
+            .on_action(cx.listener(|this, _: &editor::Tab, window, cx| {
+                this.step_through(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &editor::Outdent, window, cx| {
+                this.step_through(false, window, cx);
+            }))
             .on_key_down(cx.listener(Self::widget_key))
-            .child(content);
+            .child(content)
+            .children(
+                self.widget
+                    .as_ref()
+                    .map(|widget| div().absolute().size_0().track_focus(&widget.end)),
+            );
+        let root = keep_from_editor(root);
         vireo_ui::menu::ContextMenuExt::context_menu(root, move |_, cx| {
             menu.update(cx, Self::widget_menu)
                 .unwrap_or_else(|_| Menu::new())
@@ -126,6 +160,24 @@ impl ExtensionView {
         }
     }
 
+    /// Tab and Shift+Tab move through the controls of the widget, and out of it, back to the
+    /// editor, after the last one or before the first.
+    fn step_through(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(widget) = &self.widget else {
+            return;
+        };
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        // Past the last control, or before the first, is out of the widget.
+        if !self.focus.contains_focused(window, cx) || widget.end.is_focused(window) {
+            window.focus(&widget.home, cx);
+        }
+        cx.stop_propagation();
+    }
+
     fn give_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(widget) = &self.widget {
             window.focus(&widget.home, cx);
@@ -150,6 +202,22 @@ impl ExtensionView {
                 }),
         )
     }
+}
+
+/// Keeps the editor from acting on what is typed in a widget. A field takes a key as its own
+/// action first, and an action it does not use, such as Copy when nothing is selected or Enter in
+/// a field of one line, goes on to the next binding of the key, which the editor has: it would
+/// copy its own line, or break its own line, with the focus in a field below it.
+fn keep_from_editor(root: Stateful<Div>) -> Stateful<Div> {
+    fn hold<A: Action>(root: Stateful<Div>) -> Stateful<Div> {
+        root.on_action(|_: &A, _, cx| cx.stop_propagation())
+    }
+    let root = hold::<editor::Newline>(root);
+    let root = hold::<editor::Copy>(hold::<editor::Cut>(root));
+    let root = hold::<editor::Paste>(hold::<editor::PastePlain>(root));
+    let root = hold::<editor::SelectAll>(hold::<editor::Undo>(hold::<editor::Redo>(root)));
+    let root = hold::<editor::Backspace>(hold::<editor::Delete>(root));
+    hold::<editor::DeleteWordLeft>(hold::<editor::DeleteWordRight>(root))
 }
 
 /// How tall a row of a list or a line of text is, at a zoom of one.

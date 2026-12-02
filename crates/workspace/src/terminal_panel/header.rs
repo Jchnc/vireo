@@ -3,7 +3,8 @@
 //! Wide, the header shows a chip for each shell, which scroll when there are more than fit, and
 //! the buttons that start, restart and kill one. Narrower, the strip of chips gives way to one
 //! button that lists the shells, and in a panel too narrow even for that, the shells and the
-//! buttons are all behind one menu. Tabs of the panel give way to these in turn, as
+//! buttons are all behind one menu. The tabs of the panel keep their room until then; once
+//! the shells are all in one button, the tabs that do not fit go behind a chevron, as
 //! [`crate::bottom_tabs`] says, the one showing last.
 
 use std::cell::Cell;
@@ -31,8 +32,6 @@ const BUTTONS: f32 = 3.0 * BUTTON + 2.0 * GAP + SPACER + 2.0 * GAP;
 /// The least the strip of chips is worth showing at: a chip with its icon and the start of its
 /// name.
 const STRIP_MIN: f32 = 80.0;
-/// What the header keeps of the room for the tabs, the one showing and the button for the rest.
-const TABS_MIN: f32 = 110.0;
 
 /// How much of the shells and the buttons the header shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,10 +45,11 @@ pub(super) enum Level {
 }
 
 impl Level {
-    /// The level for a header `width` wide, at a zoom of one: the first of the levels whose room
-    /// is left once the tabs have given up what they can.
-    pub(super) fn of(width: f32) -> Self {
-        let room = width - bottom_tabs::AROUND - TABS_MIN;
+    /// The level for a header `width` wide, at a zoom of one, whose tabs are `tabs` wide all
+    /// together: the first of the levels whose room is left once every tab has its own. The
+    /// tabs are what the panel is for, so the shells give way before any tab does.
+    pub(super) fn of(width: f32, tabs: f32) -> Self {
+        let room = width - bottom_tabs::AROUND - tabs;
         if room >= Self::Strip.reserve() {
             Self::Strip
         } else if room >= Self::Sessions.reserve() {
@@ -169,20 +169,36 @@ impl TerminalPanel {
 mod tests {
     use super::*;
 
+    /// Problems, Terminal and Debug Console side by side, roughly as wide as they are drawn.
+    const TABS: f32 = 256.0;
+
     #[test]
     fn a_wide_header_shows_the_strip_and_a_narrower_one_gives_it_up_in_steps() {
-        assert_eq!(Level::of(900.0), Level::Strip);
-        assert_eq!(Level::of(330.0), Level::Sessions);
-        assert_eq!(Level::of(200.0), Level::Overflow);
+        assert_eq!(Level::of(900.0, TABS), Level::Strip);
+        assert_eq!(Level::of(480.0, TABS), Level::Sessions);
+        assert_eq!(Level::of(400.0, TABS), Level::Overflow);
+    }
+
+    #[test]
+    fn the_shells_give_way_before_any_tab_does() {
+        // Wide enough for the tabs and the three buttons, but not for a chip beside them.
+        let tight = bottom_tabs::AROUND + TABS + Level::Strip.reserve() - 1.0;
+        assert_ne!(Level::of(tight, TABS), Level::Strip);
+        // More tabs, as extensions add, leave less for the shells.
+        assert_eq!(Level::of(470.0, TABS), Level::Sessions);
+        assert_eq!(Level::of(470.0, TABS + 200.0), Level::Overflow);
     }
 
     #[test]
     fn each_level_starts_where_the_one_before_leaves_off() {
-        let edge = |level: Level| bottom_tabs::AROUND + TABS_MIN + level.reserve();
-        assert_eq!(Level::of(edge(Level::Strip)), Level::Strip);
-        assert_eq!(Level::of(edge(Level::Strip) - 0.5), Level::Sessions);
-        assert_eq!(Level::of(edge(Level::Sessions)), Level::Sessions);
-        assert_eq!(Level::of(edge(Level::Sessions) - 0.5), Level::Overflow);
+        let edge = |level: Level| bottom_tabs::AROUND + TABS + level.reserve();
+        assert_eq!(Level::of(edge(Level::Strip), TABS), Level::Strip);
+        assert_eq!(Level::of(edge(Level::Strip) - 0.5, TABS), Level::Sessions);
+        assert_eq!(Level::of(edge(Level::Sessions), TABS), Level::Sessions);
+        assert_eq!(
+            Level::of(edge(Level::Sessions) - 0.5, TABS),
+            Level::Overflow
+        );
     }
 
     #[test]
@@ -193,6 +209,6 @@ mod tests {
 
     #[test]
     fn a_header_not_yet_measured_shows_everything() {
-        assert_eq!(Level::of(f32::INFINITY), Level::Strip);
+        assert_eq!(Level::of(f32::INFINITY, TABS), Level::Strip);
     }
 }

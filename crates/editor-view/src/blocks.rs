@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use vireo_editor_core::Buffer;
-use vireo_ui::gpui::{AnyView, EntityId, SharedString};
+use vireo_ui::gpui::{AnyView, EntityId, FocusHandle, SharedString};
 
 use crate::edit_map::moves_lines;
 use crate::runs::map_line;
@@ -114,6 +114,9 @@ pub struct Block {
     pub rows: Vec<BlockRow>,
     /// The view drawn in the rows in place of text.
     pub widget: Option<AnyView>,
+    /// The focus of the widget, which Tab in the text on its line moves into, and the stop
+    /// after its last control, where Tab ends up when it has none to move to.
+    pub focus: Option<(FocusHandle, FocusHandle)>,
 }
 
 impl Block {
@@ -125,6 +128,7 @@ impl Block {
             side,
             rows,
             widget: None,
+            focus: None,
         }
     }
 
@@ -135,6 +139,14 @@ impl Block {
             widget: Some(view),
             ..Self::text(id, line, side, Vec::new())
         }
+    }
+
+    /// Lets Tab in the text of its line move into the widget: `focus` holds the focus whenever
+    /// something in the widget does, and `end` is the stop after its last control.
+    #[must_use]
+    pub fn focusable(mut self, focus: FocusHandle, end: FocusHandle) -> Self {
+        self.focus = Some((focus, end));
+        self
     }
 }
 

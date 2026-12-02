@@ -52,6 +52,24 @@ impl Pty {
     }
 }
 
+impl EventedPty for Pty {
+    fn next_child_event(&mut self) -> Option<ChildEvent> {
+        match self.child_watcher.event_rx().try_recv() {
+            Ok(ev) => Some(ev),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(ChildEvent::Exited(None)),
+        }
+    }
+
+    fn close_for_drain(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.backend.close_in_background()
+    }
+
+    fn output_ended(&mut self) -> bool {
+        self.conout.is_closed()
+    }
+}
+
 fn with_key(mut event: Event, key: usize) -> Event {
     event.key = key;
     event
@@ -106,16 +124,6 @@ impl EventedReadWrite for Pty {
     #[inline]
     fn writer(&mut self) -> &mut Self::Writer {
         &mut self.conin
-    }
-}
-
-impl EventedPty for Pty {
-    fn next_child_event(&mut self) -> Option<ChildEvent> {
-        match self.child_watcher.event_rx().try_recv() {
-            Ok(ev) => Some(ev),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(ChildEvent::Exited(None)),
-        }
     }
 }
 

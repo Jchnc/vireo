@@ -54,6 +54,7 @@ mod manage;
 mod menu_bar;
 mod nav;
 mod navigate;
+mod offline_tabs;
 mod onboarding;
 mod operations;
 mod outline;
@@ -330,6 +331,8 @@ pub struct Workspace {
     remote_status: Option<String>,
     /// The saved connections: their view in the sidebar and how each stands.
     remote: connections::RemoteState,
+    /// The tabs of files on hosts that are not connected, which wait for them.
+    offline: offline_tabs::OfflineTabs,
     extensions_ui: extension_manager::ExtensionsState,
     /// The developer panel of frame times and the like, while it is shown.
     perf_overlay: Option<Entity<PerfOverlay>>,
@@ -448,6 +451,7 @@ impl Workspace {
             commit_columns: CommitColumns::default(),
             remote_status: None,
             remote: Self::new_remote(window, cx),
+            offline: offline_tabs::OfflineTabs::default(),
             extensions_ui: Self::new_extensions(window, cx),
             perf_overlay: None,
             _search_events: search_events,

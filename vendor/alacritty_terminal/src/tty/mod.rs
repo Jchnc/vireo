@@ -94,6 +94,17 @@ pub trait EventedPty: EventedReadWrite {
     ///
     /// Returns `Some(event)` on success, or `None` if there are no events to retrieve.
     fn next_child_event(&mut self) -> Option<ChildEvent>;
+
+    /// Closes the pseudoconsole, which ends its child and makes the system flush what the child
+    /// printed to the output pipe, and returns the thread that does it. The caller reads until
+    /// [`output_ended`](Self::output_ended) before it joins that thread: the close waits for the
+    /// output to be read.
+    #[cfg(windows)]
+    fn close_for_drain(&mut self) -> Option<std::thread::JoinHandle<()>>;
+
+    /// Whether the output pipe has ended, so that what is left to read is all there will be.
+    #[cfg(windows)]
+    fn output_ended(&mut self) -> bool;
 }
 
 /// Setup environment variables.

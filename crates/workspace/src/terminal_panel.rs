@@ -179,6 +179,10 @@ pub(crate) struct TerminalPanel {
     hover: Option<HoverLink>,
     /// The find bar, while it is open.
     find: Option<FindBar>,
+    /// Whether the panel is the one that putting the window's layout back made, with its one shell
+    /// not typed into since: where that shell runs is no choice of the person's yet, so it follows
+    /// the folder the window opens, which may be on a host.
+    fresh: bool,
     /// Scrolls the shells' chips in the header when there are more than fit.
     chips: ScrollHandle,
     /// The active shell and its label when the chips were last scrolled to show it, so that
@@ -217,6 +221,7 @@ impl TerminalPanel {
             },
             hosts,
             settings,
+            fresh: false,
             focus_handle: cx.focus_handle(),
             grid_bounds: Rc::new(Cell::new(None)),
             metrics: Metrics::measure(family, font_size, window),
@@ -278,8 +283,45 @@ impl TerminalPanel {
         }
     }
 
+    /// Notes that putting the window's layout back made this panel, with one shell nobody asked
+    /// for: see [`TerminalPanel::follow_folder`].
+    pub(crate) fn restored(&mut self) {
+        self.fresh = true;
+    }
+
+    /// Moves the one shell of a panel that putting the layout back made, which nobody has typed
+    /// into, to the folder `dir` when that is on a host: the layout is put back before a folder
+    /// of a host is, which takes a connection, and the shell it started was for this computer.
+    /// Shells the person started, or used, stay where they are.
+    pub(crate) fn follow_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let plain = |session: &Session| {
+            session.started.is_none()
+                && session.task.is_none()
+                && session.label.is_none()
+                && session.log.is_none()
+        };
+        if !self.fresh || self.sessions.len() != 1 || !plain(&self.sessions[0]) {
+            return;
+        }
+        let options = TerminalOptions {
+            working_dir: Some(dir.clone()),
+            ..self.session_options()
+        };
+        if self.host_for(&options).is_none() {
+            return;
+        }
+        self.options.working_dir = Some(dir);
+        let fresh = self.spawn_with(&options, cx);
+        // The shell this computer started goes away with the session that held it.
+        self.sessions[0] = fresh;
+        self.active = 0;
+        self.refresh_find(true, cx);
+        cx.notify();
+    }
+
     /// Starts another shell and shows it.
     pub(crate) fn add_session(&mut self, cx: &mut Context<Self>) {
+        self.fresh = false;
         let session = self.spawn(cx);
         self.sessions.push(session);
         self.active = self.sessions.len() - 1;
@@ -290,6 +332,7 @@ impl TerminalPanel {
     /// Starts another shell in `dir` and shows it. Shells started later
     /// still begin in the panel's own folder.
     pub(crate) fn add_session_in(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.fresh = false;
         let options = TerminalOptions {
             working_dir: Some(dir),
             ..self.session_options()
@@ -643,6 +686,8 @@ impl TerminalPanel {
         if !self.focus_handle.is_focused(window) {
             return;
         }
+        // The shell is typed into from here on, so it stays where it is.
+        self.fresh = false;
         if self.find_key(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -875,9 +920,10 @@ impl TerminalPanel {
 
     /// The header: the panel's tabs, and, as far as the width allows, the chips of the shells and
     /// the buttons that start, restart and kill one, see [`Level`].
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let labels = session_labels(&self.sessions);
-        let level = Level::of(self.width.get());
+        let tabs = bottom_tabs::tabs_width(self.problem_count, window, cx);
+        let level = Level::of(self.width.get(), tabs);
         let extra = match level {
             Level::Overflow => self.overflow_button(&labels, cx),
             Level::Strip | Level::Sessions => {
@@ -1244,7 +1290,7 @@ impl Render for TerminalPanel {
                 }
             }))
             .child(header::measure(self.width.clone(), cx.entity_id()))
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .child(
                 div()
                     .id("terminal-body")

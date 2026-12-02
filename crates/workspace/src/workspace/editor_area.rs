@@ -265,10 +265,13 @@ fn render_body(
         Some(key @ TabKey::Browser(_)) => workspace
             .browser_for(*key)
             .map(|view| view.clone().into_any_element()),
-        Some(key) => workspace
-            .editor_for(*key)
-            .cloned()
-            .map(|editor| render_editor(workspace, &editor, focused, width, cx)),
+        Some(key) => workspace.editor_for(*key).cloned().map(|editor| {
+            if workspace.is_offline(editor.entity_id()) {
+                workspace.offline_body(&editor, cx)
+            } else {
+                render_editor(workspace, &editor, focused, width, cx)
+            }
+        }),
         None => None,
     }
     .unwrap_or_else(|| {

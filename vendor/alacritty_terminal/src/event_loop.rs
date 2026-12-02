@@ -172,23 +172,41 @@ where
         Ok(processed)
     }
 
-    /// Reads what the pseudoterminal still hands over after its child ended, until nothing has
-    /// come for a while. ConPTY passes on the last output of a child some time after the child
-    /// exited, and later still when the machine is busy, so one read right after the exit can
-    /// miss it.
+    /// Closes the pseudoconsole and reads what the pseudoterminal hands over until its output
+    /// ends. ConPTY passes on the last output of a child some time after the child exited, and
+    /// later still when the machine is busy, so no wait is long enough to be sure it all came;
+    /// the end of the pipe, which the system closes once it has flushed the last of it, is.
+    /// The close waits for the output to be read, so it is done on another thread while this
+    /// one reads.
     #[cfg(windows)]
-    fn drain_until_quiet(&mut self, state: &mut State, buf: &mut [u8], pipe: &mut Option<File>) {
-        const QUIET: Duration = Duration::from_millis(300);
-        const STEP: Duration = Duration::from_millis(20);
-        const LIMIT: Duration = Duration::from_secs(5);
+    fn drain_to_end(&mut self, state: &mut State, buf: &mut [u8], pipe: &mut Option<File>) {
+        const STEP: Duration = Duration::from_millis(2);
+        // A shell that never lets go does not keep the window waiting for ever.
+        const LIMIT: Duration = Duration::from_secs(10);
 
+        let closing = self.pty.close_for_drain();
         let started = Instant::now();
-        let mut last_data = started;
-        while last_data.elapsed() < QUIET && started.elapsed() < LIMIT {
-            std::thread::sleep(STEP);
-            if matches!(self.pty_read(state, buf, pipe.as_mut()), Ok(read) if read > 0) {
-                last_data = Instant::now();
+        loop {
+            // Whether the end was there before the read, which then took all that came before it.
+            let ended = self.pty.output_ended();
+            let read = self.pty_read(state, buf, pipe.as_mut());
+            match read {
+                Ok(read) if read > 0 => continue,
+                // The reader of the pseudoterminal failed: there is no more to wait for.
+                Err(_) => break,
+                Ok(_) => {},
             }
+            if ended {
+                break;
+            }
+            if started.elapsed() >= LIMIT {
+                log::warn!("the pseudoconsole did not end its output in {LIMIT:?}");
+                return;
+            }
+            std::thread::sleep(STEP);
+        }
+        if let Some(closing) = closing {
+            let _ = closing.join();
         }
     }
 
@@ -272,6 +290,10 @@ where
 
                 // Handle channel events, if there are any.
                 if !self.drain_recv_channel(&mut state) {
+                    // Closing the pseudoconsole after this waits for its output to be read, which
+                    // nothing does once the loop is gone.
+                    #[cfg(windows)]
+                    self.drain_to_end(&mut state, &mut buf, &mut pipe);
                     break;
                 }
 
@@ -285,9 +307,10 @@ where
                                     self.event_proxy.send_event(Event::ChildExit(status));
                                 }
                                 if self.drain_on_exit {
-                                    let _ = self.pty_read(&mut state, &mut buf, pipe.as_mut());
                                     #[cfg(windows)]
-                                    self.drain_until_quiet(&mut state, &mut buf, &mut pipe);
+                                    self.drain_to_end(&mut state, &mut buf, &mut pipe);
+                                    #[cfg(not(windows))]
+                                    let _ = self.pty_read(&mut state, &mut buf, pipe.as_mut());
                                 }
                                 self.terminal.lock().exit();
                                 self.event_proxy.send_event(Event::Wakeup);

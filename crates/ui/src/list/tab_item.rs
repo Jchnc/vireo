@@ -16,6 +16,7 @@ use super::delegate_element;
 use crate::FileIcon;
 use crate::form::{FieldSize, IconButton};
 use crate::loading::Spinner;
+use crate::tip::{self, Tip};
 use crate::zoom::{crisp, zoomed};
 
 /// Name of the group the close button appears with.
@@ -56,6 +57,8 @@ pub const PILL_RADIUS: f32 = 5.0;
 
 /// Maximum width of a pill or compact tab, past which its label is cut off.
 const PILL_MAX_WIDTH: f32 = 240.0;
+/// The least a pill gives its width up to: its padding and the start of its label.
+const PILL_MIN_WIDTH: f32 = 44.0;
 
 /// Corner radius of the top of a compact tab.
 pub const COMPACT_RADIUS: f32 = 6.0;
@@ -369,6 +372,7 @@ pub struct TabItem {
     file_icon: Option<FileIcon>,
     favicon: Option<Arc<Image>>,
     busy: bool,
+    tip: Option<Tip>,
     on_close: Option<CloseHandler>,
 }
 
@@ -394,6 +398,7 @@ impl TabItem {
             file_icon: None,
             favicon: None,
             busy: false,
+            tip: None,
             on_close: None,
         }
     }
@@ -450,6 +455,14 @@ impl TabItem {
         self
     }
 
+    /// What a tip says when the pointer rests on the tab, which a pill needs when its label is cut
+    /// off to fit.
+    #[must_use]
+    pub fn tip(mut self, tip: impl Into<Tip>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
     /// Draws the tab as the one showing.
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
@@ -499,7 +512,7 @@ impl TabItem {
 }
 
 impl RenderOnce for TabItem {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let tones = Tones {
             foreground: theme.foreground,
@@ -581,7 +594,8 @@ impl RenderOnce for TabItem {
         let mark = (shape == TabShape::Row && selected).then(|| row_mark(look.border));
         let cap = (shape == TabShape::Compact && look.cap.a > 0.0).then(|| cap(look.cap));
         let leading = leading(self.busy, self.favicon, self.icon, icon_color);
-        base.children(leading)
+        let tab = base
+            .children(leading)
             .child(match shape {
                 TabShape::Chip | TabShape::Pill | TabShape::Compact => {
                     label.overflow_hidden().text_ellipsis()
@@ -599,7 +613,11 @@ impl RenderOnce for TabItem {
                 el.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                     handler(&(), window, cx);
                 })
-            })
+            });
+        match self.tip {
+            Some(tip) => tip::attach(tab, &self.id, tip, window, cx),
+            None => tab,
+        }
     }
 }
 
@@ -704,7 +722,11 @@ fn shaped(
             .gap_1()
             .rounded(theme.radius)
             .text_size(zoomed(12.0)),
+        // A pill gives up width before it is cut off, and shows what is left with an ellipsis.
         TabShape::Pill => base
+            .flex_shrink(1.0)
+            // Without a width of its own to give up to, a pill is as wide as its whole label.
+            .min_w(zoomed(PILL_MIN_WIDTH))
             .h(crisp(PILL_HEIGHT))
             .max_w(zoomed(PILL_MAX_WIDTH))
             .pl(zoomed(7.0))

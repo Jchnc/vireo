@@ -54,7 +54,29 @@ struct Retrying {
     _tries: Task<()>,
 }
 
+/// How things stand with a saved connection, for what shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Standing {
+    /// No attempt is on and the last one did not fail.
+    Idle,
+    /// Being signed in to.
+    Connecting,
+    /// The last attempt failed, with why.
+    Failed(String),
+}
+
 impl RemoteState {
+    /// How things stand with the saved connection `id`.
+    pub(super) fn standing_of(&self, id: &str) -> Standing {
+        if self.connecting.contains(id) {
+            Standing::Connecting
+        } else {
+            self.failed
+                .get(id)
+                .map_or(Standing::Idle, |reason| Standing::Failed(reason.clone()))
+        }
+    }
+
     /// The tries to get `session` back, when there are some.
     fn retry_of(&self, session: &Session) -> Option<&Retrying> {
         self.retrying
@@ -521,6 +543,7 @@ impl Workspace {
             terminal.update(cx, |panel, cx| panel.host_reconnected(lost, cx));
         }
         self.remote_projects_changed(cx);
+        self.resume_offline_tabs(window, cx);
     }
 
     /// Lets go of the tries to get lost connections back, for the person has taken over.
