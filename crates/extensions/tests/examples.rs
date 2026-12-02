@@ -124,7 +124,11 @@ let x = 1; // FIXME wrong
     });
 }
 
-/// The widgets of the `Decorate` an editor of `file` got, with what each was drawn as.
+const PREVIEWS: &str = "vireo.inline-previews";
+
+/// The widgets of the `Decorate` the previews put on an editor of `file`, with what each was
+/// drawn as. The other examples decorate the same files, and the one that speaks last must not
+/// stand for the previews: `margin-notes` sends an empty list for every file.
 fn widget_trees(
     received: &mpsc::Receiver<Request>,
     file: &str,
@@ -145,8 +149,10 @@ fn widget_trees(
             .expect("a request")
         {
             Request::Decorate {
-                file: at, items, ..
-            } if at == file => {
+                extension,
+                file: at,
+                items,
+            } if extension == PREVIEWS && at == file => {
                 views = items
                     .iter()
                     .filter_map(|mark| match &mark.kind {
