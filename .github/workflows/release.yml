@@ -227,10 +227,12 @@ jobs:
             $stderr = Join-Path $env:RUNNER_TEMP "command-err.txt"
             $run = Start-Process -FilePath $command -ArgumentList $Arguments -Wait -NoNewWindow -PassThru `
               -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            # An empty file reads as $null, which even a [string] cast leaves null; the quotes
+            # make it empty text.
             return [pscustomobject]@{
               Code = $run.ExitCode
-              Out = ([string](Get-Content $stdout -Raw)).Trim()
-              Err = ([string](Get-Content $stderr -Raw)).Trim()
+              Out = "$(Get-Content $stdout -Raw)".Trim()
+              Err = "$(Get-Content $stderr -Raw)".Trim()
             }
           }
           $run = Invoke-Vireo @("--version")
