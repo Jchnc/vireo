@@ -264,6 +264,13 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         &["High Contrast Dark", "High Contrast Light"],
     ),
     themes(
+        "vireo.one",
+        "One Themes",
+        "One Dark and One Light, in the colors of Atom's One themes.",
+        false,
+        &["One Dark", "One Light"],
+    ),
+    themes(
         "vireo.themes",
         "Vireo Themes",
         "Vireo Dark and Vireo Light, the colors Vireo comes with. They are what Vireo shows for \

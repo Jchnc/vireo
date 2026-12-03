@@ -41,6 +41,8 @@ fn builtins_are_registered_and_default_per_appearance() {
             "GitHub Light",
             "High Contrast Dark",
             "High Contrast Light",
+            "One Dark",
+            "One Light",
             "Vireo Dark",
             "Vireo Light",
         ]
@@ -168,6 +170,20 @@ fn palette_themes_paint_with_the_colors_of_their_source() {
             "#1e1e2e",
             "#cdd6f4",
             "#cba6f7",
+        ),
+        (
+            "One Dark",
+            Appearance::Dark,
+            "#282c34",
+            "#abb2bf",
+            "#c678dd",
+        ),
+        (
+            "One Light",
+            Appearance::Light,
+            "#fafafa",
+            "#383a42",
+            "#a626a4",
         ),
     ] {
         let theme = registry.get(name).expect("bundled");
