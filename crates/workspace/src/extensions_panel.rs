@@ -345,9 +345,7 @@ impl ExtensionsPanel {
             );
         }
         if none_installed {
-            rows.push(Row::Hint(
-                "Nothing installed yet. Install an extension from a file or a folder, or write                  your own.",
-            ));
+            rows.push(Row::Hint("Nothing installed yet."));
         }
         let builtin: Vec<Item> = extensions::builtin_items(cx)
             .into_iter()
@@ -681,7 +679,10 @@ impl ExtensionsPanel {
                     }))
                     .into_any_element()
             }
-            Row::Hint(text) => div().px_2().child(EmptyNote::new(*text)).into_any_element(),
+            Row::Hint(text) => div()
+                .px_2()
+                .child(EmptyNote::new(*text).single_line())
+                .into_any_element(),
             Row::UpdateAll(count) => {
                 LinkButton::new("extensions-update-all", format!("Update all ({count})"))
                     .icon(IconName::Download)
