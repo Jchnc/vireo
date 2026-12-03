@@ -554,3 +554,95 @@ fn example_light_theme_loads() {
     let harbor = registry.get("Harbor").expect("loaded");
     assert_eq!(harbor.appearance, Appearance::Light);
 }
+
+#[test]
+fn a_disabled_theme_leaves_the_list_and_comes_back() {
+    let mut registry = ThemeRegistry::with_builtins();
+    registry.set_disabled(&["GitHub Dark", "GitHub Light"]);
+    assert_eq!(
+        registry.names().collect::<Vec<_>>(),
+        ["Vireo Dark", "Vireo Light"]
+    );
+    assert!(registry.get("GitHub Dark").is_none());
+    assert!(registry.get("Vireo Dark").is_some());
+    registry.set_disabled(&[]);
+    assert_eq!(registry.names().count(), 4);
+    assert!(registry.get("GitHub Dark").is_some());
+}
+
+#[test]
+fn the_defaults_cannot_be_disabled() {
+    let mut registry = ThemeRegistry::with_builtins();
+    registry.set_disabled(&["Vireo Dark", "Vireo Light", "GitHub Light"]);
+    assert_eq!(
+        registry.names().collect::<Vec<_>>(),
+        ["GitHub Dark", "Vireo Dark", "Vireo Light"]
+    );
+    assert_eq!(registry.default_for(Appearance::Dark).name, "Vireo Dark");
+    assert_eq!(registry.default_for(Appearance::Light).name, "Vireo Light");
+    assert!(registry.get("Vireo Dark").is_some());
+}
+
+#[test]
+fn a_theme_can_extend_one_that_is_disabled() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "mine.toml",
+        "name = \"Mine\"
+extends = \"GitHub Dark\"
+",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    registry.set_disabled(&["GitHub Dark"]);
+    let errors = registry.load_dir(dir.path());
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(registry.get("Mine").is_some());
+    assert!(registry.get("GitHub Dark").is_none());
+}
+
+#[test]
+fn a_disabled_name_cannot_be_taken_by_a_theme_of_the_user() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "copy.toml",
+        &DARK_SOURCE.replace("name = \"Vireo Dark\"", "name = \"GitHub Dark\""),
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    registry.set_disabled(&["GitHub Dark"]);
+    let errors = registry.load_dir(dir.path());
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(errors[0].source, ThemeError::DuplicateName(_)));
+}
+
+#[test]
+fn a_theme_that_was_left_out_is_replaced_by_the_default_for_the_appearance() {
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(
+        registry
+            .replacement_for("GitHub Dark", Appearance::Dark)
+            .is_none()
+    );
+    registry.set_disabled(&["GitHub Dark"]);
+    assert_eq!(
+        registry
+            .replacement_for("GitHub Dark", Appearance::Dark)
+            .map(|theme| theme.name.as_str()),
+        Some("Vireo Dark")
+    );
+    assert_eq!(
+        registry
+            .replacement_for("GitHub Dark", Appearance::Light)
+            .map(|theme| theme.name.as_str()),
+        Some("Vireo Light")
+    );
+    // A theme that is not there at all is replaced as well.
+    assert!(registry.replacement_for("Gone", Appearance::Dark).is_some());
+    // What is still listed stays.
+    assert!(
+        registry
+            .replacement_for("GitHub Light", Appearance::Dark)
+            .is_none()
+    );
+}

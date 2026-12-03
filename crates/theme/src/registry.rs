@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +26,10 @@ pub struct ThemeRegistry {
     entries: BTreeMap<String, Entry>,
     dark: Arc<Theme>,
     light: Arc<Theme>,
+    /// Themes that are registered and left out of the list, because the extension that holds
+    /// them is switched off. They stay in `entries`, so that a theme that extends one still
+    /// loads.
+    disabled: BTreeSet<String>,
 }
 
 impl ThemeRegistry {
@@ -41,7 +45,19 @@ impl ThemeRegistry {
             entries,
             dark: dark.theme,
             light: light.theme,
+            disabled: BTreeSet::new(),
         }
+    }
+
+    /// Leaves the themes called `names` out of the list, in place of the ones left out before:
+    /// [`get`](Self::get) does not find them and [`names`](Self::names) does not list them. The
+    /// defaults for the two appearances cannot be left out, so there is always a theme to show.
+    pub fn set_disabled(&mut self, names: &[&str]) {
+        self.disabled = names
+            .iter()
+            .filter(|name| **name != self.dark.name && **name != self.light.name)
+            .map(|name| (*name).to_owned())
+            .collect();
     }
 
     /// Loads every `*.toml` file in `dir`, replacing themes previously loaded from it.
@@ -108,6 +124,9 @@ impl ThemeRegistry {
 
     /// Theme with the given name.
     pub fn get(&self, name: &str) -> Option<&Arc<Theme>> {
+        if self.disabled.contains(name) {
+            return None;
+        }
         self.entries.get(name).map(|entry| &entry.theme)
     }
 
@@ -121,7 +140,19 @@ impl ThemeRegistry {
 
     /// Names of all registered themes in alphabetical order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.entries.keys().map(String::as_str)
+        self.entries
+            .keys()
+            .filter(|name| !self.disabled.contains(*name))
+            .map(String::as_str)
+    }
+
+    /// The theme to show in place of the one called `name` when `name` is not in the list, such
+    /// as one that was showing when it was left out: the default for `appearance`. `None` when
+    /// `name` is in the list and can go on showing.
+    pub fn replacement_for(&self, name: &str, appearance: Appearance) -> Option<&Arc<Theme>> {
+        self.get(name)
+            .is_none()
+            .then(|| self.default_for(appearance))
     }
 
     /// Built-in theme for the given appearance.

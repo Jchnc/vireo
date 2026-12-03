@@ -5,7 +5,11 @@ use std::{
     sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
-use crate::{bundled, language::Language, spec::LanguageSpec};
+use crate::{
+    bundled,
+    language::Language,
+    spec::{Grammar, LanguageSpec, Queries},
+};
 
 /// What an extension adds to the languages: a language of its own, or more for
 /// one that exists, whether Vireo ships it or another extension adds it.
@@ -15,6 +19,33 @@ pub struct Contribution {
     pub owner: String,
     /// The language. With the name of one that exists it extends that one.
     pub spec: LanguageSpec,
+}
+
+/// What a contribution does to the language of Vireo that has its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundledEffect {
+    /// The name of the language of Vireo.
+    pub language: String,
+    /// Whether the contribution replaces the grammar and the queries of the language, which it
+    /// does when it brings a grammar of its own, or only adds to them.
+    pub replaces: bool,
+}
+
+/// What `spec`, as a contribution, does to the bundled language it names, if it names one.
+/// [`LanguageRegistry::configure`] does the same, so a page can say before the registry has.
+pub fn bundled_effect(spec: &LanguageSpec) -> Option<BundledEffect> {
+    let language = bundled::find(&spec.name)?;
+    Some(BundledEffect {
+        language: language.to_owned(),
+        replaces: spec.grammar.is_some(),
+    })
+}
+
+/// The description of every language Vireo ships, hidden ones included, in the order of
+/// [`LanguageRegistry::names`]: what the registry starts from, before an extension or the user
+/// changes it.
+pub fn bundled_specs() -> Vec<LanguageSpec> {
+    bundled::specs()
 }
 
 struct State {
@@ -135,15 +166,26 @@ impl LanguageRegistry {
     }
 
     /// Takes what extensions contribute, in place of what was contributed
-    /// before. A contribution that names a language that exists extends it:
+    /// before; see [`configure`](Self::configure).
+    pub fn set_contributions(&self, contributions: Vec<Contribution>) {
+        self.configure(&[], contributions);
+    }
+
+    /// Takes what extensions contribute, in place of what was contributed
+    /// before, and leaves out the bundled languages named in `disabled`, which
+    /// files then do not get unless an extension provides them.
+    ///
+    /// A contribution that names a language that exists extends it:
     /// its associations and queries come after the ones it has, and its
     /// comment delimiters and typing rules replace them where it sets them.
-    /// Any other is a language of its own.
+    /// When it brings a grammar of its own for a bundled language, that grammar
+    /// and its queries take the place of the bundled ones, which are written
+    /// for another grammar. Any other contribution is a language of its own.
     ///
     /// A language whose description and files did not change keeps its value,
     /// and with it the grammar and queries it compiled; the others are made
     /// anew, so a document that holds one has to take the new one.
-    pub fn set_contributions(&self, contributions: Vec<Contribution>) {
+    pub fn configure(&self, disabled: &[&str], contributions: Vec<Contribution>) {
         let mut state = self
             .inner
             .state
@@ -151,6 +193,11 @@ impl LanguageRegistry {
             .unwrap_or_else(PoisonError::into_inner);
         let mut specs: Vec<(LanguageSpec, bool)> = bundled::specs()
             .into_iter()
+            .filter(|spec| {
+                !disabled
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&spec.name))
+            })
             .map(|spec| (spec, false))
             .collect();
         for Contribution { spec, .. } in contributions {
@@ -159,6 +206,10 @@ impl LanguageRegistry {
                 .find(|(have, _)| answers_to(have, &spec.name))
             {
                 Some((have, touched)) => {
+                    if spec.grammar.is_some() && matches!(have.grammar, Some(Grammar::Native(_))) {
+                        have.grammar = None;
+                        have.queries = Queries::default();
+                    }
                     have.extend(spec);
                     *touched = true;
                 }
@@ -477,6 +528,16 @@ mod tests {
         registry
     }
 
+    /// A registry of its own with the bundled languages `disabled` left out.
+    fn without(disabled: &[&str], contributions: Vec<Contribution>) -> LanguageRegistry {
+        let inner: &'static RegistryInner = Box::leak(Box::new(RegistryInner {
+            state: RwLock::new(State::bundled()),
+        }));
+        let registry = LanguageRegistry { inner };
+        registry.configure(disabled, contributions);
+        registry
+    }
+
     fn contribution(owner: &str, spec: LanguageSpec) -> Contribution {
         Contribution {
             owner: owner.to_owned(),
@@ -587,5 +648,140 @@ mod tests {
             &bundled,
             &registry.by_name("rust").expect("bundled")
         ));
+    }
+
+    #[test]
+    fn a_disabled_bundled_language_is_gone_with_its_names_and_rules() {
+        let registry = without(&["Rust", "markdown", "Markdown Inline"], Vec::new());
+        assert!(registry.for_path(Path::new("main.rs"), None).is_none());
+        assert!(registry.by_name("rust").is_none());
+        assert!(registry.by_name("rs").is_none());
+        assert!(registry.by_name("Markdown").is_none());
+        assert!(registry.by_name("markdown_inline").is_none());
+        assert!(registry.names().iter().all(|name| name != "Rust"));
+        // What is not disabled is as it was.
+        assert_eq!(
+            registry
+                .for_path(Path::new("a.py"), None)
+                .map(|l| l.name().to_owned())
+                .as_deref(),
+            Some("Python")
+        );
+        assert_eq!(registry.names().len(), 28);
+        assert!(registry.for_path(Path::new("a.md"), None).is_none());
+    }
+
+    #[test]
+    fn enabling_a_language_again_brings_it_back_and_keeps_the_others() {
+        let registry = without(&["Rust"], Vec::new());
+        let python = registry.by_name("python").expect("bundled");
+        registry.configure(&[], Vec::new());
+        assert!(registry.for_path(Path::new("main.rs"), None).is_some());
+        assert_eq!(registry.names().len(), 30);
+        // The languages that stayed are not made again, so what they compiled is kept.
+        assert!(Arc::ptr_eq(
+            &python,
+            &registry.by_name("python").expect("bundled")
+        ));
+    }
+
+    #[test]
+    fn a_disabled_language_that_an_extension_names_is_the_extensions_own() {
+        let mut spec = named("Rust");
+        spec.extensions.push(Cow::Borrowed("rsx"));
+        let registry = without(&["Rust"], vec![contribution("test.rust", spec)]);
+        let found = registry
+            .for_path(Path::new("a.rsx"), None)
+            .expect("the extension provides it");
+        assert_eq!(found.name(), "Rust");
+        // Nothing of the bundled language is left: not its file extension, not its grammar.
+        assert!(registry.for_path(Path::new("main.rs"), None).is_none());
+        assert!(!found.has_grammar());
+    }
+
+    fn wasm_grammar() -> Grammar {
+        Grammar::Wasm {
+            path: std::path::PathBuf::from("no/such/grammar.wasm"),
+            symbol: None,
+        }
+    }
+
+    #[test]
+    fn a_contribution_with_a_grammar_replaces_the_bundled_grammar_and_queries() {
+        let mut spec = named("rust");
+        spec.grammar = Some(wasm_grammar());
+        spec.extensions.push(Cow::Borrowed("rsx"));
+        spec.queries
+            .highlights
+            .push(Source::Static("(identifier) @variable"));
+        let registry = contributed(vec![contribution("test.rust", spec)]);
+        let found = registry
+            .for_path(Path::new("a.rsx"), None)
+            .expect("associated");
+        assert_eq!(found.name(), "Rust");
+        assert_eq!(found.spec().grammar, Some(wasm_grammar()));
+        // The bundled queries were written for the bundled grammar, so they are not kept.
+        assert_eq!(
+            found.queries().highlights,
+            [Source::Static("(identifier) @variable")]
+        );
+        // The language is still the one Vireo has: files, names and comments stay.
+        assert!(registry.for_path(Path::new("main.rs"), None).is_some());
+        assert!(registry.by_name("rs").is_some());
+        assert_eq!(found.line_comment(), Some("// "));
+    }
+
+    #[test]
+    fn a_second_extension_with_a_grammar_does_not_take_the_first_ones_place() {
+        let mut first = named("Rust");
+        first.grammar = Some(wasm_grammar());
+        first.queries.highlights.push(Source::Static("(a) @one"));
+        let mut second = named("Rust");
+        second.grammar = Some(Grammar::Wasm {
+            path: std::path::PathBuf::from("other.wasm"),
+            symbol: None,
+        });
+        second.queries.highlights.push(Source::Static("(b) @two"));
+        let registry = contributed(vec![
+            contribution("test.first", first),
+            contribution("test.second", second),
+        ]);
+        let found = registry.by_name("rust").expect("bundled");
+        assert_eq!(found.spec().grammar, Some(wasm_grammar()));
+        assert_eq!(
+            found.queries().highlights,
+            [Source::Static("(a) @one"), Source::Static("(b) @two")]
+        );
+    }
+
+    #[test]
+    fn what_a_contribution_does_to_a_bundled_language_is_known_without_a_registry() {
+        let mut adds = named("MAKE");
+        adds.extensions.push(Cow::Borrowed("vtmake"));
+        assert_eq!(
+            bundled_effect(&adds),
+            Some(BundledEffect {
+                language: "Makefile".to_owned(),
+                replaces: false
+            })
+        );
+        let mut replaces = named("rs");
+        replaces.grammar = Some(wasm_grammar());
+        assert_eq!(
+            bundled_effect(&replaces),
+            Some(BundledEffect {
+                language: "Rust".to_owned(),
+                replaces: true
+            })
+        );
+        assert_eq!(bundled_effect(&named("Vireotest Zeta")), None);
+    }
+
+    #[test]
+    fn the_bundled_specs_are_the_languages_the_registry_starts_from() {
+        let specs = bundled_specs();
+        assert_eq!(specs.len(), 31);
+        assert_eq!(specs.iter().filter(|spec| spec.hidden).count(), 1);
+        assert_eq!(specs[0].name, "Rust");
     }
 }

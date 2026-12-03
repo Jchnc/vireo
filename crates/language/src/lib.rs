@@ -35,7 +35,7 @@ pub use language::{Language, LanguageError};
 pub use outline::{OutlineItem, OutlineKind};
 pub use problems::{LoadProblem, ProblemKind, set_problem_sink};
 pub use query::QueryCompileError;
-pub use registry::{Contribution, LanguageRegistry};
+pub use registry::{BundledEffect, Contribution, LanguageRegistry, bundled_effect, bundled_specs};
 pub use runnables::{Runnable, RunnableKind, is_debuggable, scan};
 pub use spec::{Grammar, LanguageSpec, Queries, QueryKind, Source};
 pub use syntax::{MAX_PARSE_BYTES, Syntax};

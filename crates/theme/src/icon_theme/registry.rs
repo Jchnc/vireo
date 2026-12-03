@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,6 +29,10 @@ struct Entry {
 /// Built-in and user icon themes by name.
 pub struct IconThemeRegistry {
     entries: BTreeMap<String, Entry>,
+    /// Themes that are registered and left out of the list, because the extension that holds
+    /// them is switched off. They stay in `entries`, so that a theme that extends one still
+    /// loads.
+    disabled: BTreeSet<String>,
 }
 
 impl IconThemeRegistry {
@@ -44,6 +48,7 @@ impl IconThemeRegistry {
     pub fn with_builtins() -> Self {
         let mut registry = Self {
             entries: BTreeMap::new(),
+            disabled: BTreeSet::new(),
         };
         for theme in bundled::THEMES {
             let source = read_source(theme.json, &Bundled(theme.svgs))
@@ -151,12 +156,29 @@ impl IconThemeRegistry {
 
     /// The theme called `name`.
     pub fn get(&self, name: &str) -> Option<&Arc<IconTheme>> {
+        if self.disabled.contains(name) {
+            return None;
+        }
         self.entries.get(name).map(|entry| &entry.theme)
     }
 
     /// Names of all registered themes in alphabetical order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.entries.keys().map(String::as_str)
+        self.entries
+            .keys()
+            .filter(|name| !self.disabled.contains(*name))
+            .map(String::as_str)
+    }
+
+    /// Leaves the themes called `names` out of the list, in place of the ones left out before:
+    /// [`get`](Self::get) does not find them and [`names`](Self::names) does not list them. The
+    /// [default](Self::DEFAULT) cannot be left out, so there is always a theme to show.
+    pub fn set_disabled(&mut self, names: &[&str]) {
+        self.disabled = names
+            .iter()
+            .filter(|name| **name != Self::DEFAULT)
+            .map(|name| (*name).to_owned())
+            .collect();
     }
 }
 

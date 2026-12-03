@@ -61,8 +61,9 @@ pub use theme::{
     ActiveVireoTheme, FontOverrides, MIN_WINDOW_WIDTH, apply_theme, color, window_background,
 };
 pub use theme_state::{
-    active_theme_name, install_themes, save_theme, saved_theme, select_default_theme, select_theme,
-    set_font_overrides, set_zoom, theme_named, theme_names, update_themes,
+    active_theme_name, install_themes, replace_missing_theme, save_theme, saved_theme,
+    select_default_theme, select_theme, set_font_overrides, set_zoom, theme_named, theme_names,
+    update_themes,
 };
 
 use gpui_kit::{App, Application};
