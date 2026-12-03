@@ -37,6 +37,9 @@ pub const HELPER_FLAG: &str = "--apply-update";
 /// The suffix of a file moved out of the way.
 const BACKUP_SUFFIX: &str = ".vireo-old";
 
+/// The folder of a copy on Windows, beside the program, that holds the console launcher.
+const LAUNCHER_DIR: &str = "bin";
+
 /// The folder inside the copy where an update is unpacked.
 const STAGING_DIR: &str = ".vireo-update";
 
@@ -483,9 +486,20 @@ pub fn take_failure(log: &Path) -> Option<String> {
 
 /// Removes what an update that was cut short left in `install_dir`: backups
 /// and unpacked files. Call it as Vireo starts.
+///
+/// On Windows that includes the backup of the console launcher in `bin`, which a terminal that
+/// was still running it when the update was done kept from being removed then.
 pub fn clear_leftovers(install_dir: &Path) {
     let _ = fs::remove_dir_all(install_dir.join(STAGING_DIR));
-    let Ok(entries) = fs::read_dir(install_dir) else {
+    clear_backups(install_dir);
+    if cfg!(windows) {
+        clear_backups(&install_dir.join(LAUNCHER_DIR));
+    }
+}
+
+/// Removes the backups of files that were replaced, directly in `dir`.
+fn clear_backups(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for path in entries.flatten().map(|entry| entry.path()) {
@@ -749,6 +763,30 @@ mod tests {
         );
         assert!(!setup.install.join("vireo.exe.vireo-old").exists());
         assert!(!plan.staged_dir.exists());
+    }
+
+    #[test]
+    fn a_copy_without_the_console_launcher_gets_it_and_one_with_it_gets_the_new_one() {
+        // A portable copy of an earlier release has no `bin` folder at all.
+        let before = setup(
+            &[("vireo.exe", "old"), ("vireo.portable", "")],
+            &[
+                ("vireo.exe", "new"),
+                ("bin/vireo.exe", "launcher"),
+                ("vireo.portable", ""),
+            ],
+        );
+        prepare(&before).expect("a plan").run().expect("a swap");
+        assert_eq!(read(&before.install.join("vireo.exe")), "new");
+        assert_eq!(read(&before.install.join("bin/vireo.exe")), "launcher");
+
+        let after = setup(
+            &[("vireo.exe", "old"), ("bin/vireo.exe", "old launcher")],
+            &[("vireo.exe", "new"), ("bin/vireo.exe", "launcher")],
+        );
+        prepare(&after).expect("a plan").run().expect("a swap");
+        assert_eq!(read(&after.install.join("bin/vireo.exe")), "launcher");
+        assert!(!after.install.join("bin/vireo.exe.vireo-old").exists());
     }
 
     #[test]
@@ -1138,6 +1176,19 @@ mod tests {
         assert!(!setup.install.join("vireo.exe.vireo-old").exists());
         assert!(!setup.install.join("Vireo.app.vireo-old").exists());
         assert!(!setup.install.join(STAGING_DIR).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_backup_of_the_launcher_is_cleared_too() {
+        let setup = setup(
+            &[("vireo.exe", "x"), ("bin/vireo.exe.vireo-old", "o")],
+            &[("vireo.exe", "n")],
+        );
+        copy(&setup.install, &[("bin/vireo.exe", "launcher")]);
+        clear_leftovers(&setup.install);
+        assert!(setup.install.join("bin/vireo.exe").exists());
+        assert!(!setup.install.join("bin/vireo.exe.vireo-old").exists());
     }
 
     #[test]

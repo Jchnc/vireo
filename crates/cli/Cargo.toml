@@ -1,0 +1,31 @@
+[package]
+name = "vireo-cli"
+description = "The command line of Vireo, and the console launcher that Windows needs for it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vireo-launcher"
+path = "src/main.rs"
+
+# What the launcher starts in the tests, in place of the program with its window.
+[[bin]]
+name = "stand-in-app"
+path = "src/bin/stand_in_app.rs"
+test = false
+
+[dependencies]
+thiserror.workspace = true
+vireo-platform.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[lints]
+workspace = true

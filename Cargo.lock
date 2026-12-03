@@ -11106,6 +11106,7 @@ dependencies = [
  "futures",
  "tracing",
  "tracing-subscriber",
+ "vireo-cli",
  "vireo-extensions",
  "vireo-language",
  "vireo-platform",
@@ -11128,6 +11129,16 @@ dependencies = [
  "tracing",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "vireo-cli"
+version = "1.0.1"
+dependencies = [
+ "embed-resource",
+ "tempfile",
+ "thiserror 2.0.21",
+ "vireo-platform",
 ]
 
 [[package]]
@@ -11575,6 +11586,7 @@ dependencies = [
  "tracing",
  "url",
  "vireo-chirp",
+ "vireo-cli",
  "vireo-dap",
  "vireo-editor-core",
  "vireo-editor-view",

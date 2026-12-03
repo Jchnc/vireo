@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 vireo-chirp = { path = "crates/chirp" }
+vireo-cli = { path = "crates/cli" }
 vireo-dap = { path = "crates/dap" }
 vireo-editor-core = { path = "crates/editor-core" }
 vireo-editor-view = { path = "crates/editor-view" }
