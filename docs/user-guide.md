@@ -664,7 +664,7 @@ An icon is the name of an entry of `icons`, or else the name of a Lucide icon th
 
 ## Linux
 
-Vireo runs on Linux (x86_64) on X11 and Wayland, as a preview: it is built and tested there by the same checks as on Windows, but it has had less use. It needs a GPU driver with Vulkan or OpenGL 3.3 (Mesa is enough), and the README of the archive says what else (fontconfig and a font; a Secret Service provider for saved passwords). What works as on Windows is everything the guide describes, with Ctrl as the main key. What differs:
+Vireo runs on Linux (x86_64) on X11 and Wayland. It is built and tested there by the same checks as on Windows, and before a release is published its Debian package and archive are installed, started, updated and removed on Ubuntu 22.04 and 24.04. It needs a GPU driver with Vulkan or OpenGL 3.3 (Mesa is enough), and the README of the archive says what else (fontconfig and a font; a Secret Service provider for saved passwords). What works as on Windows is everything the guide describes, with Ctrl as the main key. What differs:
 
 - **Installing.** On Debian, Ubuntu and their relatives, `sudo apt install ./Vireo-<version>-amd64.deb` installs Vireo with its menu entry and icons, brings the libraries it needs along and puts `vireo` in `/usr/bin`; `sudo apt remove vireo` takes it away again. On other distributions unpack `Vireo-<version>-x86_64-linux.tar.gz` and run its `install.sh` (see [Packaging for Linux](#packaging-for-linux)).
 
@@ -682,7 +682,7 @@ Vireo runs on Linux (x86_64) on X11 and Wayland, as a preview: it is built and t
 
 ## macOS
 
-Vireo runs on Macs with Apple silicon and Intel, from macOS 11, as a preview that was written without a Mac to run it on: CI builds and tests it, and the points below are what was done for the system, not yet what a lot of people have found. Everything the guide describes works, with Cmd where it says Ctrl. What differs:
+Vireo runs on Macs with Apple silicon and Intel, from macOS 11. It is built and tested there by the same checks as on Windows, and before a release is published its disk image is opened, the application installed, started and updated on a Mac with Apple silicon. Everything the guide describes works, with Cmd where it says Ctrl. What differs:
 
 - **Installing and opening it.** Open `Vireo-<version>-macos-arm64.dmg` (`-x64` for Intel) and drag `Vireo.app` onto the Applications link beside it. The application is not signed with an Apple developer certificate or notarized yet. The first time, the system says it cannot check it: on macOS 15 and later, try to open it once and choose Open Anyway in System Settings, Privacy & Security; on macOS 14 and earlier, Control-click it and choose Open. From a terminal, `xattr -dr com.apple.quarantine /Applications/Vireo.app` clears the mark a download leaves. The system asks only once.
 - **The `vireo` command.** Run Shell Command: Install 'vireo' in PATH from the command palette, and `vireo .` or `vireo notes.md` works from any terminal. Vireo writes a small script that starts the program inside the application, to `/usr/local/bin` when you may write there, else to `~/.local/bin` when that folder is on your `PATH`, and otherwise asks for your administrator password once. Shell Command: Uninstall 'vireo' from PATH removes it; a `vireo` that Vireo did not write is never touched. Install it from the copy in Applications, not from the disk image or the folder you downloaded it to.
