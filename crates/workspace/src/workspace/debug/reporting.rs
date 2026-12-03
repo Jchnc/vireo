@@ -44,6 +44,8 @@ struct Reader {
     parser: Box<dyn OutputParser>,
     /// The end of what was printed, which is not a whole line yet.
     partial: String,
+    /// The line the tool's own run ends with, which the program does not print.
+    closing: Option<String>,
 }
 
 impl Reader {
@@ -58,12 +60,16 @@ impl Reader {
         events
     }
 
-    /// The program ended: what is left of its output, and what the parser held back.
+    /// The program ended: what is left of its output, the line the tool's run would have ended
+    /// with, and what the parser held back.
     fn finish(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
         if !self.partial.is_empty() {
             let rest = std::mem::take(&mut self.partial);
             events.extend(self.parser.feed(&rest));
+        }
+        if let Some(closing) = self.closing.take() {
+            events.extend(self.parser.feed(&closing));
         }
         events.extend(self.parser.finish());
         events
@@ -117,6 +123,7 @@ impl Workspace {
             reader: panel.and(runner).map(|runner| Reader {
                 parser: runner.parser(&dir),
                 partial: String::new(),
+                closing: first.closing,
             }),
         });
     }
@@ -198,6 +205,7 @@ mod tests {
         Reader {
             parser: Box::new(Libtest::default()),
             partial: String::new(),
+            closing: None,
         }
     }
 
@@ -248,6 +256,45 @@ mod tests {
                 Some("demo-1a2b".to_owned()),
                 Status::Passed
             )]
+        );
+    }
+
+    #[test]
+    fn a_go_test_binary_run_by_itself_reports_for_the_package_that_closes_it() {
+        let runner = runner::by_id("go").expect("a runner");
+        let mut reader = Reader {
+            parser: runner.parser(Path::new("/work")),
+            partial: String::new(),
+            closing: Some("ok  example.com/demo  0s".to_owned()),
+        };
+
+        // What Delve says while it builds and what the test binary prints, as they come.
+        let mut events = reader.feed(
+            "Building tests of /work
+=== RUN   TestAdd
+",
+        );
+        events.extend(reader.feed(
+            "--- PASS: TestAdd (0.00s)
+=== RUN   TestSub
+",
+        ));
+        events.extend(reader.feed(
+            "    sub_test.go:9: got 1, want 2
+--- FAIL: TestSub (0.01s)
+FAIL
+",
+        ));
+        // Nothing is known of the package before the line that closes it.
+        assert_eq!(outcomes(&events), Vec::new());
+        events.extend(reader.finish());
+
+        assert_eq!(
+            outcomes(&events),
+            [
+                ("example.com/demo::TestAdd".to_owned(), None, Status::Passed),
+                ("example.com/demo::TestSub".to_owned(), None, Status::Failed),
+            ]
         );
     }
 }

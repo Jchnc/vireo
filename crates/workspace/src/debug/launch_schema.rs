@@ -147,6 +147,11 @@ fn common_properties(adapters: &[Value]) -> Value {
             "enum": ["debug", "test", "exec"],
             "description": "For Go (`delve`): build and debug the package in `program` (the default), debug its tests, or run a program that is built already."
         },
+        "buildFlags": {
+            "type": ["string", "array"],
+            "items": { "type": "string" },
+            "description": "For Go (`delve`): flags for the build, such as `-race` or `-tags=integration`."
+        },
         "runtime": {
             "enum": ["deno"],
             "description": "For `js-debug`: a runtime other than Node that `program` is run with. Deno runs `deno run --allow-all` unless `runtimeArgs` says otherwise."
@@ -197,6 +202,17 @@ mod tests {
         assert_eq!(adapters.len(), BUILT_IN.len() + 1);
         assert!(configuration.get("allOf").is_none());
         assert!(configuration.get("defaultSnippets").is_none());
+    }
+
+    #[test]
+    fn the_attributes_of_a_go_configuration_are_declared() {
+        let schema = schema(&[]);
+        let properties = &schema["definitions"]["configuration"]["properties"];
+        assert_eq!(properties["mode"]["enum"], json!(["debug", "test", "exec"]));
+        assert_eq!(properties["buildFlags"]["type"], json!(["string", "array"]));
+        for key in ["program", "args", "env", "cwd", "stopOnEntry"] {
+            assert!(properties.get(key).is_some(), "{key}");
+        }
     }
 
     #[test]
