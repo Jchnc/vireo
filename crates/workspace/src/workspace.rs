@@ -1692,7 +1692,7 @@ impl Workspace {
             } else {
                 0.0
             };
-        self.render_area(editor_area, cx)
+        self.render_area(editor_area, window, cx)
     }
 
     /// The status bar for the focused group's tab, with the editor it shows and what it shows

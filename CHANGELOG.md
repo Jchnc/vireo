@@ -8,6 +8,7 @@ Release notes on GitHub come from the section of the version in this file.
 
 ### Added
 
+- Tab Sizing, `workbench.tab_sizing`, sets how wide the tabs of a strip are, in every editor group and split and at once: `fit` (the default, as wide as the name), `fixed` (all the same width, `workbench.tab_fixed_width`, with names that do not fit cut off by an ellipsis) or `shrink` (as wide as the name until the row is full, then all narrower together down to `workbench.tab_min_width`, and only then does the row scroll). A tab that is cut short shows its name whole in a tip, and its dot and close button are never cut off.
 - Two bundled color themes, GitHub Light and GitHub Dark, in the colors of GitHub's interface and code view: the window, the editor, the syntax, the terminal's sixteen colors, the file icons, merge conflicts and the commit graph all follow Primer's palette, and both are opaque so the colors are exactly GitHub's. Choose them with Preferences: Color Theme. The palette is credited in the licenses that ship with Vireo.
 - Go tests that are debugged from the Testing view now show in the tree as passed or failed as the test binary prints them, as Rust tests do, and `buildFlags` is completed and checked in `.vireo/launch.json` for Delve.
 - `vireo --help` (and `-h`) prints how the command is used.

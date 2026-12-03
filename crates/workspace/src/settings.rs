@@ -754,6 +754,12 @@ pub struct WorkbenchSettings {
     pub tab_style: TabStyle,
     /// `top` or `side`.
     pub tab_position: TabPosition,
+    /// `fit`, `fixed` or `shrink`: how wide the tabs of a strip are.
+    pub tab_sizing: TabSizing,
+    /// How wide every tab is, in pixels, with `tab_sizing` set to `fixed`.
+    pub tab_fixed_width: usize,
+    /// The least a tab shrinks to, in pixels, with `tab_sizing` set to `shrink`.
+    pub tab_min_width: usize,
     /// Switch the views of the sidebar from a slim rail down the left edge of
     /// the window; off, the switcher sits in the sidebar's header instead.
     pub view_rail: bool,
@@ -798,6 +804,9 @@ impl Default for WorkbenchSettings {
         Self {
             tab_style: TabStyle::default(),
             tab_position: TabPosition::default(),
+            tab_sizing: TabSizing::default(),
+            tab_fixed_width: TAB_FIXED_WIDTH_DEFAULT,
+            tab_min_width: TAB_MIN_WIDTH_DEFAULT,
             view_rail: true,
             tree_lines: true,
             scrollbars: Scrollbars::default(),
@@ -850,6 +859,30 @@ pub enum TabStyle {
     /// Flat tabs side by side with separators; tab groups are underlined.
     Classic,
 }
+
+/// How wide the tabs of a strip are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabSizing {
+    /// As wide as the name.
+    #[default]
+    Fit,
+    /// All the same width, with names that do not fit cut off by an ellipsis.
+    Fixed,
+    /// As wide as the name until the row is full, then all narrower, evenly, down to a least
+    /// width; only then does the row overflow.
+    Shrink,
+}
+
+/// The widths a tab can be given with `tab_sizing` set to `fixed`, in pixels, and what it is
+/// without a choice.
+pub const TAB_FIXED_WIDTH: std::ops::RangeInclusive<usize> = 60..=240;
+/// The default of `tab_fixed_width`.
+pub const TAB_FIXED_WIDTH_DEFAULT: usize = 160;
+/// The least widths a tab can shrink to with `tab_sizing` set to `shrink`, in pixels.
+pub const TAB_MIN_WIDTH: std::ops::RangeInclusive<usize> = 44..=160;
+/// The default of `tab_min_width`.
+pub const TAB_MIN_WIDTH_DEFAULT: usize = 80;
 
 /// Where the tabs of an editor group are.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -942,6 +975,29 @@ pub fn tab_position(cx: &App) -> TabPosition {
     cx.try_global::<Settings>()
         .map(|settings| settings.workbench.tab_position)
         .unwrap_or_default()
+}
+
+/// How the tabs of a strip are sized in effect, with the width of every tab of the `fixed` kind
+/// and the least width of the `shrink` kind, in pixels, each within what is allowed.
+pub fn tab_widths(cx: &App) -> (TabSizing, f32, f32) {
+    let settings = cx
+        .try_global::<Settings>()
+        .map(|settings| settings.workbench.clone())
+        .unwrap_or_default();
+    (
+        settings.tab_sizing,
+        clamped_width(settings.tab_fixed_width, &TAB_FIXED_WIDTH),
+        clamped_width(settings.tab_min_width, &TAB_MIN_WIDTH),
+    )
+}
+
+/// `width` kept within `range`, as the pixels a strip is laid out in.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "widths are a few hundred pixels at most"
+)]
+fn clamped_width(width: usize, range: &std::ops::RangeInclusive<usize>) -> f32 {
+    width.clamp(*range.start(), *range.end()) as f32
 }
 
 /// Whether the views of the sidebar are switched from a rail along the
@@ -1599,6 +1655,46 @@ mod tests {
             Settings::parse(r#"{ "workbench": { "tab_position": "side" } }"#).expect("valid");
         assert_eq!(side.workbench.tab_position, TabPosition::Side);
         assert!(rejected(r#"{ "workbench": { "tab_position": "left" } }"#));
+    }
+
+    #[test]
+    fn tabs_fit_their_names_unless_sized_otherwise() {
+        let defaults = Settings::default().workbench;
+        assert_eq!(defaults.tab_sizing, TabSizing::Fit);
+        assert_eq!(defaults.tab_fixed_width, 160);
+        assert_eq!(defaults.tab_min_width, 80);
+        for (name, sizing) in [
+            ("fit", TabSizing::Fit),
+            ("fixed", TabSizing::Fixed),
+            ("shrink", TabSizing::Shrink),
+        ] {
+            let text = format!(r#"{{ "workbench": {{ "tab_sizing": "{name}" }} }}"#);
+            assert_eq!(
+                Settings::parse(&text).expect("valid").workbench.tab_sizing,
+                sizing
+            );
+        }
+        let widths =
+            Settings::parse(r#"{ "workbench": { "tab_fixed_width": 200, "tab_min_width": 60 } }"#)
+                .expect("valid");
+        assert_eq!(widths.workbench.tab_fixed_width, 200);
+        assert_eq!(widths.workbench.tab_min_width, 60);
+        assert!(rejected(r#"{ "workbench": { "tab_sizing": "wide" } }"#));
+        assert!(rejected(
+            r#"{ "workbench": { "tab_fixed_width": "wide" } }"#
+        ));
+        assert!(rejected(r#"{ "workbench": { "tab_min_width": -4 } }"#));
+    }
+
+    #[test]
+    fn tab_widths_stay_within_what_a_tab_can_be() {
+        assert!(TAB_FIXED_WIDTH.contains(&TAB_FIXED_WIDTH_DEFAULT));
+        assert!(TAB_MIN_WIDTH.contains(&TAB_MIN_WIDTH_DEFAULT));
+        assert!((clamped_width(5, &TAB_FIXED_WIDTH) - 60.0).abs() < f32::EPSILON);
+        assert!((clamped_width(9000, &TAB_FIXED_WIDTH) - 240.0).abs() < f32::EPSILON);
+        assert!((clamped_width(5, &TAB_MIN_WIDTH) - 44.0).abs() < f32::EPSILON);
+        // A tab never shrinks below what a pill can be drawn at.
+        assert!(clamped_width(0, &TAB_MIN_WIDTH) >= vireo_ui::list::PILL_MIN_WIDTH);
     }
 
     #[test]

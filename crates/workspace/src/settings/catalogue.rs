@@ -799,6 +799,41 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Enum(&[("top", "Top"), ("side", "Side")]),
     },
     SettingSpec {
+        key: "workbench.tab_sizing",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Tabs",
+        title: "Tab Sizing",
+        description: "Fit makes each tab as wide as its name. Fixed makes all tabs the same width, cutting a name that does not fit short with an ellipsis. Shrink keeps tabs as wide as their names until the row is full, then makes them all narrower together, down to the minimum width.",
+        kind: Kind::Enum(&[("fit", "Fit"), ("fixed", "Fixed"), ("shrink", "Shrink")]),
+    },
+    SettingSpec {
+        key: "workbench.tab_fixed_width",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Tabs",
+        title: "Fixed Tab Width",
+        description: "How wide every tab is, in pixels, when Tab Sizing is Fixed.",
+        kind: Kind::Number {
+            min: 60.0,
+            max: 240.0,
+            step: 10.0,
+        },
+    },
+    SettingSpec {
+        key: "workbench.tab_min_width",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Tabs",
+        title: "Minimum Tab Width",
+        description: "The least a tab shrinks to, in pixels, when Tab Sizing is Shrink. Once every tab is this narrow the row scrolls.",
+        kind: Kind::Number {
+            min: 44.0,
+            max: 160.0,
+            step: 10.0,
+        },
+    },
+    SettingSpec {
         key: "workbench.view_rail",
         section: Section::Workbench,
         scope: Scope::User,
@@ -1350,6 +1385,32 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_tab_width_settings_offer_the_widths_a_tab_can_have() {
+        use crate::settings::{TAB_FIXED_WIDTH, TAB_MIN_WIDTH};
+        for (key, range) in [
+            ("workbench.tab_fixed_width", TAB_FIXED_WIDTH),
+            ("workbench.tab_min_width", TAB_MIN_WIDTH),
+        ] {
+            let Some(SettingSpec {
+                kind: Kind::Number { min, max, .. },
+                ..
+            }) = spec(key)
+            else {
+                panic!("{key} is a number");
+            };
+            let as_number = |width: usize| f64::from(u32::try_from(width).expect("a few hundred"));
+            assert!(
+                (*min - as_number(*range.start())).abs() < f64::EPSILON,
+                "{key}"
+            );
+            assert!(
+                (*max - as_number(*range.end())).abs() < f64::EPSILON,
+                "{key}"
+            );
         }
     }
 

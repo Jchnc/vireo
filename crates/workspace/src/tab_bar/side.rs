@@ -26,8 +26,8 @@ use vireo_ui::{Edge, Press, ResizeHandle};
 
 use super::style::Capsule;
 use super::{
-    Children, Look, Metrics, TabStrip, accept_tab_drops, edge_fade, palette, strip_children,
-    strip_end, style, toolbar,
+    Children, Look, Metrics, Sources, TabStrip, Widths, accept_tab_drops, edge_fade, palette,
+    strip_children, strip_end, style, toolbar,
 };
 use crate::group::{Axis, GroupId};
 use crate::settings;
@@ -148,7 +148,10 @@ pub(crate) fn render(
         focused: workspace.focused_group() == group,
         axis: Axis::Vertical,
     };
-    let Children { elements, kinds } = strip_children(workspace, group, look, cx);
+    let sources = Sources::of(workspace, data, cx);
+    let widths = Widths::natural(data.tabs.len());
+    let Children { elements, kinds } =
+        strip_children(workspace, group, (&sources, &widths), look, cx);
     let strip = workspace.tab_strip(group);
     if let Some(strip) = strip {
         strip.set_layout(Axis::Vertical, kinds, data.tabs.len());

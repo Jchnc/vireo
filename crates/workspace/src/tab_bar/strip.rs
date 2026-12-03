@@ -19,6 +19,10 @@ use crate::group::{Axis, TabGroupId};
 /// does not throw it far.
 const LONGEST_FRAME: f32 = 0.05;
 
+/// How much of the width of a strip is kept back from the tabs, so that a tab a pixel wider than
+/// it was measured does not set the strip scrolling.
+const SLACK: f32 = 4.0;
+
 /// Where a drop would land, as of the last time the pointer moved.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Aim {
@@ -47,6 +51,8 @@ pub(crate) struct TabStrip {
     aim: Cell<Option<Aim>>,
     /// When the strip last scrolled itself, while it is doing so.
     frame: Cell<Option<Instant>>,
+    /// How wide the strip was when the widths of its tabs were last worked out.
+    sized_at: Cell<f32>,
 }
 
 impl TabStrip {
@@ -129,6 +135,37 @@ impl TabStrip {
             .iter()
             .position(|kind| matches!(kind, Kind::Label { group, .. } if *group == id))?;
         Some(self.scroll.bounds_for_item(child)?.size.width)
+    }
+
+    /// How wide the strip is as last drawn, in pixels.
+    fn width(&self) -> f32 {
+        self.scroll.bounds().size.width.as_f32()
+    }
+
+    /// How much of the strip's width the tabs and the gaps around them can take, from how it was
+    /// last drawn: its width, less what it holds besides the tabs (the labels of tab groups, the
+    /// padding at its ends, the room a tab group's capsule takes) and a little slack. `lead` is
+    /// the padding at each end, in pixels. None until the strip has been drawn with tabs in it.
+    pub(crate) fn room(&self, lead: f32) -> Option<f32> {
+        let width = self.width();
+        let kinds = self.kinds.borrow();
+        let first = self.scroll.bounds_for_item(0)?;
+        let last = self.scroll.bounds_for_item(kinds.len().checked_sub(1)?)?;
+        let tabs: f32 = kinds
+            .iter()
+            .enumerate()
+            .filter(|(_, kind)| matches!(kind, Kind::Tab { .. }))
+            .filter_map(|(child, _)| self.scroll.bounds_for_item(child))
+            .map(|bounds| bounds.size.width.as_f32())
+            .sum();
+        let around = (last.right() - first.left()).as_f32() - tabs;
+        (width > 0.0).then_some(width - around - 2.0 * lead - SLACK)
+    }
+
+    /// Whether the strip is wider or narrower than when the widths of its tabs were last worked
+    /// out, which they follow a frame behind; it remembers the width it has now.
+    pub(crate) fn width_moved(&self) -> bool {
+        (self.sized_at.replace(self.width()) - self.width()).abs() > 0.5
     }
 
     /// Pulls the scroll back into range: revealing a tab works from the last

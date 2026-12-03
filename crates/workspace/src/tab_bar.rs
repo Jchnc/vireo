@@ -9,9 +9,10 @@ mod menu;
 mod palette;
 mod seat;
 mod side;
-
+mod sizing;
 mod strip;
 mod style;
+mod widths;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ pub(crate) use self::side::render as render_list;
 pub(crate) use self::strip::TabStrip;
 use self::style::{BORDER, Capsule, Mark};
 pub(crate) use self::style::{Metrics, stack_depth};
+use self::widths::Widths;
 use crate::actions::OpenChanges;
 use crate::browser::BrowserView;
 use crate::drag::{DraggedFile, DraggedTab, DraggedTabGroup, TabChip};
@@ -97,6 +99,10 @@ struct Look {
 
 /// How a tab looks beyond what its file gives it.
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent way the tab is drawn"
+)]
 struct Styling {
     /// Picked together with other tabs.
     marked: bool,
@@ -110,6 +116,10 @@ struct Styling {
     /// The shape of the tab, and whether its group has the focus.
     shape: TabShape,
     focused: bool,
+    /// The width the tab is given, at a zoom of one, instead of the width of its name.
+    size: Option<f32>,
+    /// Whether its name does not fit in that width.
+    cut: bool,
 }
 
 /// A tab of an editor, with what its label and look depend on.
@@ -184,6 +194,7 @@ impl Sources {
 fn strip_children(
     workspace: &Workspace,
     group: GroupId,
+    (sources, widths): (&Sources, &Widths),
     look: Look,
     cx: &mut Context<Workspace>,
 ) -> Children {
@@ -194,11 +205,17 @@ fn strip_children(
     let Some(data) = workspace.group(group) else {
         return children;
     };
-    let sources = Sources::of(workspace, data, cx);
     for entry in data.tab_groups.entries() {
         let (element, kind) = match entry {
             Entry::Label(id) => label_child(workspace, group, id, look, cx),
-            Entry::Tab(index) => Some(tab_child(workspace, data, &sources, index, look, cx)),
+            Entry::Tab(index) => Some(tab_child(
+                workspace,
+                data,
+                (sources, widths),
+                index,
+                look,
+                cx,
+            )),
         }
         .unzip();
         children.elements.extend(element);
@@ -252,7 +269,7 @@ fn label_child(
 fn tab_child(
     workspace: &Workspace,
     data: &Group<TabKey>,
-    sources: &Sources,
+    (sources, widths): (&Sources, &Widths),
     index: usize,
     look: Look,
     cx: &mut Context<Workspace>,
@@ -276,6 +293,8 @@ fn tab_child(
             look.style.shape()
         },
         focused: look.focused,
+        size: widths.size(index),
+        cut: widths.is_cut(index),
     };
     let is_active = index == data.active;
     let carried = workspace.drag_keys(key);
@@ -363,6 +382,7 @@ fn tab_child(
 pub(crate) fn render(
     workspace: &Workspace,
     group: GroupId,
+    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -381,8 +401,11 @@ pub(crate) fn render(
     };
     let metrics = look.metrics;
     let marked = workspace.group_count() > 1 && focused && metrics.focus_line;
-    let Children { elements, kinds } = strip_children(workspace, group, look, cx);
     let strip = workspace.tab_strip(group);
+    let sources = Sources::of(workspace, data, cx);
+    let widths = Widths::of(workspace, data, &sources, (look, strip), window, cx);
+    let Children { elements, kinds } =
+        strip_children(workspace, group, (&sources, &widths), look, cx);
     if let Some(strip) = strip {
         strip.set_layout(Axis::Horizontal, kinds, data.tabs.len());
         strip.clamp();
@@ -675,6 +698,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         styling,
     } = tab;
     let name = file_name(path.as_deref());
+    let full = cut_tip(&name, hint.as_ref());
     let icon = tab_icon(
         path.as_deref()
             .map_or_else(FileIcon::generic, |path| FileIcon::of_path(path, cx)),
@@ -698,7 +722,7 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         .selected(is_active)
         .dirty(dirty)
         .busy(loading)
-        .map(|tab| apply(tab, styling, icon))
+        .map(|tab| apply(tab, styling, icon, &full))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             click(this, event, window, cx);
         }))
@@ -718,20 +742,14 @@ fn render_tab(tab: Tab, cx: &mut Context<Workspace>) -> impl IntoElement + use<>
         .context_menu(move |_, cx| menu.build(cx))
 }
 
-/// The tab of a view that has no file: its name, its icon and what closing it does depend on
-/// which view it is.
-fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
-    let ViewTab {
-        group,
-        index,
-        key,
-        carried,
-        label,
-        dirty,
-        is_active,
-        styling,
-    } = tab;
-    let (name, icon, id) = match key {
+/// The name and icon of the tab of a view that has no file, and what its element is identified
+/// by, from which view it is; `label` is what a todo list, a drawing, a request or a page is
+/// called, with its icon.
+fn view_tab_parts(
+    key: TabKey,
+    label: Option<(SharedString, Lucide)>,
+) -> (SharedString, Lucide, &'static str) {
+    match key {
         TabKey::Commits => ("Commits".into(), Lucide::GitGraph, "commits-tab"),
         TabKey::Shortcuts => (
             "Keyboard Shortcuts".into(),
@@ -753,7 +771,23 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
         TabKey::Settings | TabKey::Editor(_) | TabKey::Browser(_) => {
             ("Settings".into(), Lucide::Settings, "settings-tab")
         }
-    };
+    }
+}
+
+/// The tab of a view that has no file: its name, its icon and what closing it does depend on
+/// which view it is.
+fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
+    let ViewTab {
+        group,
+        index,
+        key,
+        carried,
+        label,
+        dirty,
+        is_active,
+        styling,
+    } = tab;
+    let (name, icon, id) = view_tab_parts(key, label);
     let label: SharedString = name;
     // Todo lists and drawings come in numbers, so the id tells them apart.
     let element_id = match key {
@@ -769,7 +803,7 @@ fn render_view_tab(tab: ViewTab, cx: &mut Context<Workspace>) -> impl IntoElemen
         .label(label.clone())
         .selected(is_active)
         .dirty(dirty)
-        .map(|tab| apply(tab, styling, shown))
+        .map(|tab| apply(tab, styling, shown, &label))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             click(this, event, window, cx);
         }))
@@ -837,7 +871,7 @@ fn render_browser_tab(
     TabItem::new(("browser-tab", id.as_u64()))
         .label(title.clone())
         .selected(is_active)
-        .map(|tab| apply(tab, styling, shown))
+        .map(|tab| apply(tab, styling, shown, &title))
         .favicon(favicon)
         .busy(loading)
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -858,14 +892,49 @@ fn render_browser_tab(
         )
 }
 
-/// Gives a tab the looks of a [`Styling`], and `icon` before the name.
-fn apply(tab: TabItem, styling: Styling, icon: Option<FileIcon>) -> TabItem {
+/// Gives a tab the looks of a [`Styling`], and `icon` before the name. A tab whose name does not
+/// fit its width has a tip that says it whole, as `full`.
+fn apply(tab: TabItem, styling: Styling, icon: Option<FileIcon>, full: &SharedString) -> TabItem {
     tab.shape(styling.shape)
         .focused(styling.focused)
         .marked(styling.marked)
         .underline(styling.underline)
+        .width(styling.size)
+        .when(styling.cut, |tab| tab.tip(full.clone()))
         .when_some(icon, TabItem::file_icon)
         .when(styling.picked_up, |tab| tab.opacity(PICKED_UP_OPACITY))
+}
+
+/// What the tip of a tab that is cut short says: its name, with the note that tells it from a
+/// namesake.
+fn cut_tip(name: &SharedString, hint: Option<&SharedString>) -> SharedString {
+    match hint {
+        Some(hint) => format!("{name} — {hint}").into(),
+        None => name.clone(),
+    }
+}
+
+/// What the tab at `index` of `data` is called, and the note that tells it from a namesake: what
+/// its width depends on.
+fn tab_name(
+    workspace: &Workspace,
+    data: &Group<TabKey>,
+    sources: &Sources,
+    index: usize,
+    cx: &App,
+) -> (SharedString, Option<SharedString>) {
+    let key = data.tabs[index];
+    if sources.editors[index].is_some() {
+        return (
+            file_name(sources.paths[index].as_deref()),
+            sources.hints[index].clone(),
+        );
+    }
+    if let Some(view) = workspace.browser_for(key) {
+        return (SharedString::from(view.read(cx).title()), None);
+    }
+    let (name, _, _) = view_tab_parts(key, workspace.other_tab_label(key, cx));
+    (name, None)
 }
 
 /// The icon a tab wears before its name. With file icons on every tab has
