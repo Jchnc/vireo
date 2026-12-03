@@ -14,7 +14,9 @@
 #   - a download that is damaged, truncated or signed wrongly is refused, with
 #     the old version still installed and the settings untouched;
 #   - `vireo update --check` reports the newer version, and `vireo update`
-#     installs it, so that `vireo --version` says the new one;
+#     installs it, so that `vireo --version` says the new one (on Windows through the
+#     console launcher in `bin`, as a terminal runs them, so that the output and the exit
+#     codes are those a script reads);
 #   - the settings are as they were, and the new version starts;
 #   - a second `vireo update` finds nothing to do.
 #
@@ -59,17 +61,25 @@ fail() { printf '::error::%s\n' "$*" >&2; exit 1; }
 # --- how a copy is installed, and where its program is ----------------------
 
 exe=
+# What a terminal runs for `vireo`: on Windows the console launcher in `bin`, since the program
+# is a window program whose output a shell does not read, and the program elsewhere.
+cli=
 case $mode in
     windows-installer)
         install_dir=${E2E_INSTALL_DIR:-$(cygpath -u "$LOCALAPPDATA")/Programs/Vireo}
         exe=$install_dir/vireo.exe
+        cli=$install_dir/bin/vireo.exe
         ;;
-    windows-portable) exe=$work/portable/vireo.exe ;;
+    windows-portable)
+        exe=$work/portable/vireo.exe
+        cli=$work/portable/bin/vireo.exe
+        ;;
     linux-deb) exe=/usr/bin/vireo ;;
     linux-archive) exe=$work/prefix/bin/vireo ;;
     macos-app) exe=$HOME/Applications/Vireo.app/Contents/MacOS/vireo ;;
     *) fail "unknown mode $mode" ;;
 esac
+cli=${cli:-$exe}
 
 install_old() {
     case $mode in
@@ -115,7 +125,7 @@ uninstall() {
 
 # --- what is looked at -------------------------------------------------------
 
-version_of() { timeout 60 "$exe" --version 2>/dev/null | tr -d '\r'; }
+version_of() { timeout 60 "$cli" --version 2>/dev/null | tr -d '\r'; }
 
 # Runs a program with a time limit, its output in a file rather than a pipe, so that nothing it
 # starts and leaves running (the program started again after an update) can hold this script up;
@@ -176,7 +186,7 @@ install_snapshot() {
 update() {
     local feed=$1
     shift
-    VIREO_UPDATE_PRIVILEGE=sudo run_limited 600 "$exe" update --feed-url "$base/$feed/feed-2.json" "$@"
+    VIREO_UPDATE_PRIVILEGE=sudo run_limited 600 "$cli" update --feed-url "$base/$feed/feed-2.json" "$@"
     printf '%s\n' "$said"
     printf '(exit code %s)\n' "$code"
 }
@@ -265,6 +275,7 @@ wait_for_new() {
 step "installing $old as a person does ($mode)"
 install_old
 [ -f "$exe" ] || fail "$exe is not there after the installation"
+[ -f "$cli" ] || fail "$cli is not there after the installation"
 [ "$(version_of)" = "Vireo $old" ] || fail "the installed copy says '$(version_of)', not 'Vireo $old'"
 
 mkdir -p "$config"
@@ -307,8 +318,15 @@ step "what is left"
 [ "$(config_digest)" = "$config_before" ] || fail "the settings changed by the update"
 [ "$(tree "$(native "$config/settings.json")" "$(native "$config/canary.txt")")" = "$settings_before" ] || fail "the settings changed"
 case $mode in
-    windows-installer) [ -f "$(dirname "$exe")/unins000.exe" ] || fail "the uninstaller is gone" ;;
-    windows-portable) [ -f "$work/portable/vireo.portable" ] || fail "the portable marker is gone" ;;
+    windows-installer)
+        [ -f "$(dirname "$exe")/unins000.exe" ] || fail "the uninstaller is gone"
+        [ -f "$cli" ] || fail "the vireo command is gone"
+        [ ! -e "$(dirname "$cli")/vireo.cmd" ] || fail "the batch file of an earlier release is back"
+        ;;
+    windows-portable)
+        [ -f "$work/portable/vireo.portable" ] || fail "the portable marker is gone"
+        [ -f "$cli" ] || fail "the vireo command is gone"
+        ;;
     linux-deb)
         [ "$(cat /usr/lib/vireo/packaged-by)" = deb ] || fail "the package no longer says it is a deb"
         # Debian orders a pre-release before its release with a tilde where the version has a hyphen.
@@ -320,7 +338,10 @@ case $mode in
 esac
 # No staged files or backups beside the program.
 if [ -n "$(swap_dir)" ]; then
-    left=$(find "$(swap_dir)" -maxdepth 1 \( -name '.vireo-update' -o -name '*.vireo-old' \))
+    folders=("$(swap_dir)")
+    # The portable copy has the console launcher in a folder of its own.
+    if [ "$mode" = windows-portable ]; then folders+=("$(swap_dir)/bin"); fi
+    left=$(find "${folders[@]}" -maxdepth 1 \( -name '.vireo-update' -o -name '*.vireo-old' \))
     [ -z "$left" ] || fail "an update left files behind: $left"
 fi
 

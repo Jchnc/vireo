@@ -6,6 +6,15 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `vireo --help` (and `-h`) prints how the command is used.
+- The portable zip for Windows carries the `vireo` command too, as `bin\vireo.exe`: add that folder to the `PATH` to use it from a terminal.
+
+### Changed
+
+- On Windows the `vireo` command of a terminal is a small console program, `bin\vireo.exe`, in place of the batch file `bin\vireo.cmd`. Vireo itself is a window program, which a shell neither waits for nor reads, so `vireo --version > version.txt`, `vireo --version | findstr 1` and the output of `vireo ext` and `vireo update` reached nothing, and a script could not see their exit codes. The command now runs what answers in text (`--version`, `--help`, `ext`, `update`, and an option it does not know, with the reason) with the terminal's input, output and exit code, and starts Vireo in the background, as before, for a file, a folder or a web address. `--foreground` and `--startup-time` keep it in the terminal until Vireo ends. Installing or updating over an earlier release removes the batch file.
+
 ## [1.0.1] - 2026-12-03
 
 The Linux files of 1.0.0, which did not come out with it.

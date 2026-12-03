@@ -4,8 +4,11 @@
 ; defines. To compile it by hand:
 ;
 ;   ISCC /DAppVersion=0.29.0 /DNumericVersion=0.29.0.0 /DSourceDir=<folder with vireo.exe>
-;        /DShimDir=packaging\windows /DOutputDir=<where to write> /DOutputBase=Vireo-Setup
+;        /DOutputDir=<where to write> /DOutputBase=Vireo-Setup
 ;        /DIconFile=crates\app\resources\vireo.ico packaging\windows\vireo.iss
+;
+; The folder of the sources also holds bin\vireo.exe, the console launcher that is the `vireo`
+; command of a terminal.
 ;
 ; The installer needs no administrator: it installs for the current user
 ; (under %LOCALAPPDATA%\Programs) and writes only to the user's part of the
@@ -23,10 +26,7 @@
   #define NumericVersion "0.0.0.0"
 #endif
 #ifndef SourceDir
-  #error SourceDir is the folder that holds vireo.exe and the licenses.
-#endif
-#ifndef ShimDir
-  #define ShimDir SourcePath
+  #error SourceDir is the folder that holds vireo.exe, bin\vireo.exe and the licenses.
 #endif
 #ifndef OutputDir
   #define OutputDir SourcePath + "Output"
@@ -94,7 +94,14 @@ Source: "{#SourceDir}\vireo.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD-PARTY-LICENSES.html"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ShimDir}\vireo.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
+; The `vireo` command of a terminal: a console program that starts vireo.exe, or runs it to its
+; end for what answers in text, so that a shell can read its output and its exit code.
+Source: "{#SourceDir}\bin\vireo.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+
+[InstallDelete]
+; Up to 1.0.1 the command was the batch file bin\vireo.cmd, which the launcher replaces: an
+; update must not leave a second command of the same name beside it.
+Type: files; Name: "{app}\bin\vireo.cmd"
 
 [Icons]
 Name: "{autoprograms}\{#ShownName}"; Filename: "{app}\vireo.exe"
