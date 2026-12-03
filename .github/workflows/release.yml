@@ -218,6 +218,36 @@ jobs:
           $said = (Get-Content $out -Raw).Trim()
           if ($said -ne "Vireo $env:VERSION") { throw "vireo --version says '$said', not 'Vireo $env:VERSION'" }
 
+          # The vireo command of the zip is a console program: what it prints reaches the file a
+          # shell redirects it to, and the exit code of the commands reaches a script.
+          $command = Join-Path $unpacked "bin/vireo.exe"
+          if (-not (Test-Path $command)) { throw "the portable zip has no bin/vireo.exe" }
+          function Invoke-Vireo([string[]] $Arguments) {
+            $stdout = Join-Path $env:RUNNER_TEMP "command-out.txt"
+            $stderr = Join-Path $env:RUNNER_TEMP "command-err.txt"
+            $run = Start-Process -FilePath $command -ArgumentList $Arguments -Wait -NoNewWindow -PassThru `
+              -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            return [pscustomobject]@{
+              Code = $run.ExitCode
+              Out = ([string](Get-Content $stdout -Raw)).Trim()
+              Err = ([string](Get-Content $stderr -Raw)).Trim()
+            }
+          }
+          $run = Invoke-Vireo @("--version")
+          if ($run.Code -ne 0 -or $run.Out -ne "Vireo $env:VERSION") {
+            throw "bin/vireo.exe --version ended with $($run.Code) and wrote '$($run.Out)', not 'Vireo $env:VERSION'"
+          }
+          $run = Invoke-Vireo @("update", "--bogus")
+          if ($run.Code -ne 2 -or $run.Err -notmatch "unknown option") {
+            throw "bin/vireo.exe update --bogus ended with $($run.Code) and said '$($run.Err)', not code 2 and the option it does not know"
+          }
+          # Nothing listens on port 9, and a build without the release key refuses before it asks:
+          # either way the check cannot look, which is code 1.
+          $run = Invoke-Vireo @("update", "--check", "--feed-url", "http://127.0.0.1:9/feed.json")
+          if ($run.Code -ne 1 -or -not $run.Err) {
+            throw "bin/vireo.exe update --check that cannot look ended with $($run.Code) and said '$($run.Err)', not code 1 and why"
+          }
+
           Get-Content "$dist/SHA256SUMS.txt"
 
       - name: Upload what was built

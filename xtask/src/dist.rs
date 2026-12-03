@@ -1,8 +1,9 @@
 //! `cargo xtask dist`: the release of the system it runs on.
 //!
-//! On Windows it builds the release program, gives it its manifest, collects
-//! the licenses of what it is made of, and makes what is shipped: a portable
-//! zip and, when Inno Setup is installed, a per-user installer.
+//! On Windows it builds the release program, gives it its manifest, builds the console launcher
+//! that is the `vireo` command of a terminal (`bin/vireo.exe`), collects the licenses of what it
+//! is made of, and makes what is shipped: a portable zip and, when Inno Setup is installed, a
+//! per-user installer.
 //!
 //! Every system also describes the files that update it in `assets-<platform>.json`, which
 //! `cargo xtask feed` puts together with those of the other systems into one signed update
@@ -147,6 +148,12 @@ pub fn run(
     fs::copy(&built, &exe).with_context(|| format!("could not copy {}", built.display()))?;
     embed_manifest(root, &exe)?;
     verify_program(&exe)?;
+    let launcher = stage.join(LAUNCHER);
+    fs::create_dir_all(launcher.parent().unwrap_or(&stage))?;
+    let built_launcher = build_launcher(root, target, version)?;
+    fs::copy(&built_launcher, &launcher)
+        .with_context(|| format!("could not copy {}", built_launcher.display()))?;
+    verify_launcher(&launcher)?;
     licenses(root, &stage)?;
     for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
         fs::copy(root.join(license), stage.join(license))?;
@@ -190,6 +197,10 @@ pub fn run(
     Ok(())
 }
 
+/// Where the console launcher is in the stage and in the copies that are made of it: the folder
+/// `bin` of the copy, whose `vireo.exe` is what the installer puts on the `PATH`.
+const LAUNCHER: &str = "bin/vireo.exe";
+
 /// Builds the release program and gives back its path.
 ///
 /// With a `triple` the program is built for that target, which puts it in a folder of its own.
@@ -214,6 +225,34 @@ fn build(root: &Path, target: &Path, version: &Version, triple: Option<&str>) ->
     let exe = release
         .join("release")
         .join(format!("vireo{}", env::consts::EXE_SUFFIX));
+    if !exe.is_file() {
+        bail!("{} was not built", exe.display());
+    }
+    Ok(exe)
+}
+
+/// Builds the console launcher, which is a console program: it has nothing of the window program
+/// to turn off, and gives back its path.
+fn build_launcher(root: &Path, target: &Path, version: &Version) -> Result<PathBuf> {
+    println!("-- building the console launcher");
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "--package",
+            "vireo-cli",
+            "--bin",
+            "vireo-launcher",
+        ])
+        .env(VERSION_VAR, version.to_string())
+        .env_remove(GUI_VAR)
+        .current_dir(root)
+        .status()
+        .context("failed to run cargo")?;
+    if !status.success() {
+        bail!("`cargo build --release` exited with {status}");
+    }
+    let exe = target.join("release").join("vireo-launcher.exe");
     if !exe.is_file() {
         bail!("{} was not built", exe.display());
     }
@@ -255,13 +294,16 @@ const REQUIRED: [(&str, &str); 3] = [
     ("FileDescription", "the version information"),
 ];
 
-/// Which of the things a program must carry are missing from `bytes`.
-fn missing_parts(bytes: &[u8]) -> Vec<&'static str> {
+/// What the console launcher must carry: it has no window to be aware of the DPI of.
+const REQUIRED_OF_LAUNCHER: [(&str, &str); 1] = [("FileDescription", "the version information")];
+
+/// Which of the things in `required` are missing from `bytes`.
+fn missing_parts(bytes: &[u8], required: &[(&str, &'static str)]) -> Vec<&'static str> {
     let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
     let contains = |needle: &[u8]| {
         !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle)
     };
-    REQUIRED
+    required
         .iter()
         .filter(|(text, _)| !(contains(text.as_bytes()) || contains(&wide(text))))
         .map(|(_, what)| *what)
@@ -270,7 +312,16 @@ fn missing_parts(bytes: &[u8]) -> Vec<&'static str> {
 
 /// Checks that the program has its manifest and its version information.
 fn verify_program(exe: &Path) -> Result<()> {
-    let missing = missing_parts(&fs::read(exe)?);
+    verify(exe, &REQUIRED)
+}
+
+/// Checks that the console launcher has its version information.
+fn verify_launcher(exe: &Path) -> Result<()> {
+    verify(exe, &REQUIRED_OF_LAUNCHER)
+}
+
+fn verify(exe: &Path, required: &[(&str, &'static str)]) -> Result<()> {
+    let missing = missing_parts(&fs::read(exe)?, required);
     if !missing.is_empty() {
         bail!("{} lacks {}", exe.display(), missing.join(" and "));
     }
@@ -303,9 +354,13 @@ const PORTABLE_README: &str = "Vireo, portable\r\n\r\n\
 Run vireo.exe. Nothing is installed: delete this folder to remove Vireo.\r\n\
 Settings, themes and extensions are kept in %APPDATA%\\Vireo, as for an installed copy.\r\n\r\n\
 Vireo updates this folder in place when you choose Restart to Update. The file\r\n\
-vireo.portable tells it that it may; delete that file to stop it.\r\n";
+vireo.portable tells it that it may; delete that file to stop it.\r\n\r\n\
+To use the vireo command in a terminal, add the folder bin of this one to your PATH. It opens\r\n\
+files and folders in Vireo, and its answers (vireo --version, vireo ext, vireo update) can be\r\n\
+read by scripts.\r\n";
 
-/// Zips the program, its licenses and the marker that makes it portable.
+/// Zips the program, the command for a terminal, its licenses and the marker that makes it
+/// portable.
 fn portable_zip(zip: &Path, stage: &Path) -> Result<PathBuf> {
     println!(
         "-- {}",
@@ -314,6 +369,7 @@ fn portable_zip(zip: &Path, stage: &Path) -> Result<PathBuf> {
     let mut entries = Vec::new();
     for name in [
         "vireo.exe",
+        LAUNCHER,
         "LICENSE-MIT",
         "LICENSE-APACHE",
         "THIRD-PARTY-LICENSES.html",
@@ -389,7 +445,6 @@ fn installer(
         .arg(format!("/DAppVersion={version}"))
         .arg(format!("/DNumericVersion={major}.{minor}.{patch}.0"))
         .arg(format!("/DSourceDir={}", stage.display()))
-        .arg(format!("/DShimDir={}", windows.display()))
         .arg(format!("/DOutputDir={}", dist.display()))
         .arg(format!("/DOutputBase={stem}"))
         .arg(format!(
@@ -474,10 +529,73 @@ mod tests {
     #[test]
     fn a_program_must_carry_its_manifest_and_version_information() {
         let mut bytes = b"..PerMonitorV2..longPathAware..".to_vec();
-        assert_eq!(missing_parts(&bytes), ["the version information"]);
+        assert_eq!(
+            missing_parts(&bytes, &REQUIRED),
+            ["the version information"]
+        );
         bytes.extend("FileDescription".encode_utf16().flat_map(u16::to_le_bytes));
-        assert_eq!(missing_parts(&bytes), Vec::<&str>::new());
-        assert_eq!(missing_parts(b"").len(), 3);
+        assert_eq!(missing_parts(&bytes, &REQUIRED), Vec::<&str>::new());
+        assert_eq!(missing_parts(b"", &REQUIRED).len(), 3);
+    }
+
+    #[test]
+    fn the_launcher_needs_only_its_version_information() {
+        assert_eq!(
+            missing_parts(b"", &REQUIRED_OF_LAUNCHER),
+            ["the version information"]
+        );
+        let bytes: Vec<u8> = "FileDescription"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(
+            missing_parts(&bytes, &REQUIRED_OF_LAUNCHER),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn the_portable_zip_holds_the_program_and_the_command_for_a_terminal() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let stage = dir.path().join("stage");
+        fs::create_dir_all(stage.join("bin")).expect("a folder");
+        for name in [
+            "vireo.exe",
+            LAUNCHER,
+            "LICENSE-MIT",
+            "LICENSE-APACHE",
+            "THIRD-PARTY-LICENSES.html",
+        ] {
+            fs::write(stage.join(name), name).expect("a file");
+        }
+        let zip = portable_zip(&dir.path().join("portable.zip"), &stage).expect("a zip");
+        let mut archive = zip::ZipArchive::new(File::open(zip).expect("a file")).expect("a zip");
+        let mut names: Vec<String> = (0..archive.len())
+            .map(|index| {
+                let entry = archive.by_index(index).expect("an entry");
+                entry.name().expect("a name").into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "LICENSE-APACHE",
+                "LICENSE-MIT",
+                "README.txt",
+                "THIRD-PARTY-LICENSES.html",
+                "bin/vireo.exe",
+                "vireo.exe",
+                vireo_update::PORTABLE_MARKER,
+            ]
+        );
+        let mut readme = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("README.txt").expect("an entry"),
+            &mut readme,
+        )
+        .expect("text");
+        assert!(readme.contains("folder bin"), "{readme}");
     }
 
     #[test]

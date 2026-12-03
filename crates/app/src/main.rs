@@ -4,24 +4,17 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use tracing::{Level, debug, error, info};
+use vireo_cli::{Args, parse_args};
 use vireo_platform::diagnostics;
 use vireo_platform::instance::{self, Endpoint, Request, Role, Server};
 use vireo_theme::Appearance;
 use vireo_ui::gpui::{App, QuitMode, WindowAppearance};
 
 use crate::themes::Themes;
-
-const STARTUP_TIME_FLAG: &str = "--startup-time";
-/// Starts a Vireo of its own even when one is already running.
-const NEW_INSTANCE_FLAG: &str = "--new-instance";
-/// Prints the version and quits; `-V` is the short form.
-const VERSION_FLAG: &str = "--version";
-/// Keeps the terminal the program was started from busy until it ends, and what it prints there.
-const FOREGROUND_FLAG: &str = "--foreground";
 
 fn main() -> Result<()> {
     let started = Instant::now();
@@ -38,7 +31,7 @@ fn main() -> Result<()> {
     record_crashes();
     diagnostics::watch_fatal_errors();
 
-    let parsed = parse_args(args.iter().cloned())?;
+    let parsed = read_launch(&args)?;
     // Before anything is set up: the copy that stays does all of it.
     if free_the_terminal(&args, &parsed) {
         return Ok(());
@@ -236,12 +229,13 @@ fn serve_opened(mut opened: UnboundedReceiver<Vec<PathBuf>>, cx: &mut App) {
     .detach();
 }
 
-/// Runs the ways this program is started that have no window: it says its version, shows the
-/// output of a cargo task, runs as the adapter that debugs Java and Kotlin or as the program a
+/// Runs the ways this program is started that have no window: it says its version or how it is
+/// used, shows the output of a cargo task, runs as the adapter that debugs Java and Kotlin or as the program a
 /// task of theirs runs, answers `vireo ext` and `vireo update`, or, from another place once a portable copy has
 /// quit, swaps the files of an update. The code it exits with, or `None` for any other start.
 fn run_without_window(args: &[OsString]) -> Option<i32> {
     print_version(args)
+        .or_else(|| print_help(args))
         .or_else(|| vireo_workspace::run_cargo_task(args))
         .or_else(|| vireo_workspace::run_jvm_adapter(args))
         .or_else(|| vireo_workspace::run_jvm_program(args))
@@ -253,7 +247,7 @@ fn run_without_window(args: &[OsString]) -> Option<i32> {
 /// Says the version when that is all the program was started for; the code it exits with, or
 /// `None` for any other start.
 fn print_version(args: &[OsString]) -> Option<i32> {
-    if !asks_for_version(args) {
+    if !vireo_cli::asks_for_version(args) {
         return None;
     }
     // A release build has no console of its own to print to.
@@ -262,24 +256,25 @@ fn print_version(args: &[OsString]) -> Option<i32> {
     Some(0)
 }
 
-/// Whether the program was started only to say its version.
-fn asks_for_version(args: &[OsString]) -> bool {
-    matches!(args, [only] if only == VERSION_FLAG || only == "-V")
+/// What `args` ask to open. A launch that stays in the terminal is connected to it, since what
+/// it prints and Ctrl+C are meant for the terminal it came from.
+fn read_launch(args: &[OsString]) -> Result<Args> {
+    let parsed = parse_args(args.iter().cloned())?;
+    if parsed.stays_in_terminal() {
+        vireo_platform::console::attach_parent();
+    }
+    Ok(parsed)
 }
 
-struct Args {
-    print_startup_only: bool,
-    new_instance: bool,
-    foreground: bool,
-    path: Option<PathBuf>,
-    /// Web addresses to show in browser tabs, as `vireo https://localhost:5173` does.
-    urls: Vec<String>,
-}
-
-/// Whether `arg` is a web address that Vireo's browser shows, rather than a file or a folder.
-fn is_web_address(arg: &std::ffi::OsStr) -> bool {
-    let arg = arg.to_string_lossy().to_ascii_lowercase();
-    arg.starts_with("http://") || arg.starts_with("https://")
+/// Says how the program is used when that is all it was started for; the code it exits with, or
+/// `None` for any other start.
+fn print_help(args: &[OsString]) -> Option<i32> {
+    if !vireo_cli::asks_for_help(args) {
+        return None;
+    }
+    vireo_platform::console::attach_parent();
+    print!("{}", vireo_cli::USAGE);
+    Some(0)
 }
 
 /// Gives the terminal this launch was started from back at once, when it is to, by running as
@@ -303,38 +298,7 @@ fn free_the_terminal(args: &[OsString], parsed: &Args) -> bool {
 /// development stays in the terminal, where its log is. Measuring the start has nothing to give
 /// back, and `--foreground` asks to stay.
 fn should_detach(args: &Args, from_terminal: bool) -> bool {
-    cfg!(all(unix, not(debug_assertions)))
-        && from_terminal
-        && !args.foreground
-        && !args.print_startup_only
-}
-
-fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args> {
-    let mut parsed = Args {
-        print_startup_only: false,
-        new_instance: false,
-        foreground: false,
-        path: None,
-        urls: Vec::new(),
-    };
-    for arg in args {
-        if is_web_address(&arg) {
-            parsed.urls.push(arg.to_string_lossy().into_owned());
-        } else if arg == STARTUP_TIME_FLAG {
-            parsed.print_startup_only = true;
-        } else if arg == NEW_INSTANCE_FLAG {
-            parsed.new_instance = true;
-        } else if arg == FOREGROUND_FLAG {
-            parsed.foreground = true;
-        } else if arg.to_string_lossy().starts_with("--") {
-            bail!("unknown option: {}", arg.to_string_lossy());
-        } else if parsed.path.is_some() {
-            bail!("only one file can be opened: {}", arg.to_string_lossy());
-        } else {
-            parsed.path = Some(PathBuf::from(arg));
-        }
-    }
-    Ok(parsed)
+    cfg!(all(unix, not(debug_assertions))) && from_terminal && !args.stays_in_terminal()
 }
 
 fn system_appearance(cx: &App) -> Appearance {
@@ -406,46 +370,8 @@ mod tests {
         list.iter().map(OsString::from).collect()
     }
 
-    #[test]
-    fn the_version_is_asked_for_alone() {
-        assert!(asks_for_version(&args(&["--version"])));
-        assert!(asks_for_version(&args(&["-V"])));
-        assert!(!asks_for_version(&args(&[])));
-        assert!(!asks_for_version(&args(&["--version", "notes.md"])));
-        assert!(!asks_for_version(&args(&["ext", "--version"])));
-    }
-
     fn parsed(list: &[&str]) -> Args {
         parse_args(args(list).into_iter()).expect("arguments")
-    }
-
-    #[test]
-    fn the_flags_and_the_path_are_told_apart() {
-        let launch = parsed(&["--new-instance", "--foreground", "project"]);
-        assert!(launch.new_instance && launch.foreground && !launch.print_startup_only);
-        assert_eq!(launch.path, Some(PathBuf::from("project")));
-        assert!(parse_args(args(&["--wait"]).into_iter()).is_err());
-        assert!(parse_args(args(&["a", "b"]).into_iter()).is_err());
-    }
-
-    #[test]
-    fn web_addresses_open_in_the_browser_beside_a_path() {
-        let launch = parsed(&[
-            "project",
-            "http://localhost:5173/",
-            "HTTPS://example.com/a b",
-        ]);
-        assert_eq!(launch.path, Some(PathBuf::from("project")));
-        assert_eq!(
-            launch.urls,
-            ["http://localhost:5173/", "HTTPS://example.com/a b"]
-        );
-        let only = parsed(&["https://example.com"]);
-        assert_eq!(only.path, None);
-        assert_eq!(only.urls.len(), 1);
-        // A file that is only named like an address is still a file.
-        assert_eq!(parsed(&["./https.md"]).urls.len(), 0);
-        assert!(parse_args(args(&["a", "b", "https://c.example"]).into_iter()).is_err());
     }
 
     #[test]

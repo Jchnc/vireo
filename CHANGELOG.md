@@ -10,6 +10,12 @@ Release notes on GitHub come from the section of the version in this file.
 
 - Two bundled color themes, GitHub Light and GitHub Dark, in the colors of GitHub's interface and code view: the window, the editor, the syntax, the terminal's sixteen colors, the file icons, merge conflicts and the commit graph all follow Primer's palette, and both are opaque so the colors are exactly GitHub's. Choose them with Preferences: Color Theme. The palette is credited in the licenses that ship with Vireo.
 - Go tests that are debugged from the Testing view now show in the tree as passed or failed as the test binary prints them, as Rust tests do, and `buildFlags` is completed and checked in `.vireo/launch.json` for Delve.
+- `vireo --help` (and `-h`) prints how the command is used.
+- The portable zip for Windows carries the `vireo` command too, as `bin\vireo.exe`: add that folder to the `PATH` to use it from a terminal.
+
+### Changed
+
+- On Windows the `vireo` command of a terminal is a small console program, `bin\vireo.exe`, in place of the batch file `bin\vireo.cmd`. Vireo itself is a window program, which a shell neither waits for nor reads, so `vireo --version > version.txt`, `vireo --version | findstr 1` and the output of `vireo ext` and `vireo update` reached nothing, and a script could not see their exit codes. The command now runs what answers in text (`--version`, `--help`, `ext`, `update`, and an option it does not know, with the reason) with the terminal's input, output and exit code, and starts Vireo in the background, as before, for a file, a folder or a web address. `--foreground` and `--startup-time` keep it in the terminal until Vireo ends. Installing or updating over an earlier release removes the batch file.
 
 ## [1.0.1] - 2026-12-03
 

@@ -1,7 +1,8 @@
 # Checks the Windows release the way a person meets it: installs the installer silently, looks for
 # what it should have put in place, starts Vireo from the Start menu entry's program and from the
-# `vireo` command of a new terminal, and removes it again; then unpacks the portable zip and runs
-# that. Each copy that is started is shown a small project, a page in the browser tab and the
+# `vireo` command of a new terminal, reads what that command writes to a file and a pipe and the
+# exit codes it ends with, installs again over the copy as an update does, and removes it; then
+# unpacks the portable zip and runs that. Each copy that is started is shown a small project, a page in the browser tab and the
 # web page of an extension, and a picture of its window is saved after each.
 #
 #   windows.ps1 -Dist <folder with the files of the release> -Version <version> -Out <folder>
@@ -68,22 +69,23 @@ function Get-FreshPath {
     return "$machine;$user"
 }
 
-# Runs `cmd /c <command>` as a new terminal would, and gives what it printed. The answer goes
-# through a pipe, which is how a program that has no console of its own, as Vireo has none, is
-# read by anything but a person: it is not written to a file the shell opened for it.
+# Runs `cmd /c <command>` as a new terminal would, with the PATH the installer wrote, and gives
+# what it printed (the output and the error output, in a file that the shell opened for them, as
+# a script redirects them) and the exit code it ended with.
 function Invoke-NewShell([string] $Command) {
     $saved = $env:Path
     $env:Path = Get-FreshPath
     $file = Join-Path $work 'shell.txt'
     Remove-Item $file -ErrorAction SilentlyContinue
     try {
-        $line = '"' + $Command + ' 2>&1 | more > "' + $file + '""'
-        Start-Process -FilePath cmd.exe -ArgumentList '/d', '/s', '/c', $line -Wait -NoNewWindow
+        $line = '"' + $Command + ' > "' + $file + '" 2>&1"'
+        $shell = Start-Process -FilePath cmd.exe -ArgumentList '/d', '/s', '/c', $line -Wait -NoNewWindow -PassThru
     } finally {
         $env:Path = $saved
     }
-    if (-not (Test-Path $file)) { return '' }
-    return Read-Text $file
+    $text = ''
+    if (Test-Path $file) { $text = Read-Text $file }
+    return [pscustomobject]@{ Text = $text; Code = $shell.ExitCode }
 }
 
 # What `<exe> --version` says.
@@ -205,7 +207,9 @@ Check ($install.ExitCode -eq 0) 'the installer ends with code 0'
 $app = Join-Path $env:LOCALAPPDATA 'Programs\Vireo'
 $exe = Join-Path $app 'vireo.exe'
 Check (Test-Path $exe) 'vireo.exe is in the install folder'
-Check (Test-Path (Join-Path $app 'bin\vireo.cmd')) 'the vireo command is installed'
+$launcher = Join-Path $app 'bin\vireo.exe'
+Check (Test-Path $launcher) 'the vireo command is installed'
+Check (-not (Test-Path (Join-Path $app 'bin\vireo.cmd'))) 'no batch file of an earlier release is installed'
 foreach ($name in 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-LICENSES.html', 'unins000.exe') {
     Check (Test-Path (Join-Path $app $name)) "$name is in the install folder"
 }
@@ -224,20 +228,35 @@ Check ($userPath -split ';' -contains (Join-Path $app 'bin')) 'the vireo command
 Check (Test-Path 'HKCU:\Software\Classes\Directory\shell\Vireo\command') 'the right-click menu of folders opens Vireo'
 Check (Test-Path 'HKCU:\Software\Classes\*\shell\Vireo\command') 'the right-click menu of files opens Vireo'
 Check ((Get-ProgramVersion $exe) -eq "Vireo $Version") "the installed program says Vireo $Version"
+Check ((Get-ProgramVersion $launcher) -eq "Vireo $Version") "the installed vireo command says Vireo $Version"
 Stop-Group
 
 Start-Group 'The vireo command'
-$said = Invoke-NewShell 'where vireo'
-Check ($said -like "*$app\bin\vireo.cmd*") "the new terminal finds vireo in the install folder"
-$saved = $env:Path
-$env:Path = Get-FreshPath
-$ran = Start-Process cmd.exe -ArgumentList '/d', '/c', 'vireo --version' -Wait -PassThru -NoNewWindow
-$env:Path = $saved
-Check ($ran.ExitCode -eq 0) "vireo --version in a new terminal ends well (code $($ran.ExitCode))"
-# What the program prints reaches a person who looks at the terminal, which is a window of its own
-# that a script cannot read, so a picture of it is kept to be looked at. (Read through a pipe or
-# a file, a program that is not a console program as Vireo is not prints nothing when a shell
-# runs it from a batch file, which only a person at a console does not notice.)
+$shell = Invoke-NewShell 'where vireo'
+Check ($shell.Text -like "*$app\bin\vireo.exe*") 'the new terminal finds vireo in the install folder'
+Check (-not ($shell.Text -like '*vireo.cmd*')) 'the new terminal finds no batch file of an earlier release'
+
+# What a script sees of the commands that answer in text: the answer in a file the shell redirected
+# to and in a pipe, and the exit codes.
+$shell = Invoke-NewShell 'vireo --version'
+Check ($shell.Code -eq 0 -and $shell.Text -eq "Vireo $Version") "vireo --version > file writes Vireo $Version and ends with code 0"
+$shell = Invoke-NewShell "vireo --version | findstr /c:`"Vireo $Version`""
+Check ($shell.Code -eq 0 -and $shell.Text -eq "Vireo $Version") 'vireo --version can be piped'
+$shell = Invoke-NewShell 'vireo --help'
+Check ($shell.Code -eq 0 -and $shell.Text -match 'Usage: vireo') 'vireo --help prints how it is used'
+$shell = Invoke-NewShell 'vireo ext --help'
+Check ($shell.Code -eq 0 -and $shell.Text.Length -gt 0) 'vireo ext prints its help and ends with code 0'
+$shell = Invoke-NewShell 'vireo update --bogus'
+Check ($shell.Code -eq 2 -and $shell.Text -match 'unknown option') 'vireo update with a wrong option ends with code 2 and says why'
+# Nothing listens on port 9, and a build without the release key refuses before it asks: either
+# way the check failed, which is code 1.
+$shell = Invoke-NewShell 'vireo update --check --feed-url http://127.0.0.1:9/feed.json'
+Check ($shell.Code -eq 1 -and $shell.Text.Length -gt 0) 'vireo update --check that cannot look ends with code 1 and says why'
+$shell = Invoke-NewShell 'vireo --wait'
+Check ($shell.Code -ne 0 -and $shell.Text -match 'unknown option') 'vireo with an option it does not know ends with an error and says why'
+
+# What a person sees, which is a window of its own that a script cannot read, so a picture of it
+# is kept to be looked at.
 $saved = $env:Path
 $env:Path = Get-FreshPath
 $terminal = Start-Process cmd.exe -ArgumentList '/d', '/k', 'title Vireo in a terminal & vireo --version' -PassThru
@@ -253,8 +272,25 @@ Test-Run 'first-run' $exe { param($what) } -FirstRun
 # The installed copy, started by its program and handed what comes later by the `vireo` command.
 Test-Run 'installed' $exe {
     param($what)
-    Invoke-NewShell "vireo `"$what`"" | Out-Null
+    $shell = Invoke-NewShell "vireo `"$what`""
+    Check ($shell.Code -eq 0 -and $shell.Text -eq '') 'the vireo command opens what it is given and gives the terminal back'
 }
+
+# --- An update over an earlier release ------------------------------------------------------------
+
+# What an update does: the installer run again, silently, over a copy that has the batch file the
+# command was before the launcher replaced it.
+Start-Group 'Installing over an earlier release'
+$batch = Join-Path $app 'bin\vireo.cmd'
+Set-Content $batch '@echo off' -Encoding ascii
+$again = Start-Process -FilePath $setup -PassThru -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/LOG=`"$(Join-Path $Out 'installer-again.log')`""
+Check ($again.ExitCode -eq 0) 'the installer ends with code 0 when it is run over a copy'
+Check (-not (Test-Path $batch)) 'the batch file of an earlier release is removed'
+Check (Test-Path $launcher) 'the vireo command is still installed'
+$shell = Invoke-NewShell 'vireo --version'
+Check ($shell.Code -eq 0 -and $shell.Text -eq "Vireo $Version") "vireo --version still writes Vireo $Version"
+Check (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -eq (Join-Path $app 'bin') }).Count -eq 1) 'the install folder is on the PATH once'
+Stop-Group
 
 # --- Removal ---------------------------------------------------------------------------------------
 
@@ -286,11 +322,16 @@ Expand-Archive $zip $unpacked
 $portable = Join-Path $unpacked 'vireo.exe'
 Check (Test-Path $portable) 'the zip holds vireo.exe'
 Check ((Get-ProgramVersion $portable) -eq "Vireo $Version") "the portable program says Vireo $Version"
+$portableCommand = Join-Path $unpacked 'bin\vireo.exe'
+Check (Test-Path $portableCommand) 'the zip holds the vireo command in bin'
+Check ((Get-ProgramVersion $portableCommand) -eq "Vireo $Version") "the portable vireo command says Vireo $Version"
 Stop-Group
 
+# The copy is handed what comes later by its own vireo command.
 Test-Run 'portable' $portable {
     param($what)
-    Start-Process -FilePath $portable -ArgumentList "`"$what`"" -Wait
+    $opened = Start-Process -FilePath $portableCommand -ArgumentList "`"$what`"" -Wait -PassThru
+    Check ($opened.ExitCode -eq 0) 'the portable vireo command opens what it is given'
 }
 
 Write-Host 'Every check of the Windows release passed.'

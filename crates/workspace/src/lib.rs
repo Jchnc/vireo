@@ -110,7 +110,7 @@ pub fn run_jvm_program(args: &[std::ffi::OsString]) -> Option<i32> {
 /// `args` ask for it; the code it exits with, or `None` for any other start.
 pub fn run_extensions_cli(args: &[std::ffi::OsString]) -> Option<i32> {
     let (first, rest) = args.split_first()?;
-    if first != "ext" {
+    if first != vireo_cli::EXTENSIONS_COMMAND {
         return None;
     }
     vireo_platform::console::attach_parent();
@@ -130,7 +130,7 @@ pub fn run_extensions_cli(args: &[std::ffi::OsString]) -> Option<i32> {
 /// terminal, when `args` ask for it; the code it exits with, or `None` for any other start.
 pub fn run_update_cli(args: &[std::ffi::OsString]) -> Option<i32> {
     let (first, rest) = args.split_first()?;
-    if first != "update" {
+    if first != vireo_cli::UPDATE_COMMAND {
         return None;
     }
     vireo_platform::console::attach_parent();
