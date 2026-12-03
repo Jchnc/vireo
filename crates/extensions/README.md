@@ -364,6 +364,8 @@ highlights = "queries/rust-extra.scm"   # for example: (macro_invocation macro: 
 
 No grammar is needed: the language's own is used. Several extensions may extend one language; they are added in the order the extensions are listed.
 
+**Replacing a language Vireo has.** Vireo's own languages are extensions too (see [Built-in extensions](../../docs/extensions/guide.md#built-in-extensions)), and an installed extension wins over them. When the `[[languages]]` entry names a built-in language and has a `[languages.grammar]`, its grammar and its queries take the place of the built-in ones, which are written against another grammar; the language keeps its name, its file extensions, its comment markers and whatever else the entry does not set. The page of the built-in extension says which of the two is in use. When the built-in extension is switched off, the entry is a language of its own.
+
 **Queries** are tree-sitter queries ([syntax](https://tree-sitter.github.io/tree-sitter/using-parsers/queries/index.html)) in `.scm` files, written against the nodes of the grammar. What a capture is named decides what it does:
 
 | Query | Captures | Used for |

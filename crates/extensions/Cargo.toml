@@ -31,6 +31,7 @@ zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+vireo-theme.workspace = true
 
 [lints]
 workspace = true

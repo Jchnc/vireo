@@ -7,6 +7,7 @@
 //! window. The folders are read on a background thread, so that neither
 //! startup nor a reload waits for the disk.
 
+pub(crate) mod builtin;
 pub(crate) mod catalog;
 pub(crate) mod details;
 mod develop;
@@ -27,7 +28,7 @@ use vireo_extensions::{
     Activity, CommandContext, DebugEvent, DebuggerContribution, EditorSnapshot, Event, Extension,
     Folder, FunctionCost, Host, MenuPlace, PREFERENCES_FILE, Preferences, Profile, ProviderInfo,
     ProviderKind, ProviderRequest, Provision, Request, ServerContribution, Severity, Snippet,
-    Token, ToolAction, ViewEvent, ViewLocation, ViewState, ViewTool, ViewUpdate, When,
+    SwitchedOff, Token, ToolAction, ViewEvent, ViewLocation, ViewState, ViewTool, ViewUpdate, When,
     builtin_command, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
@@ -188,6 +189,9 @@ struct Contributed {
     icon_themes: Vec<PathBuf>,
     /// Whether the language registry holds languages of extensions, to take out again.
     languages: bool,
+    /// What the registries were told to leave out because an extension that comes with Vireo is
+    /// switched off.
+    switched_off: SwitchedOff,
 }
 
 /// An extension as the interface lists it.
@@ -202,6 +206,11 @@ pub(crate) struct Item {
     pub origin: Origin,
     pub state: State,
     pub enabled: bool,
+    /// Whether it cannot be switched off: the defaults of Vireo are what it falls back to.
+    pub locked: bool,
+    /// What a row says besides the description when something changed what the extension does:
+    /// that an installed extension replaced a built-in language.
+    pub note: Option<String>,
     pub dir: PathBuf,
     loaded: bool,
     search: String,
@@ -392,7 +401,7 @@ fn apply(reread: bool, cx: &mut App) {
         let debuggers_before = debuggers_of(&state.list);
         (list, std::mem::take(&mut state.servers), debuggers_before)
     };
-    let languages_changed = contribute(&list, &mut contributed, reread, cx);
+    let applied = contribute(&list, &mut contributed, reread, cx);
     // What extensions add to windows goes with them: key bindings, the settings page, status bar
     // items and menu entries are rebuilt from the extensions that are switched on.
     let bindings = list
@@ -439,8 +448,10 @@ fn apply(reread: bool, cx: &mut App) {
     let changes = Changes {
         servers: state.servers != servers_before,
         settings: settings_changed,
-        languages: languages_changed,
+        languages: applied.languages,
+        builtin_languages: applied.builtin_languages,
         debuggers: debuggers_before != debuggers_now,
+        theme_fallback: applied.theme_fallback,
         ..Changes::default()
     };
     state.status_items = list.iter().flat_map(status_specs).collect();
@@ -473,14 +484,24 @@ fn debuggers_of(list: &[Extension]) -> Vec<DebuggerContribution> {
         .collect()
 }
 
+/// A color theme that was showing and is not any more, and the one that shows instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ThemeFallback {
+    pub from: String,
+    pub to: String,
+}
+
 /// Puts what the extensions of `list` contribute to the registries, and takes out what extensions
-/// that are gone contributed. Returns whether the languages may have changed.
+/// that are gone contributed. What comes with Vireo and is switched off is left out of the
+/// registries in the same pass.
 fn contribute(
     list: &[Extension],
     contributed: &mut Contributed,
     reread: bool,
     cx: &mut App,
-) -> bool {
+) -> Applied {
+    let off = SwitchedOff::of(&cx.global::<Extensions>().preferences);
+
     // Themes live in the extensions' own folders.
     let mut theme_dirs: Vec<PathBuf> = list
         .iter()
@@ -509,6 +530,12 @@ fn contribute(
         }
         contributed.theme_dirs = theme_dirs;
     }
+    if off.themes != contributed.switched_off.themes {
+        vireo_ui::update_themes(cx, |registry| registry.set_disabled(&off.themes));
+    }
+    // A theme that is gone from the list cannot go on showing: the default for the appearance
+    // of the system does.
+    let theme_fallback = keep_a_theme(cx);
 
     // Languages go through the registry that Vireo's own do. Nothing is read or compiled here:
     // grammars and queries load the first time a file of the language is parsed.
@@ -525,10 +552,12 @@ fn contribute(
                 })
         })
         .collect();
-    let language_change = !languages.is_empty() || contributed.languages;
+    let language_change = !languages.is_empty()
+        || contributed.languages
+        || off.languages != contributed.switched_off.languages;
     if language_change {
         contributed.languages = !languages.is_empty();
-        vireo_editor_view::languages(cx).set_contributions(languages);
+        vireo_editor_view::languages(cx).configure(&off.languages, languages);
     }
 
     // After the associations, which the icons of languages follow: asking
@@ -553,7 +582,55 @@ fn contribute(
         });
     }
     contributed.icon_themes = icon_themes;
-    language_change
+    if off.icon_themes != contributed.switched_off.icon_themes {
+        vireo_ui::update_icon_themes(cx, |registry| registry.set_disabled(&off.icon_themes));
+        // The one the settings name shows again when it is back, and the default shows while it
+        // is not.
+        if let Some(chosen) = cx
+            .try_global::<crate::settings::Settings>()
+            .map(|settings| settings.workbench.icon_theme.clone())
+        {
+            crate::file_icons::choose_theme(&chosen, cx);
+        }
+    }
+    let builtin_languages = off.languages != contributed.switched_off.languages;
+    contributed.switched_off = off;
+    Applied {
+        languages: language_change,
+        builtin_languages,
+        theme_fallback,
+    }
+}
+
+/// What putting the contributions to the registries changed.
+struct Applied {
+    /// Whether the languages may have changed.
+    languages: bool,
+    /// Whether the languages that come with Vireo and are switched off are other than before.
+    builtin_languages: bool,
+    /// The theme that went and the one that took its place, if one went.
+    theme_fallback: Option<ThemeFallback>,
+}
+
+/// Shows the default theme for the appearance of the system when the theme showing is no longer
+/// in the list, and remembers it as the choice, so that the next start shows it too. Returns what
+/// was done.
+fn keep_a_theme(cx: &mut App) -> Option<ThemeFallback> {
+    let appearance = match cx.window_appearance() {
+        gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => {
+            vireo_theme::Appearance::Light
+        }
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
+            vireo_theme::Appearance::Dark
+        }
+    };
+    let (from, to) = vireo_ui::replace_missing_theme(appearance, cx)?;
+    if let Some(dir) = vireo_platform::config_dir()
+        && let Err(error) = vireo_ui::save_theme(&dir, &to)
+    {
+        tracing::debug!("cannot save the theme choice: {error}");
+    }
+    Some(ThemeFallback { from, to })
 }
 
 /// What changed besides the list of extensions, for the windows to follow.
@@ -571,10 +648,16 @@ pub(crate) struct Changes {
     pub settings: bool,
     /// The languages extensions contribute.
     pub languages: bool,
+    /// The languages that come with Vireo were switched on or off, so the documents of those
+    /// languages have, or no longer have, a language server.
+    pub builtin_languages: bool,
     /// The debuggers extensions declare, which launch files are checked by.
     pub debuggers: bool,
     /// Every script started over, as when the folders are read again.
     pub fresh: bool,
+    /// The color theme that went because the extension that holds it was switched off, and the
+    /// one that shows now.
+    pub theme_fallback: Option<ThemeFallback>,
 }
 
 /// Tells every window that the extensions changed. Windows cannot be updated while one of them
@@ -611,6 +694,8 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
                 description: entry.description().map(str::to_owned),
                 origin: entry.origin,
                 enabled: entry.enabled,
+                locked: false,
+                note: None,
                 dir: entry.dir.clone(),
                 loaded: entry.extension().is_some(),
                 search: entry.search_text(),
@@ -618,6 +703,28 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
             }
         })
         .collect()
+}
+
+/// The extensions that come with Vireo, as the interface lists them: the languages first, then
+/// the themes. Empty until the extensions are loaded, which is when the choices of the user about
+/// them are known.
+pub(crate) fn builtin_items(cx: &App) -> Vec<Item> {
+    let Some(state) = cx.try_global::<Extensions>() else {
+        return Vec::new();
+    };
+    let overrides = builtin::overrides(&state.list);
+    vireo_extensions::BUILTIN_EXTENSIONS
+        .iter()
+        .map(|extension| builtin::item(extension, extension.is_on(&state.preferences), &overrides))
+        .collect()
+}
+
+/// Every extension the interface lists: the ones that come with Vireo and the ones that are
+/// installed or under development.
+pub(crate) fn all_items(cx: &App) -> Vec<Item> {
+    let mut items = items(cx);
+    items.extend(builtin_items(cx));
+    items
 }
 
 /// What an extension is named by in events and on its page.
@@ -636,6 +743,9 @@ fn entry_mut<'a>(state: &'a mut Extensions, key: &str) -> Option<&'a mut Entry> 
 
 /// What the extension's page shows.
 pub(crate) fn page_data(key: &str, cx: &App) -> Option<crate::extension_page::PageData> {
+    if let Some(extension) = builtin::extension_of(key) {
+        return builtin_page_data(extension, cx);
+    }
     let item = items(cx).into_iter().find(|item| item.key == key)?;
     let state = cx.try_global::<Extensions>()?;
     let entry = state.entries.iter().find(|entry| key_of(entry) == key)?;
@@ -661,7 +771,29 @@ pub(crate) fn page_data(key: &str, cx: &App) -> Option<crate::extension_page::Pa
             .as_deref()
             .filter(|_| item.origin == Origin::Installed)
             .and_then(|version| gallery::installed_page(&item.id, version, cx)),
+        about: None,
         item,
+    })
+}
+
+/// What the page of an extension that comes with Vireo shows.
+fn builtin_page_data(
+    extension: &'static vireo_extensions::BuiltinExtension,
+    cx: &App,
+) -> Option<crate::extension_page::PageData> {
+    let state = cx.try_global::<Extensions>()?;
+    let overrides = builtin::overrides(&state.list);
+    let enabled = extension.is_on(&state.preferences);
+    Some(crate::extension_page::PageData {
+        item: builtin::item(extension, enabled, &overrides),
+        dir: PathBuf::new(),
+        authors: vec!["Vireo".to_owned()],
+        activation: Vec::new(),
+        groups: builtin::groups(extension, enabled, &overrides),
+        permissions: Vec::new(),
+        cost: None,
+        gallery: None,
+        about: Some(builtin::readme(extension)),
     })
 }
 
@@ -705,6 +837,14 @@ pub(crate) fn set_enabled(key: &str, enabled: bool, cx: &mut App) {
     let Some(state) = state_mut(cx) else {
         return;
     };
+    if let Some(extension) = builtin::extension_of(key) {
+        // What cannot be switched off is not, whatever asks.
+        if !extension.always_on && state.preferences.set_enabled(extension.id, enabled) {
+            save_preferences(state.preferences.clone(), cx);
+            apply(false, cx);
+        }
+        return;
+    }
     let Some(entry) = entry_mut(state, key) else {
         return;
     };

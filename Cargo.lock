@@ -11218,6 +11218,7 @@ dependencies = [
  "vireo-git",
  "vireo-language",
  "vireo-platform",
+ "vireo-theme",
  "zip",
 ]
 

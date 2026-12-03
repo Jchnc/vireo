@@ -94,6 +94,19 @@ pub fn select_default_theme(appearance: Appearance, cx: &mut App) -> Option<Stri
     Some(name)
 }
 
+/// When the theme showing is not in the list any more, because the extension that holds it was
+/// switched off, shows the default theme for `appearance` instead. Returns the name of the theme
+/// that went and of the one that shows now; `None` when the theme showing is still there.
+pub fn replace_missing_theme(appearance: Appearance, cx: &mut App) -> Option<(String, String)> {
+    let state = cx.try_global::<ThemeState>()?;
+    let theme = Arc::clone(state.registry.replacement_for(&state.active, appearance)?);
+    let from = state.active.clone();
+    let to = theme.name.clone();
+    apply_theme(theme, cx);
+    cx.global_mut::<ThemeState>().active.clone_from(&to);
+    Some((from, to))
+}
+
 /// Changes the installed themes, then shows the active one again so edits
 /// to it take effect. Returns the theme now showing.
 pub fn update_themes(cx: &mut App, update: impl FnOnce(&mut ThemeRegistry)) -> Option<Arc<Theme>> {

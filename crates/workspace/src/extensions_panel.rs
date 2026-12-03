@@ -1,5 +1,7 @@
 //! The Extensions view of the sidebar: what is installed and what is under development, how
-//! each extension stands, and the buttons that switch, reload and remove them.
+//! each extension stands, and the buttons that switch, reload and remove them. What comes with
+//! Vireo is listed after them, in a section that is folded until it is opened or searched, and
+//! that the words `@builtin` narrow the list to.
 //!
 //! The view lists what [`crate::extensions::items`] says and asks the window to do what is
 //! clicked; it changes nothing by itself.
@@ -25,7 +27,7 @@ use vireo_ui::gpui::{
 use vireo_ui::list::ListRow;
 use vireo_ui::menu::{ContextMenuExt as _, Menu, MenuHandle, MenuItem};
 use vireo_ui::scrolled;
-use vireo_ui::sidebar::{EmptyState, LinkButton, SectionHeader, controls, toolbar};
+use vireo_ui::sidebar::{EmptyNote, EmptyState, LinkButton, SectionHeader, controls, toolbar};
 use vireo_ui::tip::{Tip, Tipped};
 use vireo_ui::tool_strip::Tool;
 use vireo_ui::zoom::zoomed;
@@ -33,6 +35,9 @@ use vireo_ui::zoom::zoomed;
 use crate::extensions::catalog::{Origin, State};
 use crate::extensions::gallery::{self, Entry, PAGE_PREFIX};
 use crate::extensions::{self, Item};
+
+/// The word that narrows the list to the extensions that come with Vireo.
+const BUILTIN_SCOPE: &str = "@builtin";
 
 const KEY_CONTEXT: &str = "ExtensionsPanel";
 
@@ -115,12 +120,19 @@ enum Row {
         count: usize,
     },
     Extension(Box<Item>),
+    /// The heading of the extensions that come with Vireo, which folds them.
+    Builtin {
+        count: usize,
+        open: bool,
+    },
     /// The button that updates every extension of the section above.
     UpdateAll(usize),
     /// An extension a registry offers.
     Listed(Box<Entry>),
     /// A line of text that is not an extension.
     Note(String),
+    /// A line of guidance, in the place of the extensions there are none of.
+    Hint(&'static str),
 }
 
 pub(crate) struct ExtensionsPanel {
@@ -129,6 +141,8 @@ pub(crate) struct ExtensionsPanel {
     mode: Mode,
     /// The category Browse is narrowed to.
     category: Option<String>,
+    /// Whether the extensions that come with Vireo are listed when nothing is searched for.
+    builtin_open: bool,
     /// The newer version of each installed extension that has one, by id.
     updates: HashMap<String, String>,
     /// Key of the selected extension, which survives the rows being worked out again.
@@ -214,6 +228,7 @@ impl ExtensionsPanel {
             rows: Vec::new(),
             mode: Mode::Installed,
             category: None,
+            builtin_open: false,
             updates: HashMap::new(),
             selected: None,
             selected_at: None,
@@ -283,12 +298,18 @@ impl ExtensionsPanel {
     }
 
     /// The rows of the Installed tab: the extensions with a newer version first, then those
-    /// under development and those installed.
+    /// under development and those installed, and last the ones that come with Vireo.
     fn installed_rows(&self, query: &str, cx: &App) -> Vec<Row> {
-        let items: Vec<Item> = extensions::items(cx)
-            .into_iter()
-            .filter(|item| item.matches(query))
-            .collect();
+        let (builtin_only, query) = scope_of(query);
+        let items: Vec<Item> = if builtin_only {
+            Vec::new()
+        } else {
+            extensions::items(cx)
+                .into_iter()
+                .filter(|item| item.matches(query))
+                .collect()
+        };
+        let none_installed = items.is_empty() && query.is_empty() && !builtin_only;
         let mut rows = Vec::new();
         let (updating, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|item| {
             item.origin == Origin::Installed && self.updates.contains_key(&item.id)
@@ -322,6 +343,30 @@ impl ExtensionsPanel {
                     .into_iter()
                     .map(|item| Row::Extension(Box::new(item.clone()))),
             );
+        }
+        if none_installed {
+            rows.push(Row::Hint(
+                "Nothing installed yet. Install an extension from a file or a folder, or write                  your own.",
+            ));
+        }
+        let builtin: Vec<Item> = extensions::builtin_items(cx)
+            .into_iter()
+            .filter(|item| item.matches(query))
+            .collect();
+        if !builtin.is_empty() {
+            // Searching is for finding, so what matches is shown, whether the section is open.
+            let open = self.builtin_open || builtin_only || !query.is_empty();
+            rows.push(Row::Builtin {
+                count: builtin.len(),
+                open,
+            });
+            if open {
+                rows.extend(
+                    builtin
+                        .into_iter()
+                        .map(|item| Row::Extension(Box::new(item))),
+                );
+            }
         }
         rows
     }
@@ -399,6 +444,9 @@ impl ExtensionsPanel {
     /// The menu of an extension, reached by a right click and by the button at the end of its
     /// row.
     fn extension_menu(item: &Item, cx: &mut Context<Self>) -> Menu {
+        if item.origin == Origin::Builtin {
+            return Self::builtin_menu(item, cx);
+        }
         let panel = cx.entity().downgrade();
         let key = item.key.clone();
         let emit = move |event: fn(String) -> ExtensionsEvent| {
@@ -435,18 +483,44 @@ impl ExtensionsPanel {
         );
         menu = menu.separator();
         match item.origin {
+            Origin::Develop => menu.item(
+                MenuItem::new("Stop Developing")
+                    .icon(IconName::X)
+                    .on_view(&panel, emit(ExtensionsEvent::StopDeveloping)),
+            ),
             Origin::Installed => menu.item(
                 MenuItem::new("Uninstall…")
                     .icon(IconName::Trash)
                     .danger()
                     .on_view(&panel, emit(ExtensionsEvent::Uninstall)),
             ),
-            Origin::Develop => menu.item(
-                MenuItem::new("Stop Developing")
-                    .icon(IconName::X)
-                    .on_view(&panel, emit(ExtensionsEvent::StopDeveloping)),
-            ),
+            // Handled above.
+            Origin::Builtin => menu,
         }
+    }
+
+    /// The menu of an extension that comes with Vireo: what it holds, and the switch. It has no
+    /// folder, no script to start over and nothing to remove.
+    fn builtin_menu(item: &Item, cx: &mut Context<Self>) -> Menu {
+        let panel = cx.entity().downgrade();
+        let key = item.key.clone();
+        let emit = move |event: fn(String) -> ExtensionsEvent| {
+            let key = key.clone();
+            move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| cx.emit(event(key.clone()))
+        };
+        let menu = Menu::new().item(
+            MenuItem::new("Details")
+                .icon(IconName::BookOpenText)
+                .on_view(&panel, emit(ExtensionsEvent::Open)),
+        );
+        if item.locked {
+            return menu;
+        }
+        menu.item(
+            MenuItem::new(if item.enabled { "Disable" } else { "Enable" })
+                .icon(toggle_icon(item.enabled))
+                .on_view(&panel, emit(ExtensionsEvent::Toggle)),
+        )
     }
 
     /// The row of an extension: its name and what it does, its version and how it stands, and
@@ -464,6 +538,9 @@ impl ExtensionsPanel {
         let narrow = vireo_ui::sidebar::is_narrow(cx);
         let roomy = vireo_ui::sidebar::is_roomy(cx);
         let dimmed = !item.enabled && item.is_loaded();
+        // What comes with Vireo is not a folder: it cannot be started over, and its version is
+        // Vireo's.
+        let builtin = item.origin == Origin::Builtin;
         let icon_color = match &item.state {
             State::Failed(_) => theme.danger,
             _ if dimmed => theme.muted_foreground,
@@ -474,12 +551,12 @@ impl ExtensionsPanel {
             cx.listener(move |_, _, _, cx| cx.emit(event(key.clone())))
         };
         let buttons = [
-            (roomy && item.is_loaded()).then(|| {
+            (roomy && item.is_loaded() && !item.locked).then(|| {
                 IconButton::new(("extension-toggle", at), toggle_icon(item.enabled))
                     .tooltip(if item.enabled { "Disable" } else { "Enable" })
                     .on_click(listener(ExtensionsEvent::Toggle))
             }),
-            (roomy && item.is_loaded()).then(|| {
+            (roomy && item.is_loaded() && !builtin).then(|| {
                 IconButton::new(("extension-reload", at), IconName::RotateCw)
                     .tooltip("Reload")
                     .on_click(listener(ExtensionsEvent::Reload))
@@ -499,20 +576,14 @@ impl ExtensionsPanel {
         } else {
             theme.sidebar_foreground
         };
-        let detail = match &item.state {
-            State::Failed(reason) => div()
-                .text_color(theme.danger)
-                .child(SharedString::from(first_line(reason)))
-                .into_any_element(),
-            _ => div()
-                .child(SharedString::from(
-                    item.description.clone().unwrap_or_default(),
-                ))
-                .into_any_element(),
-        };
+        let detail = detail_of(item, &theme);
         let row = ListRow::new(("extension-row", at))
             .w_full()
-            .icon(IconName::Blocks)
+            .icon(if builtin {
+                IconName::Package
+            } else {
+                IconName::Blocks
+            })
             .icon_color(icon_color)
             .icon_opacity(if dimmed { 0.6 } else { 1.0 })
             .label(
@@ -526,8 +597,14 @@ impl ExtensionsPanel {
                 h_flex()
                     .gap_1p5()
                     .items_center()
-                    .when(!narrow, |row| row.children(self.version_label(item, cx)))
-                    .child(state_mark(at, item, cx)),
+                    .when(!narrow && !builtin, |row| {
+                        row.children(self.version_label(item, cx))
+                    })
+                    // A built-in extension that is on has nothing to say: the section it is in
+                    // does.
+                    .when(!(builtin && item.enabled), |row| {
+                        row.child(state_mark(at, item, cx))
+                    }),
             )
             .selected(self.selected_at == Some(at))
             .focused(focused)
@@ -594,6 +671,17 @@ impl ExtensionsPanel {
                 }
             }
             Row::Extension(item) => self.render_extension(at, item, focused, cx),
+            Row::Builtin { count, open } => {
+                SectionHeader::new(("extensions-section", at), "Built-in")
+                    .count(*count)
+                    .open(*open)
+                    .on_toggle(cx.listener(|this, _, _, cx| {
+                        this.builtin_open = !this.builtin_open;
+                        this.changed(cx);
+                    }))
+                    .into_any_element()
+            }
+            Row::Hint(text) => div().px_2().child(EmptyNote::new(*text)).into_any_element(),
             Row::UpdateAll(count) => {
                 LinkButton::new("extensions-update-all", format!("Update all ({count})"))
                     .icon(IconName::Download)
@@ -634,6 +722,27 @@ impl ExtensionsPanel {
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// The line under the name of an extension: why it failed, or who took over what it holds, or
+/// what it does.
+fn detail_of(item: &Item, theme: &gpui::component::Theme) -> AnyElement {
+    match (&item.state, &item.note) {
+        (State::Failed(reason), _) => div()
+            .text_color(theme.danger)
+            .child(SharedString::from(first_line(reason)))
+            .into_any_element(),
+        // Something of an installed extension is in use in its place.
+        (_, Some(note)) => div()
+            .text_color(theme.primary)
+            .child(SharedString::from(note.clone()))
+            .into_any_element(),
+        (_, None) => div()
+            .child(SharedString::from(
+                item.description.clone().unwrap_or_default(),
+            ))
+            .into_any_element(),
     }
 }
 
@@ -694,6 +803,18 @@ fn dot(color: gpui::Hsla, filled: bool) -> AnyElement {
         .when(filled, |dot| dot.bg(color))
         .when(!filled, |dot| dot.border_1().border_color(color))
         .into_any_element()
+}
+
+/// Whether the filter asks for the extensions that come with Vireo only, which `@builtin` as
+/// the first word does, and the words that are left to look for.
+fn scope_of(query: &str) -> (bool, &str) {
+    let query = query.trim();
+    let (first, rest) = query.split_once(char::is_whitespace).unwrap_or((query, ""));
+    if first.eq_ignore_ascii_case(BUILTIN_SCOPE) {
+        (true, rest.trim())
+    } else {
+        (false, query)
+    }
 }
 
 impl Render for ExtensionsPanel {
@@ -757,5 +878,21 @@ impl Render for ExtensionsPanel {
                     .flatten(),
             )
             .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_builtin_scope_is_the_first_word_and_the_rest_is_what_is_looked_for() {
+        assert_eq!(scope_of("@builtin"), (true, ""));
+        assert_eq!(scope_of("  @Builtin  rust "), (true, "rust"));
+        assert_eq!(scope_of("rust"), (false, "rust"));
+        // Anywhere else it is only a word.
+        assert_eq!(scope_of("rust @builtin"), (false, "rust @builtin"));
+        assert_eq!(scope_of("@builtins"), (false, "@builtins"));
+        assert_eq!(scope_of(""), (false, ""));
     }
 }

@@ -433,6 +433,15 @@ impl Manifest {
             check_api(api).map_err(|message| fail(api, message))?;
         }
         check_id(&self.id, "id").map_err(|message| fail(&self.id, message))?;
+        if crate::builtin_extension(&self.id).is_some() {
+            return Err(fail(
+                &self.id,
+                format!(
+                    "id `{}` is the id of an extension that comes with Vireo; choose another",
+                    self.id
+                ),
+            ));
+        }
         if self.name.trim().is_empty() {
             return Err(fail("name =", "`name` must not be empty".into()));
         }

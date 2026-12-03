@@ -618,3 +618,35 @@ fn every_file_of_vivid_is_an_svg_that_draws_in_one_color() {
         assert!(!text.contains('#') && !text.contains("rgb"), "{path}");
     }
 }
+
+#[test]
+fn a_disabled_icon_theme_leaves_the_list_and_comes_back() {
+    let mut registry = registry();
+    assert_eq!(
+        registry.names().collect::<Vec<_>>(),
+        ["Vireo", "Vireo Minimal", "Vireo Vivid"]
+    );
+    registry.set_disabled(&["Vireo Vivid"]);
+    assert_eq!(
+        registry.names().collect::<Vec<_>>(),
+        ["Vireo", "Vireo Minimal"]
+    );
+    assert!(registry.get("Vireo Vivid").is_none());
+    registry.set_disabled(&[]);
+    assert!(registry.get("Vireo Vivid").is_some());
+}
+
+#[test]
+fn the_default_icon_theme_cannot_be_disabled() {
+    let mut registry = registry();
+    registry.set_disabled(&["Vireo", "Vireo Minimal"]);
+    assert_eq!(
+        registry.names().collect::<Vec<_>>(),
+        ["Vireo", "Vireo Vivid"]
+    );
+    assert!(registry.get(IconThemeRegistry::DEFAULT).is_some());
+    assert_eq!(
+        &*registry.fallback().file("main.rs", || None).path,
+        "icons/file-code.svg"
+    );
+}

@@ -506,6 +506,8 @@ pub(crate) fn page_data(id: &str, cx: &App) -> Option<PageData> {
         origin: Origin::Installed,
         state: State::Idle,
         enabled: true,
+        locked: false,
+        note: None,
         dir: PathBuf::new(),
         loaded: false,
         search: String::new(),
@@ -519,6 +521,7 @@ pub(crate) fn page_data(id: &str, cx: &App) -> Option<PageData> {
         permissions: entry.permission_lines(),
         cost: None,
         gallery: Some(page_of(&entry, cx)),
+        about: None,
     })
 }
 

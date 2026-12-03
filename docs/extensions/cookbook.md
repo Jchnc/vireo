@@ -560,7 +560,7 @@ indents = "queries/indents.scm"
 
 **3. See it.** Load the folder with *Extensions: Develop Extension from Folder…*, open a file and edit a query: each save reloads the extension and colors the open files again. A query that does not compile, or a capture no theme reads, is marked at its file and line in the Problems panel, and `vireo ext check` prints the same.
 
-A language Vireo already has is extended the same way: name it, and add queries after its own, whose patterns win.
+A language Vireo already has is extended the same way: name it, and add queries after its own, whose patterns win. Give it a `[languages.grammar]` of its own as well and the extension replaces the built-in grammar and queries instead; see [Built-in extensions](guide.md#built-in-extensions).
 
 ```toml
 id = "acme.toml-extra"

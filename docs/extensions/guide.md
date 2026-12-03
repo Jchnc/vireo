@@ -16,6 +16,7 @@ The concepts behind every extension: what is in the folder, when it runs, what i
 - [The development loop](#the-development-loop)
 - [Testing an extension](#testing-an-extension)
 - [Packaging and sharing](#packaging-and-sharing)
+- [Built-in extensions](#built-in-extensions)
 - [How people manage extensions](#how-people-manage-extensions)
 
 ## Words used in these docs
@@ -226,6 +227,41 @@ vireo ext pack [folder] [--out file]
 runs the same checks and writes `<id>-<version>.vireoext`, a zip with `extension.toml` at its root. Hidden files, `target`, `node_modules`, symbolic links and other packages are left out. To install one, open the Extensions view and choose *Install from File…*, or drop the file on the window; *Install from Folder…* installs an unpacked extension. Vireo unpacks it beside the extensions folder, checks it the way `vireo ext check` does and only then moves it into place. Installing an id that is installed already updates it.
 
 To share an extension, publish it to a registry, a folder of static files that any web server hosts: `vireo ext keygen` makes a signing key and `vireo ext publish` packs, signs and lists a release. People find it in the Browse tab and get its updates. The `categories`, `keywords`, `homepage` and `repository` keys of the manifest are what the listing is made from. See [Publishing](publishing.md).
+
+## Built-in extensions
+
+What Vireo comes with is listed as extensions, so that it is seen and managed the way what you install is. The Extensions view has a **Built-in** section after the installed extensions, folded until you open it or search (the filter finds them by what they hold, so `kotlin` finds Java and Kotlin, and `@builtin` as the first word lists only them). Each has a page that says what it holds: the languages with their files, names in code fences, grammars, queries and language servers, or the themes with whether they are dark or light, and which of them is in use. They are not folders: they need no installation and no permission, run no script and cost nothing at startup, since the grammars stay compiled into Vireo. Their version is Vireo's.
+
+| Id | Holds |
+| --- | --- |
+| `vireo.rust`, `vireo.python`, `vireo.go`, `vireo.shell`, `vireo.toml`, `vireo.yaml`, `vireo.xml`, `vireo.markdown`, `vireo.docker`, `vireo.make`, `vireo.http` | the language of that name |
+| `vireo.javascript` | JavaScript, TypeScript and TSX |
+| `vireo.java` | Java and Kotlin |
+| `vireo.cpp` | C and C++ |
+| `vireo.web` | HTML and CSS |
+| `vireo.json` | JSON and JSON with Comments |
+| `vireo.lua` | Lua and Luau |
+| `vireo.config` | `.env`, INI, properties, ignore files, `.gitattributes` and `CODEOWNERS` |
+| `vireo.themes`, `vireo.github-theme` | Vireo Dark and Light; GitHub Dark and Light |
+| `vireo.file-icons`, `vireo.file-icons-minimal`, `vireo.file-icons-vivid` | the three icon themes |
+
+**Switching one off.** Disable and Enable are on its row and its page, apply at once and are remembered with the choices about installed extensions, in the `disabled` list of `extensions.json` in the configuration folder, where an id can also be added by hand. A language that is off is gone from the language picker, and its files open as plain text, with no colors, folds, outline, language server or typing rules of its own, unless another extension provides the language. Open files take the change without being closed. A theme that is off leaves the theme picker; if it was showing, Vireo shows the default for the appearance of the system and says so. An icon theme that is off leaves its picker, and Vireo's default icons show if it was chosen; choosing it again once it is back on is not needed, since the setting still names it. Vireo Dark, Vireo Light and the Vireo icon theme are what Vireo falls back to, so they cannot be switched off. Formatting, debugging and testing are features of Vireo itself, not of these extensions, and stay on.
+
+**Replacing one with an extension.** An installed extension that contributes a language of the same name, or one of its aliases, wins over the built-in one. With a grammar of its own it replaces the grammar and the queries (the built-in queries are written for the built-in grammar, so they could not apply) and keeps what else the language has, such as its file extensions and comment markers; without one it adds its extensions, file names and queries to the built-in ones. The built-in extension's page says which of the two is in use, and its row says who replaced it. Several extensions may extend one language; the first grammar in the order they are listed is the one that is used. Switch the built-in extension off when you want the extension's language to stand alone, with only what the extension declares.
+
+```toml
+[[languages]]
+name = "Rust"
+extensions = ["rsx"]
+
+[languages.grammar]
+wasm = "grammar/rust.wasm"
+
+[languages.queries]
+highlights = "queries/highlights.scm"
+```
+
+Extension ids that are those of a built-in extension are refused, since the choice of switching one off is kept by id.
 
 ## How people manage extensions
 

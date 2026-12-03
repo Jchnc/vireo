@@ -70,6 +70,19 @@ pub(crate) fn specs() -> Vec<LanguageSpec> {
     DEFS.iter().map(Def::spec).collect()
 }
 
+/// The name of the bundled language that `name` is the name or an alias of, ignoring case.
+pub(crate) fn find(name: &str) -> Option<&'static str> {
+    DEFS.iter()
+        .find(|def| {
+            def.name.eq_ignore_ascii_case(name)
+                || def
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name))
+        })
+        .map(|def| def.name)
+}
+
 fn rust() -> tree_sitter::Language {
     tree_sitter_rust::LANGUAGE.into()
 }
