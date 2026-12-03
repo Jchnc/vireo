@@ -321,12 +321,12 @@ jobs:
           deb="$dist/Vireo-$VERSION-amd64.deb"
           [ -f "$deb" ] || { echo "::error::$deb was not built"; exit 1; }
           dpkg-deb --info "$deb"
-          dpkg-deb --contents "$deb"
+          dpkg-deb --contents "$deb" | tee "$RUNNER_TEMP/deb-contents.txt"
           [ "$(dpkg-deb --field "$deb" Package)" = vireo ]
           [ "$(dpkg-deb --field "$deb" Architecture)" = amd64 ]
           [ "$(dpkg-deb --field "$deb" Maintainer)" = "Jchnc <jchrisnc@gmail.com>" ]
           for path in ./usr/bin/vireo ./usr/share/applications/vireo.desktop               ./usr/share/icons/hicolor/256x256/apps/vireo.png ./usr/share/doc/vireo/copyright               ./usr/share/doc/vireo/THIRD-PARTY-LICENSES.html; do
-            dpkg-deb --contents "$deb" | grep -q " $path\$" || { echo "::error::$path is not in the package"; exit 1; }
+            grep -q " $path\$" "$RUNNER_TEMP/deb-contents.txt" || { echo "::error::$path is not in the package"; exit 1; }
           done
 
           # What the program is linked to is a dependency of the package.
@@ -346,7 +346,7 @@ jobs:
           done
 
           # It installs, starts from the PATH and goes again.
-          sudo apt-get install --yes "$deb"
+          sudo apt-get install --yes "$(realpath "$deb")"
           said="$(vireo --version)"
           if [ "$said" != "Vireo $VERSION" ]; then
             echo "::error::the installed vireo says '$said', not 'Vireo $VERSION'"
@@ -584,12 +584,11 @@ jobs:
   publish:
     name: Publish
     needs: [tag, build, linux, macos, package-check, feed, update-check]
-    # The Windows files are published even when the Linux archive or a macOS zip failed to
-    # build; the job summary says what is missing. They join the required set once proven. The
+    # Every system's files are required: a release that is missing one is not published. The
     # feed is skipped when nothing is signed, and a feed that was meant to be and failed to be
     # written stops the release, so that no release goes out without the updates it promises. Nor
     # does one go out with a package that does not install, start and remove cleanly.
-    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' && needs.package-check.result == 'success' && needs.update-check.result == 'success' && (needs.feed.result == 'success' || needs.feed.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.package-check.result == 'success' && needs.update-check.result == 'success' && (needs.feed.result == 'success' || needs.feed.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

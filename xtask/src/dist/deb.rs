@@ -38,13 +38,14 @@ const LINTIAN_OVERRIDES: &str = include_str!("../../../packaging/linux/deb/linti
 /// The packages the program cannot start without.
 ///
 /// What the program is linked to: the C library of the system that builds it (Ubuntu 22.04, hence
-/// 2.35, which Debian 12 and Ubuntu 22.04 have), the compiler's runtime, and the X libraries and
-/// keyboard maps. The Wayland libraries are opened when the program runs, but either display
-/// server may be the one in use, so both are here, as is fontconfig. The release workflow checks
-/// the list against `dpkg-shlibdeps`.
-const DEPENDS: [&str; 8] = [
+/// 2.35, which Debian 12 and Ubuntu 22.04 have), the compiler's C and C++ runtimes, and the X
+/// libraries and keyboard maps. The Wayland libraries are opened when the program runs, but either
+/// display server may be the one in use, so both are here, as is fontconfig. The release workflow
+/// checks the list against `dpkg-shlibdeps`.
+const DEPENDS: [&str; 9] = [
     "libc6 (>= 2.35)",
     "libgcc-s1",
+    "libstdc++6 (>= 11)",
     "libxcb1",
     "libxkbcommon0",
     "libxkbcommon-x11-0",
@@ -518,6 +519,7 @@ mod tests {
             .expect("dependencies");
         for needed in [
             "libc6 (>= 2.35)",
+            "libstdc++6 (>= 11)",
             "libxcb1",
             "libxkbcommon0",
             "libfontconfig1",
