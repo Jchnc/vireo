@@ -3,9 +3,10 @@
 //! Wide, the header shows a chip for each shell, which scroll when there are more than fit, and
 //! the buttons that start, restart and kill one. Narrower, the strip of chips gives way to one
 //! button that lists the shells, and in a panel too narrow even for that, the shells and the
-//! buttons are all behind one menu. The tabs of the panel keep their room until then; once
-//! the shells are all in one button, the tabs that do not fit go behind a chevron, as
-//! [`crate::bottom_tabs`] says, the one showing last.
+//! buttons are all behind one menu. The tabs of the panel keep their whole width until then;
+//! once the shells are all in one button, the tabs give up width with an ellipsis, and the ones
+//! that still do not fit go behind a chevron, as [`crate::bottom_tabs`] says, the one showing
+//! last.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -187,6 +188,22 @@ mod tests {
         // More tabs, as extensions add, leave less for the shells.
         assert_eq!(Level::of(470.0, TABS), Level::Sessions);
         assert_eq!(Level::of(470.0, TABS + 200.0), Level::Overflow);
+    }
+
+    #[test]
+    fn the_shells_leave_the_tabs_their_whole_width_until_they_are_one_button() {
+        // At every width the header takes the first level that leaves the tabs their whole
+        // width; only once the shells are down to their last button do the tabs get less.
+        let mut width = 300.0;
+        while width < 900.0 {
+            let level = Level::of(width, TABS);
+            let left = width - bottom_tabs::AROUND - level.reserve();
+            assert!(
+                left >= TABS || level == Level::Overflow,
+                "{level:?} at {width}"
+            );
+            width += 1.0;
+        }
     }
 
     #[test]

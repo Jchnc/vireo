@@ -1,7 +1,8 @@
 //! The header of the bottom panel: tabs switching between the problems, the terminal, the debug
 //! console and the views extensions put here, and the buttons that maximize and close it. In a
-//! panel too narrow for all the tabs the ones that do not fit go behind a chevron, which lists
-//! them as a menu.
+//! panel too narrow for the tabs at their width they give up some of it, each cutting its label
+//! off with an ellipsis, down to a least width; in one too narrow even for that, the ones that do
+//! not fit go behind a chevron, which lists them as a menu.
 
 // The derive of `IntoElement` expands to `gpui::...` paths.
 use vireo_ui::form::{FieldSize, IconButton};
@@ -13,7 +14,7 @@ use vireo_ui::gpui::{
     Action, AnyElement, App, Entity, EntityId, FontWeight, IntoElement, ParentElement as _,
     RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, canvas,
 };
-use vireo_ui::list::{TabItem, TabShape};
+use vireo_ui::list::{PILL_MIN_WIDTH, TabItem, TabShape};
 use vireo_ui::menu::{Menu, MenuItem};
 use vireo_ui::zoom::{crisp, unscale, zoomed};
 
@@ -123,15 +124,28 @@ pub(crate) fn tabs_width(problems: usize, window: &Window, cx: &App) -> f32 {
         - GAP
 }
 
+/// The least a pill is drawn at, at a zoom of one, when its whole width is `width`: a pill that
+/// is narrower than the least keeps its width.
+fn floor(width: f32) -> f32 {
+    width.min(PILL_MIN_WIDTH)
+}
+
+/// Whether tabs `widths` wide, at a zoom of one, fit in `room` side by side once each has given
+/// up as much of its width as it can.
+fn fit_shrunk(widths: &[f32], room: f32) -> bool {
+    widths.iter().map(|width| floor(*width) + GAP).sum::<f32>() - GAP <= room
+}
+
 /// Which of the tabs, as wide as `widths` says, are drawn in `room` pixels, all in the same
-/// unit. They all are when they fit. Otherwise the one that is showing stays, as do as many of
-/// the others as the room holds besides the button for the rest, the first ones first.
+/// unit. They all are while they fit once each is cut down to its least width, which is how the
+/// row draws them when they do not fit whole. Otherwise the one that is showing stays, as do as
+/// many of the others as the room holds besides the button for the rest, the first ones first.
 fn drawn(widths: &[f32], showing: usize, room: f32) -> Vec<bool> {
-    let all = widths.iter().map(|width| width + GAP).sum::<f32>() - GAP;
-    if all <= room {
+    if fit_shrunk(widths, room) {
         return vec![true; widths.len()];
     }
-    let mut left = room - BUTTON - GAP - widths.get(showing).copied().unwrap_or_default();
+    let mut left =
+        room - BUTTON - GAP - widths.get(showing).copied().map(floor).unwrap_or_default();
     widths
         .iter()
         .enumerate()
@@ -139,20 +153,19 @@ fn drawn(widths: &[f32], showing: usize, room: f32) -> Vec<bool> {
             if at == showing {
                 return true;
             }
-            let fits = *width + GAP <= left;
+            let fits = floor(*width) + GAP <= left;
             if fits {
-                left -= *width + GAP;
+                left -= floor(*width) + GAP;
             }
             fits
         })
         .collect()
 }
 
-/// Whether the tab that is showing has to be drawn with its short label: the tabs do not all fit
-/// in `room`, and it does not fit either beside the button for the others.
+/// Whether the tab that is showing has to be drawn with its short label: some tabs go behind
+/// the button, and it does not fit whole in `room` beside the button either.
 fn squeezed(widths: &[f32], showing: usize, room: f32) -> bool {
-    let all = widths.iter().map(|width| width + GAP).sum::<f32>() - GAP;
-    all > room
+    !fit_shrunk(widths, room)
         && widths
             .get(showing)
             .is_some_and(|own| own + GAP + BUTTON > room)
@@ -369,6 +382,8 @@ mod tests {
     const WIDTHS: [f32; 3] = [78.0, 70.0, 100.0];
     /// All three and the gaps between them.
     const ALL: f32 = 78.0 + 70.0 + 100.0 + 2.0 * GAP;
+    /// All three, each as narrow as a pill gets, and the gaps between them.
+    const SHRUNK: f32 = 3.0 * PILL_MIN_WIDTH + 2.0 * GAP;
 
     #[test]
     fn tabs_that_fit_are_all_drawn() {
@@ -378,23 +393,40 @@ mod tests {
     }
 
     #[test]
-    fn the_last_tabs_go_first_and_leave_room_for_the_button() {
-        // One short of the whole, the third tab goes; the button for it needs room of its own,
-        // so with one more tab short the second goes as well.
-        assert_eq!(drawn(&WIDTHS, 0, ALL - 1.0), [true, true, false]);
-        assert_eq!(
-            drawn(&WIDTHS, 0, 78.0 + 70.0 + GAP + BUTTON + GAP - 1.0),
-            [true, false, false]
-        );
+    fn tabs_give_up_width_before_any_of_them_goes() {
+        // Too narrow for the tabs whole, wide enough for each at its least.
+        assert_eq!(drawn(&WIDTHS, 0, ALL - 1.0), [true, true, true]);
+        assert_eq!(drawn(&WIDTHS, 2, SHRUNK), [true, true, true]);
+        assert!(fit_shrunk(&WIDTHS, SHRUNK));
+        assert!(!fit_shrunk(&WIDTHS, SHRUNK - 0.5));
+    }
+
+    #[test]
+    fn a_tab_shorter_than_the_least_keeps_its_width() {
+        assert!((floor(30.0) - 30.0).abs() < f32::EPSILON);
+        assert!((floor(WIDTHS[2]) - PILL_MIN_WIDTH).abs() < f32::EPSILON);
+        let small = [30.0, 30.0, 30.0];
+        assert!(fit_shrunk(&small, 3.0 * 30.0 + 2.0 * GAP));
+        assert!(!fit_shrunk(&small, 3.0 * 30.0 + 2.0 * GAP - 0.5));
+    }
+
+    #[test]
+    fn past_their_least_the_last_tabs_go_first_and_leave_room_for_the_button() {
+        // One short of the tabs at their least, the third tab goes; the button for it needs
+        // room of its own, so with the second one's room short as well it goes too.
+        assert_eq!(drawn(&WIDTHS, 0, SHRUNK - 0.5), [true, true, false]);
+        let two = PILL_MIN_WIDTH + GAP + BUTTON + GAP + PILL_MIN_WIDTH;
+        assert_eq!(drawn(&WIDTHS, 0, two), [true, true, false]);
+        assert_eq!(drawn(&WIDTHS, 0, two - 0.5), [true, false, false]);
     }
 
     #[test]
     fn the_tab_showing_always_stays() {
-        assert_eq!(drawn(&WIDTHS, 2, 120.0), [false, false, true]);
+        assert_eq!(drawn(&WIDTHS, 2, 100.0), [false, false, true]);
         assert_eq!(drawn(&WIDTHS, 1, 0.0), [false, true, false]);
         // Taking the room of the one showing first, the others fill what is left in order.
         assert_eq!(
-            drawn(&WIDTHS, 2, 100.0 + GAP + BUTTON + GAP + 78.0 + GAP),
+            drawn(&WIDTHS, 2, 2.0 * PILL_MIN_WIDTH + BUTTON + 2.0 * GAP),
             [true, false, true]
         );
     }
@@ -402,7 +434,9 @@ mod tests {
     #[test]
     fn the_tab_showing_gives_up_its_long_label_only_when_it_cannot_stand_beside_the_button() {
         let own = WIDTHS[2] + GAP + BUTTON;
+        // Tabs that shrink to fit are not squeezed, however little room the long label has.
         assert!(!squeezed(&WIDTHS, 2, ALL));
+        assert!(!squeezed(&WIDTHS, 2, SHRUNK));
         assert!(!squeezed(&WIDTHS, 2, own));
         assert!(squeezed(&WIDTHS, 2, own - 1.0));
         // When everything fits, nothing is squeezed, however the tabs compare to the button.
@@ -411,9 +445,9 @@ mod tests {
 
     #[test]
     fn a_tab_that_does_not_fit_does_not_hide_a_later_one_that_does() {
-        let widths = [200.0, 40.0, 40.0];
+        let widths = [200.0, 30.0, 30.0];
         assert_eq!(
-            drawn(&widths, 2, 40.0 + GAP + BUTTON + GAP + 40.0 + GAP),
+            drawn(&widths, 2, 30.0 + GAP + BUTTON + GAP + 30.0 + GAP),
             [false, true, true]
         );
     }

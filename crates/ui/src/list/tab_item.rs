@@ -57,8 +57,9 @@ pub const PILL_RADIUS: f32 = 5.0;
 
 /// Maximum width of a pill or compact tab, past which its label is cut off.
 const PILL_MAX_WIDTH: f32 = 240.0;
-/// The least a pill gives its width up to: its padding and the start of its label.
-const PILL_MIN_WIDTH: f32 = 44.0;
+/// The least a pill gives its width up to, at a zoom of one: its padding and the start of its
+/// label, which is cut off with an ellipsis.
+pub const PILL_MIN_WIDTH: f32 = 44.0;
 
 /// Corner radius of the top of a compact tab.
 pub const COMPACT_RADIUS: f32 = 6.0;
