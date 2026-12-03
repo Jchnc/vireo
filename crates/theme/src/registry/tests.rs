@@ -62,6 +62,33 @@ fn every_builtin_sets_every_capture_and_table() {
 }
 
 #[test]
+fn every_builtin_styles_every_class_the_schema_lists() {
+    let registry = ThemeRegistry::with_builtins();
+    let mut classes: Vec<&str> = crate::theme::SYNTAX_CLASSES
+        .iter()
+        .map(|(class, _)| *class)
+        .collect();
+    classes.sort_unstable();
+    for name in registry.names() {
+        let theme = registry.get(name).expect("listed");
+        let mut styled: Vec<&str> = theme.syntax.keys().map(String::as_str).collect();
+        styled.sort_unstable();
+        assert_eq!(styled, classes, "{name}");
+    }
+}
+
+#[test]
+fn builtin_headings_and_strong_text_are_bold_and_emphasis_is_italic() {
+    let registry = ThemeRegistry::with_builtins();
+    for name in registry.names() {
+        let syntax = &registry.get(name).expect("listed").syntax;
+        assert!(syntax["heading"].bold, "{name}: headings are not bold");
+        assert!(syntax["strong"].bold, "{name}: strong text is not bold");
+        assert!(syntax["emphasis"].italic, "{name}: emphasis is not italic");
+    }
+}
+
+#[test]
 fn github_themes_paint_with_primers_palette() {
     let registry = ThemeRegistry::with_builtins();
     for (name, appearance, canvas, keyword, string, constant) in [
@@ -89,6 +116,9 @@ fn github_themes_paint_with_primers_palette() {
         assert_eq!(theme.syntax["keyword"].color, Some(color(keyword)));
         assert_eq!(theme.syntax["string"].color, Some(color(string)));
         assert_eq!(theme.syntax["constant"].color, Some(color(constant)));
+        // Markdown headings are Primer's `markup.heading`, in bold.
+        assert_eq!(theme.syntax["heading"].color, Some(color(constant)));
+        assert!(theme.syntax["heading"].bold);
         // Opaque, so the canvas is exactly Primer's and no material tints it.
         assert_eq!(theme.window.backdrop, Backdrop::Opaque);
         assert!((theme.window.opacity - 1.0).abs() < f32::EPSILON);
@@ -193,49 +223,79 @@ red = \"#ff0000\"
     assert_eq!(a.green, dark.green);
 }
 
+/// The classes the `[syntax]` table had before the markup ones.
+const FIRST_CLASSES: [&str; 13] = [
+    "keyword",
+    "string",
+    "comment",
+    "function",
+    "type",
+    "constant",
+    "number",
+    "variable",
+    "property",
+    "operator",
+    "punctuation",
+    "attribute",
+    "tag",
+];
+
 #[test]
-fn a_class_a_theme_leaves_out_takes_the_style_of_the_one_it_falls_back_to() {
-    let dir = TempDir::new().expect("temp dir");
-    // Written as a theme was before the markup classes: it sets none of them.
-    write(
-        &dir,
-        "old.toml",
-        "name = \"Old\"
-extends = \"Vireo Dark\"
-[syntax]
-keyword = \"#ff0000\"
-",
+fn a_theme_written_before_the_markup_classes_loads_and_falls_back() {
+    let mut table: Table = DARK_SOURCE.parse().expect("valid TOML");
+    let Some(Value::Table(syntax)) = table.get_mut("syntax") else {
+        panic!("the theme styles syntax");
+    };
+    syntax.retain(|class, _| FIRST_CLASSES.contains(&class));
+    let theme = Theme::from_table(table).expect("a theme from before the markup classes");
+    assert_eq!(theme.syntax.len(), FIRST_CLASSES.len());
+
+    // With no `heading`, titles are painted as keywords, and so on; the first key listed that
+    // the theme sets wins.
+    let style = |keys: &[&str]| theme.syntax_style(keys);
+    assert_eq!(style(&["heading", "keyword"]), theme.syntax.get("keyword"));
+    assert_eq!(style(&["link", "function"]), theme.syntax.get("function"));
+    assert_eq!(
+        style(&["link_url", "link", "attribute"]),
+        theme.syntax.get("attribute")
     );
+    assert_eq!(
+        style(&["comment_doc", "comment"]),
+        theme.syntax.get("comment")
+    );
+    // Quoted text never had a style of its own.
+    assert_eq!(style(&["quote"]), None);
+}
+
+#[test]
+fn a_theme_can_set_one_markup_class_and_inherit_the_rest() {
+    let dir = TempDir::new().expect("temp dir");
     write(
         &dir,
         "new.toml",
         "name = \"New\"
-extends = \"Old\"
+extends = \"Vireo Dark\"
 [syntax]
 heading = { color = \"#00ff00\", bold = true }
+link = \"#ff00ff\"
 ",
     );
     let mut registry = ThemeRegistry::with_builtins();
     assert!(registry.load_dir(dir.path()).is_empty());
-
-    let old = registry.get("Old").expect("loaded");
-    let red = old.syntax["keyword"];
-    assert_eq!(red.color, Some(Color::rgb(255, 0, 0)));
-    // With no `heading`, titles are painted as keywords; with no `link_url` or `link`, a link's
-    // address as an attribute; and the first key listed that the theme sets wins.
-    assert_eq!(old.syntax_style(&["heading", "keyword"]), Some(&red));
-    assert_eq!(
-        old.syntax_style(&["link_url", "link", "attribute"]),
-        old.syntax.get("attribute")
-    );
-    assert_eq!(old.syntax_style(&["quote"]), None);
-
+    let dark = registry.get("Vireo Dark").expect("built-in");
     let new = registry.get("New").expect("loaded");
+
     let heading = new.syntax_style(&["heading", "keyword"]).expect("styled");
     assert_eq!(heading.color, Some(Color::rgb(0, 255, 0)));
     assert!(heading.bold && !heading.italic);
-    // The theme it extends keeps its own keywords.
-    assert_eq!(new.syntax["keyword"], red);
+    // A link falls back to a plain color; the address takes it from the theme it extends.
+    assert_eq!(
+        new.syntax_style(&["link", "function"])
+            .map(|style| style.color),
+        Some(Some(Color::rgb(255, 0, 255)))
+    );
+    assert_eq!(new.syntax["link_url"], dark.syntax["link_url"]);
+    assert_eq!(new.syntax["keyword"], dark.syntax["keyword"]);
 }
 
 /// `color` laid over `under`, as the editor paints a translucent tint.
