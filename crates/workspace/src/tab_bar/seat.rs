@@ -47,6 +47,10 @@ impl Edge {
 pub(super) struct Frame {
     pub left: f32,
     pub right: f32,
+    /// The space outside a capsule's end, so that it keeps its distance from the tabs beside it
+    /// as the tabs keep it from each other.
+    pub margin_left: f32,
+    pub margin_right: f32,
     /// How far it reaches back over its neighbor.
     pub overlap: f32,
     /// Its height; `None` for the height of what it holds.
@@ -65,6 +69,8 @@ impl Seat {
         let plain = Frame {
             left: half,
             right: half,
+            margin_left: 0.0,
+            margin_right: 0.0,
             overlap: 0.0,
             height: None,
             capsule: false,
@@ -83,6 +89,7 @@ impl Seat {
                 dot: true,
             } => Frame {
                 left: (metrics.capsule() - 2.0 * BORDER - dot) / 2.0,
+                margin_left: half,
                 start: Edge::CLOSED,
                 ..capsule
             },
@@ -91,6 +98,8 @@ impl Seat {
                 Frame {
                     left: lead,
                     right: if collapsed { lead } else { half },
+                    margin_left: half,
+                    margin_right: if collapsed { half } else { 0.0 },
                     start: Edge::CLOSED,
                     end: if collapsed {
                         Edge::CLOSED
@@ -102,6 +111,7 @@ impl Seat {
             }
             Self::Inside { last } => Frame {
                 right: if last { metrics.inset } else { half },
+                margin_right: if last { half } else { 0.0 },
                 overlap: OVERLAP,
                 end: if last { Edge::CLOSED } else { Edge::default() },
                 ..capsule
@@ -123,7 +133,8 @@ pub(super) fn frame_element<E: Styled>(
     let mut element = element
         .pl(zoomed(frame.left))
         .pr(zoomed(frame.right))
-        .ml(zoomed(-frame.overlap));
+        .ml(zoomed(frame.margin_left - frame.overlap))
+        .mr(zoomed(frame.margin_right));
     if let Some(height) = frame.height {
         element = element.h(crisp(height));
     }
@@ -236,6 +247,34 @@ mod tests {
         // Its center is a radius from the start, as the capsule's curve is.
         let center = BORDER + frame.left + 6.0;
         assert!((center - m.capsule() / 2.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_capsule_is_as_far_from_the_tabs_beside_it_as_they_are_from_each_other() {
+        let m = metrics();
+        let loose = Seat::Outside.frame(&m, 12.0);
+        let open = Seat::Label {
+            collapsed: false,
+            dot: false,
+        }
+        .frame(&m, 12.0);
+        let closed = Seat::Label {
+            collapsed: true,
+            dot: false,
+        }
+        .frame(&m, 12.0);
+        let last = Seat::Inside { last: true }.frame(&m, 12.0);
+        // Between two loose tabs: the room each keeps on its side.
+        let between = loose.right + loose.left;
+        assert!((between - m.gap).abs() < f32::EPSILON);
+        // Before a capsule, whether it is open or collapsed.
+        assert!((loose.right + open.margin_left - between).abs() < f32::EPSILON);
+        assert!((loose.right + closed.margin_left - between).abs() < f32::EPSILON);
+        // After a capsule: its last tab, or its collapsed label.
+        assert!((last.margin_right + loose.left - between).abs() < f32::EPSILON);
+        assert!((closed.margin_right + loose.left - between).abs() < f32::EPSILON);
+        // Between two capsules.
+        assert!((closed.margin_right + open.margin_left - between).abs() < f32::EPSILON);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use vireo_ui::gpui::Hsla;
 use vireo_ui::list::TabShape;
-use vireo_ui::top_bar::HEIGHT;
+use vireo_ui::top_bar::{HEIGHT, PILL_INSET};
 
 use crate::settings::TabStyle;
 
@@ -43,7 +43,8 @@ pub(crate) struct Metrics {
     pub tab_radius: f32,
     /// Space between neighboring tabs.
     pub gap: f32,
-    /// Space before the first tab and after the last.
+    /// Space before the first tab and after the last, besides the half of the gap that each tab
+    /// has on both its sides.
     pub lead: f32,
     pub mark: Mark,
     /// Height of the label of a tab group.
@@ -119,16 +120,18 @@ impl TabStyle {
                 bar: HEIGHT,
                 tab: vireo_ui::list::PILL_HEIGHT,
                 tab_radius: vireo_ui::list::PILL_RADIUS,
-                gap: 2.0,
-                lead: 6.0,
+                // The room around a pill is one length all the way round: above it, below it,
+                // before the first and after the last, and between neighbors.
+                gap: PILL_INSET,
+                lead: PILL_INSET / 2.0,
                 mark: Mark::Capsule,
                 label: 18.0,
                 label_radius: 4.0,
                 label_pad: 7.0,
-                inset: 1.5,
+                inset: 1.0,
                 fade: 16.0,
                 glow: 0.0,
-                drop_inset: 4.0,
+                drop_inset: PILL_INSET,
                 ruled: true,
                 focus_line: false,
             },
@@ -205,7 +208,6 @@ pub(crate) fn stack_depth(count: usize) -> u8 {
 mod tests {
     use vireo_theme::{Appearance, ThemeRegistry};
     use vireo_ui::gpui::hsla;
-    use vireo_ui::top_bar::PILL_INSET;
 
     use super::super::palette::{color, contrast};
     use super::*;
@@ -232,6 +234,17 @@ mod tests {
                 "{style:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_pill_is_as_far_from_the_start_of_the_strip_as_from_its_top_and_foot() {
+        let m = TabStyle::Pills.metrics();
+        // What the first pill has before it: the strip's padding and its half of the gap.
+        assert!((m.lead + m.half_gap() - PILL_INSET).abs() < f32::EPSILON);
+        // And between two pills: the halves of both.
+        assert!((2.0 * m.half_gap() - PILL_INSET).abs() < f32::EPSILON);
+        // Above and below it: the bar less the line, and the pill, shared out.
+        assert!((m.bar - 1.0 - m.tab - 2.0 * PILL_INSET).abs() < f32::EPSILON);
     }
 
     #[test]

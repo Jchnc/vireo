@@ -610,7 +610,7 @@ pub(super) fn toolbar(
     h_flex()
         .flex_none()
         .h_full()
-        .px_1()
+        .pr(top_bar::inset())
         .gap_0p5()
         .when(!metrics.ruled, |el| {
             el.border_b(hairline()).border_color(theme.border)

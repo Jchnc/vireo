@@ -16,7 +16,8 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::list::{PILL_MIN_WIDTH, TabItem, TabShape};
 use vireo_ui::menu::{Menu, MenuItem};
-use vireo_ui::zoom::{crisp, unscale, zoomed};
+use vireo_ui::top_bar::{self, PILL_INSET};
+use vireo_ui::zoom::{hairline, unscale, zoomed};
 
 use crate::actions::{
     CloseBottomPanel, ToggleDebugConsole, ToggleMaximizedPanel, ToggleProblems, ToggleTerminal,
@@ -25,20 +26,19 @@ use crate::extension_views::ViewId;
 use crate::extensions::{self, ShowPanelView};
 use crate::keybindings::with_shortcut;
 
-pub(crate) const HEIGHT: f32 = 30.0;
-
 /// The size of the text of a pill, and what a pill adds around it: the padding on both sides and
 /// the border, at a zoom of one.
 const PILL_TEXT: f32 = 12.0;
 const PILL_CHROME: f32 = 16.0;
 
-/// The space between two tabs, and the side of the button that holds the ones left out.
-const GAP: f32 = 4.0;
+/// The space between two tabs, which is the room around a pill everywhere in a bar, and the
+/// side of the button that holds the ones left out.
+const GAP: f32 = PILL_INSET;
 const BUTTON: f32 = FieldSize::Small.height();
 
 /// What the row has besides the tabs and what the panel adds to it: the padding at its ends, the
 /// two buttons on the right and the gaps between its three parts.
-pub(crate) const AROUND: f32 = 2.0 * 8.0 + 2.0 * BUTTON + 2.0 + 2.0 * GAP;
+pub(crate) const AROUND: f32 = 2.0 * PILL_INSET + 2.0 * BUTTON + 2.0 + 2.0 * GAP;
 
 /// Which view of the bottom panel is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,14 +255,14 @@ impl RenderOnce for Header {
             .filter(|(_, shown)| !**shown)
             .map(|(tab, _)| *tab)
             .collect();
-        h_flex()
+        // A bar like the one of the tabs of the editor, with its line above instead of below: the
+        // pills have the same room above, below and beside them.
+        top_bar::row()
             .relative()
-            .h(crisp(HEIGHT))
-            .flex_none()
-            .px_2()
-            .gap_1()
+            .px(zoomed(PILL_INSET))
+            .gap(zoomed(GAP))
             .items_center()
-            .border_t_1()
+            .border_t(hairline())
             .border_color(theme.border)
             .child(measure(width, view))
             // In a panel too narrow for everything the tabs that do not fit are in the menu, not
