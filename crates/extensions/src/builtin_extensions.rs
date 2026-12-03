@@ -235,6 +235,19 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         &["YAML"],
     ),
     themes(
+        "vireo.catppuccin",
+        "Catppuccin Themes",
+        "Catppuccin Latte, Frappé, Macchiato and Mocha, in the colors of the \
+         Catppuccin palette.",
+        false,
+        &[
+            "Catppuccin Frappé",
+            "Catppuccin Latte",
+            "Catppuccin Macchiato",
+            "Catppuccin Mocha",
+        ],
+    ),
+    themes(
         "vireo.github-theme",
         "GitHub Themes",
         "GitHub Light and GitHub Dark, in the colors of GitHub's interface and code view.",

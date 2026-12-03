@@ -14,13 +14,21 @@ const GITHUB_DARK: &str = include_str!("../themes/github-dark.toml");
 const GITHUB_LIGHT: &str = include_str!("../themes/github-light.toml");
 const HIGH_CONTRAST_DARK: &str = include_str!("../themes/high-contrast-dark.toml");
 const HIGH_CONTRAST_LIGHT: &str = include_str!("../themes/high-contrast-light.toml");
+const CATPPUCCIN_FRAPPE: &str = include_str!("../themes/catppuccin-frappe.toml");
+const CATPPUCCIN_LATTE: &str = include_str!("../themes/catppuccin-latte.toml");
+const CATPPUCCIN_MACCHIATO: &str = include_str!("../themes/catppuccin-macchiato.toml");
+const CATPPUCCIN_MOCHA: &str = include_str!("../themes/catppuccin-mocha.toml");
 
 /// The bundled themes besides the defaults for the two appearances.
-const OTHER_THEMES: [&str; 4] = [
+const OTHER_THEMES: [&str; 8] = [
     GITHUB_DARK,
     GITHUB_LIGHT,
     HIGH_CONTRAST_DARK,
     HIGH_CONTRAST_LIGHT,
+    CATPPUCCIN_FRAPPE,
+    CATPPUCCIN_LATTE,
+    CATPPUCCIN_MACCHIATO,
+    CATPPUCCIN_MOCHA,
 ];
 
 #[derive(Clone)]

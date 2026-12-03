@@ -1,0 +1,134 @@
+#:schema ./../theme.schema.json
+
+# Colors from the Catppuccin palette 1.8.0, flavor Macchiato
+# (https://github.com/catppuccin/palette), Copyright (c) 2021 Catppuccin, MIT
+# License, mapped to the interface, the code and the terminal as its style
+# guide says.
+# Where a palette color falls short of the 4.5:1 that text needs on this canvas
+# (3:1 for icons and graph lines), it is moved along its lightness, keeping hue
+# and saturation, until it reads. These were: colors.editor_line_number
+# #8087a2, terminal.bright_black #5b6078.
+
+name = "Catppuccin Macchiato"
+appearance = "dark"
+
+[colors]
+background = "#24273a"
+surface = "#1e2030"
+elevated_surface = "#363a4f"
+border = "#494d64"
+border_focused = "#b7bdf8"
+text = "#cad3f5"
+text_muted = "#b8c0e0"
+text_disabled = "#939ab7"
+accent = "#c6a0f6"
+accent_foreground = "#181926"
+hover = "#939ab724"
+active = "#939ab73d"
+selection = "#939ab74d"
+error = "#ed8796"
+warning = "#eed49f"
+success = "#a6da95"
+info = "#8bd5ca"
+titlebar_background = "#181926"
+statusbar_background = "#181926"
+sidebar_background = "#1e2030"
+tab_active_background = "#24273a"
+tab_inactive_background = "#1e2030"
+editor_background = "#24273a"
+editor_foreground = "#cad3f5"
+editor_line_number = "#878ea7"
+editor_active_line_number = "#b7bdf8"
+editor_active_line_background = "#cad3f51a"
+cursor = "#f4dbd6"
+scrollbar_thumb = "#6e738d80"
+
+[syntax]
+keyword = "#c6a0f6"
+string = "#a6da95"
+comment = { color = "#939ab7", italic = true }
+function = "#8aadf4"
+type = "#eed49f"
+constant = "#f5a97f"
+number = "#f5a97f"
+variable = "#cad3f5"
+property = "#8aadf4"
+operator = "#91d7e3"
+punctuation = "#939ab7"
+attribute = "#eed49f"
+tag = "#8aadf4"
+heading = { color = "#ed8796", bold = true }
+link = "#8aadf4"
+link_url = "#b7bdf8"
+emphasis = { color = "#ee99a0", italic = true }
+strong = { color = "#f5a97f", bold = true }
+code = "#a6da95"
+quote = { color = "#a5adcb", italic = true }
+string_escape = "#f5bde6"
+regex = "#f5bde6"
+comment_doc = { color = "#a5adcb", italic = true }
+
+[fonts]
+ui_family = "system-ui"
+ui_size = 13.0
+editor_family = "monospace"
+editor_size = 14.0
+editor_line_height = 1.5
+
+[radius]
+small = 4.0
+medium = 6.0
+large = 12.0
+
+[window]
+backdrop = "opaque"
+opacity = 1.0
+
+[terminal]
+black = "#494d64"
+red = "#ed8796"
+green = "#a6da95"
+yellow = "#eed49f"
+blue = "#8aadf4"
+magenta = "#f5bde6"
+cyan = "#8bd5ca"
+white = "#a5adcb"
+bright_black = "#898ea5"
+bright_red = "#ec7486"
+bright_green = "#8ccf7f"
+bright_yellow = "#e1c682"
+bright_blue = "#78a1f6"
+bright_magenta = "#f2a9dd"
+bright_cyan = "#63cbc0"
+bright_white = "#b8c0e0"
+
+[file_icons]
+red = "#ed8796"
+orange = "#f5a97f"
+yellow = "#eed49f"
+green = "#a6da95"
+teal = "#8bd5ca"
+cyan = "#91d7e3"
+blue = "#8aadf4"
+violet = "#c6a0f6"
+pink = "#f5bde6"
+
+[merge]
+current = "#a6da9526"
+current_header = "#a6da9540"
+current_edge = "#a6da95"
+incoming = "#8aadf426"
+incoming_header = "#8aadf440"
+incoming_edge = "#8aadf4"
+ancestor = "#939ab726"
+ancestor_header = "#939ab740"
+
+[graph]
+lane_1 = "#8aadf4"
+lane_2 = "#a6da95"
+lane_3 = "#c6a0f6"
+lane_4 = "#f5a97f"
+lane_5 = "#8bd5ca"
+lane_6 = "#f5bde6"
+lane_7 = "#eed49f"
+lane_8 = "#91d7e3"

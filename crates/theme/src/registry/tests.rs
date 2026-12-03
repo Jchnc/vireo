@@ -33,6 +33,10 @@ fn builtins_are_registered_and_default_per_appearance() {
     assert_eq!(
         registry.names().collect::<Vec<_>>(),
         [
+            "Catppuccin Frappé",
+            "Catppuccin Latte",
+            "Catppuccin Macchiato",
+            "Catppuccin Mocha",
             "GitHub Dark",
             "GitHub Light",
             "High Contrast Dark",
@@ -129,6 +133,56 @@ fn github_themes_paint_with_primers_palette() {
         // Opaque, so the canvas is exactly Primer's and no material tints it.
         assert_eq!(theme.window.backdrop, Backdrop::Opaque);
         assert!((theme.window.opacity - 1.0).abs() < f32::EPSILON);
+    }
+}
+
+#[test]
+fn palette_themes_paint_with_the_colors_of_their_source() {
+    let registry = ThemeRegistry::with_builtins();
+    // Each theme's canvas, text and keyword are the palette's own, never adjusted.
+    for (name, appearance, canvas, text, keyword) in [
+        (
+            "Catppuccin Latte",
+            Appearance::Light,
+            "#eff1f5",
+            "#4c4f69",
+            "#8839ef",
+        ),
+        (
+            "Catppuccin Frappé",
+            Appearance::Dark,
+            "#303446",
+            "#c6d0f5",
+            "#ca9ee6",
+        ),
+        (
+            "Catppuccin Macchiato",
+            Appearance::Dark,
+            "#24273a",
+            "#cad3f5",
+            "#c6a0f6",
+        ),
+        (
+            "Catppuccin Mocha",
+            Appearance::Dark,
+            "#1e1e2e",
+            "#cdd6f4",
+            "#cba6f7",
+        ),
+    ] {
+        let theme = registry.get(name).expect("bundled");
+        assert_eq!(theme.appearance, appearance, "{name}");
+        let color = |value: &str| value.parse::<Color>().expect("a color");
+        assert_eq!(theme.colors.editor_background, color(canvas), "{name}");
+        assert_eq!(theme.colors.editor_foreground, color(text), "{name}");
+        assert_eq!(
+            theme.syntax["keyword"].color,
+            Some(color(keyword)),
+            "{name}"
+        );
+        // Opaque, so the canvas is exactly the palette's and no material tints it.
+        assert_eq!(theme.window.backdrop, Backdrop::Opaque, "{name}");
+        assert!((theme.window.opacity - 1.0).abs() < f32::EPSILON, "{name}");
     }
 }
 

@@ -1,0 +1,135 @@
+#:schema ./../theme.schema.json
+
+# Colors from the Catppuccin palette 1.8.0, flavor Latte
+# (https://github.com/catppuccin/palette), Copyright (c) 2021 Catppuccin, MIT
+# License, mapped to the interface, the code and the terminal as its style
+# guide says.
+# Most of the palette's accent colors are too light for text on Latte's pale
+# canvas, so the syntax, terminal, icon and status colors are its hues
+# darkened, keeping hue and saturation, until they reach 4.5:1 (3:1 for icons
+# and graph lines). The surfaces, the text and the borders, but for the focus
+# ring, are the palette's own.
+
+name = "Catppuccin Latte"
+appearance = "light"
+
+[colors]
+background = "#eff1f5"
+surface = "#e6e9ef"
+elevated_surface = "#eff1f5"
+border = "#bcc0cc"
+border_focused = "#5a72fd"
+text = "#4c4f69"
+text_muted = "#5c5f77"
+text_disabled = "#7b7e93"
+accent = "#802cee"
+accent_foreground = "#eff1f5"
+hover = "#7c7f9324"
+active = "#7c7f933d"
+selection = "#7c7f934d"
+error = "#c60e36"
+warning = "#8a5812"
+success = "#2d711e"
+info = "#116e74"
+titlebar_background = "#dce0e8"
+statusbar_background = "#dce0e8"
+sidebar_background = "#e6e9ef"
+tab_active_background = "#eff1f5"
+tab_inactive_background = "#e6e9ef"
+editor_background = "#eff1f5"
+editor_foreground = "#4c4f69"
+editor_line_number = "#6a6d82"
+editor_active_line_number = "#3f5bfc"
+editor_active_line_background = "#4c4f691a"
+cursor = "#d46e58"
+scrollbar_thumb = "#9ca0b080"
+
+[syntax]
+keyword = "#8839ef"
+string = "#327d22"
+comment = { color = "#6a6d81", italic = true }
+function = "#1862f5"
+type = "#996214"
+constant = "#bf4601"
+number = "#bf4601"
+variable = "#4c4f69"
+property = "#1862f5"
+operator = "#0375a3"
+punctuation = "#6a6d81"
+attribute = "#996214"
+tag = "#1862f5"
+heading = { color = "#d20f39", bold = true }
+link = "#1862f5"
+link_url = "#3f5bfc"
+emphasis = { color = "#d71d2d", italic = true }
+strong = { color = "#bf4601", bold = true }
+code = "#327d22"
+quote = { color = "#6a6d82", italic = true }
+string_escape = "#c81f9b"
+regex = "#c81f9b"
+comment_doc = { color = "#6a6d82", italic = true }
+
+[fonts]
+ui_family = "system-ui"
+ui_size = 13.0
+editor_family = "monospace"
+editor_size = 14.0
+editor_line_height = 1.5
+
+[radius]
+small = 4.0
+medium = 6.0
+large = 12.0
+
+[window]
+backdrop = "opaque"
+opacity = 1.0
+
+[terminal]
+black = "#5c5f77"
+red = "#d20f39"
+green = "#327d22"
+yellow = "#996214"
+blue = "#1862f5"
+magenta = "#c81f9b"
+cyan = "#137a80"
+white = "#676d84"
+bright_black = "#6a6d82"
+bright_red = "#d52136"
+bright_green = "#347d2c"
+bright_yellow = "#9a610c"
+bright_blue = "#2e5cff"
+bright_magenta = "#d10290"
+bright_cyan = "#227980"
+bright_white = "#666d85"
+
+[file_icons]
+red = "#d20f39"
+orange = "#e75501"
+yellow = "#ba7618"
+green = "#3d9829"
+teal = "#179299"
+cyan = "#038fc6"
+blue = "#1e66f5"
+violet = "#8839ef"
+pink = "#e244b8"
+
+[merge]
+current = "#40a02b26"
+current_header = "#40a02b40"
+current_edge = "#3f9e2b"
+incoming = "#1e66f526"
+incoming_header = "#1e66f540"
+incoming_edge = "#1e66f5"
+ancestor = "#7c7f9326"
+ancestor_header = "#7c7f9340"
+
+[graph]
+lane_1 = "#1e66f5"
+lane_2 = "#40a02b"
+lane_3 = "#8839ef"
+lane_4 = "#fe640b"
+lane_5 = "#179299"
+lane_6 = "#ea76cb"
+lane_7 = "#df8e1d"
+lane_8 = "#04a5e5"
