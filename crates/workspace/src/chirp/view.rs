@@ -46,7 +46,7 @@ use crate::actions::{CopyRequestAsCurl, ImportRequestFromCurl, Save, SendRequest
 const PASTE_LENGTH: usize = 6;
 
 /// A request of a `.http` file, which the tab was opened for.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Origin {
     /// The file.
     pub file: PathBuf,
@@ -56,6 +56,34 @@ pub(crate) struct Origin {
     pub name: Option<String>,
     /// The variables the file declares above it, in order.
     pub variables: Vec<(String, String)>,
+}
+
+impl Origin {
+    /// The origin of `entry`, a request of `document`, which is the text of `file`.
+    pub(crate) fn of(
+        file: PathBuf,
+        document: &vireo_chirp::Document,
+        entry: &vireo_chirp::Entry,
+    ) -> Self {
+        Self {
+            file,
+            key: entry.key(),
+            name: entry.name.clone(),
+            variables: document
+                .variables_above(entry.line)
+                .map(|variable| (variable.name.clone(), variable.value.clone()))
+                .collect(),
+        }
+    }
+
+    /// The origin of the request saved as `saved_as`, read from its file again: `None` when the
+    /// file cannot be read or no longer has the request.
+    pub(crate) fn of_saved(saved_as: &SavedAs) -> Option<Self> {
+        let text = std::fs::read_to_string(&saved_as.path).ok()?;
+        let document = vireo_chirp::parse(&text);
+        let entry = saved_as.at().find(&document)?;
+        Some(Self::of(saved_as.path.clone(), &document, entry))
+    }
 }
 
 /// What the tab asks of the window.

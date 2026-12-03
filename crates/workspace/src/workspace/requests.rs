@@ -451,8 +451,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EntityId {
+        // A request saved in a file is sent with the file's variables and the environments
+        // beside it, as when it is opened from the file.
+        let origin = snapshot.saved_as.as_ref().and_then(Origin::of_saved);
+        if let Some(origin) = &origin {
+            let file = origin.file.clone();
+            self.sync_requests_root(cx);
+            self.requests
+                .hub
+                .update(cx, |hub, cx| hub.look_beside(&file, cx));
+        }
         let view = self.make_request_tab(None, window, cx);
-        view.update(cx, |view, cx| view.restore(snapshot, window, cx));
+        view.update(cx, |view, cx| view.restore(snapshot, origin, window, cx));
         let id = view.entity_id();
         self.area
             .groups
@@ -643,15 +653,7 @@ impl Workspace {
             );
             return;
         };
-        let origin = Origin {
-            file: file.clone(),
-            key: entry.key(),
-            name: entry.name.clone(),
-            variables: document
-                .variables_above(entry.line)
-                .map(|variable| (variable.name.clone(), variable.value.clone()))
-                .collect(),
-        };
+        let origin = Origin::of(file.clone(), &document, entry);
         let request = entry.request.clone();
         let title = Some(entry.label());
         let saved_as = SavedAs {

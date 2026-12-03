@@ -8,7 +8,7 @@ use vireo_chirp::collection::At;
 use vireo_chirp::{Request, secrets};
 use vireo_ui::gpui::{App, Context, Window};
 
-use super::view::ChirpView;
+use super::view::{ChirpView, Origin};
 
 /// Where a request is saved: a request of a `.http` file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,14 +169,22 @@ impl ChirpView {
         }
     }
 
-    /// Puts back what [`Self::snapshot`] kept.
+    /// Puts back what [`Self::snapshot`] kept. `origin` is the request of the file it is saved
+    /// in, read again, whose variables the request is sent with.
     pub(crate) fn restore(
         &mut self,
         snapshot: &Snapshot,
+        origin: Option<Origin>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load(&snapshot.request, None, snapshot.title.clone(), window, cx);
+        self.load(
+            &snapshot.request,
+            origin,
+            snapshot.title.clone(),
+            window,
+            cx,
+        );
         self.saved_as.clone_from(&snapshot.saved_as);
         self.baseline.clone_from(&snapshot.baseline);
         self.dirty.set(None);
@@ -204,6 +212,53 @@ mod tests {
         assert_eq!(bare.at().title, None);
         assert_eq!(bare.at().line, 7);
         assert_eq!(bare.name(), None);
+    }
+
+    #[test]
+    fn a_saved_request_gets_the_variables_of_its_file_back() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("tides.http");
+        let text = "@api = http://localhost:8080/api
+
+### Tides
+# @name tides
+GET {{api}}/tides
+
+### Bare
+GET {{api}}/bare
+";
+        std::fs::write(&path, text).expect("written");
+        let titled = SavedAs {
+            path: path.clone(),
+            title: Some("Tides".to_owned()),
+            line: 0,
+        };
+        let origin = Origin::of_saved(&titled).expect("found by its title");
+        assert_eq!(origin.file, path);
+        assert_eq!(origin.name.as_deref(), Some("tides"));
+        assert_eq!(
+            origin.variables,
+            vec![("api".to_owned(), "http://localhost:8080/api".to_owned())]
+        );
+        // Another request of the file is found by its own title, with its own key.
+        let bare = SavedAs {
+            title: Some("Bare".to_owned()),
+            ..titled.clone()
+        };
+        let other = Origin::of_saved(&bare).expect("found");
+        assert_eq!(other.key, "request:Bare");
+        assert_eq!(other.name, None);
+        // A request the file no longer has, or a file that is gone, gives nothing.
+        let gone = SavedAs {
+            title: Some("Removed".to_owned()),
+            ..titled.clone()
+        };
+        assert_eq!(Origin::of_saved(&gone), None);
+        let missing = SavedAs {
+            path: folder.path().join("missing.http"),
+            ..titled
+        };
+        assert_eq!(Origin::of_saved(&missing), None);
     }
 
     #[test]
