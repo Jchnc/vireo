@@ -760,6 +760,8 @@ pub struct WorkbenchSettings {
     pub tab_fixed_width: usize,
     /// The least a tab shrinks to, in pixels, with `tab_sizing` set to `shrink`.
     pub tab_min_width: usize,
+    /// `scroll` or `wrap`: what a strip does with tabs that do not fit.
+    pub tab_overflow: TabOverflow,
     /// Switch the views of the sidebar from a slim rail down the left edge of
     /// the window; off, the switcher sits in the sidebar's header instead.
     pub view_rail: bool,
@@ -807,6 +809,7 @@ impl Default for WorkbenchSettings {
             tab_sizing: TabSizing::default(),
             tab_fixed_width: TAB_FIXED_WIDTH_DEFAULT,
             tab_min_width: TAB_MIN_WIDTH_DEFAULT,
+            tab_overflow: TabOverflow::default(),
             view_rail: true,
             tree_lines: true,
             scrollbars: Scrollbars::default(),
@@ -872,6 +875,17 @@ pub enum TabSizing {
     /// As wide as the name until the row is full, then all narrower, evenly, down to a least
     /// width; only then does the row overflow.
     Shrink,
+}
+
+/// What a strip of tabs does with the tabs that do not fit its width.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabOverflow {
+    /// The strip scrolls sideways.
+    #[default]
+    Scroll,
+    /// The tabs go on in more rows, and the strip grows to hold them.
+    Wrap,
 }
 
 /// The widths a tab can be given with `tab_sizing` set to `fixed`, in pixels, and what it is
@@ -989,6 +1003,13 @@ pub fn tab_widths(cx: &App) -> (TabSizing, f32, f32) {
         clamped_width(settings.tab_fixed_width, &TAB_FIXED_WIDTH),
         clamped_width(settings.tab_min_width, &TAB_MIN_WIDTH),
     )
+}
+
+/// What a strip does with the tabs that do not fit in effect.
+pub fn tab_overflow(cx: &App) -> TabOverflow {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.workbench.tab_overflow)
+        .unwrap_or_default()
 }
 
 /// `width` kept within `range`, as the pixels a strip is laid out in.
@@ -1684,6 +1705,18 @@ mod tests {
             r#"{ "workbench": { "tab_fixed_width": "wide" } }"#
         ));
         assert!(rejected(r#"{ "workbench": { "tab_min_width": -4 } }"#));
+    }
+
+    #[test]
+    fn tabs_scroll_when_they_do_not_fit_unless_set_to_wrap() {
+        assert_eq!(
+            Settings::default().workbench.tab_overflow,
+            TabOverflow::Scroll
+        );
+        let wrap =
+            Settings::parse(r#"{ "workbench": { "tab_overflow": "wrap" } }"#).expect("valid");
+        assert_eq!(wrap.workbench.tab_overflow, TabOverflow::Wrap);
+        assert!(rejected(r#"{ "workbench": { "tab_overflow": "hide" } }"#));
     }
 
     #[test]

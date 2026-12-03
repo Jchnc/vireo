@@ -26,7 +26,7 @@ use vireo_ui::{Edge, Press, ResizeHandle};
 
 use super::style::Capsule;
 use super::{
-    Children, Look, Metrics, Sources, TabStrip, Widths, accept_tab_drops, edge_fade, palette,
+    Children, Look, Metrics, Plan, Sources, TabStrip, accept_tab_drops, edge_fade, palette,
     strip_children, strip_end, style, toolbar,
 };
 use crate::group::{Axis, GroupId};
@@ -149,24 +149,25 @@ pub(crate) fn render(
         axis: Axis::Vertical,
     };
     let sources = Sources::of(workspace, data, cx);
-    let widths = Widths::natural(data.tabs.len());
+    let plan = Plan::natural(data.tabs.len());
     let Children { elements, kinds } =
-        strip_children(workspace, group, (&sources, &widths), look, cx);
+        strip_children(workspace, group, (&sources, &plan), look, cx);
     let strip = workspace.tab_strip(group);
     if let Some(strip) = strip {
-        strip.set_layout(Axis::Vertical, kinds, data.tabs.len());
+        strip.set_layout(Axis::Vertical, kinds, data.tabs.len(), None);
         strip.clamp();
         if strip.reveal(data.active) | strip.autoscroll() {
             cx.notify();
         }
     }
-    let bar = strip.and_then(TabStrip::bar).map(|(y, join)| {
-        let color = join
+    let bar = strip.and_then(TabStrip::bar).map(|bar| {
+        let color = bar
+            .join
             .and_then(|id| data.tab_groups.get(id))
             .map_or(theme.primary, |tab_group| {
                 palette::color(tab_group.color, look.dark)
             });
-        drop_bar(y, color)
+        drop_bar(bar.at, color)
     });
     let measure = workspace.tab_list_measurer(group);
     let resizing = workspace.resizing_tab_list() == Some(group);
@@ -174,10 +175,13 @@ pub(crate) fn render(
     let header = toolbar(
         workspace,
         group,
-        &Metrics {
-            ruled: true,
-            ..look.metrics
-        },
+        (
+            &Metrics {
+                ruled: true,
+                ..look.metrics
+            },
+            None,
+        ),
         &theme,
         cx,
     );
@@ -189,7 +193,14 @@ pub(crate) fn render(
             .overflow_y_scroll()
             .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
             .children(elements)
-            .child(strip_end(group, Axis::Vertical, &look.metrics, &theme, cx)),
+            .child(strip_end(
+                group,
+                Axis::Vertical,
+                None,
+                &look.metrics,
+                &theme,
+                cx,
+            )),
         group,
         cx,
     );

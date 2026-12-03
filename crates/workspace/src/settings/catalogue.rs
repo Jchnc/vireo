@@ -834,6 +834,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         },
     },
     SettingSpec {
+        key: "workbench.tab_overflow",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Tabs",
+        title: "Tab Overflow",
+        description: "Scroll keeps the tabs of a strip in one row, which scrolls sideways when they do not fit. Wrap continues them on more rows, and the strip grows to hold them all; a tab group stays whole in one row when it fits in one.",
+        kind: Kind::Enum(&[("scroll", "Scroll"), ("wrap", "Wrap")]),
+    },
+    SettingSpec {
         key: "workbench.view_rail",
         section: Section::Workbench,
         scope: Scope::User,

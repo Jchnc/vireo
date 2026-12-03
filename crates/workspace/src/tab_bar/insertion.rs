@@ -9,6 +9,7 @@
 
 use std::ops::Range;
 
+use super::wrap;
 use crate::group::{TabGroupId, landing};
 
 /// How near an end of the strip the pointer must be for it to scroll.
@@ -39,6 +40,9 @@ pub(crate) enum Kind {
         group: TabGroupId,
         tabs: Range<usize>,
     },
+    /// The line break that starts a row of a strip that wraps. It takes no room, and is
+    /// nowhere to drop.
+    Break,
 }
 
 impl Kind {
@@ -47,6 +51,7 @@ impl Kind {
         match self {
             Self::Tab { group, .. } => *group,
             Self::Label { group, .. } => Some(*group),
+            Self::Break => None,
         }
     }
 
@@ -55,6 +60,7 @@ impl Kind {
         match self {
             Self::Tab { index, .. } => *index,
             Self::Label { tabs, .. } => tabs.start,
+            Self::Break => 0,
         }
     }
 }
@@ -93,7 +99,7 @@ pub(crate) fn tab_insertion(items: &[Item], count: usize, x: f32) -> Insertion {
     let after = items.get(at);
     let next_group = after.and_then(|item| match item.kind {
         Kind::Tab { group, .. } => group,
-        Kind::Label { .. } => None,
+        Kind::Label { .. } | Kind::Break => None,
     });
     let join = match (before.and_then(|item| item.kind.group()), next_group) {
         (Some(inside), Some(next)) if inside == next => Some(inside),
@@ -103,7 +109,7 @@ pub(crate) fn tab_insertion(items: &[Item], count: usize, x: f32) -> Insertion {
     Insertion {
         index: after.map_or(count, |item| item.kind.index()),
         join,
-        x: gap_x(before, after),
+        x: gap_x(before, after, x),
     }
 }
 
@@ -132,16 +138,25 @@ fn group_insertion(items: &[Item], count: usize, x: f32) -> Insertion {
     Insertion {
         index: after.map_or(count, |unit| unit.kind.index()),
         join: None,
-        x: gap_x(before, after),
+        x: gap_x(before, after, x),
     }
 }
 
-/// Where the gap between two neighbors is.
-fn gap_x(before: Option<&Item>, after: Option<&Item>) -> f32 {
-    before
-        .map(|item| item.end)
-        .or_else(|| after.map(|item| item.start))
-        .unwrap_or_default()
+/// Where the gap between two neighbors is: after the one before it, or before the one after it
+/// when the two are in different rows and the pointer `x` is in the row of the second, so that
+/// the gap shows where the pointer is.
+fn gap_x(before: Option<&Item>, after: Option<&Item>, x: f32) -> f32 {
+    match (before, after) {
+        (Some(before), Some(after))
+            if wrap::split(before.end).0 != wrap::split(after.start).0
+                && wrap::split(x).0 == wrap::split(after.start).0 =>
+        {
+            after.start
+        }
+        (Some(before), _) => before.end,
+        (None, Some(after)) => after.start,
+        (None, None) => 0.0,
+    }
 }
 
 /// Whether dropping `dragged` at `insertion` would change nothing.
@@ -225,6 +240,39 @@ mod tests {
         assert_eq!((at(280.0).index, at(280.0).x), (3, 300.0));
         assert_eq!(at(900.0).index, 3);
         assert_eq!(at(-30.0).index, 0);
+    }
+
+    #[test]
+    fn rows_of_tabs_are_one_run_and_the_gap_shows_in_the_row_of_the_pointer() {
+        // Two tabs in the first row, two in the second.
+        let row = |index, row, left| Item {
+            start: wrap::along(row, left),
+            end: wrap::along(row, left + 100.0),
+            kind: Kind::Tab { index, group: None },
+        };
+        let items = [
+            row(0, 0, 0.0),
+            row(1, 0, 100.0),
+            row(2, 1, 0.0),
+            row(3, 1, 100.0),
+        ];
+        let at = |row, x| tab_insertion(&items, 4, wrap::along(row, x));
+        // Within a row it is as in a strip of one.
+        assert_eq!(at(0, 30.0).index, 0);
+        assert_eq!(at(1, 140.0).index, 3);
+        // Past the end of the first row the gap is at its end, from the second row's start it is
+        // there: the same place in the run, shown where the pointer is.
+        let end_of_first = at(0, 190.0);
+        let start_of_second = at(1, 20.0);
+        assert_eq!(end_of_first.index, 2);
+        assert_eq!(start_of_second.index, 2);
+        assert_eq!(wrap::split(end_of_first.x), (0, 200.0));
+        assert_eq!(wrap::split(start_of_second.x), (1, 0.0));
+        // The end of the last row is the end of the run.
+        let end = at(1, 900.0);
+        assert_eq!((end.index, wrap::split(end.x)), (4, (1, 200.0)));
+        // A pointer above the strip is over the first row, and below it the last.
+        assert_eq!(at(0, -5.0).index, 0);
     }
 
     #[test]

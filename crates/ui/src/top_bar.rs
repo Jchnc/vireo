@@ -17,9 +17,12 @@ use crate::zoom::{crisp, hairline};
 /// one. The space beside a pill, between it and the next one or the edge, is the same.
 pub const PILL_INSET: f32 = 4.0;
 
+/// The thickness of the line along the foot of the bar, at a zoom of one.
+pub const RULE: f32 = 1.0;
+
 /// The height of the bar, at a zoom of one, the line below it included. Sums of lengths are
 /// worked out from this; what is drawn takes [`height`], which is whole device pixels at any zoom.
-pub const HEIGHT: f32 = PILL_HEIGHT + 2.0 * PILL_INSET + 1.0;
+pub const HEIGHT: f32 = PILL_HEIGHT + 2.0 * PILL_INSET + RULE;
 
 /// The height of the bar, line below included, at the zoom and on the screen now. It is the pill,
 /// the space above it and the space below it, each a whole number of device pixels, and the line,
@@ -38,6 +41,12 @@ pub fn inset() -> Pixels {
 /// to place.
 pub fn row() -> Div {
     h_flex().flex_none().w_full().h(height())
+}
+
+/// A row at least as tall as the bar that grows with what it holds, for a strip of tabs that
+/// wraps onto more rows; its first row is the bar.
+pub fn growing_row() -> Div {
+    h_flex().flex_none().w_full().min_h(height())
 }
 
 /// A [`row`] with a line along its foot, centering what it holds. The color of the line, and

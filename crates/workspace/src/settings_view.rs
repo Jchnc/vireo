@@ -1671,7 +1671,7 @@ mod tests {
 
     #[test]
     fn a_search_spans_every_page_and_drops_empty_ones() {
-        let listed = listing(Page::Section(Section::Window), "wrap", Target::User);
+        let listed = listing(Page::Section(Section::Window), "word wrap", Target::User);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].0, Page::Section(Section::Editor));
         assert_eq!(keys(&listed[0].1), ["editor.word_wrap"]);

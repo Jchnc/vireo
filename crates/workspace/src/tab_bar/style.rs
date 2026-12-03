@@ -3,7 +3,7 @@
 
 use vireo_ui::gpui::Hsla;
 use vireo_ui::list::TabShape;
-use vireo_ui::top_bar::{HEIGHT, PILL_INSET};
+use vireo_ui::top_bar::{HEIGHT, PILL_INSET, RULE};
 
 use crate::settings::TabStyle;
 
@@ -157,6 +157,16 @@ impl Metrics {
         (self.capsule() - 2.0 * BORDER - self.label) / 2.0
     }
 
+    /// Height of a row of tabs when a strip wraps: the bar, less the line below it when the bar
+    /// draws one, which only the last row has.
+    pub(super) fn row(&self) -> f32 {
+        if self.ruled {
+            self.bar - RULE
+        } else {
+            self.bar
+        }
+    }
+
     /// Half of the space between neighbors.
     pub(super) fn half_gap(&self) -> f32 {
         self.gap / 2.0
@@ -216,7 +226,7 @@ mod tests {
     #[test]
     fn pills_are_taller_than_their_tabs_by_the_room_around_them_and_the_line() {
         let m = TabStyle::Pills.metrics();
-        assert!((m.bar - m.tab - 2.0 * PILL_INSET - 1.0).abs() < f32::EPSILON);
+        assert!((m.bar - m.tab - 2.0 * PILL_INSET - RULE).abs() < f32::EPSILON);
         assert!((22.0..=26.0).contains(&m.tab));
         assert!(
             m.tab_radius < m.tab / 2.0,
@@ -237,6 +247,19 @@ mod tests {
     }
 
     #[test]
+    fn a_row_of_pills_is_what_the_bar_leaves_above_its_line_and_a_row_of_flat_tabs_is_the_bar() {
+        let pills = TabStyle::Pills.metrics();
+        assert!((pills.row() - 30.0).abs() < f32::EPSILON);
+        assert!((pills.row() - pills.tab - 2.0 * PILL_INSET).abs() < f32::EPSILON);
+        for style in [TabStyle::Compact, TabStyle::Classic] {
+            assert!(
+                (style.metrics().row() - HEIGHT).abs() < f32::EPSILON,
+                "{style:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_pill_is_as_far_from_the_start_of_the_strip_as_from_its_top_and_foot() {
         let m = TabStyle::Pills.metrics();
         // What the first pill has before it: the strip's padding and its half of the gap.
@@ -244,7 +267,7 @@ mod tests {
         // And between two pills: the halves of both.
         assert!((2.0 * m.half_gap() - PILL_INSET).abs() < f32::EPSILON);
         // Above and below it: the bar less the line, and the pill, shared out.
-        assert!((m.bar - 1.0 - m.tab - 2.0 * PILL_INSET).abs() < f32::EPSILON);
+        assert!((m.bar - RULE - m.tab - 2.0 * PILL_INSET).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -288,7 +311,7 @@ mod tests {
     fn the_drop_bar_spans_a_whole_pill() {
         let m = TabStyle::Pills.metrics();
         // The line below the bar is outside what the bar leaves for its tabs.
-        assert!((m.bar - 1.0 - 2.0 * m.drop_inset - m.tab).abs() < f32::EPSILON);
+        assert!((m.bar - RULE - 2.0 * m.drop_inset - m.tab).abs() < f32::EPSILON);
     }
 
     #[test]

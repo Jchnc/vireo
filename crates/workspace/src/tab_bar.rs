@@ -7,12 +7,13 @@ mod insertion;
 mod label;
 mod menu;
 mod palette;
+mod plan;
 mod seat;
 mod side;
 mod sizing;
 mod strip;
 mod style;
-mod widths;
+mod wrap;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -34,12 +35,12 @@ pub(crate) use self::insertion::Dragged;
 use self::insertion::Kind;
 use self::label::Label;
 use self::menu::TabMenu;
+use self::plan::Plan;
 use self::seat::{Seat, frame_element};
 pub(crate) use self::side::render as render_list;
-pub(crate) use self::strip::TabStrip;
+pub(crate) use self::strip::{DropBar, TabStrip};
 use self::style::{BORDER, Capsule, Mark};
 pub(crate) use self::style::{Metrics, stack_depth};
-use self::widths::Widths;
 use crate::actions::OpenChanges;
 use crate::browser::BrowserView;
 use crate::drag::{DraggedFile, DraggedTab, DraggedTabGroup, TabChip};
@@ -52,7 +53,7 @@ use crate::workspace::{TabKey, Workspace, file_name, is_dirty, open_on_double_cl
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
 use vireo_ui::top_bar;
-use vireo_ui::zoom::{hairline, zoomed};
+use vireo_ui::zoom::{crisp, hairline, zoomed};
 
 /// Registers the keys of the tab group panel.
 pub(crate) fn init(cx: &mut App) {
@@ -69,6 +70,11 @@ pub(crate) fn height(cx: &App) -> f32 {
 /// or its tabs draw the line along its foot.
 pub(crate) fn frame() -> Div {
     top_bar::row()
+}
+
+/// The frame of a tab strip that wraps: as tall as its rows make it, and no lower than the bar.
+fn growing_frame() -> Div {
+    top_bar::growing_row()
 }
 
 /// The header over a list of tabs, which stands level with the strips beside it.
@@ -194,7 +200,7 @@ impl Sources {
 fn strip_children(
     workspace: &Workspace,
     group: GroupId,
-    (sources, widths): (&Sources, &Widths),
+    (sources, plan): (&Sources, &Plan),
     look: Look,
     cx: &mut Context<Workspace>,
 ) -> Children {
@@ -205,23 +211,48 @@ fn strip_children(
     let Some(data) = workspace.group(group) else {
         return children;
     };
+    let mut placed = 0;
     for entry in data.tab_groups.entries() {
         let (element, kind) = match entry {
             Entry::Label(id) => label_child(workspace, group, id, look, cx),
-            Entry::Tab(index) => Some(tab_child(
-                workspace,
-                data,
-                (sources, widths),
-                index,
-                look,
-                cx,
-            )),
+            Entry::Tab(index) => Some(tab_child(workspace, data, (sources, plan), index, look, cx)),
         }
         .unzip();
-        children.elements.extend(element);
-        children.kinds.extend(kind);
+        let (Some(element), Some(kind)) = (element, kind) else {
+            continue;
+        };
+        // In a strip that wraps every child stands in a row of its own height, and a break goes
+        // before the one that starts each row after the first.
+        if let Some(row) = plan.row() {
+            if plan.breaks_before(placed) {
+                children.elements.push(row_break());
+                children.kinds.push(Kind::Break);
+            }
+            children.elements.push(in_row(element, row));
+        } else {
+            children.elements.push(element);
+        }
+        children.kinds.push(kind);
+        placed += 1;
     }
     children
+}
+
+/// The line break that starts a row of a strip that wraps: a child as wide as the strip and no
+/// taller than a line, so that what follows goes below.
+fn row_break() -> AnyElement {
+    div().w_full().h_0().flex_none().into_any_element()
+}
+
+/// `element` in a row `row` pixels high, at a zoom of one, with what it holds in the middle of it.
+fn in_row(element: AnyElement, row: f32) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(crisp(row))
+        .child(element)
+        .into_any_element()
 }
 
 /// The label that starts tab group `id` of `group`, and what it is.
@@ -269,7 +300,7 @@ fn label_child(
 fn tab_child(
     workspace: &Workspace,
     data: &Group<TabKey>,
-    (sources, widths): (&Sources, &Widths),
+    (sources, plan): (&Sources, &Plan),
     index: usize,
     look: Look,
     cx: &mut Context<Workspace>,
@@ -293,8 +324,8 @@ fn tab_child(
             look.style.shape()
         },
         focused: look.focused,
-        size: widths.size(index),
-        cut: widths.is_cut(index),
+        size: plan.size(index),
+        cut: plan.is_cut(index),
     };
     let is_active = index == data.active;
     let carried = workspace.drag_keys(key);
@@ -403,27 +434,36 @@ pub(crate) fn render(
     let marked = workspace.group_count() > 1 && focused && metrics.focus_line;
     let strip = workspace.tab_strip(group);
     let sources = Sources::of(workspace, data, cx);
-    let widths = Widths::of(workspace, data, &sources, (look, strip), window, cx);
+    let plan = Plan::of(workspace, data, &sources, (look, strip), window, cx);
     let Children { elements, kinds } =
-        strip_children(workspace, group, (&sources, &widths), look, cx);
+        strip_children(workspace, group, (&sources, &plan), look, cx);
+    // A strip that wraps has its rows as far apart as they are tall.
+    let pitch = plan.row().map(|row| crisp(row).as_f32());
     if let Some(strip) = strip {
-        strip.set_layout(Axis::Horizontal, kinds, data.tabs.len());
+        strip.set_layout(Axis::Horizontal, kinds, data.tabs.len(), pitch);
         strip.clamp();
         if strip.reveal(data.active) | strip.autoscroll() {
             cx.notify();
         }
     }
-    let bar = strip.and_then(TabStrip::bar).map(|(x, join)| {
-        let color = join
+    let bar = strip.and_then(TabStrip::bar).map(|bar| {
+        let color = bar
+            .join
             .and_then(|id| data.tab_groups.get(id))
             .map_or(theme.primary, |tab_group| {
                 palette::color(tab_group.color, look.dark)
             });
-        drop_bar(x, color, &metrics)
+        drop_bar(bar, color, &metrics)
     });
-    let toolbar = toolbar(workspace, group, &metrics, &theme, cx);
+    let toolbar = toolbar(workspace, group, (&metrics, plan.row()), &theme, cx);
     let id = group.get();
-    frame()
+    let rows = strip.map_or(1, TabStrip::rows);
+    let frame = if plan.row().is_some() {
+        growing_frame()
+    } else {
+        frame()
+    };
+    frame
         .id(("tab-bar", id))
         .relative()
         .bg(theme.tab_bar)
@@ -431,7 +471,15 @@ pub(crate) fn render(
         .when(metrics.ruled, |el| {
             el.border_b(hairline()).border_color(theme.border)
         })
-        .child(strip_row(strip, elements, group, &look, &theme, cx))
+        .child(strip_row(
+            strip,
+            elements,
+            (plan.row(), rows),
+            group,
+            &look,
+            &theme,
+            cx,
+        ))
         .child(toolbar)
         .children(bar)
         .when(marked, |el| {
@@ -449,10 +497,12 @@ pub(crate) fn render(
 }
 
 /// The scrolling row of tabs, which takes the drops of tabs and tab groups,
-/// with fades over the edges that have tabs scrolled out of view behind.
+/// with fades over the edges that have tabs scrolled out of view behind. A strip that wraps,
+/// which has rows of `row` pixels, is as tall as its `rows` and does not scroll or fade.
 fn strip_row(
     strip: Option<&TabStrip>,
     children: Vec<AnyElement>,
+    (row, rows): (Option<f32>, usize),
     group: GroupId,
     look: &Look,
     theme: &Theme,
@@ -463,18 +513,17 @@ fn strip_row(
         let scroll = strip.scroll();
         style::fades(scroll.offset().x.as_f32(), scroll.max_offset().x.as_f32())
     });
-    let row = accept_tab_drops(
-        h_flex()
-            .id(("tab-strip", group.get()))
-            .size_full()
-            .pl(zoomed(metrics.lead))
-            .overflow_x_scroll()
-            .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
-            .children(children)
-            .child(strip_end(group, Axis::Horizontal, &metrics, theme, cx)),
-        group,
-        cx,
-    );
+    let tabs = h_flex()
+        .id(("tab-strip", group.get()))
+        .pl(zoomed(metrics.lead))
+        .map(|el| match row {
+            Some(_) => el.w_full().flex_wrap(),
+            None => el.size_full().overflow_x_scroll(),
+        })
+        .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
+        .children(children)
+        .child(strip_end(group, Axis::Horizontal, row, &metrics, theme, cx));
+    let tabs = accept_tab_drops(tabs, group, cx);
     let fade = metrics.fade;
     // The tabs draw the line below the strip themselves, which the fades
     // leave clear.
@@ -483,14 +532,38 @@ fn strip_row(
         .relative()
         .flex_1()
         .min_w_0()
-        .h_full()
-        .child(row)
-        .when(fade > 0.0 && before, |el| {
+        .when(row.is_none(), Styled::h_full)
+        // The tabs of a row draw the line under them, but the space after the last one of a row
+        // that is not the last has none, so the line runs the width of the strip behind them.
+        .when(!metrics.ruled, |el| {
+            el.children(row.map(|row| row_lines(row, rows, theme)))
+        })
+        .child(tabs)
+        .when(row.is_none() && fade > 0.0 && before, |el| {
             el.child(edge_fade(Axis::Horizontal, true, fade, foot, look.track))
         })
-        .when(fade > 0.0 && after, |el| {
+        .when(row.is_none() && fade > 0.0 && after, |el| {
             el.child(edge_fade(Axis::Horizontal, false, fade, foot, look.track))
         })
+}
+
+/// The lines along the foot of each of the first `rows - 1` rows of `row` pixels, across the whole
+/// strip, for a strip whose tabs draw their own lines.
+fn row_lines(row: f32, rows: usize, theme: &Theme) -> impl IntoElement + use<> {
+    div().children((1..rows).map(|below| {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a strip has a few dozen rows at most"
+        )]
+        let foot = below as f32 * row;
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(crisp(foot) - hairline())
+            .h(hairline())
+            .bg(theme.border)
+    }))
 }
 
 /// Lets `strip`, the scrolling row or list of the tabs of `group`, take the
@@ -565,16 +638,21 @@ fn edge_fade(axis: Axis, start: bool, size: f32, foot: f32, track: Hsla) -> impl
     }
 }
 
-/// The bar that shows where a dragged tab or tab group would land, `x`
-/// pixels from the strip's left edge: a line with rounded ends, in a soft
-/// glow of the same color where the style has one.
-fn drop_bar(x: f32, color: Hsla, metrics: &Metrics) -> impl IntoElement {
+/// The bar that shows where a dragged tab or tab group would land, in its row and `bar.at`
+/// pixels from the strip's left edge: a line with rounded ends, in a soft glow of the same color
+/// where the style has one.
+fn drop_bar(bar: DropBar, color: Hsla, metrics: &Metrics) -> impl IntoElement {
     let width = metrics.glow.max(BAR_WIDTH);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a strip has a few dozen rows at most"
+    )]
+    let top = bar.row as f32 * metrics.row() + metrics.drop_inset;
     div()
         .absolute()
-        .top(zoomed(metrics.drop_inset))
-        .bottom(zoomed(metrics.drop_inset))
-        .left(px(x) - zoomed(width) / 2.0)
+        .top(zoomed(top))
+        .h(zoomed(metrics.row() - 2.0 * metrics.drop_inset))
+        .left(px(bar.at) - zoomed(width) / 2.0)
         .w(zoomed(width))
         .flex()
         .justify_center()
@@ -588,6 +666,7 @@ fn drop_bar(x: f32, color: Hsla, metrics: &Metrics) -> impl IntoElement {
 fn strip_end(
     group: GroupId,
     axis: Axis,
+    row: Option<f32>,
     metrics: &Metrics,
     theme: &Theme,
     cx: &mut Context<Workspace>,
@@ -598,7 +677,10 @@ fn strip_end(
         .flex_1()
         .when(axis == Axis::Horizontal, |el| {
             el.min_w(zoomed(metrics.lead))
-                .h_full()
+                .map(|el| match row {
+                    Some(row) => el.h(crisp(row)),
+                    None => el.h_full(),
+                })
                 .when(!metrics.ruled, |el| {
                     el.border_b(hairline()).border_color(theme.border)
                 })
@@ -618,11 +700,12 @@ fn strip_end(
     open_on_double_click(end, group, cx)
 }
 
-/// Buttons at the right end of a tab bar for the group's active file.
+/// Buttons at the right end of a tab bar for the group's active file. In a strip that wraps, with
+/// rows of `row` pixels, they stay by the first row.
 pub(super) fn toolbar(
     workspace: &Workspace,
     group: GroupId,
-    metrics: &Metrics,
+    (metrics, row): (&Metrics, Option<f32>),
     theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
@@ -632,7 +715,10 @@ pub(super) fn toolbar(
     let id = group.get();
     h_flex()
         .flex_none()
-        .h_full()
+        .map(|el| match row {
+            Some(row) => el.h(crisp(row)).self_start(),
+            None => el.h_full(),
+        })
         .pr(top_bar::inset())
         .gap_0p5()
         .when(!metrics.ruled, |el| {
