@@ -9,11 +9,12 @@ const TEXT: f32 = 4.5;
 /// of the outlines and rings that mark a control.
 const GRAPHIC: f32 = 3.0;
 
+/// Every bundled theme, the defaults and the others alike.
 fn bundled() -> Vec<std::sync::Arc<Theme>> {
     let registry = ThemeRegistry::with_builtins();
-    [Appearance::Light, Appearance::Dark]
-        .into_iter()
-        .map(|appearance| registry.default_for(appearance).clone())
+    registry
+        .names()
+        .map(|name| registry.get(name).expect("listed").clone())
         .collect()
 }
 
@@ -101,6 +102,93 @@ fn editor_text_passes_aa_on_the_editor_background() {
                 failures.check(&theme, &format!("syntax {capture}"), ink, ground, TEXT);
             }
         }
+    }
+    failures.assert_none();
+}
+
+/// The themes that follow GitHub's palette, which keep the editor's tints
+/// to AA as well.
+fn github() -> Vec<std::sync::Arc<Theme>> {
+    bundled()
+        .into_iter()
+        .filter(|theme| theme.name.starts_with("GitHub"))
+        .collect()
+}
+
+#[test]
+fn github_text_stays_legible_where_the_editor_tints_it() {
+    let themes = github();
+    assert_eq!(themes.len(), 2, "GitHub Light and GitHub Dark are bundled");
+    let mut failures = Failures::default();
+    for theme in themes {
+        let c = &theme.colors;
+        let ground = c.editor_background;
+        // The line the cursor is on is meant to be read, so all of its text
+        // passes AA; selected text is only ever passed over, so code colors
+        // keep the 3:1 of a graphic, and the plain text AA.
+        let current = c.editor_active_line_background.over(ground);
+        let selected = c.selection.over(ground);
+        for (tint, what, least) in [
+            (current, "current line", TEXT),
+            (selected, "selection", GRAPHIC),
+        ] {
+            for (capture, style) in &theme.syntax {
+                if let Some(ink) = style.color {
+                    failures.check(
+                        &theme,
+                        &format!("syntax {capture} on the {what}"),
+                        ink,
+                        tint,
+                        least,
+                    );
+                }
+            }
+            failures.check(
+                &theme,
+                &format!("editor_foreground on the {what}"),
+                c.editor_foreground,
+                tint,
+                TEXT,
+            );
+        }
+        failures.check(
+            &theme,
+            "editor_line_number on the current line",
+            c.editor_line_number,
+            current,
+            TEXT,
+        );
+        failures.check(
+            &theme,
+            "editor_active_line_number on the current line",
+            c.editor_active_line_number,
+            current,
+            TEXT,
+        );
+    }
+    failures.assert_none();
+}
+
+#[test]
+fn the_selection_is_a_visible_step_from_the_current_line() {
+    let mut failures = Failures::default();
+    for theme in bundled() {
+        let c = &theme.colors;
+        let ground = c.editor_background;
+        failures.check(
+            &theme,
+            "selection over the editor",
+            c.selection.over(ground),
+            ground,
+            1.2,
+        );
+        failures.check(
+            &theme,
+            "selection over the current line",
+            c.selection.over(ground),
+            c.editor_active_line_background.over(ground),
+            1.1,
+        );
     }
     failures.assert_none();
 }

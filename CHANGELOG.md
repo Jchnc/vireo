@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Two bundled color themes, GitHub Light and GitHub Dark, in the colors of GitHub's interface and code view: the window, the editor, the syntax, the terminal's sixteen colors, the file icons, merge conflicts and the commit graph all follow Primer's palette, and both are opaque so the colors are exactly GitHub's. Choose them with Preferences: Color Theme. The palette is credited in the licenses that ship with Vireo.
+
 ## [1.0.1] - 2026-12-03
 
 The Linux files of 1.0.0, which did not come out with it.
