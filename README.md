@@ -17,6 +17,8 @@ GPU-rendered, extensible in Luau, and as comfortable on a remote host as on your
 
 [Highlights](#highlights) · [Getting started](#getting-started) · [Documentation](#documentation) · [Extensions](docs/extensions/README.md) · [Architecture](ARCHITECTURE.md)
 
+<img src="docs/images/tour.gif" alt="Vireo with tab groups, a split editor and a request being sent, switching from Vireo Dark to Vireo Light and moving the tabs to the side" width="100%">
+
 </div>
 
 ---
@@ -60,7 +62,11 @@ Vireo is a desktop editor built from scratch on [GPUI](https://www.gpui.rs). The
 - **Search that scales.** An in-memory trigram index means a search over a large project opens only the files that can match. Results are exactly what a full scan would return.
 - **A safety net beyond git.** Local history keeps a copy of a file before a save, a reload or a discard replaces it. A save never silently overwrites changes another program made on disk.
 - **Git, terminals and tasks.** A commit graph, staging by line, blame and side-by-side diffs, plus a pseudo-console terminal and tasks whose errors land in the Problems panel.
+- **Tabs that stay organized.** Named, colored tab groups that fold into a single capsule, split editors, and tabs along the top or in a list down the side, sized to fit their names, all the same width, or shrinking to make room.
 - **Workspaces your way.** Several folders in one window, several windows at once, settings per folder and per language, and themes that reload live as you edit them.
+- **Themes for both light and dark.** Vireo, GitHub, One, Catppuccin, Dracula and High Contrast, each covering the whole window and the syntax colors, with your own themes beside them.
+
+<img src="docs/images/dark-and-light.png" alt="The same Vireo window in Vireo Dark and Vireo Light" width="100%">
 
 ## Extensions
 
