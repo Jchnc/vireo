@@ -26,6 +26,18 @@ end() { echo "::endgroup::"; }
 ok() { echo "ok: $*"; }
 fail() { echo "::error::$*"; exit 1; }
 
+# `apt_get <arguments...>` runs apt-get as root, waiting a while for the package database when the
+# system is updating itself, retrying downloads, and giving up with an error instead of hanging
+# until the job's time runs out. The error goes to the log even where apt's output is silenced.
+exec 3>&1
+apt_get() {
+    timeout 15m sudo apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 \
+        -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 "$@" || {
+        echo "::error::apt-get $* did not finish" >&3
+        exit 1
+    }
+}
+
 # `check <message> <command...>` runs the command and fails with the message when it does not.
 check() {
     local message=$1
@@ -215,8 +227,8 @@ deb="$dist/Vireo-$version-amd64.deb"
 check "the package $deb was built" test -f "$deb"
 
 step "Package"
-sudo apt-get update -qq
-sudo apt-get install --yes --no-install-recommends -qq lintian desktop-file-utils >/dev/null
+apt_get update -qq
+apt_get install --yes --no-install-recommends -qq lintian desktop-file-utils >/dev/null
 dpkg-deb --info "$deb"
 # Lintian speaks of what a package manager and a distribution care about. What it flags is kept
 # as a report; an error stops the check.
@@ -225,7 +237,7 @@ if grep -q '^E:' "$out/lintian.txt"; then fail "lintian reports errors"; fi
 end
 
 step "Install the package with apt"
-sudo apt-get install --yes "$deb"
+apt_get install --yes "$deb"
 check "the program is in /usr/bin" test -x /usr/bin/vireo
 check "the desktop entry is installed" test -f /usr/share/applications/vireo.desktop
 check "the desktop entry is valid" desktop-file-validate /usr/share/applications/vireo.desktop
@@ -246,7 +258,7 @@ if ldd /usr/bin/vireo | grep -q 'not found'; then
     ldd /usr/bin/vireo
     fail "the program is linked to libraries that are not installed"
 fi
-sudo apt-get install --yes --no-install-recommends -qq xvfb imagemagick x11-utils python3 sway grim >/dev/null
+apt_get install --yes --no-install-recommends -qq xvfb imagemagick x11-utils python3 sway grim >/dev/null
 end
 
 start_display
@@ -256,12 +268,12 @@ start_wayland
 smoke deb-wayland /usr/bin/vireo wayland
 
 step "Remove the package"
-sudo apt-get remove --yes vireo
+apt_get remove --yes vireo
 check "the program is gone" test ! -e /usr/bin/vireo
 check "the desktop entry is gone" test ! -e /usr/share/applications/vireo.desktop
 check "the icons are gone" test ! -e /usr/share/icons/hicolor/256x256/apps/vireo.png
 check "the folder of the package is gone" test ! -e /usr/lib/vireo
-sudo apt-get purge --yes vireo
+apt_get purge --yes vireo
 end
 
 # --- The archive ---------------------------------------------------------------------------------------
