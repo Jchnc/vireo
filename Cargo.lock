@@ -11098,7 +11098,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vireo-app"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "criterion",
@@ -11117,7 +11117,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-chirp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "getrandom 0.4.3",
  "rustls-native-certs",
@@ -11132,7 +11132,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-dap"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "futures",
  "regex",
@@ -11149,7 +11149,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-editor-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "criterion",
  "proptest",
@@ -11163,7 +11163,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-editor-view"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ropey 1.6.1",
  "tracing",
@@ -11178,14 +11178,14 @@ dependencies = [
 
 [[package]]
 name = "vireo-explain"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "vireo-extensions"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -11212,7 +11212,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-format"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "biome_css_formatter",
  "biome_css_parser",
@@ -11241,7 +11241,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-fs"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "futures",
  "tempfile",
@@ -11249,7 +11249,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-gallery"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "schemars",
  "semver",
@@ -11267,7 +11267,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-git"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "criterion",
  "gix",
@@ -11279,7 +11279,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-jvm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "regex",
  "roxmltree 0.21.2",
@@ -11293,7 +11293,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-language"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "criterion",
  "regex",
@@ -11331,7 +11331,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-lsp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "futures",
  "lsp-types",
@@ -11348,14 +11348,14 @@ dependencies = [
 
 [[package]]
 name = "vireo-markdown"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "comrak",
 ]
 
 [[package]]
 name = "vireo-palette-tools"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "getrandom 0.4.3",
  "md5",
@@ -11368,7 +11368,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-perf"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -11380,7 +11380,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rustix",
  "serde",
@@ -11395,7 +11395,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-project"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "criterion",
  "futures",
@@ -11409,7 +11409,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-remote"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -11441,7 +11441,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-scratchpad"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "image",
  "serde",
@@ -11457,7 +11457,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-search"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "criterion",
  "grep-matcher",
@@ -11477,7 +11477,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-terminal"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "alacritty_terminal",
  "regex",
@@ -11488,7 +11488,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-theme"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "notify 9.0.0",
  "schemars",
@@ -11502,7 +11502,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "futures",
  "gpui-kit",
@@ -11513,7 +11513,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-update"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -11535,7 +11535,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-webview"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "block2 0.6.2",
  "futures",
@@ -11559,7 +11559,7 @@ dependencies = [
 
 [[package]]
 name = "vireo-workspace"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -13154,7 +13154,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "flate2",

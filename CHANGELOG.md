@@ -6,6 +6,14 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-03
+
+The Linux files of 1.0.0, which did not come out with it.
+
+### Fixed
+
+- The Debian package and the Linux archive are published again: 1.0.0 went out without them, since its package did not list the C++ runtime that the program needs among its dependencies, and the release refused it. A release is now published only when the files of every system are ready.
+
 ## [1.0.0] - 2026-12-03
 
 The first stable release, for Windows, Linux and macOS: an installer and a portable zip for Windows, a Debian package and an archive for Linux, and a disk image for macOS. Every copy updates itself from now on, whichever way it was installed, including copies of 0.29.0.
@@ -346,7 +354,8 @@ The extension platform, and a large set of tools built into the editor.
 
 - The workspace, tooling and a startup benchmark.
 
-[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Jchnc/vireo/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jchnc/vireo/compare/v0.29.0...v1.0.0
 [0.29.0]: https://github.com/Jchnc/vireo/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/Jchnc/vireo/compare/v0.27.0...v0.28.0
