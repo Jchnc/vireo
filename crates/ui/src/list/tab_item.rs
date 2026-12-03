@@ -17,7 +17,7 @@ use crate::FileIcon;
 use crate::form::{FieldSize, IconButton};
 use crate::loading::Spinner;
 use crate::tip::{self, Tip};
-use crate::zoom::{crisp, zoomed};
+use crate::zoom::{crisp, hairline, zoomed};
 
 /// Name of the group the close button appears with.
 const GROUP: &str = "vireo-tab-item";
@@ -700,8 +700,8 @@ fn shaped(
             .border_color(theme.border)
             // The selected tab has no bottom border so it opens onto the
             // content; the padding stands in for it to keep labels level.
-            .when(selected, |el| el.pb(px(1.0)))
-            .when(!selected, Styled::border_b_1),
+            .when(selected, |el| el.pb(hairline()))
+            .when(!selected, |el| el.border_b(hairline())),
         TabShape::Compact => base
             .h_full()
             .max_w(zoomed(PILL_MAX_WIDTH))
@@ -713,8 +713,8 @@ fn shaped(
             // As the classic tab, the selected one has no bottom border so
             // it opens onto the content; the padding stands in for it.
             .border_color(theme.border)
-            .when(selected, |el| el.pb(px(1.0)))
-            .when(!selected, Styled::border_b_1),
+            .when(selected, |el| el.pb(hairline()))
+            .when(!selected, |el| el.border_b(hairline())),
         TabShape::Chip => base
             .h(crisp(FieldSize::Small.height()))
             .max_w(zoomed(CHIP_MAX_WIDTH))

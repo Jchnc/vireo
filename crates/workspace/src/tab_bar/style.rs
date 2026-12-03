@@ -3,6 +3,7 @@
 
 use vireo_ui::gpui::Hsla;
 use vireo_ui::list::TabShape;
+use vireo_ui::top_bar::HEIGHT;
 
 use crate::settings::TabStyle;
 
@@ -81,8 +82,8 @@ impl TabStyle {
     pub(crate) fn metrics(self) -> Metrics {
         match self {
             Self::Compact => Metrics {
-                bar: 30.0,
-                tab: 30.0,
+                bar: HEIGHT,
+                tab: HEIGHT,
                 tab_radius: vireo_ui::list::COMPACT_RADIUS,
                 gap: 0.0,
                 lead: 0.0,
@@ -98,8 +99,8 @@ impl TabStyle {
                 focus_line: false,
             },
             Self::Classic => Metrics {
-                bar: 30.0,
-                tab: 30.0,
+                bar: HEIGHT,
+                tab: HEIGHT,
                 tab_radius: 6.0,
                 gap: 0.0,
                 lead: 0.0,
@@ -115,7 +116,7 @@ impl TabStyle {
                 focus_line: true,
             },
             Self::Pills => Metrics {
-                bar: 30.0,
+                bar: HEIGHT,
                 tab: vireo_ui::list::PILL_HEIGHT,
                 tab_radius: vireo_ui::list::PILL_RADIUS,
                 gap: 2.0,
@@ -204,15 +205,16 @@ pub(crate) fn stack_depth(count: usize) -> u8 {
 mod tests {
     use vireo_theme::{Appearance, ThemeRegistry};
     use vireo_ui::gpui::hsla;
+    use vireo_ui::top_bar::PILL_INSET;
 
     use super::super::palette::{color, contrast};
     use super::*;
     use crate::group::TabGroupColor;
 
     #[test]
-    fn pills_are_taller_than_their_tabs_by_the_padding_above_and_below() {
+    fn pills_are_taller_than_their_tabs_by_the_room_around_them_and_the_line() {
         let m = TabStyle::Pills.metrics();
-        assert!((m.bar - m.tab - 8.0).abs() < f32::EPSILON);
+        assert!((m.bar - m.tab - 2.0 * PILL_INSET - 1.0).abs() < f32::EPSILON);
         assert!((22.0..=26.0).contains(&m.tab));
         assert!(
             m.tab_radius < m.tab / 2.0,
@@ -220,6 +222,16 @@ mod tests {
         );
         assert!((m.capsule_radius() - m.tab_radius - m.inset - BORDER).abs() < f32::EPSILON);
         assert!(m.gap > 0.0 && m.fade > 0.0);
+    }
+
+    #[test]
+    fn every_style_is_as_tall_as_the_bars_beside_it() {
+        for style in [TabStyle::Compact, TabStyle::Pills, TabStyle::Classic] {
+            assert!(
+                (style.metrics().bar - HEIGHT).abs() < f32::EPSILON,
+                "{style:?}"
+            );
+        }
     }
 
     #[test]
@@ -262,7 +274,8 @@ mod tests {
     #[test]
     fn the_drop_bar_spans_a_whole_pill() {
         let m = TabStyle::Pills.metrics();
-        assert!((m.bar - 2.0 * m.drop_inset - m.tab).abs() < f32::EPSILON);
+        // The line below the bar is outside what the bar leaves for its tabs.
+        assert!((m.bar - 1.0 - 2.0 * m.drop_inset - m.tab).abs() < f32::EPSILON);
     }
 
     #[test]

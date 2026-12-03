@@ -49,7 +49,8 @@ use crate::settings::{self, TabStyle};
 use crate::workspace::{TabKey, Workspace, file_name, is_dirty, open_on_double_click};
 use vireo_ui::list::{TabItem, TabShape};
 use vireo_ui::menu::ContextMenuExt as _;
-use vireo_ui::zoom::{crisp, zoomed};
+use vireo_ui::top_bar;
+use vireo_ui::zoom::{hairline, zoomed};
 
 /// Registers the keys of the tab group panel.
 pub(crate) fn init(cx: &mut App) {
@@ -57,9 +58,20 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// The height of a tab bar in the style in effect, which the headers beside
-/// it line up with.
+/// it line up with: the one height of every bar along the top.
 pub(crate) fn height(cx: &App) -> f32 {
     settings::tab_style(cx).metrics().bar
+}
+
+/// The frame of a tab strip: a row of the one height every bar along the top shares. The strip
+/// or its tabs draw the line along its foot.
+pub(crate) fn frame() -> Div {
+    top_bar::row()
+}
+
+/// The header over a list of tabs, which stands level with the strips beside it.
+pub(crate) fn list_header() -> Div {
+    top_bar::bar()
 }
 
 /// The width of the drop bar's line.
@@ -388,16 +400,13 @@ pub(crate) fn render(
     });
     let toolbar = toolbar(workspace, group, &metrics, &theme, cx);
     let id = group.get();
-    h_flex()
+    frame()
         .id(("tab-bar", id))
         .relative()
-        .h(crisp(metrics.bar))
-        .flex_none()
-        .w_full()
         .bg(theme.tab_bar)
         .text_size(zoomed(12.5))
         .when(metrics.ruled, |el| {
-            el.border_b_1().border_color(theme.border)
+            el.border_b(hairline()).border_color(theme.border)
         })
         .child(strip_row(strip, elements, group, &look, &theme, cx))
         .child(toolbar)
@@ -568,7 +577,7 @@ fn strip_end(
             el.min_w(zoomed(metrics.lead))
                 .h_full()
                 .when(!metrics.ruled, |el| {
-                    el.border_b_1().border_color(theme.border)
+                    el.border_b(hairline()).border_color(theme.border)
                 })
         })
         .when(axis == Axis::Vertical, |el| {
@@ -604,7 +613,7 @@ pub(super) fn toolbar(
         .px_1()
         .gap_0p5()
         .when(!metrics.ruled, |el| {
-            el.border_b_1().border_color(theme.border)
+            el.border_b(hairline()).border_color(theme.border)
         })
         .when(tracked, |el| {
             let tip = if comparing {

@@ -257,7 +257,7 @@ impl Label {
                 side::heading(base, self.capsule, self.color, self.collapsed).child(content)
             }
             Mark::Underline => base
-                .h(crisp(self.metrics.bar))
+                .h(vireo_ui::top_bar::height())
                 .px(zoomed(if self.is_dot() && !editing { 9.0 } else { 5.0 }))
                 .border_b_1()
                 .border_color(border)
