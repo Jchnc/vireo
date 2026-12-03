@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Go tests that are debugged from the Testing view now show in the tree as passed or failed as the test binary prints them, as Rust tests do, and `buildFlags` is completed and checked in `.vireo/launch.json` for Delve.
+
 ## [1.0.1] - 2026-12-03
 
 The Linux files of 1.0.0, which did not come out with it.

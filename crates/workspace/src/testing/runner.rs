@@ -138,10 +138,18 @@ impl Debugger {
 
     /// Whether what the program prints in a debug session is what the tool's own run prints,
     /// so that the tests' outcomes can be read from it: the human output of Rust's test harness
-    /// is. The other tools write reports to files, or the package line of Go that tells which
-    /// package the tests of an output are of, which a debugger does not run.
+    /// is, and so is what a Go test binary prints with `-test.v`. The other tools write reports
+    /// to files.
     pub(crate) fn reports(self) -> bool {
-        self == Self::Cargo
+        matches!(self, Self::Cargo | Self::Delve)
+    }
+
+    /// The line the tool's own run prints after the tests of `case`'s unit, which a debugger
+    /// does not run and which the outcomes before it wait for: `go test` ends a package with
+    /// its own line, which says which package the tests were of, and a test binary run by
+    /// itself does not print it.
+    pub(crate) fn closing_line(self, case: &TestCase) -> Option<String> {
+        (self == Self::Delve).then(|| format!("ok  {}  0s", case.unit))
     }
 }
 
@@ -489,7 +497,8 @@ mod tests {
         // The tools that are run in the one process do not care for the files.
         assert!(Debugger::follows(&mixed));
         assert!(Debugger::PythonModule("pytest").shares_session(&mixed[0], &mixed[1]));
-        assert!(Debugger::Cargo.reports() && !Debugger::Delve.reports());
+        assert!(Debugger::Cargo.reports() && Debugger::Delve.reports());
+        assert!(!Debugger::PythonModule("pytest").reports() && !Debugger::Jvm.reports());
         let elsewhere = [
             case("pytest", "", "pytest", "a"),
             case("pytest", "x", "pytest", "b"),

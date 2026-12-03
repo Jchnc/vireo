@@ -25,6 +25,9 @@ pub(in crate::workspace) struct TestSession {
     pub launch: Launch,
     /// The positions of its tests in the explorer's suite.
     pub indices: Vec<usize>,
+    /// The line to read as the end of what the program prints, when the tool's own output has
+    /// one that the debugger does not run: see [`Debugger::closing_line`].
+    pub closing: Option<String>,
 }
 
 /// What debugs `cases`, which are all of one tool and project, and sit at `indices` of the
@@ -60,8 +63,11 @@ pub(in crate::workspace) fn sessions_for_cases(
     groups
         .into_iter()
         .map(|(group, indices)| {
-            launch_for_cases(runner, root, &group, whole, everything)
-                .map(|launch| TestSession { launch, indices })
+            launch_for_cases(runner, root, &group, whole, everything).map(|launch| TestSession {
+                launch,
+                indices,
+                closing: debugger.closing_line(&group[0]),
+            })
         })
         .collect()
 }
@@ -462,6 +468,30 @@ mod tests {
             .into_iter()
             .map(|session| (session.launch, session.indices))
             .collect()
+    }
+
+    #[test]
+    fn a_go_session_is_closed_by_the_line_of_its_package_and_a_rust_one_by_none() {
+        let go = [case(
+            "go",
+            "example.com/demo/math",
+            "math_test.go",
+            "example.com/demo/math::TestAdd",
+        )];
+        let folder = tempfile::tempdir().expect("a folder");
+        let runner = runner::by_id("go").expect("a runner");
+        let sessions =
+            sessions_for_cases(runner, folder.path(), (&go, &[0]), false, false).expect("sessions");
+        assert_eq!(
+            sessions[0].closing.as_deref(),
+            Some("ok  example.com/demo/math  0s")
+        );
+
+        let rust = [case("cargo", "demo", "src/lib.rs", "util::a")];
+        let runner = runner::by_id("cargo").expect("a runner");
+        let sessions = sessions_for_cases(runner, folder.path(), (&rust, &[0]), false, false)
+            .expect("sessions");
+        assert_eq!(sessions[0].closing, None);
     }
 
     #[test]
