@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
+More themes and tabs that fit the way you work: GitHub, High Contrast, Catppuccin, One and Dracula, tab sizing and tabs on several rows, a tab bar that lines up with the sidebar, what Vireo ships listed as built-in extensions, and a `vireo` command that answers in a terminal on Windows.
+
 ### Added
 
 - Tab Overflow, `workbench.tab_overflow`: `wrap` continues the tabs of a strip on more rows, and the strip grows to hold them, in place of scrolling them sideways (`scroll`, the default). A tab group stays whole in one row when it fits in one, the first row lines up with the sidebar's header, and tabs are dragged and dropped across the rows.
@@ -26,6 +30,12 @@ Release notes on GitHub come from the section of the version in this file.
 - The header of the sidebar and the tab bar next to it are drawn from one height, so their lines meet in one line across the window and their text sits on one baseline, at every zoom and screen scale, with the view switcher in the header as well. A pill tab has the same room above it, below it, before it and between neighbors, which also holds for tab group capsules and the pill row of the bottom panel.
 - On Windows the `vireo` command of a terminal is a small console program, `bin\vireo.exe`, in place of the batch file `bin\vireo.cmd`. Vireo itself is a window program, which a shell neither waits for nor reads, so `vireo --version > version.txt`, `vireo --version | findstr 1` and the output of `vireo ext` and `vireo update` reached nothing, and a script could not see their exit codes. The command now runs what answers in text (`--version`, `--help`, `ext`, `update`, and an option it does not know, with the reason) with the terminal's input, output and exit code, and starts Vireo in the background, as before, for a file, a folder or a web address. `--foreground` and `--startup-time` keep it in the terminal until Vireo ends. Installing or updating over an earlier release removes the batch file.
 - An extension that brings a grammar of its own for a language Vireo has now replaces the built-in grammar and queries, which are written for the built-in grammar; before, its queries were added to them and could not compile. Without a grammar it still adds its files and queries to the language. An extension whose id is that of a built-in extension is refused.
+
+### Fixed
+
+- The tabs of the bottom panel give up width and end their labels in an ellipsis before any of them goes behind the chevron, and the shells of the terminal no longer squeeze them out of a narrow panel.
+- In a sidebar at its narrowest, the filters of the Requests view and the button of an empty view end their labels in an ellipsis instead of running into each other or past the edge.
+- The note of an empty Installed list in the Extensions view no longer overlaps the Built-in header.
 
 ## [1.0.1] - 2026-12-03
 
@@ -375,7 +385,8 @@ The extension platform, and a large set of tools built into the editor.
 
 - The workspace, tooling and a startup benchmark.
 
-[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Jchnc/vireo/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Jchnc/vireo/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jchnc/vireo/compare/v0.29.0...v1.0.0
 [0.29.0]: https://github.com/Jchnc/vireo/compare/v0.28.0...v0.29.0
