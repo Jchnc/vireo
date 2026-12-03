@@ -19,7 +19,7 @@ use crate::tab_bar::stack_depth;
 use crate::workspace::{TabKey, file_name};
 use vireo_ui::list::pill_surface;
 use vireo_ui::surface::{Surface, popover};
-use vireo_ui::zoom::{crisp, zoomed};
+use vireo_ui::zoom::zoomed;
 
 /// How much of the dragged tab's own look its preview keeps.
 const PREVIEW_OPACITY: f32 = 0.92;
@@ -244,7 +244,7 @@ impl Render for GroupChip {
             .flex()
             .items_center()
             .when(!pills, |el| {
-                el.h(crisp(metrics.bar))
+                el.h(vireo_ui::top_bar::height())
                     .px(zoomed(5.0))
                     .when_some(group.width, Styled::w)
             })

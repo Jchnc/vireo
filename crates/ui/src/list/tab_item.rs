@@ -17,7 +17,7 @@ use crate::FileIcon;
 use crate::form::{FieldSize, IconButton};
 use crate::loading::Spinner;
 use crate::tip::{self, Tip};
-use crate::zoom::{crisp, zoomed};
+use crate::zoom::{crisp, hairline, zoomed};
 
 /// Name of the group the close button appears with.
 const GROUP: &str = "vireo-tab-item";
@@ -374,6 +374,7 @@ pub struct TabItem {
     favicon: Option<Arc<Image>>,
     busy: bool,
     tip: Option<Tip>,
+    width: Option<f32>,
     on_close: Option<CloseHandler>,
 }
 
@@ -400,6 +401,7 @@ impl TabItem {
             favicon: None,
             busy: false,
             tip: None,
+            width: None,
             on_close: None,
         }
     }
@@ -461,6 +463,15 @@ impl TabItem {
     #[must_use]
     pub fn tip(mut self, tip: impl Into<Tip>) -> Self {
         self.tip = Some(tip.into());
+        self
+    }
+
+    /// Gives the tab exactly `width` pixels, at a zoom of one, instead of the width of its label:
+    /// a label that does not fit is cut off with an ellipsis, and the icon and the slot that
+    /// holds the close button and the dot stay whole.
+    #[must_use]
+    pub fn width(mut self, width: Option<f32>) -> Self {
+        self.width = width;
         self
     }
 
@@ -555,14 +566,8 @@ impl RenderOnce for TabItem {
                 handler,
             )
         });
-        let hint = self.hint.map(|hint| {
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .text_size(zoomed(11.5))
-                .text_color(muted)
-                .child(hint)
-        });
+        let sized = self.width;
+        let hint = self.hint.map(|hint| note(hint, muted, sized.is_some()));
         let label = div().min_w_0().whitespace_nowrap().child(self.label);
 
         let base = self
@@ -578,6 +583,7 @@ impl RenderOnce for TabItem {
             .when(marked, |el| el.bg(marked_background))
             .hover(move |style| style.bg(hover).text_color(hover_text));
         let base = shaped(base, shape, (selected, closable.is_some()), &look, theme);
+        let base = given_width(base, sized);
         // A hue, when the file has one, otherwise what a pill's icon always had.
         let hue = self
             .file_icon
@@ -603,6 +609,7 @@ impl RenderOnce for TabItem {
                 }
                 // The label takes what the row has, which keeps the close slot at its end.
                 TabShape::Row => label.flex_1().overflow_hidden().text_ellipsis(),
+                TabShape::Bar if sized.is_some() => label.overflow_hidden().text_ellipsis(),
                 TabShape::Bar => label,
             })
             .children(hint)
@@ -619,6 +626,33 @@ impl RenderOnce for TabItem {
             Some(tip) => tip::attach(tab, &self.id, tip, window, cx),
             None => tab,
         }
+    }
+}
+
+/// The note after the label, such as the folder that tells two files of one name apart. In a tab
+/// of a width of its own, `sized`, it gives way with the label.
+fn note(hint: SharedString, color: Hsla, sized: bool) -> Div {
+    let note = div()
+        .whitespace_nowrap()
+        .text_size(zoomed(HINT_SIZE))
+        .text_color(color)
+        .child(hint);
+    if sized {
+        note.min_w_0().overflow_hidden().text_ellipsis()
+    } else {
+        note.flex_none()
+    }
+}
+
+/// `base` at exactly `width` pixels, at a zoom of one, when it has one of its own.
+fn given_width(base: Stateful<Div>, width: Option<f32>) -> Stateful<Div> {
+    match width {
+        Some(width) => base
+            .flex_none()
+            .w(zoomed(width))
+            .min_w(zoomed(width))
+            .max_w(zoomed(width)),
+        None => base,
     }
 }
 
@@ -676,6 +710,114 @@ fn cap(color: Hsla) -> Div {
         .bg(color)
 }
 
+/// The room around the label of a tab of a shape, at a zoom of one: what it takes besides its
+/// label, its icon, its note and its slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Room {
+    left: f32,
+    right: f32,
+    /// Between the parts of the tab.
+    gap: f32,
+    /// The lines of its edges that take width.
+    lines: f32,
+    /// The side of the slot that holds the close button and the dot.
+    slot: f32,
+}
+
+impl Room {
+    /// The room of a tab of `shape`; `closable` says whether a close slot ends it, which a pill
+    /// and a chip leave less after when it does.
+    fn of(shape: TabShape, closable: bool) -> Self {
+        let end =
+            |closable_end: f32, plain_end: f32| if closable { closable_end } else { plain_end };
+        match shape {
+            // A tab without a close button has the room of one at its end, so its label does not
+            // sit against the edge.
+            TabShape::Pill => Self {
+                left: 7.0,
+                right: end(2.0, 7.0),
+                gap: 4.0,
+                lines: 2.0,
+                slot: PILL_SLOT,
+            },
+            TabShape::Chip => Self {
+                left: 8.0,
+                right: end(2.0, 8.0),
+                gap: 4.0,
+                lines: 0.0,
+                slot: SLOT,
+            },
+            TabShape::Bar => Self {
+                left: 10.0,
+                right: 4.0,
+                gap: 6.0,
+                lines: 1.0,
+                slot: SLOT,
+            },
+            TabShape::Compact => Self {
+                left: 10.0,
+                right: 4.0,
+                gap: 6.0,
+                lines: 0.0,
+                slot: SLOT,
+            },
+            TabShape::Row => Self {
+                left: 14.0,
+                right: 4.0,
+                gap: 6.0,
+                lines: 0.0,
+                slot: SLOT,
+            },
+        }
+    }
+}
+
+/// The size of the text of the label of a tab of `shape`, at a zoom of one, for measuring it.
+pub fn label_size(shape: TabShape) -> f32 {
+    match shape {
+        TabShape::Pill | TabShape::Chip => PILL_TEXT,
+        TabShape::Bar | TabShape::Compact | TabShape::Row => TEXT,
+    }
+}
+
+/// The size of the text of the note after the label, at a zoom of one.
+pub const HINT_SIZE: f32 = 11.5;
+
+/// How wide a tab of `shape` is with its whole label: the room around it, its icon when it has
+/// one, the `label` and the `hint` after it when there is one (their widths, in pixels at a zoom
+/// of one, as the text of [`label_size`] and [`HINT_SIZE`] is) and the slot of its close button.
+/// A pill or a compact tab is no wider than its label may make it and no narrower than a pill
+/// can be drawn.
+pub fn natural_width(
+    shape: TabShape,
+    label: f32,
+    hint: Option<f32>,
+    icon: bool,
+    closable: bool,
+) -> f32 {
+    let room = Room::of(shape, closable);
+    let parts = [
+        icon.then_some(ICON),
+        Some(label),
+        hint,
+        closable.then_some(room.slot),
+    ];
+    let (inside, count) = parts
+        .iter()
+        .flatten()
+        .fold((0.0, 0_u8), |(sum, count), part| (sum + part, count + 1));
+    let width = room.left
+        + room.right
+        + room.lines
+        + inside
+        + room.gap * f32::from(count.saturating_sub(1));
+    match shape {
+        TabShape::Pill => width.clamp(PILL_MIN_WIDTH, PILL_MAX_WIDTH),
+        TabShape::Compact => width.min(PILL_MAX_WIDTH),
+        TabShape::Bar | TabShape::Chip | TabShape::Row => width,
+    }
+}
+
 /// The size, spacing and borders a tab of `shape` has; `closable` says whether a close slot ends it.
 fn shaped(
     base: Stateful<Div>,
@@ -685,44 +827,42 @@ fn shaped(
     theme: &Theme,
 ) -> Stateful<Div> {
     let border = look.border;
-    // A tab without a close button has the room of one at its end, so its label does not sit
-    // against the edge.
-    let end =
-        |closable_end: f32, plain_end: f32| zoomed(if closable { closable_end } else { plain_end });
+    let room = Room::of(shape, closable);
+    let (left, right, gap) = (zoomed(room.left), zoomed(room.right), zoomed(room.gap));
     match shape {
         TabShape::Bar => base
             .h_full()
-            .pl(zoomed(10.0))
-            .pr(zoomed(4.0))
-            .gap(zoomed(6.0))
+            .pl(left)
+            .pr(right)
+            .gap(gap)
             .text_size(zoomed(TEXT))
             .border_r_1()
             .border_color(theme.border)
             // The selected tab has no bottom border so it opens onto the
             // content; the padding stands in for it to keep labels level.
-            .when(selected, |el| el.pb(px(1.0)))
-            .when(!selected, Styled::border_b_1),
+            .when(selected, |el| el.pb(hairline()))
+            .when(!selected, |el| el.border_b(hairline())),
         TabShape::Compact => base
             .h_full()
             .max_w(zoomed(PILL_MAX_WIDTH))
-            .pl(zoomed(10.0))
-            .pr(zoomed(4.0))
-            .gap(zoomed(6.0))
+            .pl(left)
+            .pr(right)
+            .gap(gap)
             .rounded_t(zoomed(COMPACT_RADIUS))
             .text_size(zoomed(TEXT))
             // As the classic tab, the selected one has no bottom border so
             // it opens onto the content; the padding stands in for it.
             .border_color(theme.border)
-            .when(selected, |el| el.pb(px(1.0)))
-            .when(!selected, Styled::border_b_1),
+            .when(selected, |el| el.pb(hairline()))
+            .when(!selected, |el| el.border_b(hairline())),
         TabShape::Chip => base
             .h(crisp(FieldSize::Small.height()))
             .max_w(zoomed(CHIP_MAX_WIDTH))
-            .pl_2()
-            .pr(end(2.0, 8.0))
-            .gap_1()
+            .pl(left)
+            .pr(right)
+            .gap(gap)
             .rounded(theme.radius)
-            .text_size(zoomed(12.0)),
+            .text_size(zoomed(PILL_TEXT)),
         // A pill gives up width before it is cut off, and shows what is left with an ellipsis.
         TabShape::Pill => base
             .flex_shrink(1.0)
@@ -730,9 +870,9 @@ fn shaped(
             .min_w(zoomed(PILL_MIN_WIDTH))
             .h(crisp(PILL_HEIGHT))
             .max_w(zoomed(PILL_MAX_WIDTH))
-            .pl(zoomed(7.0))
-            .pr(end(2.0, 7.0))
-            .gap(zoomed(4.0))
+            .pl(left)
+            .pr(right)
+            .gap(gap)
             .rounded(zoomed(PILL_RADIUS))
             .border_1()
             .border_color(border)
@@ -740,9 +880,9 @@ fn shaped(
         TabShape::Row => base
             .w_full()
             .h(crisp(ROW_HEIGHT))
-            .pl(zoomed(14.0))
-            .pr(zoomed(4.0))
-            .gap(zoomed(6.0))
+            .pl(left)
+            .pr(right)
+            .gap(gap)
             .rounded(zoomed(PILL_RADIUS))
             .text_size(zoomed(TEXT)),
     }
@@ -964,6 +1104,44 @@ mod tests {
             Look::resolve(tones(), TabShape::Bar, false, false, false).dot,
             tones().muted
         );
+    }
+
+    #[test]
+    fn a_tab_is_as_wide_as_the_room_around_its_parts_and_its_parts() {
+        // A pill: the line on each side and the padding, the icon, the label and the slot, with
+        // a gap between each two of them.
+        let pill = natural_width(TabShape::Pill, 60.0, None, true, true);
+        assert!((pill - (2.0 + 7.0 + 2.0 + 13.0 + 60.0 + 14.0 + 2.0 * 4.0)).abs() < 0.001);
+        // A note after the label adds its width and a gap.
+        let noted = natural_width(TabShape::Pill, 60.0, Some(24.0), true, true);
+        assert!((noted - pill - 24.0 - 4.0).abs() < 0.001);
+        // Without a close slot the pill keeps the room of one at its end.
+        let plain = natural_width(TabShape::Pill, 60.0, None, true, false);
+        assert!((plain - (2.0 + 7.0 + 7.0 + 13.0 + 60.0 + 4.0)).abs() < 0.001);
+        let bar = natural_width(TabShape::Bar, 60.0, None, true, true);
+        assert!((bar - (10.0 + 4.0 + 1.0 + 13.0 + 60.0 + 16.0 + 2.0 * 6.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_pill_is_never_narrower_or_wider_than_it_can_be_drawn() {
+        assert!(
+            (natural_width(TabShape::Pill, 0.0, None, false, false) - PILL_MIN_WIDTH).abs() < 0.001
+        );
+        assert!(
+            (natural_width(TabShape::Pill, 900.0, None, true, true) - PILL_MAX_WIDTH).abs() < 0.001
+        );
+        assert!(
+            (natural_width(TabShape::Compact, 900.0, None, true, true) - PILL_MAX_WIDTH).abs()
+                < 0.001
+        );
+        // A classic tab has no limit but its label.
+        assert!(natural_width(TabShape::Bar, 900.0, None, true, true) > 900.0);
+    }
+
+    #[test]
+    fn the_label_of_a_pill_is_set_smaller_than_the_others() {
+        assert!(label_size(TabShape::Pill) < label_size(TabShape::Bar));
+        assert!((label_size(TabShape::Bar) - label_size(TabShape::Compact)).abs() < f32::EPSILON);
     }
 
     #[test]

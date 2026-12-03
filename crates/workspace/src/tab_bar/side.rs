@@ -16,7 +16,7 @@
 
 use vireo_ui::ScrollGutter as _;
 use vireo_ui::gpui::component::scroll::ScrollableElement as _;
-use vireo_ui::gpui::component::{ActiveTheme as _, Theme, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Theme, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -26,13 +26,13 @@ use vireo_ui::{Edge, Press, ResizeHandle};
 
 use super::style::Capsule;
 use super::{
-    Children, Look, Metrics, TabStrip, accept_tab_drops, edge_fade, palette, strip_children,
-    strip_end, style, toolbar,
+    Children, Look, Metrics, Plan, Sources, TabStrip, accept_tab_drops, edge_fade, palette,
+    strip_children, strip_end, style, toolbar,
 };
 use crate::group::{Axis, GroupId};
 use crate::settings;
 use crate::workspace::Workspace;
-use vireo_ui::zoom::{crisp, zoomed};
+use vireo_ui::zoom::zoomed;
 
 /// Room around the rows, and between them.
 const PAD: f32 = 6.0;
@@ -148,22 +148,26 @@ pub(crate) fn render(
         focused: workspace.focused_group() == group,
         axis: Axis::Vertical,
     };
-    let Children { elements, kinds } = strip_children(workspace, group, look, cx);
+    let sources = Sources::of(workspace, data, cx);
+    let plan = Plan::natural(data.tabs.len());
+    let Children { elements, kinds } =
+        strip_children(workspace, group, (&sources, &plan), look, cx);
     let strip = workspace.tab_strip(group);
     if let Some(strip) = strip {
-        strip.set_layout(Axis::Vertical, kinds, data.tabs.len());
+        strip.set_layout(Axis::Vertical, kinds, data.tabs.len(), None);
         strip.clamp();
         if strip.reveal(data.active) | strip.autoscroll() {
             cx.notify();
         }
     }
-    let bar = strip.and_then(TabStrip::bar).map(|(y, join)| {
-        let color = join
+    let bar = strip.and_then(TabStrip::bar).map(|bar| {
+        let color = bar
+            .join
             .and_then(|id| data.tab_groups.get(id))
             .map_or(theme.primary, |tab_group| {
                 palette::color(tab_group.color, look.dark)
             });
-        drop_bar(y, color)
+        drop_bar(bar.at, color)
     });
     let measure = workspace.tab_list_measurer(group);
     let resizing = workspace.resizing_tab_list() == Some(group);
@@ -171,10 +175,13 @@ pub(crate) fn render(
     let header = toolbar(
         workspace,
         group,
-        &Metrics {
-            ruled: true,
-            ..look.metrics
-        },
+        (
+            &Metrics {
+                ruled: true,
+                ..look.metrics
+            },
+            None,
+        ),
         &theme,
         cx,
     );
@@ -186,7 +193,14 @@ pub(crate) fn render(
             .overflow_y_scroll()
             .when_some(strip, |el, strip| el.track_scroll(strip.scroll()))
             .children(elements)
-            .child(strip_end(group, Axis::Vertical, &look.metrics, &theme, cx)),
+            .child(strip_end(
+                group,
+                Axis::Vertical,
+                None,
+                &look.metrics,
+                &theme,
+                cx,
+            )),
         group,
         cx,
     );
@@ -199,12 +213,7 @@ pub(crate) fn render(
         .bg(theme.tab_bar)
         .border_r_1()
         .border_color(theme.border)
-        .child(header_row(
-            look.metrics.bar,
-            data.tabs.len(),
-            header,
-            &theme,
-        ))
+        .child(header_row(data.tabs.len(), header, &theme))
         .child(list_area(list, bar, strip, theme.tab_bar))
         .child(
             canvas(move |bounds, _, _| measure(bounds), |_, (), _, _| {})
@@ -254,26 +263,16 @@ fn list_area(
 /// The row above the list, as tall as the tab bar of a strip so it lines up
 /// with the headers beside it: how many tabs the group has, and the buttons
 /// for its active file.
-fn header_row(
-    height: f32,
-    tabs: usize,
-    buttons: impl IntoElement,
-    theme: &Theme,
-) -> impl IntoElement {
+fn header_row(tabs: usize, buttons: impl IntoElement, theme: &Theme) -> impl IntoElement {
     let count = if tabs == 1 {
         "1 tab".to_owned()
     } else {
         format!("{tabs} tabs")
     };
-    h_flex()
-        .flex_none()
-        .w_full()
-        .h(crisp(height))
-        .items_center()
+    super::list_header()
         .justify_between()
         .pl(zoomed(PAD + 6.0))
         .pr(zoomed(PAD))
-        .border_b_1()
         .border_color(theme.border)
         .child(
             div()

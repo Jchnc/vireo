@@ -34,7 +34,12 @@ const EXPLAIN_MAX_SHARE: f32 = 0.5;
 
 impl Workspace {
     /// The editor area, `width` pixels wide.
-    pub(super) fn render_area(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_area(
+        &mut self,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if !cx.has_active_drag() {
             self.area.end_drag();
             self.hide_path_drop(cx);
@@ -45,7 +50,7 @@ impl Workspace {
         if this.is_visiting_welcome() {
             return this.render_empty(width, cx).into_any_element();
         }
-        render_node(this, this.area.groups.root(), &[], width, cx)
+        render_node(this, this.area.groups.root(), &[], width, window, cx)
     }
 
     /// Follows the pointer while a divider between groups is dragged.
@@ -87,11 +92,12 @@ fn render_node(
     node: &Node<TabKey>,
     path: &[usize],
     width: f32,
+    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     match node {
-        Node::Group(group) => render_group(workspace, group, width, cx),
-        Node::Split(split) => render_split(workspace, split, path, width, cx),
+        Node::Group(group) => render_group(workspace, group, width, window, cx),
+        Node::Split(split) => render_split(workspace, split, path, width, window, cx),
     }
 }
 
@@ -102,6 +108,7 @@ fn render_split(
     split: &Split<TabKey>,
     path: &[usize],
     width: f32,
+    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let horizontal = split.axis == Axis::Horizontal;
@@ -124,7 +131,7 @@ fn render_split(
             let mut at = path.to_vec();
             at.push(index);
             let child_width = if horizontal { width * fraction } else { width };
-            let node = render_node(workspace, &child.node, &at, child_width, cx);
+            let node = render_node(workspace, &child.node, &at, child_width, window, cx);
             let divider = (index > 0).then(|| {
                 render_divider(path, index - 1, horizontal, dragged == Some(index - 1), cx)
             });
@@ -199,6 +206,7 @@ fn render_group(
     workspace: &Workspace,
     group: &Group<TabKey>,
     width: f32,
+    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let id = group.id;
@@ -210,7 +218,7 @@ fn render_group(
     } else {
         0.0
     };
-    let strip = (!welcome && !listed).then(|| tab_bar::render(workspace, id, cx));
+    let strip = (!welcome && !listed).then(|| tab_bar::render(workspace, id, window, cx));
     let list = listed.then(|| tab_bar::render_list(workspace, id, list_width, cx));
     let body = render_body(workspace, group, width - list_width, cx);
     let column = v_flex()
