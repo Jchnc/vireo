@@ -237,6 +237,83 @@ fn a_web_page_hears_what_the_page_posts_and_posts_back() {
     assert_eq!(message["echo"], "hello");
 }
 
+const ECHO: &str = r#"
+    vireo.webview.register("acme.board.web", {
+        on_message = function(message, panel)
+            panel:post({ echo = message.text })
+        end,
+    })
+"#;
+
+/// The echoes the script posted, in order, until `count` of them came.
+fn echoes(rig: &Rig, count: usize) -> Vec<String> {
+    (0..count)
+        .map(
+            |_| match rig.next(|request| matches!(request, Request::WebviewPost { .. })) {
+                Request::WebviewPost { message, .. } => {
+                    message["echo"].as_str().unwrap().to_owned()
+                }
+                other => panic!("{other:?}"),
+            },
+        )
+        .collect()
+}
+
+#[test]
+fn a_page_that_speaks_before_its_script_runs_is_heard_once_it_does() {
+    let rig = rig(MANIFEST, ECHO);
+    // The page loads while the script starts, and it may say its first word before then.
+    rig.host
+        .webview_message("acme.board.web", serde_json::json!({ "text": "first" }))
+        .unwrap();
+    rig.host
+        .webview_message("acme.board.web", serde_json::json!({ "text": "second" }))
+        .unwrap();
+    rig.host
+        .view_event("acme.board.web", ViewEvent::Show, 1)
+        .unwrap();
+    rig.host
+        .webview_message("acme.board.web", serde_json::json!({ "text": "third" }))
+        .unwrap();
+    assert_eq!(echoes(&rig, 3), ["first", "second", "third"]);
+}
+
+#[test]
+fn what_a_page_said_to_a_script_that_is_not_running_is_forgotten_with_its_tab() {
+    let rig = rig(MANIFEST, ECHO);
+    rig.host
+        .webview_message(
+            "acme.board.web#gone",
+            serde_json::json!({ "text": "stale" }),
+        )
+        .unwrap();
+    rig.host
+        .webview_message(
+            "acme.board.web#kept",
+            serde_json::json!({ "text": "fresh" }),
+        )
+        .unwrap();
+    rig.host.page_closed("acme.board.web#gone").unwrap();
+    rig.host
+        .view_event("acme.board.web#kept", ViewEvent::Show, 1)
+        .unwrap();
+    assert_eq!(echoes(&rig, 1), ["fresh"]);
+}
+
+#[test]
+fn a_script_that_never_starts_does_not_gather_messages_without_end() {
+    let rig = rig(MANIFEST, ECHO);
+    let message = serde_json::json!({ "text": "again" });
+    let kept = (0..10_000)
+        .take_while(|_| {
+            rig.host
+                .webview_message("acme.board.web", message.clone())
+                .is_ok()
+        })
+        .count();
+    assert!((1..10_000).contains(&kept), "{kept} messages were kept");
+}
+
 #[test]
 fn a_script_hears_that_the_tab_of_its_page_was_closed() {
     let rig = rig(
