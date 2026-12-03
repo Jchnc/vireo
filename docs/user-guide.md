@@ -628,6 +628,23 @@ extends = "Vireo Dark"
 accent = "#e6a15a"
 ```
 
+Code is colored by the `[syntax]` table, which has a key for each class of text. A value is a color (`keyword = "#c39af0"`) or a table with a `color` and the switches `italic` and `bold` (`heading = { color = "#c39af0", bold = true }`). The first thirteen classes are `keyword`, `string`, `comment`, `function`, `type`, `constant`, `number`, `variable`, `property`, `operator`, `punctuation`, `attribute` and `tag`. Ten more tell apart text that those colored alike, and each takes the style of the class that colored it before when a theme leaves it out, so a theme written without them looks as it always did:
+
+| Class | Colors | Else the style of |
+| --- | --- | --- |
+| `heading` | titles in Markdown | `keyword` |
+| `link` | the text of a link or reference | `function` |
+| `link_url` | the address a link points to | `link`, or `attribute` when `link` is left out too |
+| `emphasis` | italic text in Markdown | `type` |
+| `strong` | bold text in Markdown | `constant` |
+| `code` | code spans and code blocks in Markdown | `string` |
+| `quote` | quoted passages in Markdown | none: the text keeps the editor's color |
+| `string_escape` | escape sequences such as `\n` | `constant` |
+| `regex` | regular expression literals in JavaScript and TypeScript | `string` |
+| `comment_doc` | documentation comments, such as Rust's `///` | `comment` |
+
+A theme that extends another also inherits the classes it sets, so one that changes only `keyword` and extends a theme that sets `heading` keeps that theme's headings. Set `heading` too to change them. A language an extension adds can use the classes in its queries, as `@heading` or `@markup.heading` (see the extensions reference).
+
 The icons of files take their hues from an optional `[file_icons]` table of nine colors (`red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `violet` and `pink`); a theme that leaves it out gets the matching colors of its `[terminal]` table.
 
 Merge conflicts take their tints from an optional `[merge]` table: `current`, `incoming` and `ancestor` for the lines of each side, `current_header`, `incoming_header` and `ancestor_header` for their marker lines (`=======` takes the current side's), and the opaque `current_edge` and `incoming_edge` for the edge along each side and the marks on the scrollbar. The tints are translucent and meant to be muted; a theme that leaves the table out gets tints of its `success`, `info` and `text_muted` colors.

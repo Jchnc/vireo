@@ -88,8 +88,23 @@ fn rust_nesting_prefers_the_innermost_capture() {
 fn rust_doc_comments_and_macros_keep_their_own_class() {
     let text = "/// docs\nfn f() { println!(\"x\"); }\n";
     let found = highlighted("rust", text);
-    assert_has(&found, "/// docs\n", Highlight::Comment);
+    assert_has(&found, "/// docs\n", Highlight::CommentDoc);
     assert_has(&found, "println!", Highlight::Function);
+}
+
+#[test]
+fn rust_escapes_have_a_class_of_their_own() {
+    let found = highlighted("rust", "fn f() { let s = \"a\\nb\"; }\n");
+    assert_has(&found, "\\n", Highlight::StringEscape);
+    assert_has(&found, "\"a", Highlight::String);
+}
+
+#[test]
+fn javascript_regular_expressions_are_not_strings() {
+    let found = highlighted("javascript", "const re = /ab+c/gi;\nconst s = \"x\";\n");
+    assert_has(&found, "ab+c", Highlight::Regex);
+    assert_has(&found, "gi", Highlight::Regex);
+    assert_has(&found, "\"x\"", Highlight::String);
 }
 
 #[test]
@@ -139,10 +154,23 @@ fn markdown_inline_spans_come_from_the_injected_grammar() {
         "markdown",
         "# Title\n\nSome *emphasis*, **strong** and `code`.\n",
     );
-    assert_has(&found, "Title", Highlight::Keyword);
-    assert_has(&found, "emphasis", Highlight::Type);
-    assert_has(&found, "strong", Highlight::Constant);
-    assert_has(&found, "code", Highlight::String);
+    assert_has(&found, "Title", Highlight::Heading);
+    assert_has(&found, "emphasis", Highlight::Emphasis);
+    assert_has(&found, "strong", Highlight::Strong);
+    assert_has(&found, "code", Highlight::Code);
+}
+
+#[test]
+fn markdown_links_and_quotes_have_classes_of_their_own() {
+    let found = highlighted(
+        "markdown",
+        "See [the docs](https://example.com/docs) now.\n\n> quoted *twice*\n",
+    );
+    assert_has(&found, "the docs", Highlight::Link);
+    assert_has(&found, "https://example.com/docs", Highlight::LinkUrl);
+    assert_has(&found, "twice", Highlight::Emphasis);
+    assert_has(&found, "quoted ", Highlight::Quote);
+    assert_has(&found, "> ", Highlight::Punctuation);
 }
 
 #[test]
@@ -165,7 +193,8 @@ fn markdown_unknown_fence_language_is_left_plain() {
 #[test]
 fn markdown_quote_continuations_do_not_leak_into_inline_text() {
     let found = highlighted("markdown", "> some *quoted* text\n> more\n");
-    assert_has(&found, "quoted", Highlight::Type);
+    assert_has(&found, "quoted", Highlight::Emphasis);
+    assert_has(&found, "more\n", Highlight::Quote);
 }
 
 #[test]

@@ -29,7 +29,7 @@ pub(crate) const TILE_LINES: usize = 64;
 const MAX_TILES: usize = 256;
 
 /// The color index of text no highlight covers.
-pub(crate) const PLAIN: u8 = 13;
+pub(crate) const PLAIN: u8 = 23;
 const _: () = assert!(Highlight::ALL.len() == PLAIN as usize);
 
 /// A run of one color on one row of a line, in columns of that row.

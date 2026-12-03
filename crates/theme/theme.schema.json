@@ -534,7 +534,101 @@
       "additionalProperties": {
         "$ref": "#/$defs/SyntaxStyle"
       },
-      "description": "Syntax styles keyed by tree-sitter capture name, such as `keyword`.",
+      "description": "Syntax styles keyed by highlight class, such as `keyword`. A class a theme leaves out is\ndrawn as the class that colored the same text before it existed (a `heading` as a\n`keyword`, for one), so themes written for fewer classes look as they did.",
+      "properties": {
+        "attribute": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Attributes, decorators, lifetimes and labels."
+        },
+        "code": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Code in markup: spans, indented blocks and fenced blocks without a known language. Else `string`."
+        },
+        "comment": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Comments."
+        },
+        "comment_doc": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Documentation comments. Else `comment`."
+        },
+        "constant": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Named constants, booleans and `null`."
+        },
+        "emphasis": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Emphasized (italic) text in markup. Else `type`."
+        },
+        "function": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Function, method and macro names."
+        },
+        "heading": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Titles of Markdown and similar markup. Else `keyword`."
+        },
+        "keyword": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Reserved words and `self`."
+        },
+        "link": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "The text of a link or reference in markup. Else `function`."
+        },
+        "link_url": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "The address a link points to. Else `link`, and when that is left out `attribute`."
+        },
+        "number": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Numeric literals."
+        },
+        "operator": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Operators."
+        },
+        "property": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Fields, object keys and similar members."
+        },
+        "punctuation": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Brackets and delimiters."
+        },
+        "quote": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Quoted passages of markup. Else the editor's text color."
+        },
+        "regex": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Regular expression literals. Else `string`."
+        },
+        "string": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "String and character literals."
+        },
+        "string_escape": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Escape sequences in strings and markup. Else `constant`."
+        },
+        "strong": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Strongly emphasized (bold) text in markup. Else `constant`."
+        },
+        "tag": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Markup tags."
+        },
+        "type": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Types, traits, namespaces and modules."
+        },
+        "variable": {
+          "$ref": "#/$defs/SyntaxStyle",
+          "description": "Variables and parameters."
+        }
+      },
       "type": "object"
     },
     "terminal": {

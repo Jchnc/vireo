@@ -193,6 +193,51 @@ red = \"#ff0000\"
     assert_eq!(a.green, dark.green);
 }
 
+#[test]
+fn a_class_a_theme_leaves_out_takes_the_style_of_the_one_it_falls_back_to() {
+    let dir = TempDir::new().expect("temp dir");
+    // Written as a theme was before the markup classes: it sets none of them.
+    write(
+        &dir,
+        "old.toml",
+        "name = \"Old\"
+extends = \"Vireo Dark\"
+[syntax]
+keyword = \"#ff0000\"
+",
+    );
+    write(
+        &dir,
+        "new.toml",
+        "name = \"New\"
+extends = \"Old\"
+[syntax]
+heading = { color = \"#00ff00\", bold = true }
+",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+
+    let old = registry.get("Old").expect("loaded");
+    let red = old.syntax["keyword"];
+    assert_eq!(red.color, Some(Color::rgb(255, 0, 0)));
+    // With no `heading`, titles are painted as keywords; with no `link_url` or `link`, a link's
+    // address as an attribute; and the first key listed that the theme sets wins.
+    assert_eq!(old.syntax_style(&["heading", "keyword"]), Some(&red));
+    assert_eq!(
+        old.syntax_style(&["link_url", "link", "attribute"]),
+        old.syntax.get("attribute")
+    );
+    assert_eq!(old.syntax_style(&["quote"]), None);
+
+    let new = registry.get("New").expect("loaded");
+    let heading = new.syntax_style(&["heading", "keyword"]).expect("styled");
+    assert_eq!(heading.color, Some(Color::rgb(0, 255, 0)));
+    assert!(heading.bold && !heading.italic);
+    // The theme it extends keeps its own keywords.
+    assert_eq!(new.syntax["keyword"], red);
+}
+
 /// `color` laid over `under`, as the editor paints a translucent tint.
 fn over(color: Color, under: Color) -> Color {
     let alpha = f64::from(color.a) / 255.0;

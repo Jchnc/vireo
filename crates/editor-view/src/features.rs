@@ -687,7 +687,7 @@ pub fn code_highlights(
                     .highlights(&rope, 0..code.len())
                     .into_iter()
                     .filter_map(|span| {
-                        let style = theme.syntax.get(span.highlight.theme_key())?;
+                        let style = theme.syntax_style(span.highlight.theme_keys())?;
                         Some((
                             span.range,
                             HighlightStyle {

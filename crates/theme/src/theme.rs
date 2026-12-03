@@ -47,7 +47,9 @@ pub struct Theme {
     pub appearance: Appearance,
     /// Interface colors.
     pub colors: UiColors,
-    /// Syntax styles keyed by tree-sitter capture name, such as `keyword`.
+    /// Syntax styles keyed by highlight class, such as `keyword`. A class a theme leaves out is
+    /// drawn as the class that colored the same text before it existed (a `heading` as a
+    /// `keyword`, for one), so themes written for fewer classes look as they did.
     pub syntax: BTreeMap<String, SyntaxStyle>,
     /// Typography.
     pub fonts: Fonts,
@@ -352,6 +354,59 @@ pub struct UiColors {
     pub scrollbar_thumb: Color,
 }
 
+/// The highlight classes a theme's `[syntax]` table styles, each with what it colors and, after
+/// "else", the class whose style it takes when the theme leaves it out. The language crate's
+/// `Highlight` is the list the editor paints with; a test of the editor keeps the two the same.
+pub const SYNTAX_CLASSES: &[(&str, &str)] = &[
+    ("keyword", "Reserved words and `self`."),
+    ("string", "String and character literals."),
+    ("comment", "Comments."),
+    ("function", "Function, method and macro names."),
+    ("type", "Types, traits, namespaces and modules."),
+    ("constant", "Named constants, booleans and `null`."),
+    ("number", "Numeric literals."),
+    ("variable", "Variables and parameters."),
+    ("property", "Fields, object keys and similar members."),
+    ("operator", "Operators."),
+    ("punctuation", "Brackets and delimiters."),
+    ("attribute", "Attributes, decorators, lifetimes and labels."),
+    ("tag", "Markup tags."),
+    (
+        "heading",
+        "Titles of Markdown and similar markup. Else `keyword`.",
+    ),
+    (
+        "link",
+        "The text of a link or reference in markup. Else `function`.",
+    ),
+    (
+        "link_url",
+        "The address a link points to. Else `link`, and when that is left out `attribute`.",
+    ),
+    (
+        "emphasis",
+        "Emphasized (italic) text in markup. Else `type`.",
+    ),
+    (
+        "strong",
+        "Strongly emphasized (bold) text in markup. Else `constant`.",
+    ),
+    (
+        "code",
+        "Code in markup: spans, indented blocks and fenced blocks without a known language. Else `string`.",
+    ),
+    (
+        "quote",
+        "Quoted passages of markup. Else the editor's text color.",
+    ),
+    (
+        "string_escape",
+        "Escape sequences in strings and markup. Else `constant`.",
+    ),
+    ("regex", "Regular expression literals. Else `string`."),
+    ("comment_doc", "Documentation comments. Else `comment`."),
+];
+
 /// Style of one syntax capture.
 ///
 /// Written either as a bare color string or as a table.
@@ -480,6 +535,12 @@ impl Theme {
     pub fn graph_colors(&self) -> GraphColors {
         self.graph
             .unwrap_or_else(|| GraphColors::from_icons(&self.file_icon_colors()))
+    }
+
+    /// The style for a highlight class: the first of `keys`, its own and then the ones it falls
+    /// back to (see `Highlight::theme_keys` in the language crate), that the theme sets.
+    pub fn syntax_style(&self, keys: &[&str]) -> Option<&SyntaxStyle> {
+        keys.iter().find_map(|key| self.syntax.get(*key))
     }
 
     /// Parses a standalone theme that does not use `extends`.
