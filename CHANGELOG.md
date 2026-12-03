@@ -1,14 +1,18 @@
 # Changelog
 
-All notable changes to Vireo are written here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Until 1.0, a minor version may change settings and file formats; the release says so when it does.
+All notable changes to Vireo are written here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Before 1.0 a minor version could change settings and file formats; from 1.0 on, such a change waits for a major version.
 
 Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-03
+
+The first stable release, for Windows, Linux and macOS: an installer and a portable zip for Windows, a Debian package and an archive for Linux, and a disk image for macOS. Every copy updates itself from now on, whichever way it was installed, including copies of 0.29.0.
+
 ### Added
 
-- The browser tab, the device preview and the web pages of extensions on macOS and Linux. macOS shows them with the system's WKWebView in a view of the window; Linux with WebKitGTK 4.1 on Wayland and X11 alike: the page is drawn into memory and the interface paints it, since a Wayland window cannot hold another one, so menus, toasts and dialogs lie over it as over anything else and a page that is still costs nothing. Vireo still starts without WebKitGTK: its libraries are opened when the first page is, and the page says what to install. Where the page is a window, the pages are cut where menus, toasts and the palette open over them; they follow the theme, and a panel's bridge, its files and its rules are those of Windows; the pretend server of a panel is `vireo-ext://` there. Without a touch screen or density (DPR) to pretend to have, no page icon and no picture while a dialog covers the page. Written without a Mac or a Linux desktop to try them on.
+- The browser tab, the device preview and the web pages of extensions on macOS and Linux. macOS shows them with the system's WKWebView in a view of the window; Linux with WebKitGTK 4.1 on Wayland and X11 alike: the page is drawn into memory and the interface paints it, since a Wayland window cannot hold another one, so menus, toasts and dialogs lie over it as over anything else and a page that is still costs nothing. Vireo still starts without WebKitGTK: its libraries are opened when the first page is, and the page says what to install. Where the page is a window, the pages are cut where menus, toasts and the palette open over them; they follow the theme, and a panel's bridge, its files and its rules are those of Windows; the pretend server of a panel is `vireo-ext://` there. The device preview changes the size and the user agent there, not touch or density (DPR).
 - A Debian package for Linux, `Vireo-<version>-amd64.deb`: `sudo apt install ./Vireo-<version>-amd64.deb` installs the program in `/usr/bin` with its menu entry, icons and licenses, and brings the libraries it needs. The archive stays for other distributions.
 - A disk image for macOS, `Vireo-<version>-macos-arm64.dmg` (`-x64` for Intel), with `Vireo.app` and a link to Applications to drag it onto. The zip stays beside it.
 - Shell Command: Install 'vireo' in PATH and Uninstall 'vireo' from PATH on macOS, so `vireo .` works from a terminal. It writes to `/usr/local/bin`, or to `~/.local/bin` when that is on the `PATH`, and asks for an administrator's password only when neither can be written.
@@ -17,7 +21,7 @@ Release notes on GitHub come from the section of the version in this file.
 - `vireo <web address>` opens the page in a browser tab, in the running Vireo or in a new one: `vireo http://localhost:5173`, or `vireo . http://localhost:5173` for a folder and its page.
 - `vireo update`: looks for a newer version, downloads it, checks it and installs it from a terminal, with the same steps as the window (`--check` only looks). Its exit codes are documented in the user guide, for scripts and CI.
 - The release publishes `feed-2.json`, which lists the files of every system, beside `feed.json`, which lists the Windows files only: copies of 0.29.0 read nothing else and fail on a kind of file they do not know, so they go on being offered updates. The reader of the new feed skips fields, kinds of file and platforms it does not know.
-- The update prompt says "Vireo 0.30.0 is ready" with Restart to Update, Later and Release Notes once the download is done, so the restart is instant. Later brings it back at the next start and once a day, never more. The title bar pill shows the download's progress, and "Update failed" with a Retry button. An update that failed is told at the next start.
+- The update prompt says "Vireo <version> is ready" with Restart to Update, Later and Release Notes once the download is done, so the restart is instant. Later brings it back at the next start and once a day, never more. The title bar pill shows the download's progress, and "Update failed" with a Retry button. An update that failed is told at the next start.
 - A copy of the Debian package installs updates with the system's package tools, which ask for permission with the desktop's own dialog (`pkexec`), or `sudo` in a terminal, instead of opening the installer; without them the toast gives the command.
 - A macOS application that is read-only or runs from a temporary place (macOS runs an application opened from the download that way) is told to move to Applications once.
 - A continuous check, `update-check.yml`, installs the older build of every kind of copy on a Windows, a Linux and a macOS runner, updates it from a feed served on the machine, and checks the version, the settings and that a damaged, truncated or wrongly signed download is refused. The release workflow runs it before publishing.
@@ -25,7 +29,12 @@ Release notes on GitHub come from the section of the version in this file.
 
 ### Fixed
 
-- `vireo --version` and `vireo ext ...` print their answer in the terminal on Windows, and a script can read it: the `vireo` command waits for them instead of starting the program on its own, where the answer came after the prompt or not at all.
+- `vireo --version`, `vireo ext ...` and `vireo update` answer in the terminal that ran them on Windows, before the next prompt and with their exit code: the `vireo` command waits for them instead of starting the program on its own, where the answer came after the prompt or not at all.
+- Restart to Update and Retry in the update toast did nothing until the window had been clicked.
+- Downloaded updates were left in the temporary folder; Vireo and `vireo update` now remove those it no longer needs.
+- An update check that cannot reach the server says so in plain words and offers Retry, instead of showing the system's error.
+- Release Notes is offered only when the release has notes.
+- The first message of an extension's web page could be lost when the page loaded before the extension's script had started, leaving the page waiting for an answer.
 
 ## [0.29.0] - 2026-12-02
 
@@ -337,7 +346,8 @@ The extension platform, and a large set of tools built into the editor.
 
 - The workspace, tooling and a startup benchmark.
 
-[Unreleased]: https://github.com/Jchnc/vireo/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Jchnc/vireo/compare/v0.29.0...v1.0.0
 [0.29.0]: https://github.com/Jchnc/vireo/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/Jchnc/vireo/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/Jchnc/vireo/compare/v0.26.0...v0.27.0
