@@ -124,7 +124,9 @@ impl RenderOnce for LinkButton {
         div()
             .id(self.id)
             .flex()
-            .flex_none()
+            .flex_shrink_1()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .gap(zoomed(GAP))
             .h(zoomed(if tinted { TINTED_HEIGHT } else { HEIGHT }))
@@ -148,7 +150,15 @@ impl RenderOnce for LinkButton {
             .when_some(self.icon, |el, icon| {
                 el.child(icon.with_size(zoomed(ICON)).flex_none())
             })
-            .child(self.label)
+            // In a view too narrow for the label it ends in an ellipsis, not past the view.
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(self.label),
+            )
             .when_some(self.on_click.filter(|_| !disabled), |el, handler| {
                 el.on_click(move |event, window, cx| handler(event, window, cx))
             })

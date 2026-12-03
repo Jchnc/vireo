@@ -136,7 +136,18 @@ impl RenderOnce for FilterBar {
                 .when_some(filter.icon, |el, icon: Icon| {
                     el.child(icon.with_size(zoomed(ICON)))
                 })
-                .when(!icon_only, |el| el.child(filter.label));
+                // In a bar too narrow for its labels each ends in an ellipsis, where it would
+                // run into the filter beside it.
+                .when(!icon_only, |el| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(filter.label),
+                    )
+                });
             if let Some(tip) = filter.tooltip {
                 item = tip::attach(item, &ElementId::from(id), tip, window, cx);
             }
