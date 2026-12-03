@@ -12,6 +12,16 @@ const VIREO_DARK: &str = include_str!("../themes/vireo-dark.toml");
 const VIREO_LIGHT: &str = include_str!("../themes/vireo-light.toml");
 const GITHUB_DARK: &str = include_str!("../themes/github-dark.toml");
 const GITHUB_LIGHT: &str = include_str!("../themes/github-light.toml");
+const HIGH_CONTRAST_DARK: &str = include_str!("../themes/high-contrast-dark.toml");
+const HIGH_CONTRAST_LIGHT: &str = include_str!("../themes/high-contrast-light.toml");
+
+/// The bundled themes besides the defaults for the two appearances.
+const OTHER_THEMES: [&str; 4] = [
+    GITHUB_DARK,
+    GITHUB_LIGHT,
+    HIGH_CONTRAST_DARK,
+    HIGH_CONTRAST_LIGHT,
+];
 
 #[derive(Clone)]
 struct Entry {
@@ -34,13 +44,15 @@ pub struct ThemeRegistry {
 
 impl ThemeRegistry {
     /// Registry holding only the bundled themes: "Vireo Dark" and "Vireo Light", which are the
-    /// defaults for their appearance, and "GitHub Dark" and "GitHub Light".
+    /// defaults for their appearance, and the others that come with Vireo.
     pub fn with_builtins() -> Self {
         let dark = builtin(VIREO_DARK);
         let light = builtin(VIREO_LIGHT);
-        let entries = [&dark, &light, &builtin(GITHUB_DARK), &builtin(GITHUB_LIGHT)]
-            .map(|entry| (entry.theme.name.clone(), entry.clone()))
-            .into();
+        let entries = [dark.clone(), light.clone()]
+            .into_iter()
+            .chain(OTHER_THEMES.map(builtin))
+            .map(|entry| (entry.theme.name.clone(), entry))
+            .collect();
         Self {
             entries,
             dark: dark.theme,

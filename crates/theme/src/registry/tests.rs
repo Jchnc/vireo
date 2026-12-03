@@ -32,7 +32,14 @@ fn builtins_are_registered_and_default_per_appearance() {
     let registry = ThemeRegistry::with_builtins();
     assert_eq!(
         registry.names().collect::<Vec<_>>(),
-        ["GitHub Dark", "GitHub Light", "Vireo Dark", "Vireo Light"]
+        [
+            "GitHub Dark",
+            "GitHub Light",
+            "High Contrast Dark",
+            "High Contrast Light",
+            "Vireo Dark",
+            "Vireo Light",
+        ]
     );
     assert_eq!(registry.default_for(Appearance::Dark).name, "Vireo Dark");
     assert_eq!(registry.default_for(Appearance::Light).name, "Vireo Light");
@@ -584,13 +591,14 @@ fn reloading_a_dir_replaces_its_themes() {
     let dir = TempDir::new().expect("temp dir");
     write(&dir, "a.toml", "name = \"A\"\nextends = \"Vireo Dark\"\n");
     let mut registry = ThemeRegistry::with_builtins();
+    let bundled = registry.names().count();
     assert!(registry.load_dir(dir.path()).is_empty());
     fs::remove_file(dir.path().join("a.toml")).expect("file exists");
     write(&dir, "c.toml", "name = \"C\"\nextends = \"Vireo Dark\"\n");
     assert!(registry.load_dir(dir.path()).is_empty());
     assert!(registry.get("A").is_none());
     assert!(registry.get("C").is_some());
-    assert_eq!(registry.names().count(), 5);
+    assert_eq!(registry.names().count(), bundled + 1);
 }
 
 #[test]
@@ -663,26 +671,25 @@ fn example_light_theme_loads() {
 #[test]
 fn a_disabled_theme_leaves_the_list_and_comes_back() {
     let mut registry = ThemeRegistry::with_builtins();
+    let bundled = registry.names().count();
     registry.set_disabled(&["GitHub Dark", "GitHub Light"]);
-    assert_eq!(
-        registry.names().collect::<Vec<_>>(),
-        ["Vireo Dark", "Vireo Light"]
-    );
+    assert_eq!(registry.names().count(), bundled - 2);
+    assert!(registry.names().all(|name| !name.starts_with("GitHub")));
     assert!(registry.get("GitHub Dark").is_none());
     assert!(registry.get("Vireo Dark").is_some());
     registry.set_disabled(&[]);
-    assert_eq!(registry.names().count(), 4);
+    assert_eq!(registry.names().count(), bundled);
     assert!(registry.get("GitHub Dark").is_some());
 }
 
 #[test]
 fn the_defaults_cannot_be_disabled() {
     let mut registry = ThemeRegistry::with_builtins();
+    let bundled = registry.names().count();
     registry.set_disabled(&["Vireo Dark", "Vireo Light", "GitHub Light"]);
-    assert_eq!(
-        registry.names().collect::<Vec<_>>(),
-        ["GitHub Dark", "Vireo Dark", "Vireo Light"]
-    );
+    assert_eq!(registry.names().count(), bundled - 1);
+    assert!(registry.get("GitHub Light").is_none());
+    assert!(registry.get("GitHub Dark").is_some());
     assert_eq!(registry.default_for(Appearance::Dark).name, "Vireo Dark");
     assert_eq!(registry.default_for(Appearance::Light).name, "Vireo Light");
     assert!(registry.get("Vireo Dark").is_some());

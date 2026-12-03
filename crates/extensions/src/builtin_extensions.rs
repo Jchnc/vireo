@@ -242,6 +242,15 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         &["GitHub Dark", "GitHub Light"],
     ),
     themes(
+        "vireo.high-contrast",
+        "High Contrast Themes",
+        "High Contrast Dark and High Contrast Light, with text, code and the terminal \
+         at 7:1 or more against the editor, a border on every surface and a focus ring \
+         that stands out from it, for reading in poor light or with low vision.",
+        false,
+        &["High Contrast Dark", "High Contrast Light"],
+    ),
+    themes(
         "vireo.themes",
         "Vireo Themes",
         "Vireo Dark and Vireo Light, the colors Vireo comes with. They are what Vireo shows for \
