@@ -248,6 +248,13 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         ],
     ),
     themes(
+        "vireo.dracula",
+        "Dracula Theme",
+        "Dracula, in the colors of the Dracula specification.",
+        false,
+        &["Dracula"],
+    ),
+    themes(
         "vireo.github-theme",
         "GitHub Themes",
         "GitHub Light and GitHub Dark, in the colors of GitHub's interface and code view.",

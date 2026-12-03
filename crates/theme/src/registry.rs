@@ -20,9 +20,10 @@ const CATPPUCCIN_MACCHIATO: &str = include_str!("../themes/catppuccin-macchiato.
 const CATPPUCCIN_MOCHA: &str = include_str!("../themes/catppuccin-mocha.toml");
 const ONE_DARK: &str = include_str!("../themes/one-dark.toml");
 const ONE_LIGHT: &str = include_str!("../themes/one-light.toml");
+const DRACULA: &str = include_str!("../themes/dracula.toml");
 
 /// The bundled themes besides the defaults for the two appearances.
-const OTHER_THEMES: [&str; 10] = [
+const OTHER_THEMES: [&str; 11] = [
     GITHUB_DARK,
     GITHUB_LIGHT,
     HIGH_CONTRAST_DARK,
@@ -33,6 +34,7 @@ const OTHER_THEMES: [&str; 10] = [
     CATPPUCCIN_MOCHA,
     ONE_DARK,
     ONE_LIGHT,
+    DRACULA,
 ];
 
 #[derive(Clone)]

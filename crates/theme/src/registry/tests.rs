@@ -37,6 +37,7 @@ fn builtins_are_registered_and_default_per_appearance() {
             "Catppuccin Latte",
             "Catppuccin Macchiato",
             "Catppuccin Mocha",
+            "Dracula",
             "GitHub Dark",
             "GitHub Light",
             "High Contrast Dark",
@@ -185,6 +186,7 @@ fn palette_themes_paint_with_the_colors_of_their_source() {
             "#383a42",
             "#a626a4",
         ),
+        ("Dracula", Appearance::Dark, "#282a36", "#f8f8f2", "#ff79c6"),
     ] {
         let theme = registry.get(name).expect("bundled");
         assert_eq!(theme.appearance, appearance, "{name}");
