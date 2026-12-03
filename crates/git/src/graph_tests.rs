@@ -199,9 +199,12 @@ fn a_walk_dropped_early_leaves_nothing_running() {
 fn a_walk_over_a_broken_repository_reports_git_s_words() {
     let Some(sb) = merged() else { return };
     let repo = sb.repo();
-    let mut walk = repo.graph_walk(&ALL).expect("walk");
+    // Git starts reading as soon as the walk begins and can finish a history this small before a
+    // later break, so the repository is broken first.
     std::fs::remove_dir_all(sb.at(".git/objects")).expect("break the repository");
-    let result = walk.next_page(10);
+    let result = repo
+        .graph_walk(&ALL)
+        .and_then(|mut walk| walk.next_page(10));
     assert!(result.is_err() || result.is_ok_and(|page| page.commits.is_empty()));
 }
 
