@@ -1430,8 +1430,10 @@ pub(crate) fn page_closed(key: &str, cx: &App) {
 
 /// Hands what a web page posted to its extension.
 pub(crate) fn web_message(key: &str, message: Value, cx: &App) {
-    if let Some(extensions) = cx.try_global::<Extensions>() {
-        let _ = extensions.host.webview_message(key, message);
+    if let Some(extensions) = cx.try_global::<Extensions>()
+        && let Err(error) = extensions.host.webview_message(key, message)
+    {
+        tracing::warn!("a message of the web page `{key}` was not delivered: {error}");
     }
 }
 

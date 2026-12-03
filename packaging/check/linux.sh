@@ -33,6 +33,18 @@ check() {
     if "$@"; then ok "$message"; else fail "$message"; fi
 }
 
+# `wait_for_log <log> <pattern> [seconds]` waits until the log has a line with the pattern, for at
+# most the given time (30 seconds by default). A runner that is slow is no failure; something that
+# never comes is, and the check that follows says so.
+wait_for_log() {
+    local log=$1 pattern=$2 seconds=${3:-30}
+    for _ in $(seq $((seconds * 2))); do
+        if grep -q "$pattern" "$log"; then return 0; fi
+        sleep 0.5
+    done
+    return 1
+}
+
 # What `<program> --version` says.
 version_of() { "$1" --version; }
 
@@ -167,7 +179,10 @@ smoke() {
     check "$label is still running with a page in the browser tab" kill -0 "$pid"
 
     "$program" "$box/project/launches.chart.json"
-    sleep 8
+    # The page asks its script for the chart and draws what it gets, which the script logs. The
+    # picture is taken once that is done, or after the time that is given for it.
+    wait_for_log "$logs/stdout.log" 'web chart drew 6 bars' || true
+    sleep 2
     shot "$logs/4-web-extension.png"
     check "$label is still running with the web page of an extension" kill -0 "$pid"
 

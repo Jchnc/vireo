@@ -70,13 +70,39 @@ pub(crate) struct WebPanel {
     focus: FocusHandle,
     /// The CSS the page was last given, to send it again only when the theme changed.
     theme: String,
-    /// Whether the first document has loaded, before which a message would find no listener.
-    loaded: bool,
-    /// What was posted before that, in order.
-    waiting: Vec<String>,
+    /// What the script posted, which the page hears once its first document has loaded.
+    outbox: Outbox,
     _events: Task<()>,
     /// Lets what the interface draws over the page cut it away: a menu, the palette, a toast.
     _watch: occlusion::Watch,
+}
+
+/// What a script posted to its page. The page can hear it only once its first document has
+/// loaded, since before that there is no listener; until then it waits, in order, and none of it
+/// is lost.
+#[derive(Default)]
+struct Outbox {
+    open: bool,
+    waiting: Vec<String>,
+}
+
+impl Outbox {
+    /// Takes a message. It comes back when the page can hear it now; otherwise it is kept.
+    fn post(&mut self, json: String) -> Option<String> {
+        if self.open {
+            Some(json)
+        } else {
+            self.waiting.push(json);
+            None
+        }
+    }
+
+    /// The page has loaded: what waited, in the order it was posted, to be sent now. Later
+    /// loads of the page have nothing left to send.
+    fn loaded(&mut self) -> Vec<String> {
+        self.open = true;
+        std::mem::take(&mut self.waiting)
+    }
 }
 
 impl Focusable for WebPanel {
@@ -209,8 +235,7 @@ impl WebPanel {
             status: Status::Starting,
             focus,
             theme,
-            loaded: false,
-            waiting: Vec::new(),
+            outbox: Outbox::default(),
             _events: events,
             _watch: occlusion::watch(cx),
         }
@@ -229,10 +254,8 @@ impl WebPanel {
     /// Sends a message, as JSON, which the page's `onmessage` hears. Messages sent before the
     /// page has loaded wait for it.
     pub(crate) fn post(&mut self, json: String) {
-        if self.loaded {
+        if let Some(json) = self.outbox.post(json) {
             self.webview.post(&json);
-        } else {
-            self.waiting.push(json);
         }
     }
 
@@ -255,9 +278,8 @@ impl WebPanel {
             Event::Ready => self.status = Status::Ready,
             Event::Failed(failure) => self.status = Status::Failed(failure),
             Event::Crashed => self.status = Status::Crashed,
-            Event::Loading(false) if !self.loaded => {
-                self.loaded = true;
-                for json in std::mem::take(&mut self.waiting) {
+            Event::Loading(false) => {
+                for json in self.outbox.loaded() {
                     self.webview.post(&json);
                 }
             }
@@ -438,5 +460,33 @@ impl Render for WebPanel {
                 .absolute()
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Outbox;
+
+    #[test]
+    fn what_is_posted_before_the_page_loads_waits_in_order() {
+        let mut outbox = Outbox::default();
+        assert_eq!(outbox.post("1".to_owned()), None);
+        assert_eq!(outbox.post("2".to_owned()), None);
+        assert_eq!(outbox.loaded(), ["1", "2"]);
+    }
+
+    #[test]
+    fn what_is_posted_after_the_page_loaded_goes_at_once() {
+        let mut outbox = Outbox::default();
+        assert_eq!(outbox.loaded(), Vec::<String>::new());
+        assert_eq!(outbox.post("3".to_owned()), Some("3".to_owned()));
+    }
+
+    #[test]
+    fn a_page_that_loads_again_gets_nothing_twice() {
+        let mut outbox = Outbox::default();
+        outbox.post("1".to_owned());
+        assert_eq!(outbox.loaded(), ["1"]);
+        assert_eq!(outbox.loaded(), Vec::<String>::new());
     }
 }

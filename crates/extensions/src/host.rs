@@ -33,6 +33,10 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 /// Stack of each extension thread; Luau recurses natively when compiling.
 const WORKER_STACK_BYTES: usize = 4 * 1024 * 1024;
 
+/// How many messages of web pages wait for an extension that has not started yet. A page says
+/// little before its script answers, so reaching this means a script that never starts.
+const MAX_WAITING_MESSAGES: usize = 256;
+
 pub(crate) type RequestSink = Arc<dyn Fn(Request) + Send + Sync>;
 
 /// Severity of a message shown by `vireo.window.show_message`.
@@ -742,6 +746,9 @@ struct State {
     workers: HashMap<String, Worker>,
     /// Extensions being started, so that two that depend on each other do not wait for ever.
     starting: Vec<String>,
+    /// What web pages said to an extension that was not running yet, in order, by extension: the
+    /// page may say its first word before the script is up, and it is heard once it is.
+    waiting: HashMap<String, Vec<Job>>,
 }
 
 /// Runs extension scripts, one Luau VM per extension, each on its own thread.
@@ -942,7 +949,9 @@ impl Host {
         Self::send_or_fail(&mut state, owner, job)
     }
 
-    /// Tells a web page's extension what the page posted.
+    /// Tells a web page's extension what the page posted. A page can speak before its script is
+    /// running, since the script starts when the tab opens and the page loads in the meantime: what
+    /// it says waits, in order, and the script hears it as soon as it has started.
     pub fn webview_message(&self, key: &str, message: Value) -> Result<(), ExtensionError> {
         let mut state = self.lock();
         let owner = Self::owner_of(&state, base_of(key))
@@ -951,7 +960,18 @@ impl Host {
             key: key.to_owned(),
             message,
         };
-        Self::send_or_fail(&mut state, owner, job)
+        if state.workers.contains_key(&owner) {
+            return Self::send_or_fail(&mut state, owner, job);
+        }
+        let waiting = state.waiting.entry(owner.clone()).or_default();
+        if waiting.len() >= MAX_WAITING_MESSAGES {
+            return Err(ExtensionError::Start {
+                extension: owner,
+                message: "too many messages came from its web pages before it started".to_owned(),
+            });
+        }
+        waiting.push(job);
+        Ok(())
     }
 
     /// Tells the interface's idea of the document of the page `key`: what it holds, or `None`
@@ -988,6 +1008,12 @@ impl Host {
         let Some(owner) = Self::owner_of(&state, base_of(key)) else {
             return Ok(());
         };
+        // What the page said before its script was up is of no use to a tab that is gone.
+        if let Some(waiting) = state.waiting.get_mut(&owner) {
+            waiting.retain(
+                |job| !matches!(job, Job::Web { key: waiting_key, .. } if waiting_key == key),
+            );
+        }
         if !state.workers.contains_key(&owner) {
             return Ok(());
         }
@@ -1355,7 +1381,11 @@ impl Host {
     /// Stops one extension: its running script is interrupted, queued work is
     /// dropped and its thread is joined. Does nothing when it is not running.
     pub fn deactivate(&self, extension_id: &str) {
-        let worker = self.lock().workers.remove(extension_id);
+        let worker = {
+            let mut state = self.lock();
+            state.waiting.remove(extension_id);
+            state.workers.remove(extension_id)
+        };
         self.shared.providers.remove(extension_id);
         self.shared.remove_mailbox(extension_id);
         self.stop(worker);
@@ -1457,10 +1487,33 @@ impl Host {
         extension: &Extension,
         reason: &str,
     ) -> Result<(), ExtensionError> {
-        let id = extension.manifest.id.clone();
-        if state.workers.contains_key(&id) || state.starting.contains(&id) {
+        let id = &extension.manifest.id;
+        if state.workers.contains_key(id) || state.starting.contains(id) {
             return Ok(());
         }
+        let started = self.start_locked(state, extension, reason);
+        match &started {
+            // The script is up: it hears first what its pages said while it was not.
+            Ok(()) => {
+                for job in state.waiting.remove(id).unwrap_or_default() {
+                    Self::send(state, id, job);
+                }
+            }
+            // It will not run, so what was said to it is not going to be heard.
+            Err(_) => {
+                state.waiting.remove(id);
+            }
+        }
+        started
+    }
+
+    fn start_locked(
+        &self,
+        state: &mut State,
+        extension: &Extension,
+        reason: &str,
+    ) -> Result<(), ExtensionError> {
+        let id = extension.manifest.id.clone();
         self.activate_dependencies(state, extension);
         let start_error = |message: String| ExtensionError::Start {
             extension: id.clone(),
