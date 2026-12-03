@@ -191,9 +191,11 @@ impl ThemeRegistry {
 }
 
 fn builtin(source: &str) -> Entry {
+    // Parsed once: the table is kept for themes that extend this one.
+    let table: Table = source.parse().expect("built-in theme is valid TOML");
     Entry {
-        table: source.parse().expect("built-in theme is valid TOML"),
-        theme: Arc::new(Theme::from_toml(source).expect("built-in theme is valid")),
+        theme: Arc::new(Theme::from_table(table.clone()).expect("built-in theme is valid")),
+        table,
         origin: None,
     }
 }
