@@ -41,6 +41,18 @@ function Check([bool] $Condition, [string] $Message) {
 function Start-Group([string] $Title) { Write-Host "::group::$Title" }
 function Stop-Group { Write-Host "::endgroup::" }
 
+# Waits until the log has a line that matches the pattern, for at most the given time (30 seconds
+# by default). A runner that is slow is no failure; something that never comes is, and the check
+# that follows says so.
+function Wait-Log([string] $Path, [string] $Pattern, [int] $Seconds = 30) {
+    $until = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $until) {
+        if ([string](Get-Content $Path -Raw) -match $Pattern) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
 # What a file holds, without its last line break; nothing for a file that is empty.
 function Read-Text([string] $Path) {
     $text = Get-Content $Path -Raw
@@ -144,7 +156,10 @@ function Test-Run([string] $Label, [string] $Exe, [scriptblock] $Open, [switch] 
         Check (-not $vireo.HasExited) "$Label is still running with a page in the browser tab"
 
         & $Open (Join-Path $box.Project 'launches.chart.json')
-        Start-Sleep -Seconds 8
+        # The page asks its script for the chart and draws what it gets, which the script logs. The
+        # picture is taken once that is done, or after the time that is given for it.
+        [void](Wait-Log $stdout 'web chart drew 6 bars')
+        Start-Sleep -Seconds 2
         Save-Window $window (Join-Path $logs '4-web-extension.png')
         Check (-not $vireo.HasExited) "$Label is still running with the web page of an extension"
 
