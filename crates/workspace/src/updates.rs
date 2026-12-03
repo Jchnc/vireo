@@ -309,13 +309,10 @@ impl Updates {
                 Ok(None) => this.finish(manual.then_some(Event::UpToDate), cx),
                 // A feed that cannot be reached is nothing to nag about; a
                 // person who asked is told.
-                Err(err) => this.finish(
-                    manual.then(|| Event::Failed {
-                        message: err.to_string(),
-                        retry: false,
-                    }),
-                    cx,
-                ),
+                Err(err) => {
+                    tracing::warn!("could not look for updates: {err}");
+                    this.finish(manual.then(|| check_failed(&err)), cx);
+                }
             });
         });
     }
@@ -480,6 +477,53 @@ pub(crate) fn restart_to_update(cx: &mut App) {
     );
 }
 
+/// What a person who asked for an update check is told when it failed. The server out of reach
+/// is the usual reason and says nothing a person can act on beyond trying again, so its detail
+/// goes to the log only.
+fn check_failed(err: &vireo_update::Error) -> Event {
+    match err {
+        vireo_update::Error::Network(_) => Event::Failed {
+            message:
+                "Vireo could not reach the update server. Check your connection and try again."
+                    .to_owned(),
+            retry: true,
+        },
+        other => Event::Failed {
+            message: sentence(&other.to_string()),
+            retry: false,
+        },
+    }
+}
+
+/// `text` as a sentence: a capital first letter and a full stop.
+fn sentence(text: &str) -> String {
+    let mut chars = text.trim().chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out: String = first.to_uppercase().chain(chars).collect();
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
+/// Whether `release` has notes to show, or a page of them to open.
+fn has_notes(release: &vireo_update::Release) -> bool {
+    !release.notes.trim().is_empty() || release.notes_url.is_some()
+}
+
+/// Adds the button that shows the notes of `release`, when it has any.
+fn with_notes(toast: Toast, release: &vireo_update::Release, kind: ButtonKind) -> Toast {
+    if !has_notes(release) {
+        return toast;
+    }
+    let release = release.clone();
+    toast.action("Release Notes", kind, move |window, cx| {
+        notes::show(&release, window, cx);
+    })
+}
+
 /// The toasts a window shows for `event`; the pill keeps the news
 /// afterwards.
 pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
@@ -492,14 +536,14 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
         Event::Unconfigured(reason) => Toast::info(reason.clone()).title("Updates"),
         Event::Failed { message, retry } => failed_toast(message, *retry),
         Event::Found(update) => {
-            let release = update.release.clone();
             let exe = std::env::current_exe().unwrap_or_default();
-            Toast::info(advice::why_not_automatic(flavor(cx), update, &exe))
-                .title(format!("Vireo {} is out", update.release.version))
-                .action("Release Notes", ButtonKind::Primary, move |window, cx| {
-                    notes::show(&release, window, cx);
-                })
-                .action("Later", ButtonKind::Ghost, |_, _| {})
+            let toast = Toast::info(advice::why_not_automatic(flavor(cx), update, &exe))
+                .title(format!("Vireo {} is out", update.release.version));
+            with_notes(toast, &update.release, ButtonKind::Primary).action(
+                "Later",
+                ButtonKind::Ghost,
+                |_, _| {},
+            )
         }
         Event::Ready(ready) => {
             if let Some(updates) = shared(cx) {
@@ -518,13 +562,12 @@ pub(crate) fn announce(event: &Event, window: &mut Window, cx: &mut App) {
 /// The toast of an update that is downloaded, checked and waits: the
 /// buttons that restart into it, put it off, or tell what it brings.
 fn ready_toast(ready: &Arc<Ready>, flavor: Flavor) -> Toast {
-    let release = ready.update.release.clone();
     let permission = if flavor == Flavor::Package {
         " Your system will ask for permission to install it."
     } else {
         ""
     };
-    Toast::info(format!(
+    let toast = Toast::info(format!(
         "Restart to finish updating. Vireo asks about unsaved files first.{permission}"
     ))
     .title(format!("Vireo {} is ready", ready.update.release.version))
@@ -533,10 +576,8 @@ fn ready_toast(ready: &Arc<Ready>, flavor: Flavor) -> Toast {
     .action("Restart to Update", ButtonKind::Primary, |_, cx| {
         cx.defer(restart_to_update);
     })
-    .action("Later", ButtonKind::Ghost, |_, _| {})
-    .action("Release Notes", ButtonKind::Ghost, move |window, cx| {
-        notes::show(&release, window, cx);
-    })
+    .action("Later", ButtonKind::Ghost, |_, _| {});
+    with_notes(toast, &ready.update.release, ButtonKind::Ghost)
 }
 
 /// The toast of something that went wrong, with the button that tries again
@@ -559,7 +600,6 @@ fn failed_toast(message: &str, retry: bool) -> Toast {
 /// The toast of an update that is downloaded and checked, and that the person
 /// installs: what to do, and the buttons that do it.
 fn manual_toast(ready: &Arc<Ready>) -> Toast {
-    let release = ready.update.release.clone();
     let kind = ready.downloaded.kind;
     let mut toast = Toast::info(advice::manual_steps(kind)).title(format!(
         "Vireo {} is downloaded",
@@ -570,9 +610,7 @@ fn manual_toast(ready: &Arc<Ready>) -> Toast {
             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
         });
     }
-    toast.action("Release Notes", ButtonKind::Ghost, move |window, cx| {
-        notes::show(&release, window, cx);
-    })
+    with_notes(toast, &ready.update.release, ButtonKind::Ghost)
 }
 
 /// Names the toast of an update, so that a newer one replaces it.
@@ -711,6 +749,47 @@ mod tests {
             now,
             CHECK_EVERY
         ));
+    }
+
+    #[test]
+    fn a_server_out_of_reach_is_said_plainly_and_can_be_retried() {
+        let Event::Failed { message, retry } = check_failed(&vireo_update::Error::Network(
+            "error sending request: os error 10060".into(),
+        )) else {
+            panic!("a failure");
+        };
+        assert!(retry);
+        assert!(message.starts_with("Vireo could not reach the update server."));
+        assert!(!message.contains("10060"));
+        let Event::Failed { message, retry } = check_failed(&vireo_update::Error::Signature) else {
+            panic!("a failure");
+        };
+        assert!(!retry);
+        assert_eq!(message, "The signature of the update is not valid.");
+    }
+
+    #[test]
+    fn sentences_start_with_a_capital_and_end_with_a_stop() {
+        assert_eq!(sentence("the feed is not valid"), "The feed is not valid.");
+        assert_eq!(sentence("Done."), "Done.");
+        assert_eq!(sentence("  "), "");
+    }
+
+    #[test]
+    fn release_notes_are_offered_only_when_there_are_some() {
+        let mut release = vireo_update::Release {
+            version: "1.0.0".parse().expect("a version"),
+            date: None,
+            notes: " \n".into(),
+            notes_url: None,
+            assets: Vec::new(),
+        };
+        assert!(!has_notes(&release));
+        release.notes_url = Some("https://example.org/notes".into());
+        assert!(has_notes(&release));
+        release.notes_url = None;
+        release.notes = "- Faster startup".into();
+        assert!(has_notes(&release));
     }
 
     #[test]
