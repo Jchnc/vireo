@@ -610,7 +610,7 @@ Luau files are highlighted, folded and outlined like any other language; with [l
 
 ## Themes
 
-Vireo ships Vireo Dark and Vireo Light and follows the system appearance until you pick a theme with Preferences: Color Theme (Ctrl+K Ctrl+T), which previews each theme as you move through the list and is remembered. Custom themes are TOML files in the user theme directory:
+Vireo ships Vireo Dark and Vireo Light, which it follows with the system appearance, and GitHub Dark and GitHub Light, which dress the whole window and the code in the colors of GitHub's own interface (the palette is Primer's; see the licenses). Pick a theme with Preferences: Color Theme (Ctrl+K Ctrl+T), which previews each theme as you move through the list and is remembered; until you do, Vireo follows the system appearance. Custom themes are TOML files in the user theme directory:
 
 - Windows: `%APPDATA%\Vireo\themes`
 - macOS: `~/Library/Application Support/Vireo/themes`

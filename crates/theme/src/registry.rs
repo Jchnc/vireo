@@ -10,6 +10,8 @@ use crate::theme::{Appearance, Theme};
 
 const VIREO_DARK: &str = include_str!("../themes/vireo-dark.toml");
 const VIREO_LIGHT: &str = include_str!("../themes/vireo-light.toml");
+const GITHUB_DARK: &str = include_str!("../themes/github-dark.toml");
+const GITHUB_LIGHT: &str = include_str!("../themes/github-light.toml");
 
 #[derive(Clone)]
 struct Entry {
@@ -27,11 +29,12 @@ pub struct ThemeRegistry {
 }
 
 impl ThemeRegistry {
-    /// Registry holding only "Vireo Dark" and "Vireo Light".
+    /// Registry holding only the bundled themes: "Vireo Dark" and "Vireo Light", which are the
+    /// defaults for their appearance, and "GitHub Dark" and "GitHub Light".
     pub fn with_builtins() -> Self {
         let dark = builtin(VIREO_DARK);
         let light = builtin(VIREO_LIGHT);
-        let entries = [&dark, &light]
+        let entries = [&dark, &light, &builtin(GITHUB_DARK), &builtin(GITHUB_LIGHT)]
             .map(|entry| (entry.theme.name.clone(), entry.clone()))
             .into();
         Self {

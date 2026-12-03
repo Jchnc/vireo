@@ -1,0 +1,120 @@
+#:schema ./../theme.schema.json
+
+# Colors from GitHub's Primer primitives 11.10.0, the light theme and its
+# `prettylights` syntax palette (https://github.com/primer/primitives),
+# Copyright (c) 2018 GitHub Inc., MIT License. The terminal's bright blue,
+# magenta, cyan and white are Primer's, deepened until they read on white.
+
+name = "GitHub Light"
+appearance = "light"
+
+[colors]
+background = "#ffffff"
+surface = "#f6f8fa"
+elevated_surface = "#ffffff"
+border = "#d1d9e0"
+border_focused = "#0969da"
+text = "#1f2328"
+text_muted = "#59636e"
+text_disabled = "#818b98"
+accent = "#0969da"
+accent_foreground = "#ffffff"
+hover = "#818b981a"
+active = "#818b9826"
+selection = "#54aeff66"
+error = "#d1242f"
+warning = "#9a6700"
+success = "#1a7f37"
+info = "#0969da"
+titlebar_background = "#f6f8fa"
+statusbar_background = "#f6f8fa"
+sidebar_background = "#f6f8fa"
+tab_active_background = "#ffffff"
+tab_inactive_background = "#f6f8fa"
+editor_background = "#ffffff"
+editor_foreground = "#1f2328"
+editor_line_number = "#59636e"
+editor_active_line_number = "#1f2328"
+editor_active_line_background = "#818b981f"
+cursor = "#0969da"
+scrollbar_thumb = "#818b9859"
+
+[syntax]
+keyword = "#cf222e"
+string = "#0a3069"
+comment = "#59636e"
+function = "#6639ba"
+type = "#953800"
+constant = "#0550ae"
+number = "#0550ae"
+variable = "#1f2328"
+property = "#0550ae"
+operator = "#cf222e"
+punctuation = "#1f2328"
+attribute = "#0550ae"
+tag = "#116329"
+
+[fonts]
+ui_family = "system-ui"
+ui_size = 13.0
+editor_family = "monospace"
+editor_size = 14.0
+editor_line_height = 1.5
+
+[radius]
+small = 4.0
+medium = 6.0
+large = 12.0
+
+[window]
+backdrop = "opaque"
+opacity = 1.0
+
+[terminal]
+black = "#1f2328"
+red = "#cf222e"
+green = "#116329"
+yellow = "#4d2d00"
+blue = "#0969da"
+magenta = "#8250df"
+cyan = "#1b7c83"
+white = "#59636e"
+bright_black = "#393f46"
+bright_red = "#a40e26"
+bright_green = "#1a7f37"
+bright_yellow = "#633c01"
+bright_blue = "#1f6feb"
+bright_magenta = "#8957e5"
+bright_cyan = "#217d8d"
+bright_white = "#6e7781"
+
+[file_icons]
+red = "#c50d28"
+orange = "#a24610"
+yellow = "#805900"
+green = "#2b6e3f"
+teal = "#106e75"
+cyan = "#006a80"
+blue = "#005fcc"
+violet = "#783ae4"
+pink = "#b12f79"
+
+[merge]
+current = "#1a7f371f"
+current_header = "#1a7f3738"
+current_edge = "#1f883d"
+incoming = "#0969da1f"
+incoming_header = "#0969da38"
+incoming_edge = "#0969da"
+ancestor = "#818b981f"
+ancestor_header = "#818b9833"
+
+[graph]
+lane_1 = "#005fcc"
+lane_2 = "#2b6e3f"
+lane_3 = "#783ae4"
+lane_4 = "#a24610"
+lane_5 = "#106e75"
+lane_6 = "#b12f79"
+lane_7 = "#805900"
+lane_8 = "#006a80"

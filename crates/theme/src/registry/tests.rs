@@ -2,7 +2,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::color::Color;
-use crate::theme::FileIconColors;
+use crate::theme::{Backdrop, FileIconColors};
 
 const DARK_SOURCE: &str = include_str!("../../themes/vireo-dark.toml");
 
@@ -32,12 +32,67 @@ fn builtins_are_registered_and_default_per_appearance() {
     let registry = ThemeRegistry::with_builtins();
     assert_eq!(
         registry.names().collect::<Vec<_>>(),
-        ["Vireo Dark", "Vireo Light"]
+        ["GitHub Dark", "GitHub Light", "Vireo Dark", "Vireo Light"]
     );
     assert_eq!(registry.default_for(Appearance::Dark).name, "Vireo Dark");
     assert_eq!(registry.default_for(Appearance::Light).name, "Vireo Light");
     assert!(registry.get("Vireo Dark").is_some());
     assert!(registry.get("missing").is_none());
+}
+
+#[test]
+fn every_builtin_sets_every_capture_and_table() {
+    let registry = ThemeRegistry::with_builtins();
+    let reference: Vec<_> = registry
+        .default_for(Appearance::Dark)
+        .syntax
+        .keys()
+        .collect();
+    for name in registry.names() {
+        let theme = registry.get(name).expect("listed");
+        assert_eq!(
+            theme.syntax.keys().collect::<Vec<_>>(),
+            reference,
+            "{name}: styles a different set of captures"
+        );
+        assert!(theme.file_icons.is_some(), "{name}: leaves out file_icons");
+        assert!(theme.merge.is_some(), "{name}: leaves out merge");
+        assert!(theme.graph.is_some(), "{name}: leaves out graph");
+    }
+}
+
+#[test]
+fn github_themes_paint_with_primers_palette() {
+    let registry = ThemeRegistry::with_builtins();
+    for (name, appearance, canvas, keyword, string, constant) in [
+        (
+            "GitHub Light",
+            Appearance::Light,
+            "#ffffff",
+            "#cf222e",
+            "#0a3069",
+            "#0550ae",
+        ),
+        (
+            "GitHub Dark",
+            Appearance::Dark,
+            "#0d1117",
+            "#ff7b72",
+            "#a5d6ff",
+            "#79c0ff",
+        ),
+    ] {
+        let theme = registry.get(name).expect("bundled");
+        assert_eq!(theme.appearance, appearance);
+        let color = |text: &str| text.parse::<Color>().expect("a color");
+        assert_eq!(theme.colors.editor_background, color(canvas));
+        assert_eq!(theme.syntax["keyword"].color, Some(color(keyword)));
+        assert_eq!(theme.syntax["string"].color, Some(color(string)));
+        assert_eq!(theme.syntax["constant"].color, Some(color(constant)));
+        // Opaque, so the canvas is exactly Primer's and no material tints it.
+        assert_eq!(theme.window.backdrop, Backdrop::Opaque);
+        assert!((theme.window.opacity - 1.0).abs() < f32::EPSILON);
+    }
 }
 
 #[test]
@@ -430,7 +485,7 @@ fn reloading_a_dir_replaces_its_themes() {
     assert!(registry.load_dir(dir.path()).is_empty());
     assert!(registry.get("A").is_none());
     assert!(registry.get("C").is_some());
-    assert_eq!(registry.names().count(), 3);
+    assert_eq!(registry.names().count(), 5);
 }
 
 #[test]
