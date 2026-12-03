@@ -9,7 +9,12 @@ Release notes on GitHub come from the section of the version in this file.
 ### Added
 
 - Go tests that are debugged from the Testing view now show in the tree as passed or failed as the test binary prints them, as Rust tests do, and `buildFlags` is completed and checked in `.vireo/launch.json` for Delve.
+- What Vireo ships is listed in the Extensions view as built-in extensions: one for each language or family of languages (Rust, Python, JavaScript and TypeScript, HTML and CSS and so on), one for the Vireo themes, one for the GitHub themes and one for each icon theme. A *Built-in* section after the installed extensions stays folded until it is opened or a search matches, and `@builtin` in the filter lists only those. A page says what each holds (languages with their files and names, grammars, queries, language servers, themes) and which provider is in use, and Disable and Enable apply at once and are remembered with the other extensions in `extensions.json`. A language that is off opens its files as plain text; a theme that is off leaves the picker, and if it was showing, the default for the appearance of the system shows and a notice says so. The default themes and icons cannot be switched off. Nothing is read at startup for any of it: the grammars stay compiled in.
 - Two bundled color themes, GitHub Light and GitHub Dark, in the colors of GitHub's interface and code view: the window, the editor, the syntax, the terminal's sixteen colors, the file icons, merge conflicts and the commit graph all follow Primer's palette, and both are opaque so the colors are exactly GitHub's. Choose them with Preferences: Color Theme. The palette is credited in the licenses that ship with Vireo.
+
+### Changed
+
+- An extension that brings a grammar of its own for a language Vireo has now replaces the built-in grammar and queries, which are written for the built-in grammar; before, its queries were added to them and could not compile. Without a grammar it still adds its files and queries to the language. An extension whose id is that of a built-in extension is refused.
 
 ## [1.0.1] - 2026-12-03
 

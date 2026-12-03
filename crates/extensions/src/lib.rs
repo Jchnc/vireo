@@ -10,6 +10,7 @@ mod api;
 mod automation;
 mod build_grammar;
 mod builtin;
+mod builtin_extensions;
 mod check;
 pub mod cli;
 mod contributions;
@@ -38,6 +39,9 @@ mod worker;
 
 pub use automation::{PROBLEM_MATCHERS, TaskContribution, TaskGroup, TestProviderContribution};
 pub use builtin::{BUILTIN_COMMANDS, BuiltinCommand, builtin_command};
+pub use builtin_extensions::{
+    BUILTIN_EXTENSIONS, BuiltinExtension, SwitchedOff, builtin_extension, builtin_of_language,
+};
 pub use check::{Finding, README_FILE, Report, Severity, check};
 pub use contributions::{
     API_VERSION, Condition, KeybindingContribution, MenuContribution, MenuPlace, Permission,

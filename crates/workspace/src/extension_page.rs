@@ -53,6 +53,9 @@ pub(crate) struct PageData {
     pub cost: Option<Profile>,
     /// What the registries say about it, when one lists it.
     pub gallery: Option<GalleryPage>,
+    /// The text of the page, for an extension that has no README of its own because it is part
+    /// of Vireo.
+    pub about: Option<String>,
 }
 
 /// What the page asks of the window. Keys are those of [`Item::key`].
@@ -155,6 +158,11 @@ impl ExtensionPage {
         });
     }
 
+    /// Whether the page shows an extension that comes with Vireo.
+    fn is_builtin(&self) -> bool {
+        self.data.item.origin == Origin::Builtin
+    }
+
     /// Whether the page shows an extension that a registry lists and that is not installed.
     fn is_listed(&self) -> bool {
         self.data.item.key.starts_with(gallery::PAGE_PREFIX)
@@ -183,6 +191,12 @@ impl ExtensionPage {
     }
 
     fn read_readme(&mut self, cx: &mut Context<Self>) {
+        if let Some(about) = &self.data.about {
+            // Part of Vireo: the text is at hand, so there is nothing to wait for.
+            self.readme = Some(Arc::new(vireo_markdown::parse(about)));
+            self.readme_read = true;
+            return;
+        }
         let path = self.data.dir.join(vireo_extensions::README_FILE);
         let listed = self
             .is_listed()
@@ -210,6 +224,9 @@ impl ExtensionPage {
             vireo_ui::link::open(url, cx);
             return;
         }
+        if self.is_builtin() {
+            return;
+        }
         let relative = url.split('#').next().unwrap_or(url);
         let path = self
             .data
@@ -224,6 +241,9 @@ impl ExtensionPage {
     fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.is_listed() {
             return self.render_listed_actions(cx);
+        }
+        if self.is_builtin() {
+            return self.render_builtin_actions(cx);
         }
         let update_actions = self.render_update_actions(cx);
         let item = &self.data.item;
@@ -264,23 +284,78 @@ impl ExtensionPage {
                     .icon(IconName::FolderOpen)
                     .on_click(emit(PageEvent::OpenFolder)),
             )
-            .child(match item.origin {
-                Origin::Installed => Button::new("extension-page-remove", "Uninstall")
-                    .kind(ButtonKind::Ghost)
-                    .icon(IconName::Trash)
-                    .on_click(emit(PageEvent::Uninstall)),
-                Origin::Develop => Button::new("extension-page-remove", "Stop Developing")
-                    .kind(ButtonKind::Ghost)
-                    .icon(IconName::X)
-                    .on_click(emit(PageEvent::StopDeveloping)),
+            .children(match item.origin {
+                Origin::Installed => Some(
+                    Button::new("extension-page-remove", "Uninstall")
+                        .kind(ButtonKind::Ghost)
+                        .icon(IconName::Trash)
+                        .on_click(emit(PageEvent::Uninstall)),
+                ),
+                Origin::Develop => Some(
+                    Button::new("extension-page-remove", "Stop Developing")
+                        .kind(ButtonKind::Ghost)
+                        .icon(IconName::X)
+                        .on_click(emit(PageEvent::StopDeveloping)),
+                ),
+                // Handled above: what comes with Vireo has no folder and cannot be removed.
+                Origin::Builtin => None,
             })
+            .into_any_element()
+    }
+
+    /// The button that switches an extension of Vireo on or off, which is all there is to do with
+    /// it; one that cannot be switched off says so.
+    fn render_builtin_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let item = &self.data.item;
+        let key = item.key.clone();
+        let theme = cx.theme().clone();
+        if item.locked {
+            return h_flex()
+                .gap_1p5()
+                .items_center()
+                .text_size(zoomed(13.0))
+                .text_color(theme.muted_foreground)
+                .child(
+                    Icon::new(IconName::Lock)
+                        .size(zoomed(13.0))
+                        .text_color(theme.muted_foreground),
+                )
+                .child("Always on")
+                .into_any_element();
+        }
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                Button::new(
+                    "extension-page-toggle",
+                    if item.enabled { "Disable" } else { "Enable" },
+                )
+                .kind(if item.enabled {
+                    ButtonKind::Secondary
+                } else {
+                    ButtonKind::Primary
+                })
+                .icon(if item.enabled {
+                    IconName::PowerOff
+                } else {
+                    IconName::Power
+                })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(PageEvent::Toggle(key.clone()));
+                })),
+            )
             .into_any_element()
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let item = &self.data.item;
-        let (state_text, state_color) = state_label(&item.state, &theme);
+        let (state_text, state_color) = if self.is_builtin() && item.enabled {
+            ("Built in", theme.muted_foreground)
+        } else {
+            state_label(&item.state, &theme)
+        };
         let authors = (!self.data.authors.is_empty()).then(|| self.data.authors.join(", "));
         let badge = div()
             .flex_none()
@@ -292,10 +367,14 @@ impl ExtensionPage {
             .bg(theme.primary.opacity(0.14))
             .child(match &self.icon {
                 Some(path) => img(path.clone()).size(zoomed(36.0)).into_any_element(),
-                None => Icon::new(IconName::Blocks)
-                    .size(zoomed(26.0))
-                    .text_color(theme.primary)
-                    .into_any_element(),
+                None => Icon::new(if self.is_builtin() {
+                    IconName::Package
+                } else {
+                    IconName::Blocks
+                })
+                .size(zoomed(26.0))
+                .text_color(theme.primary)
+                .into_any_element(),
             });
         h_flex()
             .gap_4()
@@ -399,6 +478,14 @@ impl ExtensionPage {
             ));
         }
         sections.extend(self.gallery_sections(theme));
+        if self.is_builtin() {
+            return v_flex()
+                .flex_none()
+                .w(zoomed(ASIDE_WIDTH))
+                .gap_5()
+                .children(sections)
+                .into_any_element();
+        }
         sections.push(section(
             if self.is_listed() {
                 "Asks to be allowed to"
@@ -582,7 +669,7 @@ impl Render for ExtensionPage {
         let this = cx.entity().downgrade();
         let ctx = Ctx::new(
             cx,
-            Some(self.data.dir.clone()),
+            (!self.is_builtin()).then(|| self.data.dir.clone()),
             Rc::new(move |url, _, cx| {
                 let _ = this.update(cx, |this, cx| this.open_link(url, cx));
             }),

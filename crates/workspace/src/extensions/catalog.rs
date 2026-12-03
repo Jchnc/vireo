@@ -12,6 +12,8 @@ pub(crate) enum Origin {
     Installed,
     /// A folder of the user's own, loaded in place and reloaded when it changes.
     Develop,
+    /// Part of Vireo, listed as an extension: it is not a folder and cannot be removed.
+    Builtin,
 }
 
 /// How an extension stands.

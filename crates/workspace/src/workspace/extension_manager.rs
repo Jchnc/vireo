@@ -141,6 +141,23 @@ impl Workspace {
         if changes.languages {
             self.refresh_languages(window, cx);
         }
+        if changes.builtin_languages {
+            // A language that is off has no server, and one that is on again gets its own.
+            self.lsp_restart(window, cx);
+        }
+        // Only the window the person is in says it: the notice is about the whole program.
+        if let Some(fallback) = &changes.theme_fallback
+            && window.is_window_active()
+        {
+            window.push_notification(
+                Toast::info(format!(
+                    "{} is not available any more, so {} is showing.",
+                    fallback.from, fallback.to
+                ))
+                .fading(),
+                cx,
+            );
+        }
         self.refresh_providers(cx);
         // Scripts that start now read which folders are open without waiting for an event.
         self.publish_to_extensions(cx);
@@ -746,7 +763,7 @@ impl Workspace {
 }
 
 fn item_of(key: &str, cx: &App) -> Option<Item> {
-    extensions::items(cx)
+    extensions::all_items(cx)
         .into_iter()
         .find(|item| item.key == key)
 }

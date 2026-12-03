@@ -618,3 +618,13 @@ fn an_adapter_that_runs_already_needs_no_permission() {
     let bad = source.replace("127.0.0.1:4711", "localhost");
     assert!(error_text(&bad).contains("must be `host:port`"));
 }
+
+#[test]
+fn an_extension_cannot_take_the_id_of_one_that_comes_with_vireo() {
+    let error = parse("id = \"vireo.rust\"\nname = \"Mine\"\nversion = \"0.1.0\"\n")
+        .expect_err("refused")
+        .to_string();
+    assert!(error.contains("comes with Vireo"), "{error}");
+    // Other ids in the namespace are free: examples and the extensions of Vireo's own use them.
+    assert!(parse("id = \"vireo.my-tool\"\nname = \"Mine\"\nversion = \"0.1.0\"\n").is_ok());
+}
