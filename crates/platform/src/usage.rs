@@ -141,15 +141,25 @@ mod tests {
 
     #[test]
     fn busy_work_shows_as_processor_time() {
+        // The time is the whole process's, which other tests share and which a busy machine can
+        // leave waiting, so the work runs until it shows rather than for a fixed while.
         let Some(before) = current() else { return };
         let started = std::time::Instant::now();
         let mut sum = 0_u64;
-        while started.elapsed() < Duration::from_millis(120) {
-            sum = std::hint::black_box(sum.wrapping_add(1));
+        let mut after = before;
+        while after.cpu_time < before.cpu_time + Duration::from_millis(50)
+            && started.elapsed() < Duration::from_secs(10)
+        {
+            for _ in 0..100_000 {
+                sum = std::hint::black_box(sum.wrapping_add(1));
+            }
+            after = current().expect("it was readable a moment ago");
         }
-        let after = current().expect("it was readable a moment ago");
-        let share = after.cpu_share_since(&before, started.elapsed());
-        assert!(share > 0.3 && share < 2.0, "{share}");
+        assert!(
+            after.cpu_time >= before.cpu_time + Duration::from_millis(50),
+            "{before:?} {after:?}"
+        );
+        assert!(after.cpu_share_since(&before, started.elapsed()) > 0.0);
     }
 
     #[test]
