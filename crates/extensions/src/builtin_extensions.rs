@@ -235,11 +235,47 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         &["YAML"],
     ),
     themes(
+        "vireo.catppuccin",
+        "Catppuccin Themes",
+        "Catppuccin Latte, Frappé, Macchiato and Mocha, in the colors of the \
+         Catppuccin palette.",
+        false,
+        &[
+            "Catppuccin Frappé",
+            "Catppuccin Latte",
+            "Catppuccin Macchiato",
+            "Catppuccin Mocha",
+        ],
+    ),
+    themes(
+        "vireo.dracula",
+        "Dracula Theme",
+        "Dracula, in the colors of the Dracula specification.",
+        false,
+        &["Dracula"],
+    ),
+    themes(
         "vireo.github-theme",
         "GitHub Themes",
         "GitHub Light and GitHub Dark, in the colors of GitHub's interface and code view.",
         false,
         &["GitHub Dark", "GitHub Light"],
+    ),
+    themes(
+        "vireo.high-contrast",
+        "High Contrast Themes",
+        "High Contrast Dark and High Contrast Light, with text, code and the terminal \
+         at 7:1 or more against the editor, a border on every surface and a focus ring \
+         that stands out from it, for reading in poor light or with low vision.",
+        false,
+        &["High Contrast Dark", "High Contrast Light"],
+    ),
+    themes(
+        "vireo.one",
+        "One Themes",
+        "One Dark and One Light, in the colors of Atom's One themes.",
+        false,
+        &["One Dark", "One Light"],
     ),
     themes(
         "vireo.themes",

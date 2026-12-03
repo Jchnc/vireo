@@ -1,0 +1,138 @@
+#:schema ./../theme.schema.json
+
+# Colors from Atom's One Dark and One Light themes, the palette in
+# atom/one-dark-syntax and atom/one-light-syntax (styles/colors.less,
+# syntax-variables.less and the language styles) and the interface colors of
+# atom/one-dark-ui and atom/one-light-ui, computed from their HSL definitions.
+# Copyright (c) 2016 GitHub Inc., MIT License.
+# The terminal takes the syntax hues, as the themes define none: bright colors
+# are those hues deepened 6%, and the white is the palette's third gray.
+# Most of the syntax hues are too light for text on the pale canvas, so the
+# syntax, terminal, icon and status colors are those hues darkened, keeping hue
+# and saturation, until they reach 4.5:1 (3:1 for icons and graph lines). The
+# surfaces, the borders, but for the focus ring, and the foreground are the
+# palette's own.
+
+name = "One Light"
+appearance = "light"
+
+[colors]
+background = "#eaeaeb"
+surface = "#eaeaeb"
+elevated_surface = "#f2f2f2"
+border = "#dbdbdc"
+border_focused = "#526fff"
+text = "#424243"
+text_muted = "#666974"
+text_disabled = "#85868e"
+accent = "#3255ff"
+accent_foreground = "#e6eaff"
+hover = "#383a4212"
+active = "#383a4224"
+selection = "#e5e5e6"
+error = "#d40b0b"
+warning = "#935e08"
+success = "#1e7930"
+info = "#006ac6"
+titlebar_background = "#eaeaeb"
+statusbar_background = "#eaeaeb"
+sidebar_background = "#eaeaeb"
+tab_active_background = "#fafafa"
+tab_inactive_background = "#eaeaeb"
+editor_background = "#fafafa"
+editor_foreground = "#383a42"
+editor_line_number = "#737376"
+editor_active_line_number = "#383a42"
+editor_active_line_background = "#383a420d"
+cursor = "#526fff"
+scrollbar_thumb = "#383a4233"
+
+[syntax]
+keyword = "#a626a4"
+string = "#40813f"
+comment = { color = "#72737b", italic = true }
+function = "#2d6af1"
+type = "#9b6a01"
+constant = "#986801"
+number = "#986801"
+variable = "#db3021"
+property = "#017bb0"
+operator = "#383a42"
+punctuation = "#383a42"
+attribute = "#986801"
+tag = "#db3021"
+heading = { color = "#db3021", bold = true }
+link = "#017bb0"
+link_url = "#db3021"
+emphasis = { color = "#a626a4", italic = true }
+strong = { color = "#986801", bold = true }
+code = "#40813f"
+quote = "#986801"
+string_escape = "#017bb0"
+regex = "#017bb0"
+comment_doc = { color = "#72737b", italic = true }
+
+[fonts]
+ui_family = "system-ui"
+ui_size = 13.0
+editor_family = "monospace"
+editor_size = 14.0
+editor_line_height = 1.5
+
+[radius]
+small = 4.0
+medium = 6.0
+large = 12.0
+
+[window]
+backdrop = "opaque"
+opacity = 1.0
+
+[terminal]
+black = "#383a42"
+red = "#db3021"
+green = "#40813f"
+yellow = "#9b6a01"
+blue = "#2d6af1"
+magenta = "#a626a4"
+cyan = "#017bb0"
+white = "#72737b"
+bright_black = "#696c77"
+bright_red = "#db3021"
+bright_green = "#418140"
+bright_yellow = "#9b6901"
+bright_blue = "#2364f0"
+bright_magenta = "#8d208b"
+bright_cyan = "#016f9e"
+bright_white = "#212227"
+
+[file_icons]
+red = "#ca1243"
+orange = "#986801"
+yellow = "#b47b01"
+green = "#4b964a"
+teal = "#0184bc"
+cyan = "#4078f2"
+blue = "#526fff"
+violet = "#a626a4"
+pink = "#e45649"
+
+[merge]
+current = "#50a14f1f"
+current_header = "#50a14f38"
+current_edge = "#50a14f"
+incoming = "#4078f21f"
+incoming_header = "#4078f238"
+incoming_edge = "#4078f2"
+ancestor = "#383a421f"
+ancestor_header = "#383a4233"
+
+[graph]
+lane_1 = "#4078f2"
+lane_2 = "#50a14f"
+lane_3 = "#a626a4"
+lane_4 = "#986801"
+lane_5 = "#0184bc"
+lane_6 = "#e45649"
+lane_7 = "#c18401"
+lane_8 = "#526fff"

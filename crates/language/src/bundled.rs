@@ -234,6 +234,7 @@ static DEFS: &[Def] = &[
         highlights: &[
             tree_sitter_javascript::HIGHLIGHT_QUERY,
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
+            include_str!("../queries/javascript.scm"),
         ],
         injections: None,
         hidden: false,
@@ -250,6 +251,7 @@ static DEFS: &[Def] = &[
         highlights: &[
             tree_sitter_javascript::HIGHLIGHT_QUERY,
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
+            include_str!("../queries/javascript.scm"),
         ],
         injections: None,
         hidden: false,
@@ -267,6 +269,7 @@ static DEFS: &[Def] = &[
             tree_sitter_javascript::HIGHLIGHT_QUERY,
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
+            include_str!("../queries/javascript.scm"),
         ],
         injections: None,
         hidden: false,
@@ -447,7 +450,10 @@ static DEFS: &[Def] = &[
         line_comment: None,
         block_comment: Some(("<!-- ", " -->")),
         grammar: markdown,
-        highlights: &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK],
+        highlights: &[
+            tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+            include_str!("../queries/markdown.scm"),
+        ],
         injections: Some(tree_sitter_md::INJECTION_QUERY_BLOCK),
         hidden: false,
     },

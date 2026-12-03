@@ -19,7 +19,7 @@ pub use icon_theme::{
 pub use registry::ThemeRegistry;
 pub use schema::{icon_theme_json_schema, json_schema};
 pub use theme::{
-    Appearance, Backdrop, FileIconColors, Fonts, GraphColors, MergeColors, Radius, SyntaxStyle,
-    TerminalColors, Theme, UiColors, WindowStyle,
+    Appearance, Backdrop, FileIconColors, Fonts, GraphColors, MergeColors, Radius, SYNTAX_CLASSES,
+    SyntaxStyle, TerminalColors, Theme, UiColors, WindowStyle,
 };
 pub use watcher::ThemeWatcher;

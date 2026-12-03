@@ -32,7 +32,21 @@ fn builtins_are_registered_and_default_per_appearance() {
     let registry = ThemeRegistry::with_builtins();
     assert_eq!(
         registry.names().collect::<Vec<_>>(),
-        ["GitHub Dark", "GitHub Light", "Vireo Dark", "Vireo Light"]
+        [
+            "Catppuccin Frappé",
+            "Catppuccin Latte",
+            "Catppuccin Macchiato",
+            "Catppuccin Mocha",
+            "Dracula",
+            "GitHub Dark",
+            "GitHub Light",
+            "High Contrast Dark",
+            "High Contrast Light",
+            "One Dark",
+            "One Light",
+            "Vireo Dark",
+            "Vireo Light",
+        ]
     );
     assert_eq!(registry.default_for(Appearance::Dark).name, "Vireo Dark");
     assert_eq!(registry.default_for(Appearance::Light).name, "Vireo Light");
@@ -58,6 +72,33 @@ fn every_builtin_sets_every_capture_and_table() {
         assert!(theme.file_icons.is_some(), "{name}: leaves out file_icons");
         assert!(theme.merge.is_some(), "{name}: leaves out merge");
         assert!(theme.graph.is_some(), "{name}: leaves out graph");
+    }
+}
+
+#[test]
+fn every_builtin_styles_every_class_the_schema_lists() {
+    let registry = ThemeRegistry::with_builtins();
+    let mut classes: Vec<&str> = crate::theme::SYNTAX_CLASSES
+        .iter()
+        .map(|(class, _)| *class)
+        .collect();
+    classes.sort_unstable();
+    for name in registry.names() {
+        let theme = registry.get(name).expect("listed");
+        let mut styled: Vec<&str> = theme.syntax.keys().map(String::as_str).collect();
+        styled.sort_unstable();
+        assert_eq!(styled, classes, "{name}");
+    }
+}
+
+#[test]
+fn builtin_headings_and_strong_text_are_bold_and_emphasis_is_italic() {
+    let registry = ThemeRegistry::with_builtins();
+    for name in registry.names() {
+        let syntax = &registry.get(name).expect("listed").syntax;
+        assert!(syntax["heading"].bold, "{name}: headings are not bold");
+        assert!(syntax["strong"].bold, "{name}: strong text is not bold");
+        assert!(syntax["emphasis"].italic, "{name}: emphasis is not italic");
     }
 }
 
@@ -89,9 +130,77 @@ fn github_themes_paint_with_primers_palette() {
         assert_eq!(theme.syntax["keyword"].color, Some(color(keyword)));
         assert_eq!(theme.syntax["string"].color, Some(color(string)));
         assert_eq!(theme.syntax["constant"].color, Some(color(constant)));
+        // Markdown headings are Primer's `markup.heading`, in bold.
+        assert_eq!(theme.syntax["heading"].color, Some(color(constant)));
+        assert!(theme.syntax["heading"].bold);
         // Opaque, so the canvas is exactly Primer's and no material tints it.
         assert_eq!(theme.window.backdrop, Backdrop::Opaque);
         assert!((theme.window.opacity - 1.0).abs() < f32::EPSILON);
+    }
+}
+
+#[test]
+fn palette_themes_paint_with_the_colors_of_their_source() {
+    let registry = ThemeRegistry::with_builtins();
+    // Each theme's canvas, text and keyword are the palette's own, never adjusted.
+    for (name, appearance, canvas, text, keyword) in [
+        (
+            "Catppuccin Latte",
+            Appearance::Light,
+            "#eff1f5",
+            "#4c4f69",
+            "#8839ef",
+        ),
+        (
+            "Catppuccin Frappé",
+            Appearance::Dark,
+            "#303446",
+            "#c6d0f5",
+            "#ca9ee6",
+        ),
+        (
+            "Catppuccin Macchiato",
+            Appearance::Dark,
+            "#24273a",
+            "#cad3f5",
+            "#c6a0f6",
+        ),
+        (
+            "Catppuccin Mocha",
+            Appearance::Dark,
+            "#1e1e2e",
+            "#cdd6f4",
+            "#cba6f7",
+        ),
+        (
+            "One Dark",
+            Appearance::Dark,
+            "#282c34",
+            "#abb2bf",
+            "#c678dd",
+        ),
+        (
+            "One Light",
+            Appearance::Light,
+            "#fafafa",
+            "#383a42",
+            "#a626a4",
+        ),
+        ("Dracula", Appearance::Dark, "#282a36", "#f8f8f2", "#ff79c6"),
+    ] {
+        let theme = registry.get(name).expect("bundled");
+        assert_eq!(theme.appearance, appearance, "{name}");
+        let color = |value: &str| value.parse::<Color>().expect("a color");
+        assert_eq!(theme.colors.editor_background, color(canvas), "{name}");
+        assert_eq!(theme.colors.editor_foreground, color(text), "{name}");
+        assert_eq!(
+            theme.syntax["keyword"].color,
+            Some(color(keyword)),
+            "{name}"
+        );
+        // Opaque, so the canvas is exactly the palette's and no material tints it.
+        assert_eq!(theme.window.backdrop, Backdrop::Opaque, "{name}");
+        assert!((theme.window.opacity - 1.0).abs() < f32::EPSILON, "{name}");
     }
 }
 
@@ -191,6 +300,81 @@ red = \"#ff0000\"
     let a = registry.get("A").expect("loaded").file_icon_colors();
     assert_eq!(a.red, Color::rgb(255, 0, 0));
     assert_eq!(a.green, dark.green);
+}
+
+/// The classes the `[syntax]` table had before the markup ones.
+const FIRST_CLASSES: [&str; 13] = [
+    "keyword",
+    "string",
+    "comment",
+    "function",
+    "type",
+    "constant",
+    "number",
+    "variable",
+    "property",
+    "operator",
+    "punctuation",
+    "attribute",
+    "tag",
+];
+
+#[test]
+fn a_theme_written_before_the_markup_classes_loads_and_falls_back() {
+    let mut table: Table = DARK_SOURCE.parse().expect("valid TOML");
+    let Some(Value::Table(syntax)) = table.get_mut("syntax") else {
+        panic!("the theme styles syntax");
+    };
+    syntax.retain(|class, _| FIRST_CLASSES.contains(&class));
+    let theme = Theme::from_table(table).expect("a theme from before the markup classes");
+    assert_eq!(theme.syntax.len(), FIRST_CLASSES.len());
+
+    // With no `heading`, titles are painted as keywords, and so on; the first key listed that
+    // the theme sets wins.
+    let style = |keys: &[&str]| theme.syntax_style(keys);
+    assert_eq!(style(&["heading", "keyword"]), theme.syntax.get("keyword"));
+    assert_eq!(style(&["link", "function"]), theme.syntax.get("function"));
+    assert_eq!(
+        style(&["link_url", "link", "attribute"]),
+        theme.syntax.get("attribute")
+    );
+    assert_eq!(
+        style(&["comment_doc", "comment"]),
+        theme.syntax.get("comment")
+    );
+    // Quoted text never had a style of its own.
+    assert_eq!(style(&["quote"]), None);
+}
+
+#[test]
+fn a_theme_can_set_one_markup_class_and_inherit_the_rest() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "new.toml",
+        "name = \"New\"
+extends = \"Vireo Dark\"
+[syntax]
+heading = { color = \"#00ff00\", bold = true }
+link = \"#ff00ff\"
+",
+    );
+    let mut registry = ThemeRegistry::with_builtins();
+    assert!(registry.load_dir(dir.path()).is_empty());
+    let dark = registry.get("Vireo Dark").expect("built-in");
+    let new = registry.get("New").expect("loaded");
+
+    let heading = new.syntax_style(&["heading", "keyword"]).expect("styled");
+    assert_eq!(heading.color, Some(Color::rgb(0, 255, 0)));
+    assert!(heading.bold && !heading.italic);
+    // A link falls back to a plain color; the address takes it from the theme it extends.
+    assert_eq!(
+        new.syntax_style(&["link", "function"])
+            .map(|style| style.color),
+        Some(Some(Color::rgb(255, 0, 255)))
+    );
+    assert_eq!(new.syntax["link_url"], dark.syntax["link_url"]);
+    assert_eq!(new.syntax["keyword"], dark.syntax["keyword"]);
 }
 
 /// `color` laid over `under`, as the editor paints a translucent tint.
@@ -479,13 +663,14 @@ fn reloading_a_dir_replaces_its_themes() {
     let dir = TempDir::new().expect("temp dir");
     write(&dir, "a.toml", "name = \"A\"\nextends = \"Vireo Dark\"\n");
     let mut registry = ThemeRegistry::with_builtins();
+    let bundled = registry.names().count();
     assert!(registry.load_dir(dir.path()).is_empty());
     fs::remove_file(dir.path().join("a.toml")).expect("file exists");
     write(&dir, "c.toml", "name = \"C\"\nextends = \"Vireo Dark\"\n");
     assert!(registry.load_dir(dir.path()).is_empty());
     assert!(registry.get("A").is_none());
     assert!(registry.get("C").is_some());
-    assert_eq!(registry.names().count(), 5);
+    assert_eq!(registry.names().count(), bundled + 1);
 }
 
 #[test]
@@ -558,26 +743,25 @@ fn example_light_theme_loads() {
 #[test]
 fn a_disabled_theme_leaves_the_list_and_comes_back() {
     let mut registry = ThemeRegistry::with_builtins();
+    let bundled = registry.names().count();
     registry.set_disabled(&["GitHub Dark", "GitHub Light"]);
-    assert_eq!(
-        registry.names().collect::<Vec<_>>(),
-        ["Vireo Dark", "Vireo Light"]
-    );
+    assert_eq!(registry.names().count(), bundled - 2);
+    assert!(registry.names().all(|name| !name.starts_with("GitHub")));
     assert!(registry.get("GitHub Dark").is_none());
     assert!(registry.get("Vireo Dark").is_some());
     registry.set_disabled(&[]);
-    assert_eq!(registry.names().count(), 4);
+    assert_eq!(registry.names().count(), bundled);
     assert!(registry.get("GitHub Dark").is_some());
 }
 
 #[test]
 fn the_defaults_cannot_be_disabled() {
     let mut registry = ThemeRegistry::with_builtins();
+    let bundled = registry.names().count();
     registry.set_disabled(&["Vireo Dark", "Vireo Light", "GitHub Light"]);
-    assert_eq!(
-        registry.names().collect::<Vec<_>>(),
-        ["GitHub Dark", "Vireo Dark", "Vireo Light"]
-    );
+    assert_eq!(registry.names().count(), bundled - 1);
+    assert!(registry.get("GitHub Light").is_none());
+    assert!(registry.get("GitHub Dark").is_some());
     assert_eq!(registry.default_for(Appearance::Dark).name, "Vireo Dark");
     assert_eq!(registry.default_for(Appearance::Light).name, "Vireo Light");
     assert!(registry.get("Vireo Dark").is_some());

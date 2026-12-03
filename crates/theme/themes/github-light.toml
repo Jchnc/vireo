@@ -53,6 +53,16 @@ operator = "#cf222e"
 punctuation = "#1f2328"
 attribute = "#0550ae"
 tag = "#116329"
+heading = { color = "#0550ae", bold = true }
+link = "#0a3069"
+link_url = "#0a3069"
+emphasis = { color = "#1f2328", italic = true }
+strong = { color = "#1f2328", bold = true }
+code = "#0a3069"
+quote = "#59636e"
+string_escape = "#0550ae"
+regex = "#116329"
+comment_doc = "#59636e"
 
 [fonts]
 ui_family = "system-ui"

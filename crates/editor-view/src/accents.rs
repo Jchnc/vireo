@@ -273,14 +273,14 @@ pub(crate) fn of_row(
         .collect()
 }
 
-/// The comment spans joined where they touch, which is how a comment the
-/// grammar splits in pieces, such as one with a documentation node inside,
-/// is read whole.
+/// The comment spans, documentation comments among them, joined where they touch, which is how a
+/// comment the grammar splits in pieces, such as one with a documentation node inside, is read
+/// whole.
 fn comment_runs(highlights: &[HighlightSpan]) -> Vec<Range<usize>> {
     let mut runs: Vec<Range<usize>> = Vec::new();
     for span in highlights
         .iter()
-        .filter(|span| span.highlight == Highlight::Comment)
+        .filter(|span| matches!(span.highlight, Highlight::Comment | Highlight::CommentDoc))
     {
         match runs.last_mut() {
             Some(last) if last.end == span.range.start => last.end = span.range.end,
@@ -325,6 +325,15 @@ mod tests {
         ];
         assert_eq!(comment_runs(&spans), [4..12, 14..16]);
         assert_eq!(comment_runs(&spans[..1]), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn a_documentation_comment_is_read_with_the_comment_around_it() {
+        let spans = [
+            span(0..3, Highlight::Comment),
+            span(3..12, Highlight::CommentDoc),
+        ];
+        assert_eq!(comment_runs(&spans), vec![0..12]);
     }
 
     #[test]

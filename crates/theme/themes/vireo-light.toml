@@ -48,6 +48,16 @@ operator = "#4a5163"
 punctuation = "#6a7183"
 attribute = "#9a6700"
 tag = "#c0303f"
+heading = { color = "#8a3fc9", bold = true }
+link = "#2458c9"
+link_url = "#0b6a8a"
+emphasis = { color = "#9a6700", italic = true }
+strong = { color = "#b4501f", bold = true }
+code = "#2f7d32"
+quote = { color = "#5d6578", italic = true }
+string_escape = "#0b6a8a"
+regex = "#b33a7a"
+comment_doc = { color = "#646b7e", italic = true }
 
 [fonts]
 ui_family = "system-ui"

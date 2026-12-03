@@ -5,17 +5,17 @@ use std::{cmp::Reverse, ops::Range};
 /// Theme style a capture maps to; names match the theme `[syntax]` keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Highlight {
-    /// Reserved words, `self`, headings.
+    /// Reserved words and `self`.
     Keyword,
     /// String and character literals.
     String,
-    /// Comments, documentation comments included.
+    /// Comments.
     Comment,
     /// Function, method and macro names.
     Function,
     /// Types, traits, namespaces and modules.
     Type,
-    /// Named constants, booleans, `null`, escape sequences.
+    /// Named constants, booleans and `null`.
     Constant,
     /// Numeric literals.
     Number,
@@ -31,11 +31,31 @@ pub enum Highlight {
     Attribute,
     /// Markup tags.
     Tag,
+    /// Titles of Markdown and similar markup.
+    Heading,
+    /// The text of a link or reference in markup.
+    Link,
+    /// The address a link points to.
+    LinkUrl,
+    /// Emphasized (italic) text in markup.
+    Emphasis,
+    /// Strongly emphasized (bold) text in markup.
+    Strong,
+    /// Code in markup: spans, indented blocks and fenced blocks without a known language.
+    Code,
+    /// Quoted passages of markup.
+    Quote,
+    /// Escape sequences in strings and markup.
+    StringEscape,
+    /// Regular expression literals.
+    Regex,
+    /// Documentation comments.
+    CommentDoc,
 }
 
 impl Highlight {
     /// Every highlight class, in declaration order.
-    pub const ALL: [Highlight; 13] = [
+    pub const ALL: [Highlight; 23] = [
         Highlight::Keyword,
         Highlight::String,
         Highlight::Comment,
@@ -49,24 +69,53 @@ impl Highlight {
         Highlight::Punctuation,
         Highlight::Attribute,
         Highlight::Tag,
+        Highlight::Heading,
+        Highlight::Link,
+        Highlight::LinkUrl,
+        Highlight::Emphasis,
+        Highlight::Strong,
+        Highlight::Code,
+        Highlight::Quote,
+        Highlight::StringEscape,
+        Highlight::Regex,
+        Highlight::CommentDoc,
     ];
 
     /// Key of this class in the theme's `[syntax]` table.
     pub fn theme_key(self) -> &'static str {
+        self.theme_keys()[0]
+    }
+
+    /// The keys of the theme's `[syntax]` table that style this class, the first that the theme
+    /// sets winning: the class's own key, then the keys of the classes that colored this text
+    /// before the class existed. A theme written for fewer classes thus looks as it always did,
+    /// and one that sets the new key makes the text its own. `None` of them set leaves the text
+    /// in the editor's color.
+    pub fn theme_keys(self) -> &'static [&'static str] {
         match self {
-            Highlight::Keyword => "keyword",
-            Highlight::String => "string",
-            Highlight::Comment => "comment",
-            Highlight::Function => "function",
-            Highlight::Type => "type",
-            Highlight::Constant => "constant",
-            Highlight::Number => "number",
-            Highlight::Variable => "variable",
-            Highlight::Property => "property",
-            Highlight::Operator => "operator",
-            Highlight::Punctuation => "punctuation",
-            Highlight::Attribute => "attribute",
-            Highlight::Tag => "tag",
+            Highlight::Keyword => &["keyword"],
+            Highlight::String => &["string"],
+            Highlight::Comment => &["comment"],
+            Highlight::Function => &["function"],
+            Highlight::Type => &["type"],
+            Highlight::Constant => &["constant"],
+            Highlight::Number => &["number"],
+            Highlight::Variable => &["variable"],
+            Highlight::Property => &["property"],
+            Highlight::Operator => &["operator"],
+            Highlight::Punctuation => &["punctuation"],
+            Highlight::Attribute => &["attribute"],
+            Highlight::Tag => &["tag"],
+            Highlight::Heading => &["heading", "keyword"],
+            Highlight::Link => &["link", "function"],
+            Highlight::LinkUrl => &["link_url", "link", "attribute"],
+            Highlight::Emphasis => &["emphasis", "type"],
+            Highlight::Strong => &["strong", "constant"],
+            Highlight::Code => &["code", "string"],
+            Highlight::Quote => &["quote"],
+            Highlight::StringEscape => &["string_escape", "constant"],
+            Highlight::Regex => &["regex", "string"],
+            Highlight::CommentDoc => &["comment_doc", "comment"],
         }
     }
 }
@@ -110,30 +159,35 @@ const CAPTURE_TABLE: &[(&str, Role)] = &[
     ("media", Style(H::Keyword)),
     ("supports", Style(H::Keyword)),
     ("variable.builtin", Style(H::Keyword)),
-    ("text.title", Style(H::Keyword)),
-    ("markup.heading", Style(H::Keyword)),
+    ("text.title", Style(H::Heading)),
+    ("markup.heading", Style(H::Heading)),
     ("string", Style(H::String)),
     ("character", Style(H::String)),
-    ("text.literal", Style(H::String)),
-    ("markup.raw", Style(H::String)),
-    ("string.escape", Style(H::Constant)),
-    ("escape", Style(H::Constant)),
+    ("text.literal", Style(H::Code)),
+    ("markup.raw", Style(H::Code)),
+    ("markup.quote", Style(H::Quote)),
+    ("string.escape", Style(H::StringEscape)),
+    ("escape", Style(H::StringEscape)),
+    ("string.regexp", Style(H::Regex)),
+    ("string.regex", Style(H::Regex)),
     ("string.special.key", Style(H::Property)),
     ("comment", Style(H::Comment)),
+    ("comment.documentation", Style(H::CommentDoc)),
+    ("comment.doc", Style(H::CommentDoc)),
     ("function", Style(H::Function)),
     ("method", Style(H::Function)),
-    ("text.reference", Style(H::Function)),
-    ("markup.link", Style(H::Function)),
+    ("text.reference", Style(H::Link)),
+    ("markup.link", Style(H::Link)),
     ("type", Style(H::Type)),
     ("namespace", Style(H::Type)),
     ("module", Style(H::Type)),
     ("constructor", Style(H::Type)),
-    ("text.emphasis", Style(H::Type)),
-    ("markup.italic", Style(H::Type)),
+    ("text.emphasis", Style(H::Emphasis)),
+    ("markup.italic", Style(H::Emphasis)),
     ("constant", Style(H::Constant)),
     ("boolean", Style(H::Constant)),
-    ("text.strong", Style(H::Constant)),
-    ("markup.bold", Style(H::Constant)),
+    ("text.strong", Style(H::Strong)),
+    ("markup.bold", Style(H::Strong)),
     ("number", Style(H::Number)),
     ("float", Style(H::Number)),
     ("variable", Style(H::Variable)),
@@ -147,9 +201,21 @@ const CAPTURE_TABLE: &[(&str, Role)] = &[
     ("decorator", Style(H::Attribute)),
     ("annotation", Style(H::Attribute)),
     ("label", Style(H::Attribute)),
-    ("text.uri", Style(H::Attribute)),
-    ("markup.link.url", Style(H::Attribute)),
+    ("text.uri", Style(H::LinkUrl)),
+    ("markup.link.url", Style(H::LinkUrl)),
     ("tag", Style(H::Tag)),
+    // The classes that came after the first thirteen, by their own names, so that a query can
+    // ask for them directly.
+    ("heading", Style(H::Heading)),
+    ("link", Style(H::Link)),
+    ("link_url", Style(H::LinkUrl)),
+    ("emphasis", Style(H::Emphasis)),
+    ("strong", Style(H::Strong)),
+    ("code", Style(H::Code)),
+    ("quote", Style(H::Quote)),
+    ("string_escape", Style(H::StringEscape)),
+    ("regex", Style(H::Regex)),
+    ("comment_doc", Style(H::CommentDoc)),
     ("none", Mask),
     ("embedded", Mask),
 ];
@@ -263,13 +329,22 @@ mod tests {
         assert_eq!(style("variable.builtin"), Some(Style(H::Keyword)));
         assert_eq!(style("string.special.key"), Some(Style(H::Property)));
         assert_eq!(style("string.special"), Some(Style(H::String)));
-        assert_eq!(style("string.escape"), Some(Style(H::Constant)));
+        assert_eq!(style("string.escape"), Some(Style(H::StringEscape)));
+        assert_eq!(style("string.regexp"), Some(Style(H::Regex)));
         assert_eq!(style("constant.builtin"), Some(Style(H::Constant)));
         assert_eq!(style("type.builtin"), Some(Style(H::Type)));
-        assert_eq!(style("comment.documentation"), Some(Style(H::Comment)));
+        assert_eq!(style("comment.documentation"), Some(Style(H::CommentDoc)));
+        assert_eq!(style("comment.line"), Some(Style(H::Comment)));
         assert_eq!(style("punctuation.bracket"), Some(Style(H::Punctuation)));
-        assert_eq!(style("text.title"), Some(Style(H::Keyword)));
-        assert_eq!(style("text.emphasis"), Some(Style(H::Type)));
+        assert_eq!(style("text.title"), Some(Style(H::Heading)));
+        assert_eq!(style("markup.heading.2"), Some(Style(H::Heading)));
+        assert_eq!(style("text.emphasis"), Some(Style(H::Emphasis)));
+        assert_eq!(style("text.strong"), Some(Style(H::Strong)));
+        assert_eq!(style("text.literal"), Some(Style(H::Code)));
+        assert_eq!(style("markup.quote"), Some(Style(H::Quote)));
+        assert_eq!(style("text.reference"), Some(Style(H::Link)));
+        assert_eq!(style("text.uri"), Some(Style(H::LinkUrl)));
+        assert_eq!(style("markup.link.label"), Some(Style(H::Link)));
         assert_eq!(style("tag.error"), Some(Style(H::Tag)));
         assert_eq!(style("none"), Some(Mask));
         assert_eq!(style("embedded"), Some(Mask));
@@ -292,10 +367,32 @@ mod tests {
                 "no capture maps to {highlight:?}"
             );
             assert_ne!(highlight.theme_key(), "");
+            // A capture named like the class is that class.
+            assert_eq!(
+                role_for_capture(highlight.theme_key()),
+                Some(Style(highlight)),
+                "{highlight:?}"
+            );
         }
         let keys: std::collections::HashSet<_> =
             Highlight::ALL.iter().map(|h| h.theme_key()).collect();
         assert_eq!(keys.len(), Highlight::ALL.len());
+    }
+
+    #[test]
+    fn a_class_falls_back_to_the_class_that_colored_its_text_before_it() {
+        let keys = |highlight: Highlight| highlight.theme_keys();
+        assert_eq!(keys(H::Keyword), ["keyword"]);
+        assert_eq!(keys(H::Heading), ["heading", "keyword"]);
+        assert_eq!(keys(H::Link), ["link", "function"]);
+        assert_eq!(keys(H::LinkUrl), ["link_url", "link", "attribute"]);
+        assert_eq!(keys(H::Emphasis), ["emphasis", "type"]);
+        assert_eq!(keys(H::Strong), ["strong", "constant"]);
+        assert_eq!(keys(H::Code), ["code", "string"]);
+        assert_eq!(keys(H::StringEscape), ["string_escape", "constant"]);
+        assert_eq!(keys(H::CommentDoc), ["comment_doc", "comment"]);
+        // Quoted text had no color of its own, so it keeps the editor's.
+        assert_eq!(keys(H::Quote), ["quote"]);
     }
 
     #[test]

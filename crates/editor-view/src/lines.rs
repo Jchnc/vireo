@@ -78,8 +78,7 @@ impl TextStyle {
         let theme = cx.vireo_theme();
         let syntax = Highlight::ALL.map(|highlight| {
             theme
-                .syntax
-                .get(highlight.theme_key())
+                .syntax_style(highlight.theme_keys())
                 .map(|style| SyntaxRun {
                     color: style.color.map(|value| color(value).into()),
                     italic: style.italic,
@@ -1459,5 +1458,64 @@ mod tests {
             ..slice
         };
         assert!(last.covers(px(72_000.0 + room), px(1e9), px(8_000.0)));
+    }
+
+    #[test]
+    fn the_themes_schema_lists_the_classes_the_editor_paints() {
+        let listed: Vec<&str> = vireo_theme::SYNTAX_CLASSES
+            .iter()
+            .map(|(class, _)| *class)
+            .collect();
+        let painted: Vec<&str> = Highlight::ALL.iter().map(|h| h.theme_key()).collect();
+        assert_eq!(painted, listed);
+        for highlight in Highlight::ALL {
+            for key in highlight.theme_keys() {
+                assert!(listed.contains(key), "{key} is no class of the schema");
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_written_before_the_markup_classes_paints_text_as_it_did() {
+        use vireo_theme::{Appearance, ThemeRegistry};
+
+        const BEFORE: [&str; 13] = [
+            "keyword",
+            "string",
+            "comment",
+            "function",
+            "type",
+            "constant",
+            "number",
+            "variable",
+            "property",
+            "operator",
+            "punctuation",
+            "attribute",
+            "tag",
+        ];
+        let mut theme = (**ThemeRegistry::with_builtins().default_for(Appearance::Dark)).clone();
+        theme.syntax.retain(|key, _| BEFORE.contains(&key.as_str()));
+
+        for (highlight, was) in [
+            (Highlight::Heading, "keyword"),
+            (Highlight::Link, "function"),
+            (Highlight::LinkUrl, "attribute"),
+            (Highlight::Emphasis, "type"),
+            (Highlight::Strong, "constant"),
+            (Highlight::Code, "string"),
+            (Highlight::StringEscape, "constant"),
+            (Highlight::Regex, "string"),
+            (Highlight::CommentDoc, "comment"),
+        ] {
+            assert_eq!(
+                theme.syntax_style(highlight.theme_keys()),
+                theme.syntax.get(was),
+                "{highlight:?} should still be painted as {was}"
+            );
+            assert!(theme.syntax.contains_key(was));
+        }
+        // Quoted text never had a color of its own.
+        assert_eq!(theme.syntax_style(Highlight::Quote.theme_keys()), None);
     }
 }

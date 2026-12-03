@@ -1,0 +1,140 @@
+#:schema ./../theme.schema.json
+
+# Colors from Atom's One Dark and One Light themes, the palette in
+# atom/one-dark-syntax and atom/one-light-syntax (styles/colors.less,
+# syntax-variables.less and the language styles) and the interface colors of
+# atom/one-dark-ui and atom/one-light-ui, computed from their HSL definitions.
+# Copyright (c) 2016 GitHub Inc., MIT License.
+# The terminal takes the syntax hues, as the themes define none: bright colors
+# are those hues lifted 6%, and the white is the foreground.
+# Where a color falls short of the 4.5:1 that text needs on the canvas (3:1 for
+# icons and graph lines), it is moved along its lightness, keeping hue and
+# saturation, until it reads. These were: colors.text_muted #828997,
+# colors.text_disabled #5c6370, colors.editor_line_number #636d83,
+# syntax.comment #5c6370, syntax.variable #e06c75, syntax.tag #e06c75,
+# syntax.heading #e06c75, syntax.link_url #e06c75, syntax.comment_doc #5c6370,
+# terminal.red #e06c75, terminal.bright_black #5c6370, file_icons.red #be5046.
+
+name = "One Dark"
+appearance = "dark"
+
+[colors]
+background = "#21252b"
+surface = "#21252b"
+elevated_surface = "#242830"
+border = "#181a1f"
+border_focused = "#528bff"
+text = "#9da5b4"
+text_muted = "#888e9c"
+text_disabled = "#697180"
+accent = "#528bff"
+accent_foreground = "#001133"
+hover = "#abb2bf14"
+active = "#abb2bf26"
+selection = "#3e4451"
+error = "#ff6347"
+warning = "#e2c08d"
+success = "#73c990"
+info = "#6494ed"
+titlebar_background = "#21252b"
+statusbar_background = "#21252b"
+sidebar_background = "#21252b"
+tab_active_background = "#282c34"
+tab_inactive_background = "#21252b"
+editor_background = "#282c34"
+editor_foreground = "#abb2bf"
+editor_line_number = "#8a93a7"
+editor_active_line_number = "#abb2bf"
+editor_active_line_background = "#99bbff0a"
+cursor = "#528bff"
+scrollbar_thumb = "#abb2bf33"
+
+[syntax]
+keyword = "#c678dd"
+string = "#98c379"
+comment = { color = "#8c93a0", italic = true }
+function = "#61afef"
+type = "#e5c07b"
+constant = "#d19a66"
+number = "#d19a66"
+variable = "#e17079"
+property = "#56b6c2"
+operator = "#abb2bf"
+punctuation = "#abb2bf"
+attribute = "#d19a66"
+tag = "#e17079"
+heading = { color = "#e17079", bold = true }
+link = "#56b6c2"
+link_url = "#e17079"
+emphasis = { color = "#c678dd", italic = true }
+strong = { color = "#d19a66", bold = true }
+code = "#98c379"
+quote = "#d19a66"
+string_escape = "#56b6c2"
+regex = "#56b6c2"
+comment_doc = { color = "#8c93a0", italic = true }
+
+[fonts]
+ui_family = "system-ui"
+ui_size = 13.0
+editor_family = "monospace"
+editor_size = 14.0
+editor_line_height = 1.5
+
+[radius]
+small = 4.0
+medium = 6.0
+large = 12.0
+
+[window]
+backdrop = "opaque"
+opacity = 1.0
+
+[terminal]
+black = "#282c34"
+red = "#e17079"
+green = "#98c379"
+yellow = "#e5c07b"
+blue = "#61afef"
+magenta = "#c678dd"
+cyan = "#56b6c2"
+white = "#abb2bf"
+bright_black = "#8c93a0"
+bright_red = "#e5858d"
+bright_green = "#a8cc8e"
+bright_yellow = "#eacc95"
+bright_blue = "#7dbdf2"
+bright_magenta = "#d090e3"
+bright_cyan = "#6cc0ca"
+bright_white = "#c8cdd5"
+
+[file_icons]
+red = "#bf5248"
+orange = "#d19a66"
+yellow = "#e5c07b"
+green = "#98c379"
+teal = "#56b6c2"
+cyan = "#61afef"
+blue = "#528bff"
+violet = "#c678dd"
+pink = "#e06c75"
+
+[merge]
+current = "#98c3791a"
+current_header = "#98c3792a"
+current_edge = "#98c379"
+incoming = "#61afef1a"
+incoming_header = "#61afef2a"
+incoming_edge = "#61afef"
+ancestor = "#abb2bf1a"
+ancestor_header = "#abb2bf2a"
+
+[graph]
+lane_1 = "#61afef"
+lane_2 = "#98c379"
+lane_3 = "#c678dd"
+lane_4 = "#d19a66"
+lane_5 = "#56b6c2"
+lane_6 = "#e06c75"
+lane_7 = "#e5c07b"
+lane_8 = "#528bff"

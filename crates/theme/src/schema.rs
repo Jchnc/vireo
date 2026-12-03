@@ -2,7 +2,7 @@ use schemars::schema_for;
 use serde_json::{Value, json};
 
 use crate::icon_theme::IconThemeFile;
-use crate::theme::Theme;
+use crate::theme::{SYNTAX_CLASSES, Theme};
 
 /// JSON Schema of the theme file format, as pretty-printed JSON.
 ///
@@ -26,6 +26,13 @@ fn schema_value() -> Value {
     let mut schema =
         serde_json::to_value(schema_for!(Theme)).expect("a schema is always serializable");
     strip_required(&mut schema);
+    schema["properties"]["syntax"]["properties"] = SYNTAX_CLASSES
+        .iter()
+        .map(|(class, description)| {
+            let style = json!({ "$ref": "#/$defs/SyntaxStyle", "description": description });
+            ((*class).to_owned(), style)
+        })
+        .collect();
     schema["properties"]["extends"] = json!({
         "type": "string",
         "description": "Name of a theme to inherit from; keys set here override it."

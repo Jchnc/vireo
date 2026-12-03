@@ -231,3 +231,192 @@ fn hover_and_pressed_tints_step_clearly_from_the_surface() {
     }
     failures.assert_none();
 }
+
+/// What WCAG AAA asks of text, which the high-contrast themes hold themselves to.
+const AAA: f32 = 7.0;
+/// How much lighter or darker than its neighbour a tab or the current line is, in the
+/// high-contrast themes, where a tint too faint to see is no marker.
+const CLEAR_STEP: f32 = 1.4;
+
+/// Vireo's high-contrast themes.
+fn high_contrast() -> Vec<std::sync::Arc<Theme>> {
+    let themes: Vec<_> = bundled()
+        .into_iter()
+        .filter(|theme| theme.name.starts_with("High Contrast"))
+        .collect();
+    assert_eq!(
+        themes.len(),
+        2,
+        "High Contrast Dark and High Contrast Light are bundled"
+    );
+    themes
+}
+
+#[test]
+fn high_contrast_text_reaches_aaa_on_every_surface() {
+    let mut failures = Failures::default();
+    for theme in high_contrast() {
+        let c = &theme.colors;
+        for (name, ground) in surfaces(&theme) {
+            for (role, ink) in [
+                ("text", c.text),
+                ("text_muted", c.text_muted),
+                ("accent", c.accent),
+                ("error", c.error),
+                ("warning", c.warning),
+                ("success", c.success),
+                ("info", c.info),
+            ] {
+                failures.check(&theme, &format!("{role} on {name}"), ink, ground, AAA);
+            }
+            // Disabled text is meant to recede, and still has to be found.
+            failures.check(
+                &theme,
+                &format!("text_disabled on {name}"),
+                c.text_disabled,
+                ground,
+                TEXT,
+            );
+        }
+        failures.check(
+            &theme,
+            "accent_foreground on accent",
+            c.accent_foreground,
+            c.accent,
+            AAA,
+        );
+    }
+    failures.assert_none();
+}
+
+#[test]
+fn high_contrast_code_and_terminal_reach_aaa_on_the_editor() {
+    let mut failures = Failures::default();
+    for theme in high_contrast() {
+        let c = &theme.colors;
+        let ground = c.editor_background;
+        // Code is read on the current line as well, and plain text on the selection;
+        // selected code is only passed over, so it keeps the 3:1 of a graphic.
+        let current = c.editor_active_line_background.over(ground);
+        let selected = c.selection.over(ground);
+        for (role, ink) in [
+            ("editor_foreground", c.editor_foreground),
+            ("editor_line_number", c.editor_line_number),
+            ("editor_active_line_number", c.editor_active_line_number),
+            ("cursor", c.cursor),
+        ] {
+            failures.check(&theme, role, ink, ground, AAA);
+        }
+        for (role, ink) in [
+            ("editor_foreground", c.editor_foreground),
+            ("editor_line_number", c.editor_line_number),
+            ("editor_active_line_number", c.editor_active_line_number),
+        ] {
+            failures.check(
+                &theme,
+                &format!("{role} on the current line"),
+                ink,
+                current,
+                AAA,
+            );
+        }
+        failures.check(
+            &theme,
+            "editor_foreground on the selection",
+            c.editor_foreground,
+            selected,
+            AAA,
+        );
+        for (capture, style) in &theme.syntax {
+            let Some(ink) = style.color else { continue };
+            failures.check(&theme, &format!("syntax {capture}"), ink, ground, AAA);
+            failures.check(
+                &theme,
+                &format!("syntax {capture} on the current line"),
+                ink,
+                current,
+                AAA,
+            );
+            failures.check(
+                &theme,
+                &format!("syntax {capture} on the selection"),
+                ink,
+                selected,
+                GRAPHIC,
+            );
+        }
+        for (index, ink) in theme.terminal.ansi().into_iter().enumerate() {
+            // The ANSI black of a dark theme is its background by design.
+            if index == 0 && theme.appearance == Appearance::Dark {
+                continue;
+            }
+            failures.check(&theme, &format!("ansi color {index}"), ink, ground, AAA);
+        }
+    }
+    failures.assert_none();
+}
+
+#[test]
+fn high_contrast_borders_and_focus_stand_out_from_what_they_separate() {
+    let mut failures = Failures::default();
+    for theme in high_contrast() {
+        let c = &theme.colors;
+        let mut grounds = surfaces(&theme).to_vec();
+        grounds.push(("editor_background", c.editor_background));
+        grounds.push(("tab_active_background", c.tab_active_background));
+        for (name, ground) in grounds {
+            failures.check(
+                &theme,
+                &format!("border on {name}"),
+                c.border,
+                ground,
+                GRAPHIC,
+            );
+            failures.check(
+                &theme,
+                &format!("border_focused on {name}"),
+                c.border_focused,
+                ground,
+                GRAPHIC,
+            );
+        }
+        // The ring is told from a border by its color, not only by being thicker.
+        assert_ne!(
+            c.border, c.border_focused,
+            "{}: focus looks like a border",
+            theme.name
+        );
+    }
+    failures.assert_none();
+}
+
+#[test]
+fn high_contrast_selection_current_line_and_active_tab_are_unmistakable() {
+    let mut failures = Failures::default();
+    for theme in high_contrast() {
+        let c = &theme.colors;
+        let ground = c.editor_background;
+        failures.check(
+            &theme,
+            "selection over the editor",
+            c.selection.over(ground),
+            ground,
+            2.8,
+        );
+        failures.check(
+            &theme,
+            "current line over the editor",
+            c.editor_active_line_background.over(ground),
+            ground,
+            CLEAR_STEP,
+        );
+        failures.check(
+            &theme,
+            "active tab beside an inactive one",
+            c.tab_active_background,
+            c.tab_inactive_background,
+            CLEAR_STEP,
+        );
+    }
+    failures.assert_none();
+}

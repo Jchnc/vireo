@@ -12,6 +12,30 @@ const VIREO_DARK: &str = include_str!("../themes/vireo-dark.toml");
 const VIREO_LIGHT: &str = include_str!("../themes/vireo-light.toml");
 const GITHUB_DARK: &str = include_str!("../themes/github-dark.toml");
 const GITHUB_LIGHT: &str = include_str!("../themes/github-light.toml");
+const HIGH_CONTRAST_DARK: &str = include_str!("../themes/high-contrast-dark.toml");
+const HIGH_CONTRAST_LIGHT: &str = include_str!("../themes/high-contrast-light.toml");
+const CATPPUCCIN_FRAPPE: &str = include_str!("../themes/catppuccin-frappe.toml");
+const CATPPUCCIN_LATTE: &str = include_str!("../themes/catppuccin-latte.toml");
+const CATPPUCCIN_MACCHIATO: &str = include_str!("../themes/catppuccin-macchiato.toml");
+const CATPPUCCIN_MOCHA: &str = include_str!("../themes/catppuccin-mocha.toml");
+const ONE_DARK: &str = include_str!("../themes/one-dark.toml");
+const ONE_LIGHT: &str = include_str!("../themes/one-light.toml");
+const DRACULA: &str = include_str!("../themes/dracula.toml");
+
+/// The bundled themes besides the defaults for the two appearances.
+const OTHER_THEMES: [&str; 11] = [
+    GITHUB_DARK,
+    GITHUB_LIGHT,
+    HIGH_CONTRAST_DARK,
+    HIGH_CONTRAST_LIGHT,
+    CATPPUCCIN_FRAPPE,
+    CATPPUCCIN_LATTE,
+    CATPPUCCIN_MACCHIATO,
+    CATPPUCCIN_MOCHA,
+    ONE_DARK,
+    ONE_LIGHT,
+    DRACULA,
+];
 
 #[derive(Clone)]
 struct Entry {
@@ -34,13 +58,15 @@ pub struct ThemeRegistry {
 
 impl ThemeRegistry {
     /// Registry holding only the bundled themes: "Vireo Dark" and "Vireo Light", which are the
-    /// defaults for their appearance, and "GitHub Dark" and "GitHub Light".
+    /// defaults for their appearance, and the others that come with Vireo.
     pub fn with_builtins() -> Self {
         let dark = builtin(VIREO_DARK);
         let light = builtin(VIREO_LIGHT);
-        let entries = [&dark, &light, &builtin(GITHUB_DARK), &builtin(GITHUB_LIGHT)]
-            .map(|entry| (entry.theme.name.clone(), entry.clone()))
-            .into();
+        let entries = [dark.clone(), light.clone()]
+            .into_iter()
+            .chain(OTHER_THEMES.map(builtin))
+            .map(|entry| (entry.theme.name.clone(), entry))
+            .collect();
         Self {
             entries,
             dark: dark.theme,
@@ -165,9 +191,11 @@ impl ThemeRegistry {
 }
 
 fn builtin(source: &str) -> Entry {
+    // Parsed once: the table is kept for themes that extend this one.
+    let table: Table = source.parse().expect("built-in theme is valid TOML");
     Entry {
-        table: source.parse().expect("built-in theme is valid TOML"),
-        theme: Arc::new(Theme::from_toml(source).expect("built-in theme is valid")),
+        theme: Arc::new(Theme::from_table(table.clone()).expect("built-in theme is valid")),
+        table,
         origin: None,
     }
 }

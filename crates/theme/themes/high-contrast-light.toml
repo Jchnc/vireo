@@ -1,0 +1,132 @@
+#:schema ./../theme.schema.json
+
+# Vireo's own design for accessibility, not a palette taken from anywhere:
+# black text on a pure white canvas. Text, code and the terminal's colors reach
+# 7:1 (WCAG AAA) on the editor, and on the current line too; borders and the
+# focus ring are at least 3:1 against every surface they separate, and the
+# focus ring and the borders are different colors. Headings, strong and
+# emphasized text are told apart by weight and slant as well as by color.
+
+name = "High Contrast Light"
+appearance = "light"
+
+[colors]
+background = "#ffffff"
+surface = "#ffffff"
+elevated_surface = "#ffffff"
+border = "#000000"
+border_focused = "#0036cc"
+text = "#000000"
+text_muted = "#262626"
+text_disabled = "#595959"
+accent = "#0036cc"
+accent_foreground = "#ffffff"
+hover = "#0000002e"
+active = "#00000052"
+selection = "#5f98ff"
+error = "#a80000"
+warning = "#6b4a00"
+success = "#00591a"
+info = "#004b8f"
+titlebar_background = "#ffffff"
+statusbar_background = "#ffffff"
+sidebar_background = "#ffffff"
+tab_active_background = "#d9d9d9"
+tab_inactive_background = "#ffffff"
+editor_background = "#ffffff"
+editor_foreground = "#000000"
+editor_line_number = "#3f3f3f"
+editor_active_line_number = "#000000"
+editor_active_line_background = "#00000029"
+cursor = "#0036cc"
+scrollbar_thumb = "#00000099"
+
+[syntax]
+keyword = "#5b1a8f"
+string = "#004a16"
+comment = { color = "#3f3f3f", italic = true }
+function = "#002fac"
+type = "#553a00"
+constant = "#742400"
+number = "#742400"
+variable = "#000000"
+property = "#00445e"
+operator = "#7d0044"
+punctuation = "#1a1a1a"
+attribute = "#5f3500"
+tag = "#850013"
+heading = { color = "#000000", bold = true }
+link = "#002fac"
+link_url = "#00445e"
+emphasis = { color = "#000000", italic = true }
+strong = { color = "#000000", bold = true }
+code = "#004a16"
+quote = { color = "#262626", italic = true }
+string_escape = "#742400"
+regex = "#850013"
+comment_doc = { color = "#333333", italic = true }
+
+[fonts]
+ui_family = "system-ui"
+ui_size = 14.0
+editor_family = "monospace"
+editor_size = 14.0
+editor_line_height = 1.6
+
+[radius]
+small = 2.0
+medium = 3.0
+large = 4.0
+
+[window]
+backdrop = "opaque"
+opacity = 1.0
+
+[terminal]
+black = "#000000"
+red = "#a80000"
+green = "#00591a"
+yellow = "#6b4a00"
+blue = "#0030b0"
+magenta = "#7d0070"
+cyan = "#00506e"
+white = "#404040"
+bright_black = "#262626"
+bright_red = "#8f0000"
+bright_green = "#004d16"
+bright_yellow = "#5c4000"
+bright_blue = "#00258f"
+bright_magenta = "#69005e"
+bright_cyan = "#00425c"
+bright_white = "#000000"
+
+[file_icons]
+red = "#a80000"
+orange = "#8f3a00"
+yellow = "#6b4a00"
+green = "#00591a"
+teal = "#00574d"
+cyan = "#00506e"
+blue = "#0030b0"
+violet = "#6b1fa8"
+pink = "#8f0050"
+
+[merge]
+current = "#00591a33"
+current_header = "#00591a66"
+current_edge = "#00591a"
+incoming = "#0036cc33"
+incoming_header = "#0036cc66"
+incoming_edge = "#0036cc"
+ancestor = "#00000029"
+ancestor_header = "#00000052"
+
+[graph]
+lane_1 = "#0030b0"
+lane_2 = "#00591a"
+lane_3 = "#6b1fa8"
+lane_4 = "#8f3a00"
+lane_5 = "#00574d"
+lane_6 = "#8f0050"
+lane_7 = "#6b4a00"
+lane_8 = "#00506e"

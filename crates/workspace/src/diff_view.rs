@@ -684,8 +684,7 @@ impl Style {
             fold: hsla(colors.accent).opacity(0.08),
             syntax: Highlight::ALL.map(|highlight| {
                 theme
-                    .syntax
-                    .get(highlight.theme_key())
+                    .syntax_style(highlight.theme_keys())
                     .map(|style| (style.color.map(hsla), style.italic, style.bold))
             }),
         }

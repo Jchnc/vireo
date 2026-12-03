@@ -610,7 +610,7 @@ Luau files are highlighted, folded and outlined like any other language; with [l
 
 ## Themes
 
-Vireo ships Vireo Dark and Vireo Light, which it follows with the system appearance, and GitHub Dark and GitHub Light, which dress the whole window and the code in the colors of GitHub's own interface (the palette is Primer's; see the licenses). Pick a theme with Preferences: Color Theme (Ctrl+K Ctrl+T), which previews each theme as you move through the list and is remembered; until you do, Vireo follows the system appearance. The GitHub themes are the built-in extension *GitHub Themes*: switch it off in the Extensions view and they leave the list. Custom themes are TOML files in the user theme directory:
+Vireo ships Vireo Dark and Vireo Light, which it follows with the system appearance, and GitHub Dark and GitHub Light, which dress the whole window and the code in the colors of GitHub's own interface (the palette is Primer's; see the licenses). Pick a theme with Preferences: Color Theme (Ctrl+K Ctrl+T), which previews each theme as you move through the list and is remembered; until you do, Vireo follows the system appearance. Catppuccin Latte, Frappé, Macchiato and Mocha are the four flavors of the [Catppuccin](https://github.com/catppuccin/palette) palette, mapped as its style guide says (keywords mauve, strings green, functions blue, and so on); where a color of the palette is too faint for text on its canvas, which is the case for most of Latte's, it is deepened until it reads, and the header of the theme file says what changed. One Dark and One Light are the colors of Atom's [One themes](https://github.com/atom/one-dark-syntax), for the window and for the code, with the same care for text that is too faint. Dracula is the colors of the [Dracula specification](https://draculatheme.com/spec). High Contrast Dark and High Contrast Light are Vireo's own: black on white or white on black, with text, code and the terminal at 7:1 or more against the editor (WCAG AAA), a one-pixel border between every part of the window, a focus ring in a color of its own, and a current line, a selection and an active tab that show by more than a tint. Each family of themes is a built-in extension (*GitHub Themes*, *High Contrast Themes*, *Catppuccin Themes*, *One Themes*, *Dracula Theme*): switch it off in the Extensions view and its themes leave the list. Custom themes are TOML files in the user theme directory:
 
 - Windows: `%APPDATA%\Vireo\themes`
 - macOS: `~/Library/Application Support/Vireo/themes`
@@ -627,6 +627,23 @@ extends = "Vireo Dark"
 [colors]
 accent = "#e6a15a"
 ```
+
+Code is colored by the `[syntax]` table, which has a key for each class of text. A value is a color (`keyword = "#c39af0"`) or a table with a `color` and the switches `italic` and `bold` (`heading = { color = "#c39af0", bold = true }`). The first thirteen classes are `keyword`, `string`, `comment`, `function`, `type`, `constant`, `number`, `variable`, `property`, `operator`, `punctuation`, `attribute` and `tag`. Ten more tell apart text that those colored alike, and each takes the style of the class that colored it before when a theme leaves it out, so a theme written without them looks as it always did:
+
+| Class | Colors | Else the style of |
+| --- | --- | --- |
+| `heading` | titles in Markdown | `keyword` |
+| `link` | the text of a link or reference | `function` |
+| `link_url` | the address a link points to | `link`, or `attribute` when `link` is left out too |
+| `emphasis` | italic text in Markdown | `type` |
+| `strong` | bold text in Markdown | `constant` |
+| `code` | code spans and code blocks in Markdown | `string` |
+| `quote` | quoted passages in Markdown | none: the text keeps the editor's color |
+| `string_escape` | escape sequences such as `\n` | `constant` |
+| `regex` | regular expression literals in JavaScript and TypeScript | `string` |
+| `comment_doc` | documentation comments, such as Rust's `///` | `comment` |
+
+A theme that extends another also inherits the classes it sets, so one that changes only `keyword` and extends a theme that sets `heading` keeps that theme's headings. Set `heading` too to change them. A language an extension adds can use the classes in its queries, as `@heading` or `@markup.heading` (see the extensions reference).
 
 The icons of files take their hues from an optional `[file_icons]` table of nine colors (`red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `violet` and `pink`); a theme that leaves it out gets the matching colors of its `[terminal]` table.
 

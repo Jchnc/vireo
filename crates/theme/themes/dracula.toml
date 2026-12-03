@@ -1,0 +1,138 @@
+#:schema ./../theme.schema.json
+
+# Colors from the Dracula Classic specification
+# (https://draculatheme.com/spec), Copyright (c) 2023 Dracula Theme, MIT
+# License: the palette, the ANSI colors, the interface colors and the rules for
+# which color the code takes. Functions, attributes and the like follow its
+# token list; the file icons, the commit graph and the diff tints are drawn
+# from the same palette.
+# Where a color falls short of the 4.5:1 that text needs on the editor (3:1 for
+# icons and graph lines), it is lifted until it reads, keeping hue and
+# saturation. These were: colors.text_muted #6272a4, colors.error #ff5555,
+# colors.text_disabled #6272a4, colors.border_focused #815cd6,
+# colors.editor_line_number #6272a4, syntax.comment #6272a4, syntax.quote
+# #6272a4, syntax.comment_doc #6272a4, terminal.bright_black #6272a4.
+
+name = "Dracula"
+appearance = "dark"
+
+[colors]
+background = "#282a36"
+surface = "#21222c"
+elevated_surface = "#343746"
+border = "#191a21"
+border_focused = "#8e6dda"
+text = "#f8f8f2"
+text_muted = "#95a0c2"
+text_disabled = "#7180ad"
+accent = "#bd93f9"
+accent_foreground = "#282a36"
+hover = "#f8f8f214"
+active = "#f8f8f226"
+selection = "#44475a"
+error = "#ff7575"
+warning = "#ffb86c"
+success = "#50fa7b"
+info = "#8be9fd"
+titlebar_background = "#191a21"
+statusbar_background = "#191a21"
+sidebar_background = "#21222c"
+tab_active_background = "#282a36"
+tab_inactive_background = "#21222c"
+editor_background = "#282a36"
+editor_foreground = "#f8f8f2"
+editor_line_number = "#8390b7"
+editor_active_line_number = "#f8f8f2"
+editor_active_line_background = "#6272a433"
+cursor = "#f8f8f2"
+scrollbar_thumb = "#6272a466"
+
+[syntax]
+keyword = "#ff79c6"
+string = "#f1fa8c"
+comment = { color = "#8390b7", italic = true }
+function = "#50fa7b"
+type = "#8be9fd"
+constant = "#ffb86c"
+number = "#ffb86c"
+variable = "#f8f8f2"
+property = "#f8f8f2"
+operator = "#ff79c6"
+punctuation = "#f8f8f2"
+attribute = "#50fa7b"
+tag = "#8be9fd"
+heading = { color = "#bd93f9", bold = true }
+link = "#8be9fd"
+link_url = "#bd93f9"
+emphasis = { color = "#f1fa8c", italic = true }
+strong = { color = "#ffb86c", bold = true }
+code = "#50fa7b"
+quote = { color = "#8390b7", italic = true }
+string_escape = "#f1fa8c"
+regex = "#8be9fd"
+comment_doc = { color = "#8390b7", italic = true }
+
+[fonts]
+ui_family = "system-ui"
+ui_size = 13.0
+editor_family = "monospace"
+editor_size = 14.0
+editor_line_height = 1.5
+
+[radius]
+small = 4.0
+medium = 6.0
+large = 12.0
+
+[window]
+backdrop = "opaque"
+opacity = 1.0
+
+[terminal]
+black = "#21222c"
+red = "#ff5555"
+green = "#50fa7b"
+yellow = "#f1fa8c"
+blue = "#bd93f9"
+magenta = "#ff79c6"
+cyan = "#8be9fd"
+white = "#f8f8f2"
+bright_black = "#8390b7"
+bright_red = "#ff6e6e"
+bright_green = "#69ff94"
+bright_yellow = "#ffffa5"
+bright_blue = "#d6acff"
+bright_magenta = "#ff92df"
+bright_cyan = "#a4ffff"
+bright_white = "#ffffff"
+
+[file_icons]
+red = "#ff5555"
+orange = "#ffb86c"
+yellow = "#f1fa8c"
+green = "#50fa7b"
+teal = "#8be9fd"
+cyan = "#a4ffff"
+blue = "#bd93f9"
+violet = "#d6acff"
+pink = "#ff79c6"
+
+[merge]
+current = "#50fa7b1f"
+current_header = "#50fa7b38"
+current_edge = "#50fa7b"
+incoming = "#8be9fd1f"
+incoming_header = "#8be9fd38"
+incoming_edge = "#8be9fd"
+ancestor = "#6272a42a"
+ancestor_header = "#6272a444"
+
+[graph]
+lane_1 = "#bd93f9"
+lane_2 = "#50fa7b"
+lane_3 = "#ff79c6"
+lane_4 = "#ffb86c"
+lane_5 = "#8be9fd"
+lane_6 = "#f1fa8c"
+lane_7 = "#ff5555"
+lane_8 = "#d6acff"
