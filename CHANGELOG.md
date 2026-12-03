@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
+
 ## [1.1.0] - 2026-12-03
 
 More themes and tabs that fit the way you work: GitHub, High Contrast, Catppuccin, One and Dracula, tab sizing and tabs on several rows, a tab bar that lines up with the sidebar, what Vireo ships listed as built-in extensions, and a `vireo` command that answers in a terminal on Windows.

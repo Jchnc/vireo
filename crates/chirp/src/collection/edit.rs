@@ -28,18 +28,25 @@ impl<'a> At<'a> {
             line: 0,
         }
     }
+
+    /// The request of `document` this names, when the file still has it.
+    pub fn find(self, document: &Document) -> Option<&Entry> {
+        match self.title.map(str::trim) {
+            Some(title) => document
+                .entries
+                .iter()
+                .find(|entry| entry.title.as_deref() == Some(title)),
+            None => document
+                .entries
+                .iter()
+                .find(|entry| entry.line == self.line),
+        }
+    }
 }
 
 /// The request of `document` that `at` names.
 fn locate<'a>(document: &'a Document, at: At<'_>) -> io::Result<&'a Entry> {
-    let found = match at.title.map(str::trim) {
-        Some(title) => document
-            .entries
-            .iter()
-            .find(|entry| entry.title.as_deref() == Some(title)),
-        None => document.entries.iter().find(|entry| entry.line == at.line),
-    };
-    found.ok_or_else(|| {
+    at.find(document).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "The request is not in the file any more",
