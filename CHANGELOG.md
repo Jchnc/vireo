@@ -6,6 +6,9 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Vue and Svelte templates are colored more completely: the brackets of a dynamic argument (`:[name]`) and the quotes of a directive in Vue, and in Svelte `{:else if}`, `{@const}` and the names of snippets, which were left plain or taken for types.
+
 ## [1.2.0] - 2026-12-08
 
 Thirteen more languages and a hover that says more: PHP, C#, Ruby, SQL, PowerShell, Dart, Swift, Vue, Svelte, SCSS, Sass and Less with their own colors, comments and outline, stylesheets and HTML that complete without a language server, an auto save of your own pace that never formats, folders that open in the window you are in, and a connection card laid out anew with a JSON view.

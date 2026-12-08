@@ -33,6 +33,21 @@
 (directive_modifier) @attribute
 (dynamic_directive_inner_value) @variable
 
+; `:[name]="value"`: the brackets around the name of a dynamic argument.
+(dynamic_directive_value
+  [
+    "["
+    "]"
+  ] @punctuation.bracket)
+
+; The quotes around the expression of a directive, which is colored as code of its own.
+(directive_attribute
+  (quoted_attribute_value
+    [
+      "\""
+      "'"
+    ] @punctuation.delimiter))
+
 ; `{{ expression }}`.
 (interpolation
   [

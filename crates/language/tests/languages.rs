@@ -382,6 +382,46 @@ fn vue_colors_the_template_and_its_script_is_typescript() {
 }
 
 #[test]
+fn vue_expressions_of_the_template_are_read_as_script() {
+    let text = "<template>
+  <li v-for=\"(item, index) in items\" :key=\"item.id\" @click.prevent=\"select(item)\" v-if=\"index > 0 && ready\">
+    {{ index + 1 }}: {{ item.name.toUpperCase() }}
+  </li>
+</template>
+";
+    let found = highlighted("vue", text);
+    assert_has(&found, "{{", Highlight::Punctuation);
+    assert_has(&found, "}}", Highlight::Punctuation);
+    assert_has(&found, "index", Highlight::Variable);
+    assert_has(&found, "+", Highlight::Operator);
+    assert_has(&found, "1", Highlight::Number);
+    assert_has(&found, "toUpperCase", Highlight::Function);
+    assert_has(&found, "name", Highlight::Property);
+    // `in` of a `v-for` and the operators of a condition.
+    assert_has(&found, "in", Highlight::Keyword);
+    assert_has(&found, "items", Highlight::Variable);
+    assert_has(&found, "select", Highlight::Function);
+    assert_has(&found, "&&", Highlight::Operator);
+    assert_has(&found, "0", Highlight::Number);
+}
+
+#[test]
+fn vue_dynamic_arguments_and_slots_are_colored() {
+    let text = "<template>
+  <Comp :[key]=\"value\" v-slot:header=\"{ item }\" #footer=\"{ total }\" />
+</template>
+";
+    let found = highlighted("vue", text);
+    assert_has(&found, "[", Highlight::Punctuation);
+    assert_has(&found, "key", Highlight::Variable);
+    assert_has(&found, "value", Highlight::Variable);
+    assert_has(&found, "item", Highlight::Variable);
+    assert_has(&found, "total", Highlight::Variable);
+    assert_has(&found, "#footer", Highlight::Attribute);
+    assert_has(&found, "\"", Highlight::Punctuation);
+}
+
+#[test]
 fn vue_style_without_a_language_is_css() {
     let text = "<template><p>x</p></template>\n<style scoped>\n.box { color: red; }\n</style>\n";
     let found = highlighted("vue", text);
@@ -405,6 +445,66 @@ fn svelte_colors_blocks_and_its_script_and_style_are_injected() {
     assert_has(&found, "let", Highlight::Keyword);
     assert_has(&found, "number", Highlight::Type);
     assert_has(&found, "color", Highlight::Property);
+}
+
+#[test]
+fn svelte_blocks_and_tags_are_keywords_and_their_expressions_are_script() {
+    let text = "{#if total > 1}
+  {label}
+{:else if total === 1}
+  one
+{:else}
+  none
+{/if}
+{#each items as item}
+  {@html item.html}
+  {@const doubled = item.n * 2}
+{/each}
+{#await promise}
+  wait
+{:catch error}
+  {error.message}
+{/await}
+";
+    let found = highlighted("svelte", text);
+    for keyword in [
+        "if", "else if", "else", "each", "as", "html", "const", "await", "catch",
+    ] {
+        assert_has(&found, keyword, Highlight::Keyword);
+    }
+    assert_has(&found, "#", Highlight::Tag);
+    assert_has(&found, ":", Highlight::Tag);
+    assert_has(&found, "@", Highlight::Tag);
+    assert_has(&found, "total", Highlight::Variable);
+    assert_has(&found, "1", Highlight::Number);
+    assert_has(&found, "===", Highlight::Operator);
+    assert_has(&found, "label", Highlight::Variable);
+    assert_has(&found, "html", Highlight::Property);
+    assert_has(&found, "doubled", Highlight::Variable);
+    assert_has(&found, "message", Highlight::Property);
+}
+
+#[test]
+fn svelte_attributes_and_directives_hold_script() {
+    let text =
+        "<Item on:click={() => select(item)} bind:value={item.name} class:active={on} {label} />
+{#snippet row(entry)}
+  <b>{entry}</b>
+{/snippet}
+{@render row(item)}
+";
+    let found = highlighted("svelte", text);
+    assert_has(&found, "on:click", Highlight::Attribute);
+    assert_has(&found, "bind:value", Highlight::Attribute);
+    assert_has(&found, "class:active", Highlight::Attribute);
+    assert_has(&found, "=>", Highlight::Operator);
+    assert_has(&found, "select", Highlight::Function);
+    assert_has(&found, "name", Highlight::Property);
+    assert_has(&found, "on", Highlight::Variable);
+    assert_has(&found, "label", Highlight::Variable);
+    assert_has(&found, "row", Highlight::Function);
+    assert_has(&found, "snippet", Highlight::Keyword);
+    assert_has(&found, "render", Highlight::Keyword);
 }
 
 #[test]
