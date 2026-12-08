@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-08
+
+Thirteen more languages and a hover that says more: PHP, C#, Ruby, SQL, PowerShell, Dart, Swift, Vue, Svelte, SCSS, Sass and Less with their own colors, comments and outline, stylesheets and HTML that complete without a language server, an auto save of your own pace that never formats, folders that open in the window you are in, and a connection card laid out anew with a JSON view.
+
 ### Added
 - Nine more languages with their own grammar, colors, comments and structure: PHP (with HTML outside its tags and the code in heredocs), C#, Ruby, SQL, PowerShell, Dart, Swift, Vue and Svelte, whose `<script>` and `<style>` blocks are colored as the languages they hold. Each is found by its extensions, file names and shebang, has the comment tokens that Toggle Comment uses, folds, shows its declarations in the outline, and is a built-in extension that can be switched off. Ruby also indents the lines inside its blocks.
 - Language servers for the new languages, found on the `PATH` with a hint on how to install them when they are not: phpactor or intelephense for PHP, csharp-ls or OmniSharp for C#, ruby-lsp or solargraph for Ruby, sqls for SQL, `dart language-server` for Dart, sourcekit-lsp for Swift, vue-language-server for Vue and svelteserver for Svelte, and kotlin-lsp, docker-langserver and lemminx for Kotlin, Dockerfiles and XML. In a restricted folder those that build or load the project (C#, Ruby, Swift, Kotlin, Vue, Svelte and a Dart project with analyzer plugins) are held back, as Java's already was.
@@ -426,7 +430,8 @@ The extension platform, and a large set of tools built into the editor.
 
 - The workspace, tooling and a startup benchmark.
 
-[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Jchnc/vireo/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Jchnc/vireo/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Jchnc/vireo/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jchnc/vireo/compare/v0.29.0...v1.0.0
