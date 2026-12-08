@@ -76,6 +76,7 @@ fn set_look(
     );
     view.set_inline_blame(settings.git.inline_blame, cx);
     view.set_hides_values(settings.files.env_censor, cx);
+    view.set_emmet(settings.emmet.config());
 }
 
 impl Workspace {

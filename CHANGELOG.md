@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+- Emmet, built in and written for Vireo, with no tool to install: abbreviations of markup (`ul>li*3`, `.box#main`, `a:link`, `input:email`, `lorem20`, `!`; ids, classes, nesting, siblings, climbing, groups, repeats, numbering, text, attributes, implicit tags) and of style rules (`m10`, `p10-20`, `w100p`, `bgc#fff`, `pos:a`, `dib`, `df`, `jcc`, `aic`, `!` for important) expand in HTML, Vue, Svelte, XML, JSX, TSX, CSS, SCSS, Sass and Less. The abbreviation is the first item of the completion list, with what it expands to in the panel and a preview that follows each character typed, and Tab expands the one before the cursor. It is not offered inside strings, comments or attribute values, nor for plain words. The text goes in as a snippet whose places Tab visits, in the indentation of the file.
+- Commands Expand Abbreviation, Wrap with Abbreviation…, Balance Outward, Balance Inward, Go to Matching Pair and Remove Tag, in the Edit menu under Emmet and in the command palette, and the settings `emmet.enabled`, `emmet.trigger_on_tab` and `emmet.languages` (a page of its own in the settings editor).
+
 ## [1.2.0] - 2026-12-08
 
 Thirteen more languages and a hover that says more: PHP, C#, Ruby, SQL, PowerShell, Dart, Swift, Vue, Svelte, SCSS, Sass and Less with their own colors, comments and outline, stylesheets and HTML that complete without a language server, an auto save of your own pace that never formats, folders that open in the window you are in, and a connection card laid out anew with a JSON view.

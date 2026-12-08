@@ -70,7 +70,7 @@ fn docs_blocks(docs: &CompletionDocs) -> Option<Vec<Block>> {
 /// snippet, the text it inserts, with its places to type holding their
 /// default text.
 fn headline(item: &Completion) -> String {
-    if item.kind == CompletionKind::Snippet {
+    if matches!(item.kind, CompletionKind::Snippet | CompletionKind::Emmet) {
         item.insert_text.trim_end().to_owned()
     } else {
         signature(item)
@@ -124,6 +124,7 @@ impl CompletionKind {
             Self::Module => "Module",
             Self::Property => "Property",
             Self::Snippet => "Snippet",
+            Self::Emmet => "Emmet abbreviation",
             Self::File => "File",
             Self::Line => "Line",
             Self::Action => "Code action",
@@ -142,6 +143,7 @@ impl CompletionKind {
             Self::Module => IconName::Package,
             Self::Property => IconName::Wrench,
             Self::Snippet => IconName::TextCursorInput,
+            Self::Emmet => IconName::Zap,
             Self::File => IconName::FileText,
             Self::Line => IconName::TextAlignStart,
             Self::Action => IconName::Lightbulb,
@@ -207,11 +209,13 @@ impl EditorView {
             .child(
                 IconButton::new("completion-copy", IconName::Copy)
                     .row()
-                    .tooltip(if kind == CompletionKind::Snippet {
-                        "Copy snippet"
-                    } else {
-                        "Copy signature"
-                    })
+                    .tooltip(
+                        if matches!(kind, CompletionKind::Snippet | CompletionKind::Emmet) {
+                            "Copy snippet"
+                        } else {
+                            "Copy signature"
+                        },
+                    )
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     }),

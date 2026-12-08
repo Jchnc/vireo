@@ -111,7 +111,7 @@ impl Default for Page {
 }
 
 impl Page {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Section(Section::Editor),
         Self::Section(Section::Files),
         Self::Section(Section::Format),
@@ -125,6 +125,7 @@ impl Page {
         Self::Section(Section::Requests),
         Self::Section(Section::Update),
         Self::Section(Section::Gallery),
+        Self::Section(Section::Emmet),
         Self::Section(Section::Security),
         Self::Appearance,
         Self::Keyboard,
@@ -189,6 +190,7 @@ impl Page {
             Self::Section(Section::Requests) => Lucide::SendHorizontal,
             Self::Section(Section::Update) => Lucide::CloudDownload,
             Self::Section(Section::Gallery) => Lucide::Blocks,
+            Self::Section(Section::Emmet) => Lucide::Zap,
             Self::Section(Section::Security) => Lucide::ShieldCheck,
             Self::Appearance => Lucide::Palette,
             Self::Keyboard => Lucide::Keyboard,

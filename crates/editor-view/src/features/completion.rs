@@ -2,6 +2,7 @@
 //! language server sent, accepting one, and filling in the snippets some
 //! of them are.
 
+mod emmet;
 mod insert;
 mod layout;
 mod panel;
@@ -56,6 +57,8 @@ pub enum CompletionKind {
     Property,
     /// A snippet, which has places to type in.
     Snippet,
+    /// An abbreviation Emmet expands, which has places to type in.
+    Emmet,
     /// A file, which the menu shows with the icon its name has.
     File,
     /// A line of a file, which a reference can point at.
@@ -240,23 +243,22 @@ impl EditorView {
         (start, docs, token): (usize, bool, bool),
         cx: &mut Context<Self>,
     ) {
-        if items.is_empty() {
-            self.features.menu = None;
-        } else {
-            self.features.menu = Some(CompletionMenu {
-                items,
-                visible: Vec::new(),
-                selected: 0,
-                start,
-                docs,
-                token,
-                choose: false,
-                scroll: UniformListScrollHandle::new(),
-                panel_scroll: ScrollHandle::new(),
-                requested: None,
-                pending: None,
-            });
-            self.refilter();
+        // Even an empty list may be filled by the abbreviation before the cursor.
+        self.features.menu = Some(CompletionMenu {
+            items,
+            visible: Vec::new(),
+            selected: 0,
+            start,
+            docs,
+            token,
+            choose: false,
+            scroll: UniformListScrollHandle::new(),
+            panel_scroll: ScrollHandle::new(),
+            requested: None,
+            pending: None,
+        });
+        self.refilter();
+        if self.features.menu.is_some() {
             self.request_resolve(false, cx);
         }
         cx.notify();
@@ -319,7 +321,17 @@ impl EditorView {
             .start
             .clamp(start, head);
         let typed = self.editor().buffer().slice(start..end).to_string();
+        // What stands for the abbreviation before the cursor is made anew with every edit.
+        let emmet = self
+            .features
+            .menu
+            .as_ref()
+            .is_some_and(|menu| !menu.token && !menu.choose)
+            .then(|| self.emmet_item())
+            .flatten();
         if let Some(menu) = self.features.menu.as_mut() {
+            menu.items.retain(|item| item.kind != CompletionKind::Emmet);
+            menu.items.extend(emmet);
             menu.visible = if menu.token || menu.choose {
                 // Already chosen and ordered for what was typed.
                 (0..menu.items.len()).collect()
@@ -402,7 +414,7 @@ impl EditorView {
         let head = self.editor().selections().newest().head;
         let start = item.replace.start.min(head);
         // The word may have grown past the requested range while typing.
-        let end = if menu.token {
+        let end = if menu.token || item.kind == CompletionKind::Emmet {
             head
         } else {
             self.word_at(head).end.max(head)
@@ -628,6 +640,7 @@ fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hs
             CompletionKind::Property => "property",
             CompletionKind::Variable
             | CompletionKind::Snippet
+            | CompletionKind::Emmet
             | CompletionKind::File
             | CompletionKind::Line
             | CompletionKind::Action

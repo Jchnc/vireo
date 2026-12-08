@@ -149,6 +149,8 @@ pub(crate) struct Features {
     menu: Option<CompletionMenu>,
     pub(crate) hover: HoverState,
     snippet: Option<Snippet>,
+    /// How abbreviations are offered and expanded.
+    emmet: vireo_emmet::Config,
 }
 
 impl Features {
@@ -558,12 +560,14 @@ impl EditorView {
             let word = self.word_at(head);
             if word.end - word.start == c.len_utf8() {
                 self.request_completions(None, cx);
+                self.offer_emmet(cx);
             }
         } else {
             self.features.menu = None;
             let decimal_point = c == '.' && self.after_number();
             if !c.is_whitespace() && !decimal_point {
                 self.request_completions(Some(c), cx);
+                self.offer_emmet(cx);
             }
         }
     }

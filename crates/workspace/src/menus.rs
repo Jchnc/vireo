@@ -297,6 +297,20 @@ const EDIT: &[Node] = &[
     Node::Submenu("Lines", LINES),
     Node::Submenu("Transform", TRANSFORM),
     Node::Submenu("Folding", FOLDING),
+    Node::Submenu("Emmet", EMMET),
+];
+
+const EMMET: &[Node] = &[
+    Node::Item(command!("Expand Abbreviation", editor::ExpandAbbreviation).when(When::Editor)),
+    Node::Item(
+        command!("Wrap with Abbreviation…", editor::WrapWithAbbreviation).when(When::Editor),
+    ),
+    Node::Separator,
+    Node::Item(command!("Balance Outward", editor::BalanceOutward).when(When::Editor)),
+    Node::Item(command!("Balance Inward", editor::BalanceInward).when(When::Editor)),
+    Node::Item(command!("Go to Matching Pair", editor::GoToMatchingPair).when(When::Editor)),
+    Node::Separator,
+    Node::Item(command!("Remove Tag", editor::RemoveTag).when(When::Editor)),
 ];
 
 const LINES: &[Node] = &[

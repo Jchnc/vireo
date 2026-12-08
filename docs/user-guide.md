@@ -120,6 +120,58 @@ Snippets: Configure User Snippets (in the command palette) lists the languages, 
 
 The snippets of the language of the file are in the completion list, found by their prefix, with a snippet icon, what they are for beside the prefix and, in the panel, the text they insert. Several prefixes make several items. `editor.snippet_suggestions` (Snippet Suggestions in the settings) says where they sit among what the language server offers: `first`, `inline` (sorted in with the rest, the default) or `last`. Snippets are offered where there is no language server too.
 
+## Emmet
+
+Abbreviations for markup and style rules expand into the text they stand for, in HTML, Vue, Svelte, XML, JSX and TSX (where an element may be written) and in CSS, SCSS, Sass and Less. They are expanded by Vireo itself, without a language server.
+
+Type an abbreviation and it is offered as the first item of the completion list, marked Emmet, with what it expands to in the panel beside the list (Ctrl+Space shows or hides the panel); Enter or Tab inserts it, and the list follows each character typed, so `ul>li*3` is a preview that grows. Tab also expands the abbreviation before the cursor when no list is open, so `ul` Tab is a list, `.box` Tab is a `div` with a class and `m10` Tab in a style rule is `margin: 10px;`. The text goes in as a snippet, with its places to type in: Tab goes from one to the next, and the last is where the cursor ends. Lines are indented with the indentation of the file, and the inline tags of a line (`a`, `b`, `span`, `em` and the like) stay on it unless there are three or more of them in a row or a block tag is inside.
+
+In markup:
+
+| Written | Meaning |
+|---|---|
+| `p` | An element; a name that is not a known element, such as `my-card`, is one as well when it has a hyphen. |
+| `#id`, `.a.b`, `p#x.y` | An id and classes; with no name, the element is a `div` (a `span` in an inline parent such as `p`, a `li` in a list, a `tr` in a table, a `td` in a row, an `option` in a `select`). |
+| `a>b`, `a+b`, `a^b` | Inside, next to and one level up (`^^` for two). |
+| `li*3`, `(a>b)*2` | Repeated; parentheses group. |
+| `item$`, `item$$`, `item$@-`, `item$@3`, `item$@-3` | The number of the repeat: with leading zeros (`$$`), counted down (`@-`), starting at 3 (`@3`) or counted down to 3 (`@-3`). |
+| `{text}`, `a{go}` | Text, alone or in an element. |
+| `a[href=x title]`, `a[href="x y"]` | Attributes, with and without a value (empty ones become places to type in). |
+| `lorem`, `lorem20`, `p*3>lorem` | Placeholder text, of that many words (30 by default). |
+| `!`, `html:5` | A page with the usual head. |
+| `a:link`, `a:mail`, `a:tel`, `input:email`, `input:c`, `link:css`, `script:src`, `meta:vp`, `bq`, `btn:s`, `form:post`, `select:d` and the like | A shorter name for an element with its usual attributes, such as `inp`, `link`, `area`, `iframe`, `img`, `fig`, `figc`, `sect`, `art`, `hdr`, `ftr`, `mn`, `tem`. |
+
+In stylesheets an abbreviation is a property, written short or whole, and its value:
+
+| Written | Meaning |
+|---|---|
+| `m10`, `p10-20`, `m-10` | A length: `px` for whole numbers, `em` for fractions, and `-` between the parts of the value. `z`, `op`, `fw`, `fx`, `lh` and the other properties that take a plain number leave it as it is. |
+| `w100p`, `h50e`, `fz1.5r`, `w10x` | The units `%`, `em`, `rem` and `ex`, written `p`, `e`, `r` and `x`. |
+| `bgc#fff`, `c#1`, `bdc#12`, `bgc#f00.5` | A color; short forms are made whole (`#1` is `#111`, `#12` is `#121212`), and a number after it gives its opacity as an `rgba()`. |
+| `pos:a`, `ta:c`, `d:n` | A keyword of the property, written short; `posa`, `tac` and `dn` are ready-made. |
+| `df`, `dib`, `jcc`, `aic`, `fxdc`, `m0a`, `posa`, `ovh`, `whn`, `tdn`, … | Declarations with a name of their own. |
+| `w100!` | `!important`. |
+
+Properties are written by their usual short names (`m`, `p`, `w`, `h`, `bd`, `bg`, `bgc`, `bdrs`, `fz`, `fw`, `lh`, `ta`, `td`, `pos`, `z`, `op`, `jc`, `ai`, `fxd`, `gtc`, …) or by their own name. An abbreviation that names no property, or a keyword the property does not take, is not an abbreviation and stays text. No vendor prefixes are written. Sass is written without semicolons.
+
+What Vireo offers as a menu item is chosen not to get in the way. Emmet is not offered where it would be in the wrong place: inside a string, a comment, an attribute value, a tag's own attributes or a `<script>` block, in the text of a file that is not markup or a stylesheet, or in a stylesheet before a selector's block (only inside the braces, where a declaration may be written). Besides, in the list:
+
+- a bare word is offered only when it stands for more than it says: a shortcut like `bq`, `a:link`, `lorem`, or, in a stylesheet, a name of its own such as `dib`; the words of a paragraph (`hello`, `table`) are not;
+- anything with an operator is offered when it starts with an element or a shortcut (`ul>li`, `.box`, `li*3`, `a:link.btn`); in XML only a tree (`a>b`, `x*2`) is, since a dot or a hash is much more likely text;
+- in JSX it needs a place where an element may be (the start of a line, after `return`, `(`, `=>`, `?`, `:`, `&&`, `||` or `>`) and an operator, and not after `//` or inside a string;
+- the page shortcuts (`!`, `html:5`) are offered at the start of the file only;
+- a property with no value yet (`m`, `bg`) is left to the completion of properties.
+
+Tab is looser, since it was pressed on purpose: a bare name expands when it is a known element (`ul`, `section`), a shortcut or a name with a hyphen, but not a word that is none of these (`hello` stays text and Tab inserts the tab it always did); in XML a bare name is never expanded. While a snippet's places are being filled in, Tab goes to the next place instead; use Expand Abbreviation to expand inside one.
+
+Commands (in the Edit menu under Emmet and in the command palette, as Emmet: …; none has a key by default, bind them in `keybindings.json`): `editor::ExpandAbbreviation` expands whatever the text before the cursor is, as long as it expands; `editor::WrapWithAbbreviation` asks for an abbreviation and wraps the selection (or, with none, the element around the cursor, or the line) in it, at the `$#` of the abbreviation or inside its innermost element; `editor::BalanceOutward` and `editor::BalanceInward` grow and shrink the selection to the tags around it; `editor::GoToMatchingPair` moves between the opening and closing tag; `editor::RemoveTag` takes away the tag the cursor is in and keeps what is inside it.
+
+| Setting | |
+|---|---|
+| `emmet.enabled` | Offer and expand abbreviations. Default on. |
+| `emmet.trigger_on_tab` | Tab expands the abbreviation before the cursor. Default on. |
+| `emmet.languages` | Languages read as a syntax besides the known ones, each `"Language=syntax"`, such as `"Handlebars=html"`; the syntax is `html`, `xml`, `jsx`, `css`, `scss`, `sass` or `less`. Only in the user's `settings.json`. |
+
 ## Everyday use
 
 - Ctrl+F finds in the file and Ctrl+H replaces, with case, whole word and regular expression options (Alt+C, Alt+W, Alt+R); regex replacements accept `$1` and `${name}`. Matches are highlighted in the text and Replace All is a single undo step. In large files, which are searched in the background, the highlights follow your typing while the search runs again instead of vanishing.

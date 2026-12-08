@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 
 use vireo_search::{Kind, Query, Scorer};
 
-use super::Completion;
+use super::{Completion, CompletionKind};
 
 /// Added to an item whose filter text is what was typed, apart from case.
 const EXACT: u32 = 4000;
@@ -28,6 +28,10 @@ const SAME_CASE: u32 = 120;
 /// Added to the item the server preselected: a few letters' worth, which settles a close call
 /// but leaves a better match in front.
 const PRESELECTED: u32 = 240;
+/// What the entry of an abbreviation is given, which is for what is before the cursor as a
+/// whole and not for the word that is being typed: more than any match can earn, so that it
+/// stays first.
+const ABBREVIATION: u32 = 1_000_000;
 
 /// The items of `items` that match `typed`, best first. Items that rank the same stay in the
 /// order they have, which is the order the server sorted them in. With nothing typed every item
@@ -58,6 +62,9 @@ fn score(
     lowered: &str,
     item: &Completion,
 ) -> Option<u32> {
+    if item.kind == CompletionKind::Emmet {
+        return Some(ABBREVIATION);
+    }
     let text = item.filter_text.as_str();
     let mut score = scorer.score(query, text, Kind::Text)?;
     if !lowered.is_empty() {
@@ -86,7 +93,7 @@ mod tests {
             label: label.to_owned(),
             detail: None,
             documentation: None,
-            kind: super::super::CompletionKind::Other,
+            kind: CompletionKind::Other,
             filter_text: label.to_owned(),
             insert_text: label.to_owned(),
             replace: 0..0,
@@ -181,6 +188,16 @@ mod tests {
         assert_eq!(rank(&list, "value_"), [1, 0]);
         // `val` is typed in full, which no preselection outweighs.
         assert_eq!(rank(&list, "val"), [2, 1, 0]);
+    }
+
+    #[test]
+    fn an_abbreviation_is_listed_first_whatever_was_typed() {
+        let mut abbreviation = item("ul>li*3");
+        abbreviation.kind = CompletionKind::Emmet;
+        let list = [item("ul_exact"), abbreviation, item("ul>li*3x")];
+        assert_eq!(rank(&list, "ul>li"), [1, 2]);
+        assert_eq!(rank(&list, ""), [1, 0, 2]);
+        assert_eq!(rank(&list, "zz"), [1]);
     }
 
     #[test]

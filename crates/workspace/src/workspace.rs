@@ -20,6 +20,7 @@ mod dnd;
 mod documents;
 mod editor_area;
 mod editor_menu;
+mod emmet;
 mod empty_space;
 mod env_values;
 mod exchange;
@@ -648,6 +649,7 @@ impl Workspace {
             EditorEvent::CodeActionsRequested { start, end } => {
                 self.lsp_code_actions(editor, start..end, window, cx);
             }
+            EditorEvent::EmmetWrapRequested { range } => self.emmet_wrap(editor, range, window, cx),
             EditorEvent::CodeActionChosen { index } => {
                 self.code_action_chosen(editor, index, window, cx);
             }
