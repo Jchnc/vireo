@@ -2,14 +2,22 @@
 //!
 //! The dot is the window's accent where it is seen first. Pressing it opens the palette with the
 //! other ways to choose: a hex code that is typed, the color of the repository, and none. A window
-//! without an accent has no dot, but its folder's name shows a faint one to add a color with when
-//! the pointer is on it, so that the title stays clean.
+//! without an accent has no dot, but a small pill to add a color with shows beside its folder's
+//! name while the pointer is on the name or on the pill, so that the title stays clean.
+//!
+//! The pill sits outside the bounds of the name, and a pointer that crosses to it leaves the name
+//! for a moment: the pill is shown by what either of the two reports, and goes only a short while
+//! after both have, so that reaching for it does not make it vanish.
+
+use std::time::Duration;
 
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex};
+use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div, hsla,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, WeakEntity, Window, div, hsla,
 };
 use vireo_ui::menu::{DropdownMenuExt as _, Menu, MenuItem, Section, Swatch};
 use vireo_ui::swatch;
@@ -27,8 +35,48 @@ const DOT: f32 = 7.0;
 const SLOT: f32 = 18.0;
 /// The width of the menu, at a zoom of one, which holds the ten colors of the palette in a row.
 const MENU_WIDTH: f32 = 268.0;
-/// The name of the group that shows the faint dot while the pointer is on the folder's name.
-const GROUP: &str = "title-folder";
+/// How long the pill stays after the pointer left both the name and the pill, long enough to
+/// cross the gap between them and to be reached for without aiming.
+const HIDE_DELAY: Duration = Duration::from_millis(300);
+
+/// Which of the two the pointer is on.
+#[derive(Clone, Copy)]
+enum Over {
+    Name,
+    Pill,
+}
+
+/// The pill that offers to add a color to a window without one, and whether it is there.
+#[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "where the pointer is, and what is shown, are separate facts"
+)]
+pub(super) struct Pill {
+    on_title: bool,
+    on_plus: bool,
+    /// The menu of the pill is open, and the pointer is in it.
+    menu_open: bool,
+    shown: bool,
+    /// The wait before it goes, which ends when this is dropped.
+    leaving: Option<Task<()>>,
+}
+
+impl std::fmt::Debug for Pill {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Pill")
+            .field("shown", &self.shown)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pill {
+    /// Whether the pointer is on the name or on the pill, or the menu from it is open.
+    fn wanted(&self) -> bool {
+        self.on_title || self.on_plus || self.menu_open
+    }
+}
 
 /// What the menu says is in use.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -54,8 +102,8 @@ impl Workspace {
     /// What the accent menu shows as in use. It reads the repository's remote, so it is asked
     /// for when the menu opens and not for every frame.
     fn accent_state(&self) -> State {
-        let setting = Setting::parse(&self.window_settings.workbench.accent_color);
-        let seed = self.local_folder().map(accent::folder_seed);
+        let setting = Setting::parse(&self.accent_text());
+        let seed = self.accent_seed();
         State {
             current: self.accent.settled,
             following: setting == Setting::Auto,
@@ -64,7 +112,8 @@ impl Workspace {
         }
     }
 
-    /// The folder's name for the title bar, with the dot of its accent before it.
+    /// The folder's name for the title bar, with the dot of its accent before it, or the pill
+    /// that adds one.
     pub(in crate::workspace) fn title_folder(
         &self,
         folder: SharedString,
@@ -72,23 +121,74 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dot = self.accent_dot(window, cx);
+        let on_name = cx.listener(|this, over: &bool, _, cx| {
+            this.pill_hover(Over::Name, *over, cx);
+        });
         h_flex()
-            .group(GROUP)
+            .id("title-folder")
             .relative()
+            .h_full()
             .min_w_0()
             .flex_shrink_1()
             .items_center()
+            // The pill is only offered while there is none to show.
+            .when(self.accent_color(cx).is_none(), |row| row.on_hover(on_name))
             .children(dot)
             .child(title_part(folder).text_color(cx.theme().foreground))
             .into_any_element()
     }
 
+    /// The pointer came onto or left the name or the pill. The pill is shown at once and goes
+    /// after a short while, once the pointer is on neither.
+    fn pill_hover(&mut self, part: Over, over: bool, cx: &mut Context<Self>) {
+        let pill = &mut self.accent.pill;
+        match part {
+            Over::Name => pill.on_title = over,
+            Over::Pill => pill.on_plus = over,
+        }
+        self.settle_pill(cx);
+    }
+
+    /// Shows the pill or starts to take it away, as the pointer and the menu say.
+    fn settle_pill(&mut self, cx: &mut Context<Self>) {
+        let pill = &mut self.accent.pill;
+        if pill.wanted() {
+            pill.leaving = None;
+            if !pill.shown {
+                pill.shown = true;
+                cx.notify();
+            }
+        } else if pill.shown && pill.leaving.is_none() {
+            pill.leaving = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HIDE_DELAY).await;
+                let _ = this.update(cx, |this, cx| {
+                    let pill = &mut this.accent.pill;
+                    pill.leaving = None;
+                    if !pill.wanted() {
+                        pill.shown = false;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+    }
+
+    /// The menu of the pill closed.
+    pub(super) fn pill_menu_closed(&mut self, cx: &mut Context<Self>) {
+        self.accent.pill.menu_open = false;
+        self.settle_pill(cx);
+    }
+
     /// The dot before the folder's name: the accent in a small circle, and the menu to change it
-    /// from. Without an accent it is an outline that shows while the pointer is on the folder's
-    /// name, and takes no room.
+    /// from. Without an accent it is a pill that shows while the pointer is on the folder's name
+    /// or on it, and takes no room.
     fn accent_dot(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let accent = self.accent_color(cx);
-        if accent.is_none() && self.local_folder().is_none() {
+        if accent.is_none() && self.projects.is_empty() {
+            return None;
+        }
+        // Not drawn while it is not wanted, which also leaves the title bar to be grabbed there.
+        if accent.is_none() && !self.accent.pill.shown {
             return None;
         }
         let theme = cx.theme();
@@ -112,15 +212,21 @@ impl Workspace {
                 Tip::new("Window accent").detail("Click to choose another color"),
             ),
             None => (
-                // Out of the flow, just before the name, and out of sight until it is wanted.
+                // Out of the flow, just before the name.
                 slot.absolute()
                     .top_0()
                     .bottom_0()
                     .left(-zoomed(SLOT + 2.0))
-                    .opacity(0.0)
-                    .group_hover(GROUP, |style| style.opacity(1.0))
                     .hover(move |style| style.bg(foreground.opacity(0.1)))
                     .text_color(muted)
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                        this.pill_hover(Over::Pill, *over, cx);
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        // The pointer is in the menu next, which must not take the pill away.
+                        this.accent.pill.menu_open = true;
+                        this.settle_pill(cx);
+                    }))
                     .child(
                         div()
                             .flex()
@@ -178,7 +284,10 @@ fn accent_menu(
     let preview = window.clone();
     // Whatever way the menu closes, the window goes back to the color it has.
     let section = Section::new(field, focus).on_close(move |_, cx| {
-        let _ = preview.update(cx, Workspace::end_accent_preview);
+        let _ = preview.update(cx, |this, cx| {
+            this.end_accent_preview(cx);
+            this.pill_menu_closed(cx);
+        });
     });
     let auto = MenuItem::new("Match repository").on_view(window, |this, window, cx| {
         this.save_accent(accent::AUTO, window, cx);
