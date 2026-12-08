@@ -1261,7 +1261,10 @@ impl Render for TerminalPanel {
         self.fit();
         let palette = Palette::new(cx);
         let theme = cx.theme().clone();
-        let mono = font(theme.mono_font_family.clone());
+        let mono = Font {
+            features: self.settings.font_ligatures.features(),
+            ..font(theme.mono_font_family.clone())
+        };
         let grid = self.render_grid(&palette, &mono, window, cx);
         let panel = cx.entity().downgrade();
 

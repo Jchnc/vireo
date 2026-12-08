@@ -143,6 +143,9 @@ pub enum Kind {
         /// Shown in the field while it is empty.
         placeholder: &'static str,
     },
+    /// Whether a font draws its ligatures: kept as `true`, `false` or a list of OpenType
+    /// features, and typed in a field as `on`, `off` or that list.
+    Ligatures,
     /// The addresses of the gallery's registries, kept as one text separated by `;` and edited as a
     /// list with its own control.
     Registries,
@@ -246,6 +249,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
             max: 4.0,
             step: 0.1,
         },
+    },
+    SettingSpec {
+        key: "editor.font_ligatures",
+        section: Section::Editor,
+        scope: Scope::Folder,
+        group: "Font",
+        title: "Font Ligatures",
+        description: "Draw characters such as => and !== as one shape when the font has ligatures, as Fira Code, JetBrains Mono and Cascadia Code do. Type on, off, or the OpenType features to turn on, such as 'calt', 'ss01'.",
+        kind: Kind::Ligatures,
     },
     SettingSpec {
         key: "editor.mouse_wheel_zoom",
@@ -700,6 +712,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
             max: 72.0,
             step: 1.0,
         },
+    },
+    SettingSpec {
+        key: "terminal.font_ligatures",
+        section: Section::Terminal,
+        scope: Scope::Folder,
+        group: "Appearance",
+        title: "Font Ligatures",
+        description: "Draw characters such as => and !== as one shape when the font has ligatures. Type on, off, or the OpenType features to turn on, such as 'calt', 'ss01'.",
+        kind: Kind::Ligatures,
     },
     SettingSpec {
         key: "terminal.cursor_style",
@@ -1373,6 +1394,7 @@ mod tests {
                 "editor.font_family",
                 "editor.font_size",
                 "editor.line_height",
+                "editor.font_ligatures",
                 "editor.mouse_wheel_zoom"
             ]
         );
@@ -1386,6 +1408,9 @@ mod tests {
                 Kind::Bool => assert!(default.is_boolean(), "{}", spec.key),
                 Kind::Text { .. } | Kind::Registries => {
                     assert!(default.is_string(), "{}", spec.key);
+                }
+                Kind::Ligatures => {
+                    assert!(default.is_boolean() || default.is_string(), "{}", spec.key);
                 }
                 Kind::Folders(_) => assert!(default.is_array(), "{}", spec.key),
                 Kind::Number { min, max, step } => {

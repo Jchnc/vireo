@@ -14,6 +14,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::accents::{AccentRun, RowAccent};
+use crate::clusters;
 use crate::display::{DisplayMap, Side};
 use crate::geometry::{
     MAX_COLORED_BYTES, MAX_SHAPED_BYTES, WINDOW_MARGIN, WINDOWED_LINE_BYTES, count_f32,
@@ -69,7 +70,10 @@ impl TextStyle {
         let editor_font = vireo_ui::editor_font(window, cx);
         let size = px(editor_font.size);
         let line_height = px(editor_font.row_height());
-        let font = font(editor_font.family);
+        let font = Font {
+            features: editor_font.features,
+            ..font(editor_font.family)
+        };
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
         let digit_width = text_system
@@ -281,8 +285,8 @@ impl ShapedRow {
                             map.to_source(hint.range.start)..map.to_source(hint.range.end),
                         )
                     }),
-                    from: piece.line.x_for_index(hint.pill.start - piece.start),
-                    to: piece.line.x_for_index(end - piece.start),
+                    from: clusters::x_for_index(&piece.line, hint.pill.start - piece.start),
+                    to: clusters::x_for_index(&piece.line, end - piece.start),
                     full: hint.full.clone(),
                 }
             })
@@ -369,7 +373,10 @@ impl ShapedRow {
         let display = self.map.to_display(column, Side::Caret);
         let row = row_at(&self.pieces, display);
         let piece = &self.pieces[row];
-        (row, piece.line.x_for_index(display - piece.start))
+        (
+            row,
+            clusters::x_for_index(&piece.line, display - piece.start),
+        )
     }
 
     /// Byte column of the source line closest to horizontal position `x` on
@@ -395,14 +402,15 @@ impl ShapedRow {
         let row = row.min(self.pieces.len() - 1);
         let piece = &self.pieces[row];
         let line = &piece.line;
-        let mut index = line.closest_index_for_x(x);
+        let mut index = clusters::closest_index_for_x(line, x);
         let last = line.text.char_indices().next_back().map(|(last, _)| last);
         // GPUI reports the end of the line for any x past the last glyph's
         // start, which would make the right half of the last character
         // unreachable for placing the cursor before it.
         if index == line.len()
             && let Some(last) = last
-            && (row + 1 < self.pieces.len() || x < (line.x_for_index(last) + line.width()) / 2.0)
+            && (row + 1 < self.pieces.len()
+                || x < (clusters::x_for_index(line, last) + line.width()) / 2.0)
         {
             index = last;
         }
@@ -452,7 +460,7 @@ impl ShapedRow {
             if low > high || (low == high && row != first) {
                 break;
             }
-            let x = |index: usize| piece.line.x_for_index(index.min(end) - piece.start);
+            let x = |index: usize| clusters::x_for_index(&piece.line, index.min(end) - piece.start);
             out.push((row, x(low), x(high)));
         }
         out

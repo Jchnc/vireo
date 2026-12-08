@@ -20,6 +20,7 @@ mod box_select;
 mod censor;
 mod changes;
 mod chips;
+mod clusters;
 mod commands;
 mod conflicts;
 mod debug;

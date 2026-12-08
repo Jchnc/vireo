@@ -604,7 +604,7 @@ impl EditorView {
                         // stands off the border on both sides.
                         .p_1()
                         // Code actions are sentences, not code.
-                        .when(code, |menu| menu.font_family(mono))
+                        .when(code, |menu| menu.font(mono))
                         .text_size(zoomed(13.0))
                         .child(list),
                 "completion-in",

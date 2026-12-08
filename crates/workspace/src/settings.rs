@@ -19,12 +19,14 @@ pub(crate) mod editorconfig;
 pub(crate) mod extension;
 pub(crate) mod layers;
 pub(crate) mod leaves;
+pub(crate) mod ligatures;
 mod scan;
 pub(crate) mod secrets;
 
 pub(crate) use edit::set_at as set_member;
 
 use comment_tags::CommentTag;
+use ligatures::FontLigatures;
 
 const SETTINGS_FILE: &str = layers::FILE_NAME;
 
@@ -78,6 +80,9 @@ pub struct EditorSettings {
     pub font_size: f32,
     /// Line height as a multiple of the font size; 0 keeps the theme's.
     pub line_height: f32,
+    /// Draw `=>` and `!==` with the ligatures of the font, when it has some: `true`, `false`, or the
+    /// OpenType features to turn on, such as `"'calt', 'ss01'"`.
+    pub font_ligatures: FontLigatures,
     /// Width of a tab stop and of one indent level.
     pub tab_size: usize,
     /// Indent with spaces rather than tabs.
@@ -523,6 +528,9 @@ impl MenuBarStyle {
 pub struct TerminalSettings {
     /// Font size in points; 0 uses the editor's.
     pub font_size: f32,
+    /// Draw the text with the ligatures of the font, when it has some: `true`, `false`, or the
+    /// OpenType features to turn on, such as `"'calt', 'ss01'"`.
+    pub font_ligatures: FontLigatures,
     /// Program to run in new terminals; empty picks PowerShell (`pwsh`,
     /// else Windows PowerShell) on Windows and `$SHELL` elsewhere.
     pub shell: String,
@@ -1084,6 +1092,7 @@ impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
             font_size: 0.0,
+            font_ligatures: FontLigatures::Enabled(true),
             shell: String::new(),
             shell_args: Vec::new(),
             scrollback: vireo_terminal::TerminalOptions::default().scrollback,
@@ -1099,6 +1108,7 @@ impl Default for EditorSettings {
             font_family: String::new(),
             font_size: 0.0,
             line_height: 0.0,
+            font_ligatures: FontLigatures::Enabled(true),
             tab_size: 4,
             insert_spaces: true,
             detect_indentation: true,
@@ -1264,6 +1274,8 @@ impl Settings {
                 .then(|| editor.font_family.trim().to_owned()),
             editor_size: (editor.font_size > 0.0).then_some(editor.font_size),
             editor_line_height: (editor.line_height > 0.0).then_some(editor.line_height),
+            editor_features: Some(editor.font_ligatures.features())
+                .filter(|features| !features.tag_value_list().is_empty()),
             ui_size: None,
             editor_size_offset: 0.0,
         }
@@ -1573,6 +1585,33 @@ mod tests {
         assert_eq!(partial.terminal.cursor_style, TerminalCursorStyle::Block);
         assert!(rejected(r#"{ "terminal": { "cursor": "bar" } }"#));
         assert!(rejected(r#"{ "terminal": { "cursor_style": "beam" } }"#));
+    }
+
+    #[test]
+    fn ligatures_are_on_by_default_and_reach_the_fonts_of_each_place() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.editor.font_ligatures, FontLigatures::Enabled(true));
+        assert_eq!(
+            defaults.terminal.font_ligatures,
+            FontLigatures::Enabled(true)
+        );
+        // The fonts of the theme are untouched while the ligatures are as the font has them.
+        assert!(defaults.font_overrides().editor_features.is_none());
+
+        let text = r#"{
+            "editor": { "font_ligatures": false },
+            "terminal": { "font_ligatures": "'calt', 'ss01'" }
+        }"#;
+        let settings = Settings::parse(text).expect("valid");
+        let editor = settings.font_overrides().editor_features.expect("set");
+        assert!(editor.tag_value_list().contains(&("calt".to_owned(), 0)));
+        let terminal = settings.terminal.font_ligatures.features();
+        assert_eq!(
+            terminal.tag_value_list(),
+            [("calt".to_owned(), 1), ("ss01".to_owned(), 1)]
+        );
+        assert!(rejected(r#"{ "editor": { "font_ligatures": "ss1" } }"#));
+        assert!(rejected(r#"{ "terminal": { "font_ligatures": 2 } }"#));
     }
 
     #[test]

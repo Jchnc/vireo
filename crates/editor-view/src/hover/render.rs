@@ -10,7 +10,7 @@ use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, App, Font, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, StrikethroughStyle,
     Styled as _, TextRun, UnderlineStyle, div, font, px,
 };
@@ -69,7 +69,7 @@ pub(crate) struct Painter {
     /// Names the popup in the ids of its text, so two popups can be up together.
     scope: &'static str,
     ui_font: SharedString,
-    mono_font: SharedString,
+    mono_font: Font,
     text: Hsla,
     muted: Hsla,
     border: Hsla,
@@ -87,13 +87,8 @@ pub(crate) struct Painter {
 }
 
 impl Painter {
-    /// `mono_font` is the family of the code in the popup, which is the editor's.
-    pub(crate) fn new(
-        scope: &'static str,
-        mono_font: SharedString,
-        on_link: OnLink,
-        cx: &App,
-    ) -> Self {
+    /// `mono_font` is the font of the code in the popup, which is the editor's.
+    pub(crate) fn new(scope: &'static str, mono_font: Font, on_link: OnLink, cx: &App) -> Self {
         let theme = cx.theme();
         let colors = &cx.vireo_theme().colors;
         let to_hsla = |value| Hsla::from(color(value));
@@ -125,11 +120,11 @@ impl Painter {
         weight: FontWeight,
         mono: bool,
     ) -> AnyElement {
-        let mut run_font = font(if mono {
+        let mut run_font = if mono {
             self.mono_font.clone()
         } else {
-            self.ui_font.clone()
-        });
+            font(self.ui_font.clone())
+        };
         run_font.weight = weight;
         let run = TextRun {
             len: text.len(),
@@ -260,10 +255,14 @@ impl Painter {
 
     /// One line of small muted text.
     fn small(&self, text: &str, mono: bool) -> AnyElement {
-        let family = if mono { &self.mono_font } else { &self.ui_font };
+        let face = if mono {
+            self.mono_font.clone()
+        } else {
+            font(self.ui_font.clone())
+        };
         let run = TextRun {
             len: text.len(),
-            font: font(family.clone()),
+            font: face,
             color: self.muted,
             background_color: None,
             underline: None,
@@ -549,7 +548,7 @@ impl Painter {
     fn plain_block(&self, text: &str) -> AnyElement {
         let run = TextRun {
             len: text.len(),
-            font: font(self.mono_font.clone()),
+            font: self.mono_font.clone(),
             color: self.muted,
             background_color: None,
             underline: None,
@@ -607,7 +606,7 @@ impl Painter {
         code: &str,
         highlights: &[(Range<usize>, vireo_ui::gpui::HighlightStyle)],
     ) -> Vec<TextRun> {
-        let mono = font(self.mono_font.clone());
+        let mono = self.mono_font.clone();
         let plain = |len: usize| TextRun {
             len,
             font: mono.clone(),
@@ -782,11 +781,11 @@ impl Painter {
         let base = weight.unwrap_or(FontWeight::NORMAL);
         let run = |len: usize, style: Option<&Style>| {
             let style = style.cloned().unwrap_or_default();
-            let mut run_font = font(if style.code {
+            let mut run_font = if style.code {
                 self.mono_font.clone()
             } else {
-                self.ui_font.clone()
-            });
+                font(self.ui_font.clone())
+            };
             run_font.weight = if style.bold {
                 FontWeight::SEMIBOLD
             } else {

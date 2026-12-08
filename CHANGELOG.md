@@ -6,6 +6,12 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+- `editor.font_ligatures` and `terminal.font_ligatures` set whether a font with ligatures (Fira Code, JetBrains Mono, Cascadia Code) draws `=>` or `!==` as one shape: `true` (the default), `false`, or the OpenType features to turn on, such as `"'calt', 'ss01'"`. Both are on the Editor and Terminal pages of the settings editor. The code in popups and the diff view follows the editor's setting.
+
+### Fixed
+- The caret, a selection and a click in a ligature that is one glyph for several characters land between the characters, where they used to jump to its end.
+
 ## [1.2.0] - 2026-12-08
 
 Thirteen more languages and a hover that says more: PHP, C#, Ruby, SQL, PowerShell, Dart, Swift, Vue, Svelte, SCSS, Sass and Less with their own colors, comments and outline, stylesheets and HTML that complete without a language server, an auto save of your own pace that never formats, folders that open in the window you are in, and a connection card laid out anew with a JSON view.

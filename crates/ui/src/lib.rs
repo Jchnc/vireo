@@ -13,6 +13,7 @@ pub mod confirm;
 mod editor_font;
 mod file_icon;
 pub mod focus;
+mod font_features;
 pub mod form;
 mod keys;
 pub mod link;
@@ -50,6 +51,7 @@ pub use file_icon::{
     icon_theme_names, icon_theme_samples, install_icon_themes, select_icon_theme,
     set_file_language, update_icon_themes,
 };
+pub use font_features::{ligatures, parse_features};
 pub use gpui_kit as gpui;
 pub use gpui_kit::base::occlusion;
 pub use keys::{KeySize, PRIMARY_KEY, Shortcut, primary, primary_held};

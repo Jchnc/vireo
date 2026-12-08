@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{AnyWindowHandle, App, Global, SharedString, Window, WindowId, px};
+use gpui_kit::{AnyWindowHandle, App, FontFeatures, Global, SharedString, Window, WindowId, px};
 use vireo_theme::Fonts;
 
 use crate::theme::{
@@ -30,6 +30,8 @@ pub struct EditorFont {
     pub size: f32,
     /// The height of a row as a multiple of the size.
     pub line_height: f32,
+    /// The OpenType features the text is drawn with, which decide whether it has ligatures.
+    pub features: FontFeatures,
 }
 
 impl EditorFont {
@@ -65,6 +67,7 @@ impl EditorFont {
             .unwrap_or_else(|| fallback.clone()),
             size: fonts.editor_size,
             line_height: fonts.editor_line_height,
+            features: overrides.editor_features.clone().unwrap_or_default(),
         }
     }
 }
@@ -89,6 +92,7 @@ pub fn editor_font(window: &Window, cx: &App) -> EditorFont {
         family: fallback,
         size: fonts.editor_size,
         line_height: fonts.editor_line_height,
+        features: FontFeatures::default(),
     }
 }
 
@@ -225,6 +229,7 @@ mod tests {
             family: "Mono".into(),
             size: 13.0,
             line_height: 1.55,
+            features: FontFeatures::default(),
         };
         assert!((font.row_height_at(1.0) - 20.0).abs() < f32::EPSILON);
         let tight = EditorFont {
@@ -240,6 +245,7 @@ mod tests {
             family: "Mono".into(),
             size: 14.3,
             line_height: 1.55,
+            features: FontFeatures::default(),
         };
         for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
             let height = font.row_height_at(scale);

@@ -13,10 +13,10 @@ use vireo_ui::form::{Button, FieldSize, IconButton};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, h_flex, v_flex};
 use vireo_ui::gpui::{
-    Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _,
+    Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _, Font,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Point, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, canvas, div, point, px,
+    ParentElement as _, Pixels, Point, ScrollHandle, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, anchored, canvas, div, point, px,
 };
 use vireo_ui::overlay::overlay;
 
@@ -482,7 +482,7 @@ impl EditorView {
         details: Option<&CommitDetails>,
         copied: bool,
         scroll: &ScrollHandle,
-        code_font: SharedString,
+        code_font: Font,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
