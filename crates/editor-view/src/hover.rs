@@ -760,13 +760,19 @@ pub(crate) fn replaces_popup(event: &KeyDownEvent) -> bool {
 /// The pointer leaving the editor, which the popups and the gutter need to hear of, and Ctrl
 /// going down or up, which shows the definition below the hover popup.
 pub(crate) fn hover_pointer(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div> {
-    root.on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-        let held = event.modifiers.secondary(cx);
-        this.peek_modifiers(held, cx);
-    }))
+    root.on_modifiers_changed(
+        cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+            let held = event.modifiers.secondary(cx);
+            this.peek_modifiers(held, cx);
+            let pointer = Some(window.mouse_position());
+            this.track_link(pointer, held, window, cx);
+        }),
+    )
     .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
         if !*hovered {
             this.hover_left(window, cx);
+            let held = window.modifiers().secondary(cx);
+            this.track_link(None, held, window, cx);
             this.track_change_hover(None, cx);
             this.blame_pointer_left(window, cx);
         }

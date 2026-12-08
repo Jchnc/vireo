@@ -141,6 +141,18 @@ pub enum EditorEvent {
         /// The link target as written.
         target: String,
     },
+    /// The pointer rests on text that reads as a file path with Ctrl held; answer whether the
+    /// file is there with [`EditorView::set_path_link`], which makes it a link.
+    PathLinkProbe {
+        /// The path as written, with the position after it.
+        link: vireo_links::PathLink,
+    },
+    /// A path in the text that is a link was Ctrl+clicked: the file is to be opened at its
+    /// position.
+    PathLinkClicked {
+        /// The path as written, with the position after it.
+        link: vireo_links::PathLink,
+    },
     /// The user asked what `diagnostic` means. Its range is in the current text.
     ExplainRequested {
         /// The diagnostic to explain.
@@ -431,6 +443,8 @@ pub struct EditorView {
     pub(crate) chip_hits: Vec<(Bounds<Pixels>, Range<usize>)>,
     /// The chip under the pointer, by its place in `chip_hits`.
     pub(crate) chip_hover: Option<usize>,
+    /// Links in the text, found while Ctrl is held.
+    pub(crate) links: crate::links::Links,
     /// How copied text is rewritten before it is put on the clipboard.
     pub(crate) copy_filter: Option<CopyFilter>,
     /// The menu a right click on a chip opens.
@@ -510,6 +524,7 @@ impl EditorView {
             censor: Censor::default(),
             chip_hits: Vec::new(),
             chip_hover: None,
+            links: crate::links::Links::default(),
             copy_filter: None,
             chip_menu: None,
             style: None,
@@ -1399,9 +1414,8 @@ impl EditorView {
         } else {
             event.modifiers.control
         };
-        if granularity == Granularity::Character && secondary {
-            self.apply(window, cx, |editor| editor.set_cursor(offset, false));
-            cx.emit(EditorEvent::DefinitionRequested { offset });
+        let single = granularity == Granularity::Character;
+        if self.press_secondary(event, (offset, secondary, single), window, cx) {
             return;
         }
 
@@ -1519,6 +1533,12 @@ impl EditorView {
                     self.hover_bar = hover;
                     cx.notify();
                 }
+                self.track_link(
+                    Some(event.position),
+                    event.modifiers.secondary(cx),
+                    window,
+                    cx,
+                );
                 let chip = self.chip_hit(event.position);
                 if chip != self.chip_hover {
                     self.chip_hover = chip;

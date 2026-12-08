@@ -4,14 +4,14 @@
 //! was drawn.
 
 use vireo_ui::gpui::{App, Context, FontWeight, Window};
-use vireo_ui::list::{HINT_SIZE, label_size, natural_width};
+use vireo_ui::list::{HINT_SIZE, Pin, compact_width, label_size, natural_width};
 use vireo_ui::measure::text_width;
 use vireo_ui::zoom::{unscale, zoomed};
 
 use super::sizing::{self, Sizing};
 use super::strip::SLACK;
 use super::wrap;
-use super::{Look, Sources, TabStrip, tab_name};
+use super::{Look, Sources, TabStrip, pin_of, tab_name};
 use crate::group::{Axis, Group};
 use crate::settings::{self, TabOverflow, TabSizing, TabStyle};
 use crate::workspace::{TabKey, Workspace};
@@ -66,6 +66,9 @@ impl Plan {
         if kind != TabSizing::Fit {
             let natural: Vec<f32> = (0..data.tabs.len())
                 .map(|index| {
+                    if pin_of(data, index, look, cx) == Some(Pin::Compact) {
+                        return compact_width(look.style.shape());
+                    }
                     let (name, hint) = tab_name(workspace, data, sources, index, cx);
                     natural_tab_width(look.style, &name, hint.as_deref(), window, cx)
                 })

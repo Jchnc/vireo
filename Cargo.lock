@@ -11311,6 +11311,7 @@ dependencies = [
  "unicode-width",
  "vireo-editor-core",
  "vireo-language",
+ "vireo-links",
  "vireo-markdown",
  "vireo-search",
  "vireo-theme",
@@ -11484,6 +11485,10 @@ dependencies = [
  "tree-sitter-yaml",
  "vireo-editor-core",
 ]
+
+[[package]]
+name = "vireo-links"
+version = "1.2.0"
 
 [[package]]
 name = "vireo-lsp"
@@ -11743,6 +11748,7 @@ dependencies = [
  "vireo-git",
  "vireo-jvm",
  "vireo-language",
+ "vireo-links",
  "vireo-lsp",
  "vireo-markdown",
  "vireo-palette-tools",

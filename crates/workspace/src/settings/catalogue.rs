@@ -857,6 +857,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Enum(&[("scroll", "Scroll"), ("wrap", "Wrap")]),
     },
     SettingSpec {
+        key: "workbench.pinned_tab_size",
+        section: Section::Workbench,
+        scope: Scope::User,
+        group: "Tabs",
+        title: "Pinned Tab Size",
+        description: "Compact shows a pinned tab as its icon alone, with the name in a tip. Normal shows its name too, with a pin where the close button would be.",
+        kind: Kind::Enum(&[("compact", "Compact"), ("normal", "Normal")]),
+    },
+    SettingSpec {
         key: "workbench.view_rail",
         section: Section::Workbench,
         scope: Scope::User,

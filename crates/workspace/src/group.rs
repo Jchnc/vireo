@@ -88,6 +88,9 @@ pub(crate) struct Group<T> {
     pub active: usize,
     /// The named runs of neighboring tabs.
     pub tab_groups: TabGroups,
+    /// How many of the first tabs are pinned. Pinned tabs are always the
+    /// first ones and belong to no tab group.
+    pinned: usize,
 }
 
 impl<T> Group<T> {
@@ -97,7 +100,18 @@ impl<T> Group<T> {
             tabs: Vec::new(),
             active: 0,
             tab_groups: TabGroups::default(),
+            pinned: 0,
         }
+    }
+
+    /// How many of the first tabs are pinned.
+    pub(crate) fn pinned_len(&self) -> usize {
+        self.pinned
+    }
+
+    /// Whether the tab at `index` is pinned.
+    pub(crate) fn is_pinned(&self, index: usize) -> bool {
+        index < self.pinned
     }
 
     /// The tab showing.
@@ -477,6 +491,22 @@ impl<T> Groups<T> {
         }
     }
 
+    /// As [`Self::insert_joining`], for a tab that was pinned where it came
+    /// from: it stays pinned when the place is among the pinned tabs of the
+    /// group or right after them.
+    pub(crate) fn insert_keeping_pin(
+        &mut self,
+        id: GroupId,
+        index: usize,
+        tab: T,
+        (join, was_pinned): (Option<TabGroupId>, bool),
+    ) {
+        match self.get_mut(id) {
+            Some(group) if was_pinned && index <= group.pinned => group.insert_pinned(index, tab),
+            _ => self.insert_joining(id, index, tab, join),
+        }
+    }
+
     /// Adds `tab`, a tab that is opened rather than put somewhere, to the
     /// group right after its active tab, or after the tab group the active
     /// tab is in, so that it joins none. It becomes the active one.
@@ -531,27 +561,66 @@ impl<T> Groups<T> {
         Some((id, index))
     }
 
+    /// Whether a command that closes many tabs leaves `tab` open: it is in a
+    /// locked tab group, or pinned when `pins` says pinned tabs are kept too.
+    pub(crate) fn is_spared(&self, tab: &T, pins: bool) -> bool
+    where
+        T: PartialEq,
+    {
+        self.is_locked(tab) || (pins && self.is_pinned(tab))
+    }
+
+    /// Whether `tab` is pinned.
+    pub(crate) fn is_pinned(&self, tab: &T) -> bool
+    where
+        T: PartialEq,
+    {
+        self.locate(tab)
+            .is_some_and(|(id, at)| self.get(id).is_some_and(|group| group.is_pinned(at)))
+    }
+
     /// Brings every tab into the first group, in reading order, and keeps
-    /// the one showing in the focused group showing.
+    /// the one showing in the focused group showing. The pinned tabs of all
+    /// the groups come first, so they stay pinned.
     pub(crate) fn join_all(&mut self) {
         let showing = self.focused_group().active;
         let focused = self.focused;
         let mut leaves = Vec::new();
         self.root.leaves_mut(&mut leaves);
         let first = leaves[0].id;
+        let mut front = Vec::new();
         let mut tabs = Vec::new();
         let mut tab_groups = TabGroups::default();
-        let mut active = 0;
+        // Where the tab showing goes: among the pinned tabs or after them, and its place there.
+        let mut showing_at = (true, 0);
         for group in leaves {
-            if group.id == focused {
-                active = tabs.len() + showing;
+            let pins: Vec<T> = group.tabs.drain(..group.pinned).collect();
+            for _ in 0..group.pinned {
+                group.tab_groups.remove_slot(0);
             }
+            if group.id == focused {
+                showing_at = if showing < group.pinned {
+                    (true, front.len() + showing)
+                } else {
+                    (false, tabs.len() + showing - group.pinned)
+                };
+            }
+            front.extend(pins);
             tabs.append(&mut group.tabs);
             tab_groups.append(std::mem::take(&mut group.tab_groups));
         }
+        let active = match showing_at {
+            (true, at) => at,
+            (false, at) => front.len() + at,
+        };
         let mut joined = Group::new(first);
-        joined.active = active.min(tabs.len().saturating_sub(1));
-        joined.tabs = tabs;
+        joined.pinned = front.len();
+        for _ in 0..front.len() {
+            tab_groups.insert_slot(0, None);
+        }
+        front.append(&mut tabs);
+        joined.active = active.min(front.len().saturating_sub(1));
+        joined.tabs = front;
         joined.tab_groups = tab_groups;
         self.root = Node::Group(joined);
         self.focused = first;
@@ -610,6 +679,130 @@ mod tests {
         assert_eq!(tabs(&groups), [3]);
         // A tab that is not open anywhere is not locked.
         assert!(!groups.is_locked(&9));
+    }
+
+    /// The first group of `two`, with its first two tabs pinned.
+    fn with_pins() -> (Groups<u32>, GroupId, GroupId) {
+        let (mut groups, first, second) = two();
+        let group = groups.get_mut(first).expect("a group");
+        group.pin(0);
+        group.pin(1);
+        (groups, first, second)
+    }
+
+    #[test]
+    fn bulk_closing_leaves_pinned_tabs_when_asked() {
+        let (groups, _, _) = with_pins();
+        let closing =
+            |pins| -> Vec<u32> { (1..=3).filter(|tab| !groups.is_spared(tab, pins)).collect() };
+        assert_eq!(closing(true), [3]);
+        // Closing the folder takes the pinned tabs with it.
+        assert_eq!(closing(false), [1, 2, 3]);
+        assert!(!groups.is_spared(&9, true));
+    }
+
+    #[test]
+    fn a_locked_tab_group_is_kept_with_or_without_the_pins() {
+        let (mut groups, first, _) = two();
+        let tab_group = groups
+            .get_mut(first)
+            .expect("a group")
+            .group_tabs(&[2], None)
+            .expect("grouped");
+        groups
+            .get_mut(first)
+            .expect("a group")
+            .tab_groups
+            .get_mut(tab_group)
+            .expect("tab group")
+            .locked = true;
+        assert!(groups.is_spared(&3, false));
+        assert!(groups.is_spared(&3, true));
+        assert!(!groups.is_spared(&1, true));
+    }
+
+    #[test]
+    fn pinned_tabs_of_every_group_come_first_when_joined() {
+        let (mut groups, first, second) = with_pins();
+        groups.insert(second, 0, 4);
+        groups.insert(second, 1, 5);
+        groups.get_mut(second).expect("a group").pin(1);
+        groups.focus(second);
+        groups.get_mut(second).expect("a group").active = 0;
+        groups.join_all();
+        let group = groups.get(first).expect("a group");
+        assert_eq!(group.tabs, [1, 2, 5, 3, 4]);
+        assert_eq!(group.pinned_len(), 3);
+        assert_eq!(group.active_tab(), Some(&5));
+        assert!(groups.is_pinned(&5));
+        assert!(!groups.is_pinned(&3));
+    }
+
+    #[test]
+    fn joining_keeps_a_pinned_tab_showing() {
+        let (mut groups, first, _) = with_pins();
+        groups.get_mut(first).expect("a group").active = 1;
+        groups.join_all();
+        assert_eq!(groups.focused_group().active_tab(), Some(&2));
+    }
+
+    #[test]
+    fn joining_keeps_tab_groups_after_the_pinned_tabs() {
+        let (mut groups, first, second) = with_pins();
+        groups.insert(second, usize::MAX, 4);
+        groups.insert(second, usize::MAX, 5);
+        groups
+            .get_mut(second)
+            .expect("a group")
+            .group_tabs(&[0, 1], None)
+            .expect("grouped");
+        groups.join_all();
+        let group = groups.get(first).expect("a group");
+        assert_eq!(group.tabs, [1, 2, 3, 4, 5]);
+        let spans: Vec<_> = group
+            .tab_groups
+            .spans()
+            .into_iter()
+            .map(|(_, span)| (span.start, span.end))
+            .collect();
+        assert_eq!(spans, [(3, 5)]);
+    }
+
+    #[test]
+    fn a_pinned_tab_moved_to_another_group_stays_pinned_among_its_pins_only() {
+        let (mut groups, first, second) = with_pins();
+        groups.insert(second, 0, 7);
+        groups.get_mut(second).expect("a group").pin(0);
+        groups.take(&1);
+        groups.insert_keeping_pin(second, 0, 1, (None, true));
+        assert_eq!(groups.get(second).expect("a group").tabs, [1, 7]);
+        assert!(groups.is_pinned(&1));
+        // Dropped past the pinned tabs it is an ordinary tab.
+        groups.take(&2);
+        groups.insert_keeping_pin(second, 5, 2, (None, true));
+        assert_eq!(groups.get(second).expect("a group").tabs, [1, 7, 2]);
+        assert!(!groups.is_pinned(&2));
+        assert_eq!(groups.get(first).expect("a group").pinned_len(), 0);
+    }
+
+    #[test]
+    fn an_unpinned_tab_moved_among_the_pinned_ones_lands_after_them() {
+        let (mut groups, first, second) = with_pins();
+        groups.insert(second, 0, 7);
+        groups.take(&7);
+        groups.insert_keeping_pin(first, 0, 7, (None, false));
+        assert_eq!(groups.get(first).expect("a group").tabs, [1, 2, 7, 3]);
+        assert!(!groups.is_pinned(&7));
+    }
+
+    #[test]
+    fn pins_are_written_with_the_groups_and_read_back() {
+        let (groups, first, _) = with_pins();
+        let shape = groups.shape();
+        assert_eq!(shape.pins(), [2, 0]);
+        let back = Groups::from_shape(shape);
+        assert_eq!(back.get(back.ids()[0]).expect("a group").pinned_len(), 2);
+        assert_eq!(first, groups.ids()[0]);
     }
 
     #[test]

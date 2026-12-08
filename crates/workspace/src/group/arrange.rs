@@ -6,10 +6,22 @@ use super::tab_group::{Order, TabGroupId, TabGroups};
 impl<T> Group<T> {
     /// Adds `tab` at `index` (the end when past it) and shows it. It joins
     /// the tab group it lands inside of, or `join` when that is next to it.
+    /// A tab put somewhere is not pinned, so it never lands among the pinned
+    /// ones: it goes after them.
     pub(super) fn insert_tab(&mut self, index: usize, tab: T, join: Option<TabGroupId>) {
-        let index = index.min(self.tabs.len());
+        let index = index.clamp(self.pinned, self.tabs.len());
         self.tab_groups.insert_slot(index, join);
         self.tabs.insert(index, tab);
+        self.activate(index);
+    }
+
+    /// Adds `tab` as a pinned tab at `index`, or at the end of the pinned
+    /// tabs when that is past it, and shows it.
+    pub(super) fn insert_pinned(&mut self, index: usize, tab: T) {
+        let index = index.min(self.pinned);
+        self.tab_groups.insert_slot(index, None);
+        self.tabs.insert(index, tab);
+        self.pinned += 1;
         self.activate(index);
     }
 
@@ -46,6 +58,41 @@ impl<T> Group<T> {
         }
     }
 
+    /// Pins the first `count` of the tabs a session wrote, whose places now
+    /// are `positions`: they go to the front, in the order they were
+    /// written, and `positions` says where every tab is after. A tab that
+    /// did not open is not counted.
+    pub(crate) fn restore_pins(&mut self, positions: &mut [Option<usize>], count: usize) {
+        let front: Vec<usize> = positions.iter().take(count).flatten().copied().collect();
+        let order: Order = front
+            .iter()
+            .copied()
+            .chain((0..self.tabs.len()).filter(|at| !front.contains(at)))
+            .collect();
+        self.apply(&order);
+        for position in positions.iter_mut().flatten() {
+            *position = order
+                .iter()
+                .position(|&from| from == *position)
+                .unwrap_or(0);
+        }
+        self.pinned = front.len();
+    }
+
+    /// Keeps the pinned tabs before the first tab group, in case the two
+    /// were written overlapping.
+    pub(crate) fn keep_pins_out_of_tab_groups(&mut self) {
+        let first = self
+            .tab_groups
+            .spans()
+            .into_iter()
+            .map(|(_, span)| span.start)
+            .min();
+        if let Some(first) = first {
+            self.pinned = self.pinned.min(first);
+        }
+    }
+
     /// Where a tab opened now goes: right after the active tab, or after its
     /// tab group, so that it is in none.
     pub(crate) fn open_index(&self) -> usize {
@@ -61,6 +108,9 @@ impl<T> Group<T> {
     pub(super) fn remove_tab(&mut self, index: usize) -> T {
         self.tab_groups.remove_slot(index);
         let tab = self.tabs.remove(index);
+        if index < self.pinned {
+            self.pinned -= 1;
+        }
         self.closed(index);
         self.settle_active();
         tab
@@ -143,14 +193,19 @@ impl<T> Group<T> {
     }
 
     /// Puts the tabs at `selected` in tab group `target`, or a new one,
-    /// moving them next to each other.
+    /// moving them next to each other. Pinned tabs stay out of tab groups.
     pub(crate) fn group_tabs(
         &mut self,
         selected: &[usize],
         target: Option<TabGroupId>,
     ) -> Option<TabGroupId> {
+        let selected: Vec<usize> = selected
+            .iter()
+            .copied()
+            .filter(|&at| !self.is_pinned(at))
+            .collect();
         self.rearranged(|groups| {
-            let (id, order) = groups.group_tabs(selected, target)?;
+            let (id, order) = groups.group_tabs(&selected, target)?;
             Some((order, id))
         })
     }
@@ -164,28 +219,80 @@ impl<T> Group<T> {
     /// just before the tab at `gap`. They join the tab group they land
     /// inside of, or `join` when that is next to the place. Returns where
     /// each of them landed, in the order they were given.
+    ///
+    /// Pinned tabs only move among the pinned ones and the others only
+    /// among the others: a place on the wrong side of the boundary is the
+    /// nearest place on the right one.
     pub(crate) fn move_tabs(
         &mut self,
         selected: &[usize],
         gap: usize,
         join: Option<TabGroupId>,
     ) -> Vec<usize> {
-        let order = self
-            .rearranged(|groups| {
-                let order = groups.move_tabs(selected, gap, join);
-                Some((order.clone(), order))
-            })
-            .unwrap_or_default();
-        selected
-            .iter()
-            .map(|&from| order.iter().position(|&at| at == from).unwrap_or(from))
-            .collect()
+        let (pins, others): (Vec<usize>, Vec<usize>) =
+            selected.iter().copied().partition(|&at| self.is_pinned(at));
+        let mut landed = selected.to_vec();
+        for (moving, gap, join) in [
+            (pins, gap.min(self.pinned), None),
+            (others, gap.max(self.pinned), join),
+        ] {
+            if moving.is_empty() {
+                continue;
+            }
+            let order = self.reorder(&moving, gap, join);
+            for at in &mut landed {
+                if moving.contains(at) {
+                    *at = order.iter().position(|&from| from == *at).unwrap_or(*at);
+                }
+            }
+        }
+        landed
     }
 
-    /// Moves a whole tab group before the tab at `gap`.
+    /// Moves the tabs at `selected` to just before the tab at `gap`, and
+    /// says the new order.
+    fn reorder(&mut self, selected: &[usize], gap: usize, join: Option<TabGroupId>) -> Order {
+        self.rearranged(|groups| {
+            let order = groups.move_tabs(selected, gap, join);
+            Some((order.clone(), order))
+        })
+        .unwrap_or_default()
+    }
+
+    /// Moves a whole tab group before the tab at `gap`, or after the pinned
+    /// tabs when that is among them.
     pub(crate) fn move_tab_group(&mut self, id: TabGroupId, gap: usize) {
-        let order = self.tab_groups.move_group(id, gap);
+        let order = self.tab_groups.move_group(id, gap.max(self.pinned));
         self.apply(&order);
+    }
+
+    /// Pins the tab at `index`: it goes to the end of the pinned tabs, out of
+    /// its tab group. Returns where it is now, or none when there is no such
+    /// tab or it is pinned already.
+    pub(crate) fn pin(&mut self, index: usize) -> Option<usize> {
+        if index >= self.tabs.len() || self.is_pinned(index) {
+            return None;
+        }
+        let at = self.rearranged(|groups| {
+            let order = groups.ungroup_tabs(&[index]);
+            let at = order.iter().position(|&from| from == index)?;
+            Some((order, at))
+        })?;
+        let landed = self.move_tabs(&[at], self.pinned, None)[0];
+        self.pinned += 1;
+        Some(landed)
+    }
+
+    /// Unpins the tab at `index`: it becomes the first of the tabs that are
+    /// not pinned. Returns where it is now, or none when there is no such tab
+    /// or it is not pinned.
+    pub(crate) fn unpin(&mut self, index: usize) -> Option<usize> {
+        if !self.is_pinned(index) {
+            return None;
+        }
+        self.move_tabs(&[index], self.pinned, None);
+        self.pinned -= 1;
+        Some(self.pinned)
     }
 
     /// Makes a tab group's tabs an ordinary run again.
@@ -529,5 +636,200 @@ mod tests {
         g.set_collapsed(id, false);
         assert_eq!(g.active, 0);
         assert!(!g.tab_groups.hidden(0));
+    }
+    /// Tabs `1..=count` with the first `pins` pinned.
+    fn pinned(count: u32, pins: usize) -> Group<u32> {
+        let mut g = group(&(1..=count).collect::<Vec<_>>());
+        for _ in 0..pins {
+            g.pin(g.pinned_len());
+        }
+        g
+    }
+
+    #[test]
+    fn pinning_puts_the_tab_after_the_pinned_ones_and_keeps_the_same_tab_showing() {
+        let mut g = group(&[1, 2, 3, 4]);
+        g.active = 3;
+        assert_eq!(g.pin(2), Some(0));
+        assert_eq!(g.tabs, [3, 1, 2, 4]);
+        assert_eq!(g.pin(3), Some(1));
+        assert_eq!(g.tabs, [3, 4, 1, 2]);
+        assert_eq!(g.pinned_len(), 2);
+        assert_eq!(g.active_tab(), Some(&4));
+    }
+
+    #[test]
+    fn a_pinned_tab_cannot_be_pinned_again_and_a_missing_one_cannot_be_pinned() {
+        let mut g = pinned(3, 1);
+        assert_eq!(g.pin(0), None);
+        assert_eq!(g.pin(9), None);
+        assert_eq!((g.tabs.as_slice(), g.pinned_len()), (&[1, 2, 3][..], 1));
+    }
+
+    #[test]
+    fn pinning_takes_a_tab_out_of_its_tab_group_and_leaves_the_group_whole() {
+        let mut g = group(&[1, 2, 3, 4]);
+        let id = g.group_tabs(&[1, 2, 3], None).expect("grouped");
+        // From the middle of the group.
+        assert!(g.pin(2).is_some());
+        assert_eq!(g.tabs, [3, 1, 2, 4]);
+        assert!(g.tab_groups.of(0).is_none());
+        assert_eq!(g.tab_group_tabs(id), [2, 4]);
+        assert!(g.is_pinned(0));
+    }
+
+    #[test]
+    fn pinning_the_only_tab_of_a_tab_group_removes_the_group() {
+        let mut g = group(&[1, 2]);
+        g.group_tabs(&[1], None).expect("grouped");
+        g.pin(1);
+        assert!(g.tab_groups.is_empty());
+    }
+
+    #[test]
+    fn unpinning_makes_the_tab_the_first_of_the_others() {
+        let mut g = pinned(5, 3);
+        assert_eq!(g.unpin(0), Some(2));
+        assert_eq!(g.tabs, [2, 3, 1, 4, 5]);
+        assert_eq!(g.pinned_len(), 2);
+        assert_eq!(g.unpin(2), None);
+        assert_eq!(g.unpin(9), None);
+    }
+
+    #[test]
+    fn unpinning_keeps_the_tab_showing() {
+        let mut g = pinned(4, 2);
+        g.active = 1;
+        g.unpin(0);
+        assert_eq!(g.active_tab(), Some(&2));
+    }
+
+    #[test]
+    fn tabs_that_are_put_somewhere_land_after_the_pinned_ones() {
+        let mut g = pinned(4, 2);
+        g.insert_tab(0, 9, None);
+        assert_eq!(g.tabs, [1, 2, 9, 3, 4]);
+        g.insert_tab(1, 8, None);
+        assert_eq!(g.tabs, [1, 2, 8, 9, 3, 4]);
+        assert_eq!(g.pinned_len(), 2);
+        assert_eq!(g.active_tab(), Some(&8));
+    }
+
+    #[test]
+    fn a_tab_opened_from_a_pinned_one_lands_after_the_pinned_ones() {
+        let mut g = pinned(3, 2);
+        g.active = 0;
+        g.insert_tab(g.open_index(), 9, None);
+        assert_eq!(g.tabs, [1, 2, 9, 3]);
+    }
+
+    #[test]
+    fn closing_a_pinned_tab_unpins_nothing_else() {
+        let mut g = pinned(4, 3);
+        assert_eq!(g.remove_tab(1), 2);
+        assert_eq!((g.tabs.as_slice(), g.pinned_len()), (&[1, 3, 4][..], 2));
+        assert_eq!(g.remove_tab(2), 4);
+        assert_eq!(g.pinned_len(), 2);
+        g.remove_tab(0);
+        g.remove_tab(0);
+        assert_eq!((g.tabs.as_slice(), g.pinned_len()), (&[][..], 0));
+    }
+
+    #[test]
+    fn pinned_tabs_are_moved_among_themselves_and_never_past_the_boundary() {
+        let mut g = pinned(5, 3);
+        assert_eq!(g.move_tabs(&[0], 2, None), [1]);
+        assert_eq!(g.tabs, [2, 1, 3, 4, 5]);
+        // Dropped among the others, it goes to the end of the pinned ones.
+        assert_eq!(g.move_tabs(&[0], 5, None), [2]);
+        assert_eq!(g.tabs, [1, 3, 2, 4, 5]);
+        assert_eq!(g.pinned_len(), 3);
+    }
+
+    #[test]
+    fn other_tabs_are_moved_among_themselves_and_never_before_the_boundary() {
+        let mut g = pinned(5, 2);
+        assert_eq!(g.move_tabs(&[4], 0, None), [2]);
+        assert_eq!(g.tabs, [1, 2, 5, 3, 4]);
+        assert_eq!(g.move_tabs(&[2], 1, None), [2]);
+        assert_eq!(g.tabs, [1, 2, 5, 3, 4]);
+        assert_eq!(g.pinned_len(), 2);
+    }
+
+    #[test]
+    fn picked_pinned_and_other_tabs_move_each_on_their_own_side() {
+        let mut g = pinned(6, 2);
+        // Tabs 2 and 5, dropped before tab 4: the pin stays in front, the other goes there.
+        let landed = g.move_tabs(&[1, 4], 3, None);
+        assert_eq!(g.tabs, [1, 2, 3, 5, 4, 6]);
+        assert_eq!(landed, [1, 3]);
+        assert_eq!(g.pinned_len(), 2);
+    }
+
+    #[test]
+    fn pinned_tabs_do_not_join_tab_groups() {
+        let mut g = pinned(4, 1);
+        assert_eq!(g.group_tabs(&[0], None), None);
+        let id = g.group_tabs(&[0, 2], None).expect("grouped");
+        assert_eq!(g.tab_group_tabs(id), [3]);
+        assert_eq!(g.tabs, [1, 2, 3, 4]);
+        assert!(g.is_pinned(0));
+    }
+
+    #[test]
+    fn a_tab_group_is_never_moved_before_the_pinned_tabs() {
+        let mut g = pinned(5, 2);
+        let id = g.group_tabs(&[3, 4], None).expect("grouped");
+        g.move_tab_group(id, 0);
+        assert_eq!(g.tabs, [1, 2, 4, 5, 3]);
+        assert_eq!(g.tab_group_tabs(id), [4, 5]);
+    }
+
+    #[test]
+    fn a_tab_group_dropped_in_the_pinned_tabs_is_dropped_after_them() {
+        let mut g = pinned(4, 2);
+        let id = g.group_tabs(&[3], None).expect("grouped");
+        g.move_tab_group(id, 1);
+        assert_eq!(g.tabs, [1, 2, 4, 3]);
+        assert_eq!(g.pinned_len(), 2);
+    }
+
+    #[test]
+    fn restoring_pins_puts_the_pinned_tabs_first_in_the_order_they_were_written() {
+        // Written as 10, 20, 30 with the first two pinned; opened as 30, 10, 20 and 99.
+        let mut g = group(&[30, 10, 20, 99]);
+        let mut positions = vec![Some(1), Some(2), Some(0)];
+        g.restore_pins(&mut positions, 2);
+        assert_eq!(g.tabs, [10, 20, 30, 99]);
+        assert_eq!(g.pinned_len(), 2);
+        assert_eq!(positions, [Some(0), Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn a_pinned_tab_that_did_not_open_is_not_counted() {
+        let mut g = group(&[20, 30]);
+        let mut positions = vec![None, Some(0), Some(1)];
+        g.restore_pins(&mut positions, 2);
+        assert_eq!(g.tabs, [20, 30]);
+        assert_eq!(g.pinned_len(), 1);
+    }
+
+    #[test]
+    fn pins_do_not_reach_into_a_tab_group_written_over_them() {
+        let mut g = pinned(4, 3);
+        g.tab_groups = TabGroups::from_shapes(
+            4,
+            &[crate::group::TabGroupShape {
+                name: String::new(),
+                color: crate::group::TabGroupColor::Blue,
+                icon: None,
+                collapsed: false,
+                locked: false,
+                start: 1,
+                len: 2,
+            }],
+        );
+        g.keep_pins_out_of_tab_groups();
+        assert_eq!(g.pinned_len(), 1);
     }
 }

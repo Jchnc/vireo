@@ -1,4 +1,5 @@
-//! Finding web addresses and file paths in a line of output.
+//! Finding web addresses and file paths in a line of text, as the terminal's output and the
+//! editor's text have them.
 //!
 //! Detection is textual and generous: a word that looks like a file name is
 //! reported, and the caller decides whether such a file exists. Paths with
@@ -19,7 +20,7 @@ pub struct Link {
 /// Where a [`Link`] leads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkTarget {
-    /// A web address, with its scheme.
+    /// An address with its scheme: `http`, `https`, `file` or `mailto`.
     Url(String),
     /// A file, maybe at a position.
     Path(PathLink),
@@ -97,9 +98,12 @@ fn is_delimiter(c: char) -> bool {
     c.is_whitespace() || c.is_control() || "\"'`<>()[]{}|,;=*?".contains(c)
 }
 
+/// What an address starts with.
+const SCHEMES: [&str; 4] = ["https://", "http://", "file://", "mailto:"];
+
 fn url_at(line: &str, start: usize) -> Option<Link> {
     let rest = &line[start..];
-    let scheme = ["https://", "http://"].into_iter().find(|scheme| {
+    let scheme = SCHEMES.into_iter().find(|scheme| {
         rest.get(..scheme.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
     })?;
@@ -107,9 +111,20 @@ fn url_at(line: &str, start: usize) -> Option<Link> {
         .find(|c: char| c.is_whitespace() || c.is_control() || "\"'`<>|".contains(c))
         .unwrap_or(rest.len());
     let url = trim_url(&rest[..end]);
-    (url.len() > scheme.len()).then(|| Link {
+    let tail = &url[scheme.len().min(url.len())..];
+    // A mail address needs a mailbox and a host.
+    let complete = !tail.is_empty() && (scheme != "mailto:" || is_mailbox(tail));
+    complete.then(|| Link {
         range: start..start + url.len(),
         target: LinkTarget::Url(url.to_owned()),
+    })
+}
+
+/// Whether `text`, what follows `mailto:`, reads as `name@host`, perhaps with a query.
+fn is_mailbox(text: &str) -> bool {
+    let address = text.split('?').next().unwrap_or_default();
+    address.split_once('@').is_some_and(|(name, host)| {
+        !name.is_empty() && host.contains(|c: char| c.is_alphanumeric())
     })
 }
 
@@ -285,7 +300,40 @@ mod tests {
     }
 
     #[test]
+    fn file_and_mail_addresses_are_links() {
+        for (text, url) in [
+            (
+                "open file:///home/me/notes.txt now",
+                "file:///home/me/notes.txt",
+            ),
+            ("see <file:///C:/proj/a.html>.", "file:///C:/proj/a.html"),
+            ("write to mailto:dev@example.com.", "mailto:dev@example.com"),
+            (
+                "mailto:dev@example.com?subject=Hi",
+                "mailto:dev@example.com?subject=Hi",
+            ),
+        ] {
+            let link = only(text);
+            assert_eq!(link.target, LinkTarget::Url(url.to_owned()), "{text}");
+            assert_eq!(covered(text, &link), url);
+        }
+    }
+
+    #[test]
+    fn a_mail_address_needs_a_mailbox_and_a_host() {
+        for text in [
+            "mailto:",
+            "mailto:dev",
+            "mailto:@example.com",
+            "mailto:dev@",
+        ] {
+            assert_eq!(find_links(text), Vec::new(), "{text}");
+        }
+    }
+
+    #[test]
     fn bare_schemes_and_embedded_urls_are_not_links() {
+        assert_eq!(find_links("file://"), Vec::new());
         assert_eq!(find_links("https://"), Vec::new());
         assert_eq!(find_links("see https://. here"), Vec::new());
         assert_eq!(find_links("git+https://example.com/x"), Vec::new());

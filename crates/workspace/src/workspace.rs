@@ -64,6 +64,7 @@ mod pages;
 mod panel;
 mod parts;
 mod perf;
+mod pins;
 mod preferences;
 mod preview;
 mod problems;
@@ -101,6 +102,7 @@ mod tab_groups;
 mod tab_list;
 mod tasks;
 mod testing;
+mod text_links;
 mod tree_outline;
 mod unsaved;
 mod views;
@@ -627,8 +629,10 @@ impl Workspace {
             EditorEvent::ExplainRequested { diagnostic } => {
                 self.explain_diagnostic(editor, &diagnostic, window, cx);
             }
-            EditorEvent::LinkClicked { target } => {
-                self.open_editor_link(editor, &target, window, cx);
+            event @ (EditorEvent::LinkClicked { .. }
+            | EditorEvent::PathLinkProbe { .. }
+            | EditorEvent::PathLinkClicked { .. }) => {
+                self.link_event(editor, event, window, cx);
             }
             EditorEvent::DefinitionRequested { offset } => {
                 self.lsp_definition(editor, offset, window, cx);

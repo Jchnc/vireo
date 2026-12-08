@@ -16,7 +16,7 @@ use crate::extensions::add_menu_items;
 use crate::group::{Side, TabGroup};
 use crate::group_actions::{
     RemoveTabFromGroup, ReopenClosedTab, ReopenSavedGroup, ShowRecentlyClosed, SplitDown,
-    SplitRight,
+    SplitRight, TogglePinTab,
 };
 use crate::workspace::{TabKey, Workspace, is_markdown};
 
@@ -89,7 +89,7 @@ impl TabMenu {
                 let group = this
                     .group_of(editor)
                     .unwrap_or_else(|| this.focused_group());
-                let all = this.without_locked(this.group_editors(group));
+                let all = this.without_kept(this.group_editors(group));
                 this.close_many(all, window, cx);
             })
             .hint(CloseAllTabs),
@@ -111,6 +111,10 @@ impl TabMenu {
         let markdown = is_markdown(&self.editor, cx);
         let menu = self
             .close_section(Menu::new())
+            .separator()
+            .when_some(workspace.as_ref(), |menu, workspace| {
+                menu.item(self.pin_item(workspace.read(cx)))
+            })
             .separator()
             .when_some(workspace.as_ref(), |menu, workspace| {
                 reopen_section(menu, workspace.read(cx).has_closed_tabs())
@@ -161,6 +165,28 @@ impl TabMenu {
             })
             .when(markdown, |menu| menu.separator().item(self.preview_item()));
         add_menu_items(menu, MenuPlace::Tab, self.path.as_deref(), cx)
+    }
+
+    /// The item that pins this tab, or the ones picked with it, or unpins
+    /// them when they are all pinned.
+    fn pin_item(&self, workspace: &Workspace) -> MenuItem {
+        let keys = workspace.tabs_for(self.key);
+        let pinned = workspace.all_pinned(&keys);
+        let (verb, icon) = if pinned {
+            ("Unpin", Lucide::PinOff)
+        } else {
+            ("Pin", Lucide::Pin)
+        };
+        let label = match keys.len() {
+            0 | 1 => format!("{verb} Tab"),
+            count => format!("{verb} {count} Tabs"),
+        };
+        MenuItem::new(label).icon(icon).hint(TogglePinTab).on_view(
+            &self.workspace,
+            move |this, window, cx| {
+                this.toggle_pin(&keys, window, cx);
+            },
+        )
     }
 
     /// The submenu that shows this tab in a new group on any side.

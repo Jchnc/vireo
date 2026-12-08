@@ -379,11 +379,19 @@ impl Workspace {
                 group.activate(landed[shown.unwrap_or(0)]);
             }
         } else {
+            // A pinned tab dropped among the pinned tabs of another group is pinned there too.
+            let was_pinned: Vec<bool> = placed
+                .iter()
+                .map(|(key, ..)| self.area.groups.is_pinned(key))
+                .collect();
             for (offset, (key, ..)) in placed.iter().enumerate() {
                 self.remove_tab_keeping(*key, to);
-                self.area
-                    .groups
-                    .insert_joining(to, index + offset, *key, join);
+                self.area.groups.insert_keeping_pin(
+                    to,
+                    index + offset,
+                    *key,
+                    (join, was_pinned[offset]),
+                );
             }
             // Each tab inserted showed in turn: the one asked for shows.
             if let Some(group) = self.area.groups.get_mut(to)
@@ -473,6 +481,7 @@ impl Workspace {
             .on_action(cx.listener(Self::add_tab_to_new_group))
             .on_action(cx.listener(Self::remove_tab_from_group))
             .on_action(cx.listener(Self::toggle_tab_group_command))
+            .on_action(cx.listener(Self::toggle_pin_tab))
             .on_action(cx.listener(Self::reopen_saved_group))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::show_recently_closed))
@@ -733,6 +742,7 @@ impl Workspace {
             }
         }
         let tab_groups = shape.tab_groups();
+        let pins = shape.pins();
         for (at, (id, (files, active))) in ids.iter().zip(shape.groups()).enumerate() {
             let mut positions = self.positions_of_files(*id, files, cx);
             if let Some(group) = self.area.groups.get_mut(*id) {
@@ -740,10 +750,12 @@ impl Workspace {
                     positions[*written] = group.tabs.iter().position(|tab| tab == key);
                 }
                 group.restore_order(&mut positions);
+                group.restore_pins(&mut positions, pins.get(at).copied().unwrap_or(0));
             }
             let written = tab_groups.get(at).copied().unwrap_or_default();
             if let Some(group) = self.area.groups.get_mut(*id) {
                 group.tab_groups = TabGroups::from_positions(group.tabs.len(), written, &positions);
+                group.keep_pins_out_of_tab_groups();
                 // Tabs that did not open moved the others from where the shape counted them.
                 let showing = opened
                     .iter()

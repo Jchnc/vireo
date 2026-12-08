@@ -777,6 +777,8 @@ pub struct WorkbenchSettings {
     pub tab_min_width: usize,
     /// `scroll` or `wrap`: what a strip does with tabs that do not fit.
     pub tab_overflow: TabOverflow,
+    /// `compact` or `normal`: whether a pinned tab shows its icon alone or its name too.
+    pub pinned_tab_size: PinnedTabSize,
     /// Switch the views of the sidebar from a slim rail down the left edge of
     /// the window; off, the switcher sits in the sidebar's header instead.
     pub view_rail: bool,
@@ -825,6 +827,7 @@ impl Default for WorkbenchSettings {
             tab_fixed_width: TAB_FIXED_WIDTH_DEFAULT,
             tab_min_width: TAB_MIN_WIDTH_DEFAULT,
             tab_overflow: TabOverflow::default(),
+            pinned_tab_size: PinnedTabSize::default(),
             view_rail: true,
             tree_lines: true,
             scrollbars: Scrollbars::default(),
@@ -901,6 +904,17 @@ pub enum TabOverflow {
     Scroll,
     /// The tabs go on in more rows, and the strip grows to hold them.
     Wrap,
+}
+
+/// How much of a pinned tab is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinnedTabSize {
+    /// The icon alone, which the name is a tip on.
+    #[default]
+    Compact,
+    /// The icon and the name, with a pin where the close button would be.
+    Normal,
 }
 
 /// The widths a tab can be given with `tab_sizing` set to `fixed`, in pixels, and what it is
@@ -1024,6 +1038,13 @@ pub fn tab_widths(cx: &App) -> (TabSizing, f32, f32) {
 pub fn tab_overflow(cx: &App) -> TabOverflow {
     cx.try_global::<Settings>()
         .map(|settings| settings.workbench.tab_overflow)
+        .unwrap_or_default()
+}
+
+/// How much of a pinned tab is drawn, in effect.
+pub fn pinned_tab_size(cx: &App) -> PinnedTabSize {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.workbench.pinned_tab_size)
         .unwrap_or_default()
 }
 
@@ -1757,6 +1778,20 @@ mod tests {
             Settings::parse(r#"{ "workbench": { "tab_overflow": "wrap" } }"#).expect("valid");
         assert_eq!(wrap.workbench.tab_overflow, TabOverflow::Wrap);
         assert!(rejected(r#"{ "workbench": { "tab_overflow": "hide" } }"#));
+    }
+
+    #[test]
+    fn pinned_tabs_are_compact_unless_asked() {
+        assert_eq!(
+            Settings::default().workbench.pinned_tab_size,
+            PinnedTabSize::Compact
+        );
+        let normal =
+            Settings::parse(r#"{ "workbench": { "pinned_tab_size": "normal" } }"#).expect("valid");
+        assert_eq!(normal.workbench.pinned_tab_size, PinnedTabSize::Normal);
+        assert!(rejected(
+            r#"{ "workbench": { "pinned_tab_size": "tiny" } }"#
+        ));
     }
 
     #[test]

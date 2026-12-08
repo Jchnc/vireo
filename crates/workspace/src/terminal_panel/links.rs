@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use vireo_terminal::{LinkTarget, PathLink};
+use vireo_links::{LinkTarget, PathLink};
 use vireo_ui::gpui::{Context, Pixels, Point, px};
 use vireo_ui::zoom::{hairline, snap, zoomed};
 
@@ -44,7 +44,11 @@ impl TerminalPanel {
     fn link_under(&self, position: Point<Pixels>) -> Option<HoverLink> {
         let (line, column) = self.cell_inside(position)?;
         let text = self.active_terminal()?.viewport_line(line)?;
-        let found = vireo_terminal::link_at(text.text(), text.byte_at(column)?)?;
+        let found = vireo_links::link_at(text.text(), text.byte_at(column)?)?;
+        // The system would run a file that a program printed the address of.
+        if matches!(&found.target, LinkTarget::Url(url) if url.starts_with("file://")) {
+            return None;
+        }
         let hover = HoverLink {
             line: u16::try_from(line).ok()?,
             columns: text.cells_of(found.range),

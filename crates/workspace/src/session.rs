@@ -406,6 +406,7 @@ mod tests {
             active,
             focused,
             tab_groups: Vec::new(),
+            pinned: 0,
         }
     }
 
@@ -695,6 +696,7 @@ mod tests {
                 start: 1,
                 len: 2,
             }],
+            pinned: 0,
         }
     }
 
@@ -740,6 +742,7 @@ mod tests {
             active: 1,
             focused: true,
             tab_groups: Vec::new(),
+            pinned: 0,
         };
         Session::new(Some(PathBuf::from("/p")), Some(shape)).with_pages(vec![
             Page::Browser {
@@ -888,6 +891,7 @@ mod tests {
                         active: 0,
                         focused: true,
                         tab_groups: Vec::new(),
+                        pinned: 0,
                     },
                 },
                 Branch {
@@ -897,6 +901,7 @@ mod tests {
                         active: 0,
                         focused: false,
                         tab_groups: Vec::new(),
+                        pinned: 0,
                     },
                 },
             ],

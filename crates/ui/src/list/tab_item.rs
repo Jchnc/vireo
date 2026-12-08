@@ -125,6 +125,36 @@ pub enum TabShape {
     Row,
 }
 
+/// How a pinned tab is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    /// As a tab with its name, a pin in place of its close button.
+    Full,
+    /// The icon alone, as wide as it needs to be.
+    Compact,
+}
+
+/// How wide a pinned tab of `shape` is when drawn as [`Pin::Compact`], at a zoom of one: its icon
+/// with the room a pill or a classic tab leaves around it.
+#[must_use]
+pub fn compact_width(shape: TabShape) -> f32 {
+    match shape {
+        TabShape::Pill | TabShape::Chip => COMPACT_PILL_WIDTH,
+        TabShape::Bar | TabShape::Compact | TabShape::Row => COMPACT_BAR_WIDTH,
+    }
+}
+
+/// The widths of a compact pinned tab.
+const COMPACT_PILL_WIDTH: f32 = 30.0;
+const COMPACT_BAR_WIDTH: f32 = 38.0;
+
+/// Size of the pin that stands where the close button would be.
+const PIN_GLYPH: f32 = 11.0;
+
+/// Size and place of the dot that says a compact pinned tab has unsaved changes.
+const PIN_DOT: f32 = 6.0;
+const PIN_DOT_INSET: f32 = 4.0;
+
 /// The surface a selected pill is raised to, standing on `track`.
 fn raised(track: Hsla, dark: bool) -> Hsla {
     let lift = if dark { LIFT_DARK } else { LIFT_LIGHT };
@@ -375,6 +405,7 @@ pub struct TabItem {
     busy: bool,
     tip: Option<Tip>,
     width: Option<f32>,
+    pin: Option<Pin>,
     on_close: Option<CloseHandler>,
 }
 
@@ -402,6 +433,7 @@ impl TabItem {
             busy: false,
             tip: None,
             width: None,
+            pin: None,
             on_close: None,
         }
     }
@@ -472,6 +504,15 @@ impl TabItem {
     #[must_use]
     pub fn width(mut self, width: Option<f32>) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Draws the tab as a pinned one: as [`Pin::Full`] it has a pin where the close button would
+    /// be, as [`Pin::Compact`] it is its icon alone, whose width is [`compact_width`]. A middle
+    /// click still closes it.
+    #[must_use]
+    pub fn pinned(mut self, pin: Option<Pin>) -> Self {
+        self.pin = pin;
         self
     }
 
@@ -546,29 +587,35 @@ impl RenderOnce for TabItem {
         // A compact tab opens onto the editor, so its group's line stops
         // under it.
         let opens = shape == TabShape::Compact && selected;
-        let underline = self.underline.filter(|_| !opens).map(|color| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(zoomed(UNDERLINE))
-                .bg(color)
-        });
+        let underline = self.underline.filter(|_| !opens).map(group_line);
         let muted = theme.muted_foreground;
         let closable = self.on_close;
-        let close = closable.clone().map(|handler| {
-            close_slot(
-                &self.id,
+        let compact = self.pin == Some(Pin::Compact);
+        // A pinned tab has a pin where the close button would be, and a compact one no slot.
+        let slot = match self.pin {
+            Some(Pin::Full) => Some(pin_slot(
                 shape == TabShape::Pill,
-                close_shows_at_rest(selected && shape != TabShape::Row, self.dirty),
                 self.dirty.then_some(look.dot),
-                handler,
-            )
-        });
-        let sized = self.width;
-        let hint = self.hint.map(|hint| note(hint, muted, sized.is_some()));
+                muted,
+            )),
+            Some(Pin::Compact) => None,
+            None => closable.clone().map(|handler| {
+                close_slot(
+                    &self.id,
+                    shape == TabShape::Pill,
+                    close_shows_at_rest(selected && shape != TabShape::Row, self.dirty),
+                    self.dirty.then_some(look.dot),
+                    handler,
+                )
+            }),
+        };
+        let sized = compact.then(|| compact_width(shape)).or(self.width);
+        let hint = self
+            .hint
+            .filter(|_| !compact)
+            .map(|hint| note(hint, muted, sized.is_some()));
         let label = div().min_w_0().whitespace_nowrap().child(self.label);
+        let dot = (compact && self.dirty).then(|| corner_dot(look.dot));
 
         let base = self
             .base
@@ -582,28 +629,25 @@ impl RenderOnce for TabItem {
             .bg(look.background)
             .when(marked, |el| el.bg(marked_background))
             .hover(move |style| style.bg(hover).text_color(hover_text));
-        let base = shaped(base, shape, (selected, closable.is_some()), &look, theme);
+        let base = shaped(base, shape, (selected, slot.is_some()), &look, theme);
         let base = given_width(base, sized);
+        // The icon of a compact tab is centered, so the room the shape keeps at its start goes.
+        let base = if compact { base.px_0() } else { base };
         // A hue, when the file has one, otherwise what a pill's icon always had.
         let hue = self
             .file_icon
             .as_ref()
             .and_then(|icon| icon.color(cx))
-            .map(|hue| {
-                if selected {
-                    hue
-                } else {
-                    hue.opacity(QUIET_ICON)
-                }
-            });
+            .map(|hue| quiet_unless(selected, hue));
         let icon_color =
             hue.or(matches!(shape, TabShape::Pill | TabShape::Row).then_some(look.dot));
         let mark = (shape == TabShape::Row && selected).then(|| row_mark(look.border));
         let cap = (shape == TabShape::Compact && look.cap.a > 0.0).then(|| cap(look.cap));
         let leading = leading(self.busy, self.favicon, self.icon, icon_color);
         let tab = base
+            .when(compact, Styled::justify_center)
             .children(leading)
-            .child(match shape {
+            .children((!compact).then(|| match shape {
                 TabShape::Chip | TabShape::Pill | TabShape::Compact => {
                     label.overflow_hidden().text_ellipsis()
                 }
@@ -611,9 +655,10 @@ impl RenderOnce for TabItem {
                 TabShape::Row => label.flex_1().overflow_hidden().text_ellipsis(),
                 TabShape::Bar if sized.is_some() => label.overflow_hidden().text_ellipsis(),
                 TabShape::Bar => label,
-            })
+            }))
             .children(hint)
-            .children(close)
+            .children(slot)
+            .children(dot)
             .children(underline)
             .children(mark)
             .children(cap)
@@ -815,6 +860,61 @@ pub fn natural_width(
         TabShape::Pill => width.clamp(PILL_MIN_WIDTH, PILL_MAX_WIDTH),
         TabShape::Compact => width.min(PILL_MAX_WIDTH),
         TabShape::Bar | TabShape::Chip | TabShape::Row => width,
+    }
+}
+
+/// The line along the foot of a tab, in the color of its tab group.
+fn group_line(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(zoomed(UNDERLINE))
+        .bg(color)
+}
+
+/// The dot of unsaved changes on the corner of a compact pinned tab.
+fn corner_dot(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .top(zoomed(PIN_DOT_INSET))
+        .right(zoomed(PIN_DOT_INSET))
+        .size(zoomed(PIN_DOT))
+        .rounded_full()
+        .bg(color)
+}
+
+/// `hue`, softened while the tab is not the selected one.
+fn quiet_unless(selected: bool, hue: Hsla) -> Hsla {
+    if selected {
+        hue
+    } else {
+        hue.opacity(QUIET_ICON)
+    }
+}
+
+/// The slot at the end of a pinned tab: a pin, or the dot of unsaved changes in `dot` color in
+/// its place. A `pill` has a smaller one.
+fn pin_slot(pill: bool, dot: Option<Hsla>, color: Hsla) -> Div {
+    let slot = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(zoomed(if pill { PILL_SLOT } else { SLOT }));
+    match dot {
+        Some(dot) => slot.child(
+            div()
+                .size(zoomed(if pill { PILL_DOT } else { DOT }))
+                .rounded_full()
+                .bg(dot),
+        ),
+        None => slot.child(
+            Icon::new(IconName::Pin)
+                .with_size(zoomed(PIN_GLYPH))
+                .text_color(color),
+        ),
     }
 }
 

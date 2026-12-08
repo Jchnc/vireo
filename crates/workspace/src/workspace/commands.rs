@@ -10,6 +10,7 @@ use vireo_editor_view::{EditorView, languages};
 use vireo_ui::gpui::{Action, App, Context, Entity, Window};
 
 use super::groups::TabKey;
+use super::pins::Keeping;
 use super::remote::QuickInputHooks;
 use super::{Then, Workspace};
 use crate::actions::{
@@ -61,7 +62,7 @@ use crate::group_actions::{
     AddTabToNewGroup, CloseGroup, FocusGroup1, FocusGroup2, FocusGroup3, FocusNextGroup,
     FocusPreviousGroup, JoinAllGroups, MoveEditorToNextGroup, MoveEditorToPreviousGroup,
     RemoveTabFromGroup, ReopenClosedTab, ReopenSavedGroup, ShowRecentlyClosed, SplitDown,
-    SplitRight, ToggleTabGroup,
+    SplitRight, TogglePinTab, ToggleTabGroup,
 };
 use crate::keybindings::shortcut;
 use crate::quick_input::{QuickInputOptions, QuickItem, items_with_current};
@@ -375,6 +376,7 @@ fn workbench_commands() -> Vec<Command> {
         command!("Tabs: Add to New Group", AddTabToNewGroup),
         command!("Tabs: Remove from Group", RemoveTabFromGroup),
         command!("Tabs: Collapse/Expand Group", ToggleTabGroup),
+        command!("Tabs: Pin/Unpin Tab", TogglePinTab),
         command!("Tabs: Reopen Closed Tab", ReopenClosedTab),
         command!("Tabs: Show Recently Closed…", ShowRecentlyClosed),
         command!("Tabs: Reopen Saved Group…", ReopenSavedGroup),
@@ -958,7 +960,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_all_then(Box::new(|_, _, _| {}), window, cx);
+        self.close_all_keeping(Keeping::Pinned, Box::new(|_, _, _| {}), window, cx);
     }
 
     /// Closes every tab that is not locked, asking once about all that hold unsaved changes,
@@ -969,14 +971,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let unlocked = |key: &TabKey| !self.area.groups.is_locked(key);
+        self.close_all_keeping(Keeping::Locked, then, window, cx);
+    }
+
+    /// Whether closing every tab leaves `key` open, as `keeping` says.
+    fn is_kept(&self, key: &TabKey, keeping: Keeping) -> bool {
+        self.area.groups.is_locked(key)
+            || (keeping == Keeping::Pinned && self.area.groups.is_pinned(key))
+    }
+
+    /// As [`Self::close_all_then`], leaving open the tabs that `keeping` says.
+    fn close_all_keeping(
+        &mut self,
+        keeping: Keeping,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let unlocked = |key: &TabKey| !self.is_kept(key, keeping);
         let requests: Vec<TabKey> = self
             .request_tab_keys()
             .into_iter()
             .chain(self.surface_keys())
             .filter(unlocked)
             .collect();
-        let editors = self.without_locked(self.tabs().cloned().collect());
+        let editors = self.without_kept_by(keeping, self.tabs().cloned().collect());
         let items = self.dirty_of(&editors, &requests, cx);
         self.resolve_unsaved(
             items,
@@ -984,19 +1003,19 @@ impl Workspace {
             cx,
             Box::new(move |this, window, cx| {
                 let batch = this.area.closed.begin();
-                if !this.area.groups.is_locked(&TabKey::Settings) {
+                if !this.is_kept(&TabKey::Settings, keeping) {
                     this.close_settings_in(batch, window, cx);
                 }
-                if !this.area.groups.is_locked(&TabKey::Commits) {
+                if !this.is_kept(&TabKey::Commits, keeping) {
                     this.close_commit_graph_in(batch, window, cx);
                 }
-                if !this.area.groups.is_locked(&TabKey::Shortcuts) {
+                if !this.is_kept(&TabKey::Shortcuts, keeping) {
                     this.close_shortcuts_in(batch, window, cx);
                 }
                 let scratch: Vec<TabKey> = this
                     .scratch_tab_keys()
                     .into_iter()
-                    .filter(|key| !this.area.groups.is_locked(key))
+                    .filter(|key| !this.is_kept(key, keeping))
                     .collect();
                 this.close_scratch_tabs(batch, &scratch, window, cx);
                 this.close_request_tabs(batch, &requests, window, cx);
@@ -1004,14 +1023,14 @@ impl Workspace {
                 let pages: Vec<TabKey> = this
                     .extension_page_keys()
                     .into_iter()
-                    .filter(|key| !this.area.groups.is_locked(key))
+                    .filter(|key| !this.is_kept(key, keeping))
                     .collect();
                 this.close_extension_pages(batch, &pages, window, cx);
                 let browsers: Vec<_> = this
                     .browsers
                     .iter()
                     .map(|tab| TabKey::Browser(tab.view.entity_id()))
-                    .filter(|key| !this.area.groups.is_locked(key))
+                    .filter(|key| !this.is_kept(key, keeping))
                     .collect();
                 this.close_browsers_in(batch, &browsers, window, cx);
                 this.close_editors_in(batch, &editors, window, cx);
@@ -1032,7 +1051,7 @@ impl Workspace {
             .into_iter()
             .filter(|tab| tab != keep)
             .collect();
-        let others = self.without_locked(others);
+        let others = self.without_kept(others);
         self.close_many(others, window, cx);
     }
 
@@ -1049,7 +1068,7 @@ impl Workspace {
             .skip_while(|tab| tab != from)
             .skip(1)
             .collect();
-        let right = self.without_locked(right);
+        let right = self.without_kept(right);
         self.close_many(right, window, cx);
     }
 
@@ -1059,7 +1078,7 @@ impl Workspace {
             .into_iter()
             .filter(|tab| !tab.read(cx).editor().is_dirty())
             .collect();
-        let saved = self.without_locked(saved);
+        let saved = self.without_kept(saved);
         self.close_many(saved, window, cx);
     }
 

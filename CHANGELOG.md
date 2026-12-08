@@ -6,6 +6,13 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+- Links in the text of any file can be followed: with Ctrl (Cmd on macOS) held, web addresses, `file://` and `mailto:` addresses and file paths in comments, strings and Markdown are underlined under the pointer, with the tip Follow link (Ctrl+click), and Ctrl+click opens them the way every link opens (`workbench.open_links`). A path such as `src/main.rs:12:5`, absolute or relative to the open folders or to the document, opens the file at that line and column, and is a link only when the file exists. Ctrl+click off the text of a link still goes to the definition.
+- Tabs can be pinned: Pin Tab and Unpin Tab in the right-click menu of a tab (Pin 3 Tabs for several picked together), Tabs: Pin/Unpin Tab in the command palette and Ctrl+K Ctrl+P. A pinned tab moves to the start of its editor group, shows a pin in place of the close button, and by default is compact, only its icon, with its name in the tip; `workbench.pinned_tab_size` set to `normal` keeps the name. Close Others, Close to the Right, Close Saved and Close All leave pinned tabs open, a pinned tab can be dragged among the pinned ones only and nothing is dropped among them, pinned tabs sit outside tab groups, and pins come back with the session. It works in the strip, with wrapped rows, and in the list of tabs down the side.
+
+### Changed
+- Links in the terminal's output also take `mailto:` addresses, and the detection is shared with the editor in a crate of its own.
+
 ### Fixed
 - Vue and Svelte templates are colored more completely: the brackets of a dynamic argument (`:[name]`) and the quotes of a directive in Vue, and in Svelte `{:else if}`, `{@const}` and the names of snippets, which were left plain or taken for types.
 - Less reads `@{interpolation}` wherever it is written: in strings and `url()`s, as a value, in property names, in ids (`#@{id}`), in attribute selectors and after `&` (`&-@{state}`), and colors it as a variable. It also reads the format function `%("%d", @a)`, groups with a sign such as `-(@gap / 2)`, and a last declaration with an interpolated name, which were errors that spoiled the colors after them.

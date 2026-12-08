@@ -48,9 +48,9 @@ use crate::file_icons;
 use crate::group::{Axis, Entry, Group, GroupId, TabGroupId};
 use crate::group_actions::SplitRight;
 use crate::keybindings::with_shortcut;
-use crate::settings::{self, TabStyle};
+use crate::settings::{self, PinnedTabSize, TabStyle};
 use crate::workspace::{TabKey, Workspace, file_name, is_dirty, open_on_double_click};
-use vireo_ui::list::{TabItem, TabShape};
+use vireo_ui::list::{Pin, TabItem, TabShape, compact_width};
 use vireo_ui::menu::ContextMenuExt as _;
 use vireo_ui::top_bar;
 use vireo_ui::zoom::{crisp, hairline, zoomed};
@@ -126,6 +126,8 @@ struct Styling {
     size: Option<f32>,
     /// Whether its name does not fit in that width.
     cut: bool,
+    /// How it is drawn when it is pinned.
+    pin: Option<Pin>,
 }
 
 /// A tab of an editor, with what its label and look depend on.
@@ -311,22 +313,7 @@ fn tab_child(
     let color = tab_group
         .and_then(|id| data.tab_groups.get(id))
         .map(|tab_group| palette::color(tab_group.color, look.dark));
-    let styling = Styling {
-        marked: workspace.is_marked(key),
-        picked_up: workspace.is_picked_up(key),
-        underline: color.filter(|_| !listed && look.metrics.mark == Mark::Underline),
-        width: workspace
-            .tab_strip(group)
-            .and_then(|strip| strip.tab_width(index)),
-        shape: if listed {
-            TabShape::Row
-        } else {
-            look.style.shape()
-        },
-        focused: look.focused,
-        size: plan.size(index),
-        cut: plan.is_cut(index),
-    };
+    let styling = tab_styling(workspace, (data, index), (plan, look), color, cx);
     let is_active = index == data.active;
     let carried = workspace.drag_keys(key);
     let element = match &sources.editors[index] {
@@ -367,6 +354,7 @@ fn tab_child(
             index,
             group: tab_group,
         };
+        let element = before_unpinned(element, data, index, true);
         let card = tab_group.zip(color).map(|(id, color)| side::Card {
             capsule: Capsule::card(look.track, color),
             last: data
@@ -386,6 +374,7 @@ fn tab_child(
         None => Seat::Outside,
     };
     let capsule = color.map(|color| Capsule::new(look.track, color));
+    let element = before_unpinned(element, data, index, false);
     let element = match look.metrics.mark {
         Mark::Underline => element,
         Mark::Capsule => frame_element(
@@ -405,6 +394,85 @@ fn tab_child(
             group: tab_group,
         },
     )
+}
+
+/// How the tab at `index` of `data` is drawn, in the `color` of its tab group when it has one.
+fn tab_styling(
+    workspace: &Workspace,
+    (data, index): (&Group<TabKey>, usize),
+    (plan, look): (&Plan, Look),
+    color: Option<Hsla>,
+    cx: &App,
+) -> Styling {
+    let (group, key) = (data.id, data.tabs[index]);
+    let listed = look.axis == Axis::Vertical;
+    let pin = pin_of(data, index, look, cx);
+    let compact = pin == Some(Pin::Compact);
+    let shape = if listed {
+        TabShape::Row
+    } else {
+        look.style.shape()
+    };
+    Styling {
+        marked: workspace.is_marked(key),
+        picked_up: workspace.is_picked_up(key),
+        underline: color.filter(|_| !listed && look.metrics.mark == Mark::Underline),
+        width: workspace
+            .tab_strip(group)
+            .and_then(|strip| strip.tab_width(index)),
+        shape,
+        focused: look.focused,
+        size: if compact {
+            Some(compact_width(shape))
+        } else {
+            plan.size(index)
+        },
+        // A compact tab shows no name, so its tip always says it.
+        cut: compact || plan.is_cut(index),
+        pin,
+    }
+}
+
+/// How the tab at `index` of `data` is drawn when it is pinned: with its name in a list down the
+/// side and with the setting on `normal`, as its icon alone otherwise.
+fn pin_of(data: &Group<TabKey>, index: usize, look: Look, cx: &App) -> Option<Pin> {
+    if !data.is_pinned(index) {
+        return None;
+    }
+    let full =
+        look.axis == Axis::Vertical || settings::pinned_tab_size(cx) == PinnedTabSize::Normal;
+    Some(if full { Pin::Full } else { Pin::Compact })
+}
+
+/// The room after the last pinned tab, which sets the pinned ones apart from the rest.
+const PINNED_GAP: f32 = 6.0;
+
+/// `element`, the tab at `index` of `data`, with room after it when it is the last pinned tab and
+/// others follow, down the list when `listed` and along the strip otherwise.
+fn before_unpinned(
+    element: AnyElement,
+    data: &Group<TabKey>,
+    index: usize,
+    listed: bool,
+) -> AnyElement {
+    if index + 1 != data.pinned_len() || data.pinned_len() == data.tabs.len() {
+        return element;
+    }
+    if listed {
+        div()
+            .w_full()
+            .pb(zoomed(PINNED_GAP))
+            .child(element)
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .mr(zoomed(PINNED_GAP))
+            .child(element)
+            .into_any_element()
+    }
 }
 
 /// The tab strip of `group` with the buttons for its active tab. With
@@ -440,7 +508,12 @@ pub(crate) fn render(
     // A strip that wraps has its rows as far apart as they are tall.
     let pitch = plan.row().map(|row| crisp(row).as_f32());
     if let Some(strip) = strip {
-        strip.set_layout(Axis::Horizontal, kinds, data.tabs.len(), pitch);
+        strip.set_layout(
+            Axis::Horizontal,
+            kinds,
+            (data.tabs.len(), data.pinned_len()),
+            pitch,
+        );
         strip.clamp();
         if strip.reveal(data.active) | strip.autoscroll() {
             cx.notify();
@@ -986,6 +1059,7 @@ fn apply(tab: TabItem, styling: Styling, icon: Option<FileIcon>, full: &SharedSt
         .marked(styling.marked)
         .underline(styling.underline)
         .width(styling.size)
+        .pinned(styling.pin)
         .when(styling.cut, |tab| tab.tip(full.clone()))
         .when_some(icon, TabItem::file_icon)
         .when(styling.picked_up, |tab| tab.opacity(PICKED_UP_OPACITY))
@@ -1027,8 +1101,11 @@ fn tab_name(
 /// one, in the hue of its language; with them off only pills have, and the
 /// same one everywhere, as they did before there were file icons.
 fn tab_icon(icon: FileIcon, generic: Lucide, styling: Styling, cx: &App) -> Option<FileIcon> {
-    (settings::file_icons(cx) || matches!(styling.shape, TabShape::Pill | TabShape::Row))
-        .then(|| file_icons::shown(icon, generic, cx))
+    // A compact pinned tab is its icon, so it has one whatever else is set.
+    (settings::file_icons(cx)
+        || matches!(styling.shape, TabShape::Pill | TabShape::Row)
+        || styling.pin == Some(Pin::Compact))
+    .then(|| file_icons::shown(icon, generic, cx))
 }
 
 /// Makes the preview that follows the pointer while a tab is dragged, and

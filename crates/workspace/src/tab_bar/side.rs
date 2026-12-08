@@ -154,7 +154,12 @@ pub(crate) fn render(
         strip_children(workspace, group, (&sources, &plan), look, cx);
     let strip = workspace.tab_strip(group);
     if let Some(strip) = strip {
-        strip.set_layout(Axis::Vertical, kinds, data.tabs.len(), None);
+        strip.set_layout(
+            Axis::Vertical,
+            kinds,
+            (data.tabs.len(), data.pinned_len()),
+            None,
+        );
         strip.clamp();
         if strip.reveal(data.active) | strip.autoscroll() {
             cx.notify();

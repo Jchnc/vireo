@@ -296,6 +296,21 @@ impl Element for EditorElement {
             })
             .collect()
         });
+        let link_tips = window.with_content_mask(Some(mask), |window| {
+            let tip = format!("Follow link ({}+click)", vireo_ui::PRIMARY_KEY);
+            let tips = frame.annotations.links.iter().enumerate();
+            tips.map(|(index, area)| {
+                tip_over(
+                    "editor-link",
+                    index,
+                    (*area, Tip::new(tip.clone())),
+                    window,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>()
+        });
+        frame.hint_tips.extend(link_tips);
         window.with_content_mask(Some(mask), |window| {
             frame.annotations.chips.prepaint_tips(window, cx);
         });
@@ -514,6 +529,7 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
             },
         );
     }
+    paint_links(&frame.annotations, window);
     frame.folds.paint_pills(line_height, window, cx);
     if let Some(ghost) = &frame.ghost {
         paint_line(&ghost.line, ghost.origin, line_height, window, cx);
@@ -533,6 +549,21 @@ fn paint_text_layer(frame: &Frame, window: &mut Window, cx: &mut App) {
     }
     for (origin, glyph) in &frame.cursor_glyphs {
         paint_line(glyph, *origin, line_height, window, cx);
+    }
+}
+
+/// The straight line under the link the pointer is on.
+fn paint_links(annotations: &Annotations, window: &mut Window) {
+    for bounds in &annotations.links {
+        window.paint_underline(
+            point(bounds.left(), bounds.bottom() - px(UNDERLINE_INSET - 1.0)),
+            bounds.size.width,
+            &UnderlineStyle {
+                color: Some(annotations.link_color),
+                thickness: px(1.0),
+                wavy: false,
+            },
+        );
     }
 }
 
@@ -816,6 +847,8 @@ impl EditorView {
     fn text_cursor(&self) -> CursorStyle {
         if self.hover_bar.is_some() {
             CursorStyle::Arrow
+        } else if self.links.hovered.is_some() {
+            CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
         }
@@ -1082,6 +1115,13 @@ impl EditorView {
                 .into_iter()
                 .flat_map(|range| self.range_boxes(range, rows, shaped, grid))
                 .collect(),
+            links: self
+                .links
+                .hovered
+                .as_ref()
+                .map(|link| self.range_boxes(link.range.clone(), rows, shaped, grid))
+                .unwrap_or_default(),
+            link_color: Hsla::from(color(colors.accent)),
             hint_color: Hsla::from(color(colors.text_muted)).opacity(HINT_OPACITY),
             occurrence_color: Hsla::from(color(colors.text_muted)).opacity(0.18),
             match_color: Hsla::from(color(colors.accent)).opacity(0.22),
@@ -1825,6 +1865,9 @@ struct Annotations {
     placeholders: Vec<Bounds<Pixels>>,
     /// The chips, whose backgrounds go under the text and icons over it.
     chips: ChipMarks,
+    /// The link the pointer is on, with Ctrl held, one box for each row it covers.
+    links: Vec<Bounds<Pixels>>,
+    link_color: Hsla,
     /// Backgrounds of inlay hints, drawn under the text.
     hints: Vec<Bounds<Pixels>>,
     /// The backgrounds of those that show their label shortened, with all of

@@ -667,7 +667,7 @@ impl Workspace {
 
     /// The tabs a command applies to: those picked together, or the tab
     /// showing in the focused group.
-    fn command_tabs(&self) -> Vec<TabKey> {
+    pub(super) fn command_tabs(&self) -> Vec<TabKey> {
         self.area
             .groups
             .focused_group()
