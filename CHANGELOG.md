@@ -6,8 +6,19 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A connection can be shown as JSON text and edited there: the New and Edit Connection card has a Form and JSON switch in its heading, the text and the fields read and write the same connection both ways, and what is wrong with the text is said with its line and column. Testing the connection works from either view. A password or a key passphrase is never in the text, which says `<stored in keychain>` in its place; one written there goes to the keychain when the connection is saved or tested and is taken out of the text.
+- A window on a saved connection can be given a color, which is kept with the connection: the pill beside the folder's name in the title bar and the Window Accent menu work for a folder on a host as they do for one on this computer.
+
+### Changed
+
+- The New and Edit Connection card is laid out in sections that fit without scrolling: Connection (name, type, host and port on one row, user), Sign in (only the fields of the method chosen, with the password and passphrase shown on request), Folder to open, and a folded Advanced section for jump hosts, group, color and notes. What is wrong with a field is said under it as soon as it has been looked at, and what Test Connection finds is shown in the same strip as its button.
+- Changing the folder to open of a connection that is open in the window now opens that folder over the same connection, without connecting again, and keeps the open files. Changing how the machine is reached (host, port, user, sign-in, jump hosts or type) offers to reconnect.
+
 ### Fixed
 
+- The pill that adds a color to a window no longer disappears when the pointer moves toward it: it shows while the pointer is anywhere on the folder's name or on the pill, and stays a moment after, so it can be reached. It was drawn outside the name and shown only while the pointer was on the name itself. It now appears in windows on a host too.
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
 
 ## [1.1.0] - 2026-12-03
