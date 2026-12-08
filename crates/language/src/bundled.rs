@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use crate::{
+    bundled_more as more,
     language::DOTENV,
     spec::{Grammar, LanguageSpec, Queries, Source},
 };
@@ -56,7 +57,7 @@ impl Def {
                     .map(Source::Static)
                     .collect(),
                 injections: self.injections.map(Source::Static).into_iter().collect(),
-                ..Queries::default()
+                ..more::extra(self.name)
             },
             typing: None,
             hidden: self.hidden,
@@ -67,12 +68,17 @@ impl Def {
 /// The description of every bundled language, in the order of
 /// [`crate::LanguageRegistry::names`].
 pub(crate) fn specs() -> Vec<LanguageSpec> {
-    DEFS.iter().map(Def::spec).collect()
+    all().map(Def::spec).collect()
+}
+
+/// Every definition, the first table's and the further ones, in the order of names.
+fn all() -> impl Iterator<Item = &'static Def> {
+    DEFS.iter().chain(more::DEFS)
 }
 
 /// The name of the bundled language that `name` is the name or an alias of, ignoring case.
 pub(crate) fn find(name: &str) -> Option<&'static str> {
-    DEFS.iter()
+    all()
         .find(|def| {
             def.name.eq_ignore_ascii_case(name)
                 || def
@@ -368,8 +374,7 @@ static DEFS: &[Def] = &[
     Def {
         name: "HTML",
         aliases: &["htm"],
-        // Components of Vue and Svelte are HTML with a script and a style in it.
-        extensions: &["html", "htm", "vue", "svelte"],
+        extensions: &["html", "htm"],
         file_names: &[],
         interpreters: &[],
         line_comment: None,

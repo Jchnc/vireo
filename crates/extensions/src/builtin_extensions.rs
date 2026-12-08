@@ -120,6 +120,13 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         &["C", "C++"],
     ),
     languages(
+        "vireo.csharp",
+        "C#",
+        "Recognizes C# files and scripts and colors them as the C# grammar reads them, with an \
+         outline of their namespaces, types and members.",
+        &["C#"],
+    ),
+    languages(
         "vireo.config",
         "Configuration Files",
         "Recognizes .env, .ini, .properties, .gitignore, .gitattributes and CODEOWNERS files and \
@@ -132,6 +139,13 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
             "Git Attributes",
             "CODEOWNERS",
         ],
+    ),
+    languages(
+        "vireo.dart",
+        "Dart",
+        "Recognizes Dart files and colors them as the Dart grammar reads them, with the code in \
+         their strings, and an outline of their classes and functions.",
+        &["Dart"],
     ),
     languages(
         "vireo.docker",
@@ -191,10 +205,31 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         &["Markdown", "Markdown Inline"],
     ),
     languages(
+        "vireo.php",
+        "PHP",
+        "Recognizes PHP files and scripts and colors them, with the HTML around their tags and \
+         the code in their heredocs colored as the languages they are written in.",
+        &["PHP"],
+    ),
+    languages(
+        "vireo.powershell",
+        "PowerShell",
+        "Recognizes PowerShell scripts, modules and manifests and colors them, with an outline of \
+         their functions and classes.",
+        &["PowerShell"],
+    ),
+    languages(
         "vireo.python",
         "Python",
         "Recognizes Python files and scripts and colors them as the Python grammar reads them.",
         &["Python"],
+    ),
+    languages(
+        "vireo.ruby",
+        "Ruby",
+        "Recognizes Ruby files, Rakefiles and Gemfiles and colors them as the Ruby grammar reads \
+         them, with indentation that follows their blocks.",
+        &["Ruby"],
     ),
     languages(
         "vireo.rust",
@@ -209,16 +244,37 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         &["Bash"],
     ),
     languages(
+        "vireo.sql",
+        "SQL",
+        "Recognizes SQL files and colors them, with an outline of the tables, views and functions \
+         they create.",
+        &["SQL"],
+    ),
+    languages(
+        "vireo.swift",
+        "Swift",
+        "Recognizes Swift files and scripts and colors them as the Swift grammar reads them, with \
+         an outline of their types and functions.",
+        &["Swift"],
+    ),
+    languages(
         "vireo.toml",
         "TOML",
         "Recognizes TOML files, Cargo.lock among them, and colors them.",
         &["TOML"],
     ),
     languages(
+        "vireo.components",
+        "Vue and Svelte",
+        "Recognizes Vue and Svelte components and colors their templates and blocks, with the \
+         scripts and styles inside them colored as the languages they are written in.",
+        &["Vue", "Svelte"],
+    ),
+    languages(
         "vireo.web",
         "HTML and CSS",
-        "Recognizes HTML, Vue and Svelte files and stylesheets, and colors them, with the \
-         scripts and styles inside pages colored as the languages they are written in.",
+        "Recognizes HTML files and stylesheets, and colors them, with the scripts and \
+         styles inside pages colored as the languages they are written in.",
         &["HTML", "CSS"],
     ),
     languages(
@@ -510,7 +566,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(crate::PREFERENCES_FILE);
         let mut preferences = Preferences::default();
-        preferences.set_enabled("vireo.php", false);
+        preferences.set_enabled("vireo.cobol", false);
         preferences.set_enabled("vireo.python", false);
         preferences.set_enabled("acme.words", false);
         preferences.save(&path).expect("saves");

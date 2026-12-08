@@ -1,0 +1,13 @@
+(namespace_declaration name: (_) @name) @item.namespace
+(file_scoped_namespace_declaration name: (_) @name) @item.namespace
+(class_declaration name: (identifier) @name) @item.class
+(struct_declaration name: (identifier) @name) @item.struct
+(record_declaration name: (identifier) @name) @item.class
+(interface_declaration name: (identifier) @name) @item.interface
+(enum_declaration name: (identifier) @name) @item.enum
+(enum_member_declaration name: (identifier) @name) @item.enum-member
+(delegate_declaration name: (identifier) @name) @item.function
+(method_declaration name: (identifier) @name) @item.method
+(constructor_declaration name: (identifier) @name) @item.constructor
+(property_declaration name: (identifier) @name) @item.property
+(local_function_statement name: (identifier) @name) @item.function

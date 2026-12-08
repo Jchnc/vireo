@@ -133,7 +133,9 @@ pub struct OutlineItem {
 /// The items `query` selects in `tree`, in the order they appear in the text;
 /// an item comes right after the one that holds it.
 pub(crate) fn items(query: &OutlineQuery, tree: &ts::Tree, rope: &Rope) -> Vec<OutlineItem> {
-    let mut found: Vec<OutlineItem> = Vec::new();
+    // The items with the pattern that found each: of two patterns that find the same node, the
+    // one written first says what it is, which lets a general pattern follow a special one.
+    let mut found: Vec<(usize, OutlineItem)> = Vec::new();
     let mut cursor = ts::QueryCursor::new();
     let mut matches = cursor.matches(&query.query, tree.root_node(), RopeText(rope));
     while let Some(m) = matches.next() {
@@ -170,17 +172,26 @@ pub(crate) fn items(query: &OutlineQuery, tree: &ts::Tree, rope: &Rope) -> Vec<O
                 .collect::<Vec<_>>()
                 .join(" "),
         };
-        if name.trim().is_empty() || found.iter().any(|item| item.scope == scope) {
+        if name.trim().is_empty() {
             continue;
         }
-        found.push(OutlineItem {
+        let item = OutlineItem {
             name,
             kind,
             scope,
             name_range: first.byte_range(),
             depth: 0,
-        });
+        };
+        match found.iter_mut().find(|(_, held)| held.scope == item.scope) {
+            Some((pattern, held)) if m.pattern_index < *pattern => {
+                *pattern = m.pattern_index;
+                *held = item;
+            }
+            Some(_) => {}
+            None => found.push((m.pattern_index, item)),
+        }
     }
+    let mut found: Vec<OutlineItem> = found.into_iter().map(|(_, item)| item).collect();
     found.sort_by_key(|item| (item.scope.start, Reverse(item.scope.end)));
     let mut open: Vec<usize> = Vec::new();
     for item in &mut found {

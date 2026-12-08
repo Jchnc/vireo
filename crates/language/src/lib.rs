@@ -6,6 +6,7 @@
 //! [`highlights`](Syntax::highlights) for the visible byte range.
 
 mod bundled;
+mod bundled_more;
 mod check;
 mod comment_tags;
 mod docs;
@@ -14,6 +15,7 @@ mod expand;
 mod folds;
 mod highlight;
 mod indents;
+mod keywords;
 mod language;
 mod outline;
 mod problems;
@@ -31,6 +33,7 @@ pub use docs::{Documentation, SYMBOL_LINK};
 pub use dotenv::{Secret, secrets};
 pub use folds::{FoldKind, FoldRange, from_indentation, normalize};
 pub use highlight::{Highlight, HighlightSpan};
+pub use keywords::keywords;
 pub use language::{Language, LanguageError};
 pub use outline::{OutlineItem, OutlineKind};
 pub use problems::{LoadProblem, ProblemKind, set_problem_sink};
