@@ -11318,6 +11318,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vireo-emmet"
+version = "1.2.0"
+dependencies = [
+ "vireo-language",
+]
+
+[[package]]
 name = "vireo-explain"
 version = "1.2.0"
 dependencies = [

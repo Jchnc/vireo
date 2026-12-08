@@ -17,6 +17,7 @@ vireo-cli = { path = "crates/cli" }
 vireo-dap = { path = "crates/dap" }
 vireo-editor-core = { path = "crates/editor-core" }
 vireo-editor-view = { path = "crates/editor-view" }
+vireo-emmet = { path = "crates/emmet" }
 vireo-explain = { path = "crates/explain" }
 vireo-extensions = { path = "crates/extensions" }
 vireo-format = { path = "crates/format" }
