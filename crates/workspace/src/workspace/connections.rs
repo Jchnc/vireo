@@ -8,8 +8,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use vireo_fs::Fs;
 use vireo_remote::{
-    ConnectOptions, Connection, Prompts, Quiet, RemoteFs, SavedAnswers, Session, Tint, reconnect,
+    ConnectOptions, Connection, LiveChange, Prompts, Quiet, RemoteFs, RemoteGit, SavedAnswers,
+    Session, Tint, reconnect,
 };
 use vireo_ui::confirm::{Kind, Prompt, confirm};
 use vireo_ui::gpui::component::WindowExt as _;
@@ -41,6 +43,9 @@ pub(super) struct RemoteState {
     failed: HashMap<String, String>,
     /// The connections of the window that were lost and are being tried again.
     retrying: Vec<Retrying>,
+    /// The connections that are being made again after a change of how they reach the machine,
+    /// whose new folder is opened once they are back.
+    folder_pending: HashSet<String>,
     _events: Subscription,
 }
 
@@ -95,6 +100,18 @@ struct OpenRemote {
     folder: String,
 }
 
+/// The folder of the host to switch to when a connection is set to open `connection.folder`
+/// there and the window shows `current`; `None` when it shows that one already. `home` is the
+/// home folder of the host, which an empty folder and `~` stand for.
+fn folder_to_follow(connection: &Connection, home: &str, current: &str) -> Option<String> {
+    let wanted = connection.folder_on(home);
+    let plain = |path: &str| -> String {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.is_empty() { "/" } else { trimmed }.to_owned()
+    };
+    (plain(&wanted) != plain(current)).then_some(wanted)
+}
+
 /// Whether `path` is inside one of the folders `roots`.
 fn is_under_any(path: &std::path::Path, roots: &[std::path::PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
@@ -127,6 +144,7 @@ impl Workspace {
             connecting: HashSet::new(),
             failed: HashMap::new(),
             retrying: Vec::new(),
+            folder_pending: HashSet::new(),
             _events: events,
         }
     }
@@ -239,7 +257,7 @@ impl Workspace {
         } else {
             user
         };
-        let editing = connection.is_some();
+        let before = connection.clone();
         let form = Form {
             connection: connection.or(prefilled),
             saved: all,
@@ -252,7 +270,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.keep_connection(outcome, editing, window, cx);
+                this.keep_connection(outcome, before, window, cx);
             });
         })
         .detach();
@@ -262,7 +280,7 @@ impl Workspace {
     fn keep_connection(
         &mut self,
         outcome: connection_form::Outcome,
-        editing: bool,
+        before: Option<Connection>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -272,7 +290,7 @@ impl Workspace {
             passphrase,
         } = outcome;
         let saved_id = saved::change(|saved| {
-            if editing && saved.replace(connection.clone()) {
+            if before.is_some() && saved.replace(connection.clone()) {
                 connection.id.clone()
             } else {
                 connection.id.clear();
@@ -284,6 +302,7 @@ impl Workspace {
             return;
         };
         connection.id = id;
+        let kept = connection.clone();
         cx.background_spawn(async move {
             let result = saved::vault().apply(
                 &connection,
@@ -296,6 +315,156 @@ impl Workspace {
         })
         .detach();
         self.connections_changed(cx);
+        if let Some(before) = before {
+            self.follow_edit(&before, &kept, window, cx);
+        }
+    }
+
+    /// The connection `before` was saved as `after` while a folder of this window is open on it:
+    /// a new folder is opened over the session it has, and a change of how the machine is
+    /// reached is offered to be followed by connecting again, since the session in use is still
+    /// the old one.
+    fn follow_edit(
+        &mut self,
+        before: &Connection,
+        after: &Connection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_connected_to(&after.id) {
+            return;
+        }
+        match before.live_change(after) {
+            LiveChange::None => {}
+            LiveChange::Folder => self.follow_folder_of(&after.id, window, cx),
+            LiveChange::Reconnect => {
+                let id = after.id.clone();
+                let folder_changed = !before.same_folder(after);
+                let answer = confirm(
+                    window,
+                    cx,
+                    Prompt::new(format!("Reconnect to {}?", after.name))
+                        .message(
+                            "How to reach this machine was changed, and the window is still \
+                             connected the old way. Reconnecting keeps the files and tabs as \
+                             they are.",
+                        )
+                        .primary("Reconnect")
+                        .cancel("Later"),
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    if !answer.await.accepted() {
+                        return;
+                    }
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if folder_changed {
+                            this.remote.folder_pending.insert(id.clone());
+                        }
+                        this.reconnect_saved(&id, window, cx);
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Opens the new folder of the connection `id` if it was waiting for the connection to be
+    /// made again.
+    pub(super) fn follow_pending_folder(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.folder_pending.contains(id) {
+            self.follow_folder_of(id, window, cx);
+        }
+    }
+
+    /// Opens the folder that the saved connection `id` is set to now in the window that has it
+    /// open, in place of the one it shows, without connecting again: the session, the open
+    /// files and the rest of the window carry on.
+    pub(super) fn follow_folder_of(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote.folder_pending.remove(id);
+        let Some(connection) = saved::with(|saved| saved.get(id).cloned()) else {
+            return;
+        };
+        let Some(open) = self.remotes().into_iter().find(|open| {
+            open.connection.as_deref() == Some(id) && open.fs.session().is_connected()
+        }) else {
+            return;
+        };
+        let current_root = open.fs.to_local(&open.folder);
+        let session = open.fs.session().clone();
+        let fs = open.fs.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let home = session.home_dir().await.unwrap_or_else(|_| "/".to_owned());
+            let Some(path) = folder_to_follow(&connection, &home, &open.folder) else {
+                return;
+            };
+            let root = fs.to_local(&path);
+            let problem = match fs.metadata(&root).await {
+                Ok(metadata) if metadata.kind == vireo_fs::FileKind::Dir => None,
+                Ok(_) => Some(format!("{path} on {} is a file, not a folder.", open.label)),
+                Err(err) => Some(format!("Could not open {path} on {}: {err}.", open.label)),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(problem) = problem {
+                    notify(window, cx, &problem);
+                    return;
+                }
+                this.swap_remote_folder(&current_root, &root, &fs, &connection.id, window, cx);
+                notify(window, cx, &format!("Opened {path} on {}.", open.label));
+            });
+        })
+        .detach();
+    }
+
+    /// Puts the folder `root` of the host `fs` is on in the place of the folder `old`, which is
+    /// of the same connection. The other folders of the window and every open tab stay.
+    fn swap_remote_folder(
+        &mut self,
+        old: &std::path::Path,
+        root: &std::path::Path,
+        fs: &RemoteFs,
+        connection: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.projects.iter().position(|project| project.root == old) else {
+            // The folder was closed while the new one was looked up.
+            return;
+        };
+        let git = RemoteGit::new(fs.session().clone());
+        let source = ProjectSource::Remote {
+            fs_root: fs.root().to_path_buf(),
+            sftp: fs.clone(),
+            fs: Arc::new(fs.clone()) as Arc<dyn Fs>,
+            label: fs.session().host().alias.clone(),
+            connection: Some(connection.to_owned()),
+            _git: vireo_git::register(git.root().to_path_buf(), Arc::new(git)),
+        };
+        if at == 0 {
+            self.change_nav_folder(Some(root), cx);
+        }
+        self.push_project(root.to_path_buf(), None, source, window, cx);
+        let last = self.projects.len() - 1;
+        self.projects.swap(at, last);
+        let Some(removed) = self.projects.pop() else {
+            return;
+        };
+        self.stop_tasks_in(&removed.root, cx);
+        if self.focused_root.as_ref() == Some(&removed.root) {
+            self.focused_root = Some(root.to_path_buf());
+        }
+        self.roots_changed(super::folders::RootsChange::Replaced, window, cx);
+        self.remote_projects_changed(cx);
+        self.resume_offline_tabs(window, cx);
     }
 
     /// Asks whether to delete the connection `id`, and deletes it, and what is kept for it in the
@@ -351,11 +520,16 @@ impl Workspace {
                     self.remote.failed.remove(id);
                     self.remote.connecting.insert(id.to_owned());
                 }
-                Attempted::Connected | Attempted::Dropped => {
+                Attempted::Connected => {
                     self.remote.connecting.remove(id);
+                }
+                Attempted::Dropped => {
+                    self.remote.connecting.remove(id);
+                    self.remote.folder_pending.remove(id);
                 }
                 Attempted::Failed(message) => {
                     self.remote.connecting.remove(id);
+                    self.remote.folder_pending.remove(id);
                     self.remote.failed.insert(id.to_owned(), message);
                 }
             }
@@ -573,6 +747,8 @@ impl Workspace {
 
     /// Tells the Remote view how the connections stand, and to list them again.
     pub(super) fn sync_remote(&mut self, cx: &mut Context<Self>) {
+        // The color of a window on a host is kept with its connection, which may have changed.
+        self.refresh_connection_accent();
         let mut live: HashMap<String, Live> = HashMap::new();
         for id in &self.remote.connecting {
             live.insert(id.clone(), Live::Connecting);
@@ -834,5 +1010,43 @@ mod tests {
         let near = PathBuf::from(format!("{}2", box_root.display())).join("a.rs");
         assert!(!is_under_any(&near, &roots));
         assert!(!is_under_any(&box_root, &[]));
+    }
+
+    fn on_folder(folder: &str) -> Connection {
+        Connection {
+            folder: folder.into(),
+            ..Connection::default()
+        }
+    }
+
+    #[test]
+    fn a_connection_set_to_another_folder_is_followed_there() {
+        let (home, shown) = ("/home/ana", "/home/ana");
+        assert_eq!(
+            folder_to_follow(&on_folder("/srv/app"), home, shown).as_deref(),
+            Some("/srv/app")
+        );
+        // `~` and a path under it are read as the host's home.
+        assert_eq!(
+            folder_to_follow(&on_folder("~/work"), home, shown).as_deref(),
+            Some("/home/ana/work")
+        );
+        // Back to the home folder, left empty.
+        assert_eq!(
+            folder_to_follow(&on_folder(""), home, "/srv/app").as_deref(),
+            Some("/home/ana")
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_shown_already_is_not_opened_again() {
+        let home = "/home/ana";
+        assert_eq!(folder_to_follow(&on_folder(""), home, home), None);
+        assert_eq!(folder_to_follow(&on_folder("~"), home, "/home/ana/"), None);
+        assert_eq!(
+            folder_to_follow(&on_folder("/srv/app/"), home, "/srv/app"),
+            None
+        );
+        assert_eq!(folder_to_follow(&on_folder("/"), home, "/"), None);
     }
 }

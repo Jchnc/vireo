@@ -490,6 +490,9 @@ impl Workspace {
     ) {
         if let Next::Rejoin(lost) = next {
             self.rejoin(lost, &session, window, cx);
+            if let Some(connection) = connection {
+                self.follow_pending_folder(&connection.id, window, cx);
+            }
             return;
         }
         // Told when this connection ends, which is not the case for one that took the place of
