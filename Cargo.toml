@@ -1,4 +1,4 @@
-[workspace]
+﻿[workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
 # Third-party crates kept here with fixes of ours; see each one's README.
@@ -45,7 +45,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 criterion = { version = "0.8.2", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 toml = "1.2.2"
 schemars = "1.2.3"
 notify = "9.0.0"

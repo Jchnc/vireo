@@ -43,6 +43,10 @@ Release notes on GitHub come from the section of the version in this file.
 - The pill that adds a color to a window no longer disappears when the pointer moves toward it: it shows while the pointer is anywhere on the folder's name or on the pill, and stays a moment after, so it can be reached. It was drawn outside the name and shown only while the pointer was on the name itself. It now appears in windows on a host too.
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
 
+### Security
+
+- `serde_json` is 1.0.157 and Wasmtime 48.0.11, which close RUSTSEC-2026-0649, -0650 and -0659 in reading JSON and RUSTSEC-2026-0633 to -0637 and the other advisories of Wasmtime and Cranelift that the language packs' runtime was open to.
+
 ## [1.1.0] - 2026-12-03
 
 More themes and tabs that fit the way you work: GitHub, High Contrast, Catppuccin, One and Dracula, tab sizing and tabs on several rows, a tab bar that lines up with the sidebar, what Vireo ships listed as built-in extensions, and a `vireo` command that answers in a terminal on Windows.
