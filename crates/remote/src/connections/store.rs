@@ -210,6 +210,16 @@ impl Connections {
         }
     }
 
+    /// Sets the accent of the windows that have the connection open, as the setting of that
+    /// name writes it; empty takes it off. Whether the connection is saved.
+    pub fn set_accent(&mut self, id: &str, accent: &str) -> bool {
+        let Some(connection) = self.entries.iter_mut().find(|own| own.id == id) else {
+            return false;
+        };
+        accent.trim().clone_into(&mut connection.accent);
+        true
+    }
+
     /// Flips whether the connection is a favorite; the new state.
     pub fn toggle_favorite(&mut self, id: &str) -> Option<bool> {
         let connection = self.entries.iter_mut().find(|own| own.id == id)?;
@@ -416,6 +426,21 @@ mod tests {
         assert!(saved.remove(&id).is_some());
         assert!(saved.remove(&id).is_none());
         assert_eq!(saved.all().len(), 2);
+    }
+
+    #[test]
+    fn the_accent_of_a_connection_is_kept_with_it_and_left_out_of_the_file_when_empty() {
+        let mut saved = Connections::default();
+        let id = saved.insert(named("Box"));
+        assert!(!saved.to_json().expect("writes").contains("accent"));
+        assert!(saved.set_accent(&id, " #5b8def "));
+        assert_eq!(saved.get(&id).map(|c| c.accent.as_str()), Some("#5b8def"));
+        let text = saved.to_json().expect("writes");
+        let again = Connections::parse(&text).expect("reads").connections;
+        assert_eq!(again.get(&id).map(|c| c.accent.as_str()), Some("#5b8def"));
+        assert!(saved.set_accent(&id, ""));
+        assert!(!saved.to_json().expect("writes").contains("accent"));
+        assert!(!saved.set_accent("missing", "auto"));
     }
 
     #[test]

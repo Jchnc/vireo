@@ -9,6 +9,7 @@
 mod check;
 mod draft;
 pub mod exchange;
+mod json;
 mod model;
 pub mod reconnect;
 mod secrets;
@@ -16,7 +17,8 @@ mod store;
 
 pub use check::{FolderCheck, Programs, Report, check, explain};
 pub use draft::{AuthChoice, Draft, Field, MAX_JUMPS, MAX_LABEL, Problem};
-pub use model::{Auth, Connection, ConnectionKind, DEFAULT_PORT, Tint};
+pub use json::{JsonProblem, JsonRead, JsonSecrets, KEPT_IN_KEYCHAIN};
+pub use model::{Auth, Connection, ConnectionKind, DEFAULT_PORT, LiveChange, Tint};
 pub use secrets::{SECRET_SERVICE, SavedAnswers, Secret, Vault};
 pub use store::{
     Connections, FORMAT_VERSION, LoadError, Loaded, RECENT_LIMIT, Section, SectionKind,
