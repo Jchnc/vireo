@@ -21,7 +21,8 @@ use vireo_ui::gpui::{
 use vireo_ui::{OnLink, popup_scrollbar};
 
 pub(crate) use self::content::Content;
-pub(crate) use self::render::{Painter, Tone, explain_index, fix_index};
+use self::render::FOOTER_HEIGHT;
+pub(crate) use self::render::{DEFINITION_TARGET, Painter, Tone, explain_index, fix_index};
 use crate::actions::{
     CollapseSelections, Copy as CopyAction, End, Home, MoveDown, MoveUp, PageDown, PageUp,
     ShowHover,
@@ -49,25 +50,30 @@ struct Local {
 }
 
 impl Local {
-    /// The signature and the documentation.
+    /// The signature, and the documentation under it when there is any.
     fn content(&self) -> Content {
         let docs = &self.docs;
-        Content::parse(&format!(
-            "```{}
-{}
-```
-
----
-
-{}",
-            self.language, docs.signature, docs.markdown
-        ))
+        let mut text = format!("```{}\n{}\n```", self.language, docs.signature);
+        if !docs.markdown.is_empty() {
+            text.push_str("\n\n---\n\n");
+            text.push_str(&docs.markdown);
+        }
+        Content::parse(&text)
     }
 
     /// The documentation alone.
     fn prose(&self) -> Content {
         Content::parse(&self.docs.markdown)
     }
+}
+
+/// Where the hovered symbol is defined, which the foot of the popup offers to go to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// What the place is called, such as `src/main.ts:12`.
+    pub(crate) label: String,
+    /// The link that opens it.
+    pub(crate) target: String,
 }
 
 pub(crate) struct Hover {
@@ -78,6 +84,8 @@ pub(crate) struct Hover {
     range: Range<usize>,
     diagnostics: Vec<Diagnostic>,
     content: Content,
+    /// Where the symbol is defined, when it is somewhere else than here.
+    definition: Option<Place>,
     local: Option<Local>,
     /// The source of the definition, while Ctrl is held.
     peek: Option<Content>,
@@ -303,14 +311,11 @@ impl EditorView {
         {
             return None;
         }
-        let diagnostic = self
-            .features
-            .current(&buffer)
-            .iter()
-            .find(|diagnostic| diagnostic.range.start <= offset && offset < diagnostic.range.end)
-            .map(|diagnostic| diagnostic.range.clone());
-        let word = self.word_at(offset);
-        diagnostic.or((!word.is_empty()).then_some(word))
+        target_at(
+            self.word_at(offset),
+            self.features.current(&buffer).iter(),
+            offset,
+        )
     }
 
     fn open_hover(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
@@ -343,6 +348,7 @@ impl EditorView {
             range: range.clone(),
             diagnostics,
             content: Content::default(),
+            definition: None,
             local,
             peek: None,
             peeked: false,
@@ -394,6 +400,8 @@ impl EditorView {
         }
         let mut content = Content::parse_with(text, &resolve);
         if content.is_empty() {
+            // An answer that says nothing is no answer.
+            self.hover_unanswered(offset, cx);
             return;
         }
         if !content.has_docs()
@@ -405,9 +413,11 @@ impl EditorView {
         cx.notify();
     }
 
-    /// The hover requested at `offset` got no answer: the popup shows what
-    /// the source documents, if anything.
+    /// The hover requested at `offset` got no answer, or is still waiting for
+    /// one: the popup shows what the source says about the word, if anything,
+    /// until an answer replaces it.
     pub fn hover_unanswered(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let place = self.local_place(offset);
         if let Some(hover) = self.features.hover.hover.as_mut()
             && hover.range.start <= offset
             && offset <= hover.range.end
@@ -415,7 +425,34 @@ impl EditorView {
             && let Some(local) = &hover.local
         {
             hover.content = local.content();
+            hover.definition = hover.definition.take().or(place);
             cx.notify();
+        }
+    }
+
+    /// Where the word at `offset` is defined in this file, unless that is
+    /// the word itself.
+    fn local_place(&self, offset: usize) -> Option<Place> {
+        let at = self.local_definition(offset)?;
+        let word = self.word_at(offset);
+        if word.contains(&at) {
+            return None;
+        }
+        let line = self.editor.buffer().offset_to_point(at).row + 1;
+        Some(Place {
+            label: format!("line {line}"),
+            target: format!("{SYMBOL_LINK}{at}"),
+        })
+    }
+
+    /// Tells the popup requested at `offset` where the symbol is defined, to
+    /// be offered at its foot.
+    pub fn show_hover_definition(&mut self, offset: usize, label: String, target: String) {
+        if let Some(hover) = self.features.hover.hover.as_mut()
+            && hover.range.start <= offset
+            && offset <= hover.range.end
+        {
+            hover.definition = Some(Place { label, target });
         }
     }
 
@@ -558,6 +595,19 @@ impl EditorView {
             }
             return;
         }
+        if target == DEFINITION_TARGET {
+            let offset = self
+                .features
+                .hover
+                .hover
+                .as_ref()
+                .map(|hover| hover.range.start);
+            self.dismiss_popups(cx);
+            if let Some(offset) = offset {
+                cx.emit(EditorEvent::DefinitionRequested { offset });
+            }
+            return;
+        }
         let explained = explain_index(target).and_then(|index| hovered(self, index));
         self.dismiss_popups(cx);
         if let Some(diagnostic) = explained {
@@ -599,11 +649,15 @@ impl EditorView {
                 let _ = view.update(cx, |this, cx| this.open_link(target, window, cx));
             }
         });
-        let sections = Painter::new("hover-text", self.code_font(cx), on_link, cx).sections(
-            &hover.diagnostics,
-            &hover.shown_content(),
-            cx,
-        );
+        let painter = Painter::new("hover-text", self.code_font(cx), on_link, cx);
+        let sections = painter.sections(&hover.diagnostics, &hover.shown_content(), cx);
+        // A popup that says nothing else has no use for a way out of it.
+        let footer = hover
+            .definition
+            .as_ref()
+            .filter(|_| !sections.is_empty())
+            .map(|place| painter.definition_footer(place));
+        let scroll_height = POPUP_MAX_HEIGHT - 2.0 - footer.as_ref().map_or(0.0, |_| FOOTER_HEIGHT);
         let focus = self
             .features
             .hover
@@ -647,23 +701,28 @@ impl EditorView {
                         }
                     }))
                     .child(probe)
-                    .child(popup_scrollbar(
-                        ("hover-bar", serial),
-                        &self.features.hover.scroll,
-                    ))
                     .child(
                         div()
-                            .id(("hover-scroll", serial))
-                            .track_scroll(&self.features.hover.scroll)
-                            .overflow_y_scroll()
-                            .max_h(zoomed(POPUP_MAX_HEIGHT - 2.0))
-                            .px(zoomed(12.0))
-                            .py(zoomed(10.0))
-                            .flex()
-                            .flex_col()
-                            .gap(zoomed(8.0))
-                            .children(sections),
-                    ),
+                            .relative()
+                            .child(popup_scrollbar(
+                                ("hover-bar", serial),
+                                &self.features.hover.scroll,
+                            ))
+                            .child(
+                                div()
+                                    .id(("hover-scroll", serial))
+                                    .track_scroll(&self.features.hover.scroll)
+                                    .overflow_y_scroll()
+                                    .max_h(zoomed(scroll_height))
+                                    .px(zoomed(12.0))
+                                    .py(zoomed(10.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(zoomed(8.0))
+                                    .children(sections),
+                            ),
+                    )
+                    .children(footer),
                 ("hover-in", serial),
                 cx,
             ),
@@ -671,6 +730,25 @@ impl EditorView {
         .with_priority(1)
         .into_any_element()
     }
+}
+
+/// What a hover at `offset` is about: the `word` there, or the diagnostic over it where there is
+/// no word.
+///
+/// The word is what a server is asked about even where a diagnostic spans more than that word:
+/// asked about the start of a long one, the server would describe another symbol than the one
+/// hovered.
+fn target_at<'a>(
+    word: Range<usize>,
+    mut diagnostics: impl Iterator<Item = &'a Diagnostic>,
+    offset: usize,
+) -> Option<Range<usize>> {
+    if !word.is_empty() {
+        return Some(word);
+    }
+    diagnostics
+        .find(|diagnostic| diagnostic.range.start <= offset && offset < diagnostic.range.end)
+        .map(|diagnostic| diagnostic.range.clone())
 }
 
 /// Whether a key pressed in the popup is for the text instead: the popup
@@ -768,6 +846,66 @@ mod tests {
     }
 
     #[test]
+    fn a_declaration_without_docs_shows_its_signature_alone() {
+        let mut bare = local();
+        bare.docs.markdown.clear();
+        let content = bare.content();
+        assert_eq!(content.blocks.len(), 1);
+        assert!(matches!(
+            &content.blocks[0],
+            Block::Code { code, .. } if code == "export const f = (a: string) =>"
+        ));
+        assert!(!content.has_docs());
+        // With nothing to add under a server's signature either.
+        assert!(bare.prose().is_empty());
+    }
+
+    #[test]
+    fn what_typescript_language_server_answers_reads_as_a_signature_and_its_docs() {
+        // As the server wrote it, with no divider between the signature and the prose.
+        let text = "```typescript\nconst residentialTypes: readonly [\"apartment\", \"house\"]\n```\nThe types people live in, in the order they are listed.";
+        let content = Content::parse(text);
+        assert!(content.has_docs());
+        assert!(matches!(
+            &content.blocks[0],
+            Block::Code { language, code, .. }
+                if language.as_deref() == Some("typescript") && code.starts_with("const residentialTypes:")
+        ));
+        assert!(matches!(content.blocks[1], Block::Rule { .. }));
+        // A signature with no prose has none of the divider.
+        let bare = Content::parse("```typescript\nconst tenures: readonly [\"freehold\"]\n```");
+        assert_eq!(bare.blocks.len(), 1);
+        assert!(!bare.has_docs());
+    }
+
+    fn diagnostic(range: Range<usize>) -> Diagnostic {
+        Diagnostic {
+            range,
+            severity: crate::features::Severity::Error,
+            message: "does not satisfy the constraint".to_owned(),
+            source: None,
+            code: None,
+            code_url: None,
+            details: crate::features::DiagnosticDetails::default(),
+        }
+    }
+
+    #[test]
+    fn a_word_inside_a_long_diagnostic_is_what_is_hovered() {
+        // A diagnostic over a whole statement, with the pointer on `Tenure` inside it.
+        let long = diagnostic(0..60);
+        assert_eq!(target_at(30..36, [&long].into_iter(), 32), Some(30..36));
+    }
+
+    #[test]
+    fn a_diagnostic_stands_for_text_that_is_no_word() {
+        let on_space = diagnostic(10..14);
+        assert_eq!(target_at(12..12, [&on_space].into_iter(), 12), Some(10..14));
+        assert_eq!(target_at(12..12, [&on_space].into_iter(), 20), None);
+        assert_eq!(target_at(12..12, std::iter::empty(), 12), None);
+    }
+
+    #[test]
     fn the_prose_alone_has_no_signature() {
         let prose = local().prose();
         assert!(prose.has_docs());
@@ -786,7 +924,8 @@ mod tests {
         served.append(local().prose());
         assert!(served.has_docs());
         assert!(matches!(served.blocks[1], Block::Rule { .. }));
-        assert_eq!(served.blocks.len(), 4);
+        // The signature, a divider, the sentence, the heading of the parameters and their list.
+        assert_eq!(served.blocks.len(), 5);
     }
 
     #[test]

@@ -33,7 +33,7 @@ impl Content {
         let Document { mut blocks } = vireo_markdown::parse(&format!(
             "
 {}",
-            resolve_references(text, resolve)
+            resolve_references(&structure_tags(text), resolve)
         ));
         let path = take_path(&mut blocks);
         let footer = take_footer(&mut blocks);
@@ -166,6 +166,140 @@ pub(super) fn message_inline(message: &str) -> Inline {
         }
     }
     out
+}
+
+/// The tag a documentation line starts with, and what follows it: `*@param* `a` — one`, the way
+/// servers and the source's own comments write it, or a bare `@param a - one`.
+fn tag_of(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    let (tag, rest) = if let Some(starred) = line.strip_prefix("*@") {
+        starred.split_once('*')?
+    } else {
+        let bare = line.strip_prefix('@')?;
+        bare.split_once(char::is_whitespace).unwrap_or((bare, ""))
+    };
+    (!tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphabetic())).then_some((tag, rest))
+}
+
+/// What a tag's description says, without the dash that joins it to the name before.
+fn described(rest: &str) -> &str {
+    let rest = rest.trim();
+    ["\u{2014}", "\u{2013}", "-"]
+        .iter()
+        .find_map(|dash| rest.strip_prefix(dash))
+        .unwrap_or(rest)
+        .trim()
+}
+
+/// A parameter or exception as a list item: `a — what it is`, with the name as code.
+fn named_item(rest: &str) -> String {
+    let rest = rest.trim();
+    if rest.starts_with('`') || rest.is_empty() {
+        return format!("- {rest}");
+    }
+    let (name, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let tail = described(tail);
+    if tail.is_empty() {
+        format!("- `{name}`")
+    } else {
+        format!("- `{name}` \u{2014} {tail}")
+    }
+}
+
+/// Sets out the tags of a doc comment, which a server writes as lines of
+/// text: the parameters as a list under their own heading, what is returned
+/// and thrown, examples and what is deprecated, each where it can be found
+/// at a glance. Code blocks are left as they are.
+fn structure_tags(text: &str) -> String {
+    #[derive(PartialEq, Clone, Copy)]
+    enum Section {
+        Params,
+        Returns,
+        Throws,
+        Example,
+        See,
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut fenced = false;
+    let mut section: Option<Section> = None;
+    let mut found = false;
+    let apart = |out: &mut Vec<String>| {
+        if out.last().is_some_and(|last| !last.is_empty()) {
+            out.push(String::new());
+        }
+    };
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            out.push(line.to_owned());
+            continue;
+        }
+        let tag = if fenced { None } else { tag_of(line) };
+        let Some((tag, rest)) = tag else {
+            if !fenced && !line.trim().is_empty() {
+                section = None;
+            }
+            out.push(line.to_owned());
+            continue;
+        };
+        let wanted = match tag {
+            "param" | "arg" | "argument" => Some(Section::Params),
+            "returns" | "return" => Some(Section::Returns),
+            "throws" | "exception" => Some(Section::Throws),
+            "example" => Some(Section::Example),
+            "see" => Some(Section::See),
+            "deprecated" => None,
+            _ => {
+                out.push(line.to_owned());
+                continue;
+            }
+        };
+        found = true;
+        let Some(wanted) = wanted else {
+            apart(&mut out);
+            out.push("> [!WARNING]".to_owned());
+            let reason = described(rest);
+            out.push(if reason.is_empty() {
+                "> Deprecated".to_owned()
+            } else {
+                format!("> Deprecated \u{2014} {reason}")
+            });
+            out.push(String::new());
+            section = None;
+            continue;
+        };
+        if section != Some(wanted) {
+            apart(&mut out);
+            out.push(
+                match wanted {
+                    Section::Params => "##### Parameters",
+                    Section::Returns => "##### Returns",
+                    Section::Throws => "##### Throws",
+                    Section::Example => "##### Example",
+                    Section::See => "##### See also",
+                }
+                .to_owned(),
+            );
+            out.push(String::new());
+            section = Some(wanted);
+        }
+        match wanted {
+            Section::Params | Section::Throws => out.push(named_item(rest)),
+            Section::See => out.push(format!("- {}", rest.trim())),
+            Section::Returns | Section::Example => {
+                let said = described(rest);
+                if !said.is_empty() {
+                    out.push(said.to_owned());
+                    out.push(String::new());
+                }
+            }
+        }
+    }
+    if !found {
+        return text.to_owned();
+    }
+    out.join("\n")
 }
 
 /// Turns the rustdoc references `[`Vec`]` that a server left unresolved into
@@ -366,17 +500,108 @@ note: see x"
             paragraph_text(&content.blocks[2]),
             "A request's address as logs show it."
         );
-        let texts: Vec<&str> = content
+        // The parameters are a list under their heading; what is returned follows under its own.
+        assert_eq!(headings(&content), ["Parameters", "Returns"]);
+        let items = list_items(&content);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0], "url \u{2014} the address as received");
+        assert_eq!(
+            paragraph_text(content.blocks.last().expect("a block")),
+            "the address that is safe to log"
+        );
+    }
+
+    fn headings(content: &Content) -> Vec<&str> {
+        content
             .blocks
             .iter()
             .filter_map(|block| match block {
-                Block::Paragraph { content, .. } => Some(content.text.as_str()),
+                Block::Heading { content, .. } => Some(content.text.as_str()),
                 _ => None,
             })
-            .collect();
-        assert_eq!(texts.len(), 3);
-        assert!(texts[1].starts_with("@param url"), "{texts:?}");
-        assert!(texts[2].starts_with("@returns"), "{texts:?}");
+            .collect()
+    }
+
+    /// The text of every item of the lists, first paragraphs only.
+    fn list_items(content: &Content) -> Vec<String> {
+        content
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::List { items, .. } => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|item| match item.blocks.first() {
+                Some(Block::Paragraph { content, .. }) => Some(content.text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pyright_docstring_indents_are_spaces_not_entities() {
+        // As pyright writes a docstring with an `Args:` section.
+        let text = "```python\n(function) def add(\n    a: int,\n    b: int\n) -> int\n```\n---\nAdds two numbers.\nArgs:  \n&nbsp;&nbsp;&nbsp;&nbsp;a: the first  \n&nbsp;&nbsp;&nbsp;&nbsp;b: the second";
+        let content = Content::parse(text);
+        let Some(Block::Paragraph { content, .. }) = content.blocks.last() else {
+            panic!("a paragraph of docs");
+        };
+        assert!(!content.text.contains("&nbsp;"), "{:?}", content.text);
+        assert!(content.text.contains("a: the first"), "{:?}", content.text);
+    }
+
+    #[test]
+    fn jsdoc_tags_are_set_out_as_sections() {
+        // As typescript-language-server writes a function's tags.
+        let text = "```typescript\nfunction add(a: number, b: number): number\n```\nAdds two numbers.\n\n*@param* `a` \u{2014} the first  \n*@param* `b` \u{2014} the second  \n*@returns* \u{2014} their sum  \n*@example*  \n```typescript\nadd(1, 2);\n```";
+        let content = Content::parse(text);
+        assert_eq!(headings(&content), ["Parameters", "Returns", "Example"]);
+        assert_eq!(
+            list_items(&content),
+            ["a \u{2014} the first", "b \u{2014} the second"]
+        );
+        // The example keeps its code, which is not taken for tags.
+        assert!(
+            content
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Code { code, .. } if code == "add(1, 2);"))
+        );
+    }
+
+    #[test]
+    fn bare_tags_and_deprecations_are_set_out_too() {
+        let content = Content::parse(
+            "Old.\n\n@param a - the first\n@throws RangeError when empty\n@deprecated use plus\n@see plus",
+        );
+        assert_eq!(headings(&content), ["Parameters", "Throws", "See also"]);
+        assert_eq!(
+            list_items(&content),
+            [
+                "a \u{2014} the first".to_owned(),
+                "RangeError \u{2014} when empty".to_owned(),
+                "plus".to_owned()
+            ]
+        );
+        assert!(content.blocks.iter().any(|block| matches!(
+            block,
+            Block::Quote { alert: Some(kind), .. } if kind == "warning"
+        )));
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_tag_stays_as_it_is() {
+        for text in [
+            "Install @types/node first.",
+            "@babel/core is needed.",
+            "an @unknown tag",
+        ] {
+            assert_eq!(structure_tags(text), text);
+        }
+        // Inside code nothing is a tag.
+        let code = "```ts\n@param x\n```";
+        assert_eq!(structure_tags(code), code);
     }
 
     #[test]
@@ -422,7 +647,7 @@ note: see x"
     fn docs_from_the_source_go_under_a_signature_without_any() {
         let mut content = Content::parse("```typescript\nconst x: number\n```");
         content.append(Content::parse("A number.\n\n*@param* `a` \u{2014} one"));
-        assert_eq!(content.blocks.len(), 4);
+        assert_eq!(content.blocks.len(), 5);
         assert!(is_rule(&content.blocks[1]));
         assert_eq!(paragraph_text(&content.blocks[2]), "A number.");
         assert!(content.has_docs());

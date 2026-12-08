@@ -6,7 +6,21 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The popup of a hover offers to go to the definition at its foot: a button, Go to definition, and the place it leads to, such as `src/lib.ts:12`, which is a link of its own. A language server tells where the symbol is defined, and without one the popup finds it in the same file when it can. A word on its own declaration is offered nothing.
+- A hover sets out the tags of a documentation comment: the parameters as a list under their own heading, what is returned and thrown, `@see`, an example with its code, and a note that the symbol is deprecated. It does for what a language server writes as for the comments of the file itself.
+
+### Changed
+
+- A hover without a language server, or one that does not answer, now shows every declaration of the file, not only those with a comment above them: the declaration itself, without its documentation. A list, an object or a call that goes on over several lines is shown as its first line closed off, `export const kinds = [ … ]`, in place of a line that breaks off.
+- While a language server is still loading, the hover popup opens after a moment with what the source says and is filled in by the server's answer when it comes.
+
 ### Fixed
+
+- A hover asked of rust-analyzer while it was indexing, or just after a keystroke, showed nothing: the server answers such a request that its text changed, which Vireo took for no answer. It asks again a few times now.
+- The hover of a word inside a long diagnostic described the first word of the diagnostic. It describes the word under the pointer.
+- A hover whose answer was empty no longer leaves the popup blank when the source has something to say.
 
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
 

@@ -7,14 +7,17 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
+use std::future::Future;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use futures::future::{Either, select};
 use ropey::Rope;
 use vireo_editor_view::{Diagnostic, DiagnosticDetails, EditorView, Severity};
 use vireo_extensions::{Provided, ProviderKind, Query};
@@ -22,12 +25,12 @@ use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
 use vireo_lsp::safe::{self, Plan as SafePlan, Surroundings};
 use vireo_lsp::toolchain::{self, Toolchain};
 use vireo_lsp::{
-    LanguageServer, Launcher, LocalLauncher, PositionEncoding, ServerEvent, ServerOptions,
-    ServerRegistry, hover_markdown, install_hint, offset_from_lsp, path_from_uri,
+    LanguageServer, Launcher, LocalLauncher, LspError, PositionEncoding, ServerEvent,
+    ServerOptions, ServerRegistry, hover_markdown, install_hint, offset_from_lsp, path_from_uri,
 };
 use vireo_remote::{RemoteFs, RemoteLauncher};
 use vireo_ui::gpui::component::WindowExt as _;
-use vireo_ui::gpui::{App, Context, Entity, EntityId, Task, Window};
+use vireo_ui::gpui::{App, BackgroundExecutor, Context, Entity, EntityId, Task, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
@@ -38,6 +41,28 @@ use super::{extension_schema, luau};
 use crate::actions::RestartLanguageServers;
 use crate::tasks::matcher;
 use crate::tasks::merge::{self, notes};
+
+/// What a hover asked of a language server: the answers to wait for and what it takes to ask again.
+struct Asked {
+    first: Pin<Box<dyn Future<Output = Result<Option<lsp_types::Hover>, LspError>> + Send>>,
+    definition: Pin<Box<dyn Future<Output = Result<Vec<lsp_types::Location>, LspError>> + Send>>,
+    server: Arc<LanguageServer>,
+    path: PathBuf,
+    rope: Rope,
+    point: vireo_editor_core::Point,
+}
+
+/// How many times a hover is asked again of a server that said its answer went stale, and how
+/// long it is given before each.
+const STALE_RETRIES: usize = 4;
+const STALE_RETRY: Duration = Duration::from_millis(150);
+
+/// How long a hover may wait for its server before the popup shows what the source says.
+const SLOW_HOVER: Duration = Duration::from_millis(400);
+
+/// How much longer than the hover itself a definition is waited for, so that the popup opens
+/// with its foot in place instead of growing it later.
+const DEFINITION_WAIT: Duration = Duration::from_millis(150);
 
 /// Text versions kept per document so late diagnostics can be placed on
 /// the text they were computed for.
@@ -954,25 +979,60 @@ impl Workspace {
             editor.update(cx, |view, cx| view.hover_unanswered(offset, cx));
             return;
         }
-        let request = server.map(|(path, server)| {
+        // Where the symbol is defined is asked together with what it is, so the popup can offer
+        // the way there the moment it opens.
+        let current = editor.read(cx).path().map(Path::to_path_buf);
+        let root = current
+            .as_deref()
+            .and_then(|path| self.root_for(path))
+            .map(Path::to_path_buf);
+        let asked = server.map(|(path, server)| {
             let buffer = editor.read(cx).editor().buffer();
-            server.hover(&path, buffer.rope(), buffer.offset_to_point(offset))
+            let point = buffer.offset_to_point(offset);
+            let rope = buffer.rope().clone();
+            Asked {
+                first: Box::pin(server.hover(&path, &rope, point)),
+                definition: Box::pin(server.definition(&path, &rope, point)),
+                server,
+                path,
+                rope,
+                point,
+            }
         });
         let editor = editor.clone();
         cx.spawn_in(window, async move |_, cx| {
-            // A server that has nothing to say, or fails, leaves the popup to what the source
-            // itself documents.
-            let grace = request.is_some().then_some(GRACE);
-            let from_server = match request {
-                Some(request) => request
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|hover| hover_markdown(hover.contents)),
+            let grace = asked.is_some().then_some(GRACE);
+            let executor = cx.background_executor().clone();
+            let answered = match asked {
+                Some(asked) => Some(
+                    asked
+                        .answer(&executor, || {
+                            editor.update(cx, |view, cx| view.hover_unanswered(offset, cx));
+                        })
+                        .await,
+                ),
                 None => None,
             };
             let collected = Round::gather(round, grace, cx.background_executor()).await;
             editor.update(cx, |view, cx| {
+                let (from_server, offer) = match answered {
+                    Some(answered) => {
+                        let offer = answered.place.and_then(|location| {
+                            let rope = view.editor().buffer().rope().clone();
+                            let own = (current.as_deref()
+                                == path_from_uri(&location.uri).as_deref())
+                            .then(|| {
+                                lsp_range_to_offsets(&rope, location.range, answered.encoding)
+                            });
+                            definition_offer(&location, own, offset, root.as_deref())
+                        });
+                        (answered.text, offer)
+                    }
+                    None => (None, None),
+                };
+                if let Some((label, target)) = offer {
+                    view.show_hover_definition(offset, label, target);
+                }
                 let provided = collected.into_answers(cx);
                 let parts = from_server
                     .into_iter()
@@ -1739,6 +1799,93 @@ fn shown_place(place: &notes::Place, root: Option<&Path>) -> String {
     )
 }
 
+/// How the popup of a hover at `offset` names the definition at `location` and the link that opens
+/// it: the file as it is shown elsewhere, from `root` when it is inside it, and the line. `own` is
+/// where the definition is in the text hovered, when it is in that file, and a word is not
+/// offered its own declaration.
+fn definition_offer(
+    location: &lsp_types::Location,
+    own: Option<Range<usize>>,
+    offset: usize,
+    root: Option<&Path>,
+) -> Option<(String, String)> {
+    if own.is_some_and(|own| own.start <= offset && offset <= own.end) {
+        return None;
+    }
+    let target = path_from_uri(&location.uri)?;
+    let start = location.range.start;
+    Some((
+        format!(
+            "{}:{}",
+            shown_path(&target.to_string_lossy(), root),
+            start.line + 1
+        ),
+        format!(
+            "{}#L{},{}",
+            target.display(),
+            start.line + 1,
+            start.character + 1
+        ),
+    ))
+}
+
+/// What the language server said of a hover.
+struct Answered {
+    /// The Markdown of its hover, when it had any.
+    text: Option<String>,
+    /// Where it said the symbol is defined.
+    place: Option<lsp_types::Location>,
+    /// In which unit it counts columns.
+    encoding: PositionEncoding,
+}
+
+impl Asked {
+    /// Waits for the server's answers. `slow` runs when the hover is late, so that the popup can
+    /// show what the source says meanwhile.
+    async fn answer(self, executor: &BackgroundExecutor, slow: impl FnOnce()) -> Answered {
+        let encoding = self.server.position_encoding();
+        let (definition, hover) = (self.definition, self.first);
+        let mut answering = Box::pin(async {
+            let mut answer = hover.await;
+            // A server that asks for the request again, as rust-analyzer does while it indexes,
+            // is asked again.
+            for _ in 0..STALE_RETRIES {
+                if !answer.as_ref().is_err_and(LspError::is_stale) {
+                    break;
+                }
+                executor.timer(STALE_RETRY).await;
+                answer = self.server.hover(&self.path, &self.rope, self.point).await;
+            }
+            answer
+        });
+        let answer = match select(&mut answering, executor.timer(SLOW_HOVER)).await {
+            Either::Left((answer, _)) => answer,
+            Either::Right(((), _)) => {
+                slow();
+                answering.await
+            }
+        };
+        // A server that has nothing to say, or fails, leaves the popup to what the source itself
+        // documents.
+        let text = match answer {
+            Ok(hover) => hover.map(|hover| hover_markdown(hover.contents)),
+            Err(error) => {
+                tracing::debug!(%error, "the language server could not hover");
+                None
+            }
+        };
+        let place = match select(definition, executor.timer(DEFINITION_WAIT)).await {
+            Either::Left((Ok(found), _)) => found.into_iter().next(),
+            _ => None,
+        };
+        Answered {
+            text,
+            place,
+            encoding,
+        }
+    }
+}
+
 /// `place` as the editor lists it under a diagnostic, linking to where it is.
 fn related_place(place: &notes::Place, root: Option<&Path>) -> vireo_editor_view::RelatedPlace {
     vireo_editor_view::RelatedPlace {
@@ -1870,6 +2017,49 @@ fn with_contribution(
         language: contribution.language.clone(),
         language_id,
         servers,
+    }
+}
+
+#[cfg(test)]
+mod hover_offer_tests {
+    use std::path::Path;
+
+    use vireo_lsp::lsp_types::{Location, Position, Range as LspRange};
+    use vireo_lsp::uri_from_path;
+
+    use super::definition_offer;
+
+    fn location(path: &Path, line: u32, character: u32) -> Location {
+        let position = Position { line, character };
+        Location {
+            uri: uri_from_path(path).expect("a uri"),
+            range: LspRange {
+                start: position,
+                end: position,
+            },
+        }
+    }
+
+    #[test]
+    fn a_definition_is_named_by_its_file_and_line_from_the_folder() {
+        let root = std::env::temp_dir().join("hover-offer");
+        let path = root.join("src").join("lib.ts");
+        let (label, target) =
+            definition_offer(&location(&path, 11, 4), None, 5, Some(&root)).expect("an offer");
+        let shown = Path::new("src").join("lib.ts");
+        assert_eq!(label, format!("{}:12", shown.display()));
+        assert_eq!(target, format!("{}#L12,5", path.display()));
+    }
+
+    #[test]
+    fn a_word_is_not_offered_its_own_declaration() {
+        let path = std::env::temp_dir().join("hover-offer").join("a.ts");
+        let at = location(&path, 0, 13);
+        // The declaration spans the offsets 13 to 22 of the text, and the pointer is on it.
+        assert_eq!(definition_offer(&at, Some(13..22), 15, None), None);
+        assert_eq!(definition_offer(&at, Some(13..22), 22, None), None);
+        // A use further down is offered it.
+        assert!(definition_offer(&at, Some(13..22), 80, None).is_some());
     }
 }
 

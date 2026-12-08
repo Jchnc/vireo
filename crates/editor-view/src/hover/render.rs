@@ -16,6 +16,7 @@ use vireo_ui::gpui::{
 };
 use vireo_ui::{ActiveVireoTheme as _, OnLink, SelectableText, color};
 
+use super::Place;
 use super::content::{Content, message_inline};
 use crate::features::{Diagnostic, RelatedPlace, Severity, code_highlights};
 use vireo_ui::zoom::zoomed;
@@ -30,6 +31,16 @@ const GAP: f32 = 8.0;
 /// Starts the target of the link that asks to explain a diagnostic of the popup, followed by the
 /// diagnostic's index among them.
 const EXPLAIN_TARGET: &str = "vireo-explain:";
+
+/// Height of the foot of the popup, which holds the way to the definition.
+pub(crate) const FOOTER_HEIGHT: f32 = 34.0;
+
+/// The target of the button that goes to where the hovered symbol is defined.
+pub(crate) const DEFINITION_TARGET: &str = "vireo-definition:";
+
+/// Where the button that goes to the definition keeps its id, clear of the ids of the diagnostics'
+/// buttons.
+const DEFINITION_CHIP: usize = 900_000;
 
 /// The index of the diagnostic that the link `target` asks to explain.
 pub(crate) fn explain_index(target: &str) -> Option<usize> {
@@ -196,6 +207,38 @@ impl Painter {
             spaced.push(section);
         }
         spaced
+    }
+
+    /// The foot of the popup, which stays in view while the rest scrolls: a way
+    /// to go to where the symbol is defined, with the place named.
+    pub(crate) fn definition_footer(&self, place: &Place) -> AnyElement {
+        let links = [(
+            0..place.label.len(),
+            SharedString::from(place.target.clone()),
+        )];
+        div()
+            .flex_none()
+            .h(zoomed(FOOTER_HEIGHT))
+            .px(zoomed(12.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(zoomed(12.0))
+            .border_t_1()
+            .border_color(self.border)
+            .child(self.chip(
+                (self.scope, DEFINITION_CHIP),
+                Lucide::CornerDownRight,
+                "Go to definition",
+                DEFINITION_TARGET.to_owned(),
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_x_hidden()
+                    .child(self.linked_line(&place.label, &links)),
+            )
+            .into_any_element()
     }
 
     fn push_group(out: &mut Vec<AnyElement>, group: Vec<AnyElement>) {
