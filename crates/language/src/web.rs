@@ -144,6 +144,78 @@ pub fn complete(
     found
 }
 
+/// How markup is read, to tell where it may be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flavor {
+    /// HTML, and the templates of pages: `<style>` holds a stylesheet and `<script>` holds none.
+    Html,
+    /// XML, which has no stylesheets in it.
+    Xml,
+}
+
+/// Where in a document an abbreviation may be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Among the elements of a document.
+    Markup,
+    /// Where a declaration may start: `statement` is the byte where the statement under the
+    /// cursor begins.
+    Declaration {
+        /// The language of the stylesheet.
+        dialect: Dialect,
+        /// Where the statement begins.
+        statement: usize,
+    },
+}
+
+/// What may be written at `offset` of `text`, read as markup of the `flavor`: elements in the
+/// text between them, and declarations in a `<style>` element. Not in a tag, in the value of an
+/// attribute, in a comment, in a script or in a `<style>` outside a block of declarations.
+pub fn markup_scope(flavor: Flavor, text: &str, offset: usize) -> Option<Scope> {
+    let offset = floor_boundary(text, offset);
+    match (flavor, html::spot(&text[..offset])) {
+        (_, html::Spot::Text) => Some(Scope::Markup),
+        (Flavor::Html, html::Spot::Style(start)) => {
+            let scope = stylesheet_scope(Dialect::Css, &text[start..], offset - start)?;
+            match scope {
+                Scope::Declaration { dialect, statement } => Some(Scope::Declaration {
+                    dialect,
+                    statement: statement + start,
+                }),
+                Scope::Markup => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Where a declaration may be written at `offset` of `text`, a stylesheet of `dialect`.
+pub fn stylesheet_scope(dialect: Dialect, text: &str, offset: usize) -> Option<Scope> {
+    let offset = floor_boundary(text, offset);
+    css::declaration_start(dialect, text, offset)
+        .map(|statement| Scope::Declaration { dialect, statement })
+}
+
+/// The largest offset up to `offset` that `text` has a character boundary at.
+fn floor_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+/// The keywords that the CSS property `name` takes, in the order its table lists them, or `None`
+/// when `name` is not a property.
+pub fn property_keywords(name: &str) -> Option<Vec<&'static str>> {
+    css::property_keywords(name)
+}
+
+/// Whether `word` is the name of a color in CSS, such as `tomato`, `transparent` or `currentcolor`.
+pub fn is_color_keyword(word: &str) -> bool {
+    words(css_data::COLORS).any(|color| color == word)
+}
+
 /// The byte where the run of name characters that ends at `end` begins.
 fn word_start(text: &str, end: usize) -> usize {
     let head = &text[..end];

@@ -241,6 +241,20 @@ fn tables() -> &'static Tables {
     })
 }
 
+/// The keywords that the property `name` takes, in the order of the table, or `None` for a name
+/// that is not a property.
+pub(super) fn property_keywords(name: &str) -> Option<Vec<&'static str>> {
+    let property = tables().properties.get(name)?;
+    Some(
+        property
+            .words
+            .iter()
+            .filter(|(_, kind)| *kind == Kind::Value)
+            .map(|(word, _)| word.as_str())
+            .collect(),
+    )
+}
+
 // ---- the names the document defines ----
 
 struct Names {
@@ -418,8 +432,17 @@ pub(super) fn complete(
         offset,
         trigger,
     };
-    let head = &text[..offset];
-    let (scan, in_block) = if dialect == Dialect::Sass {
+    let (scan, in_block) = read(dialect, &text[..offset]);
+    if scan.inside != Inside::Code {
+        return Vec::new();
+    }
+    request.statement(&scan, in_block)
+}
+
+/// Reads `head`, the text before the cursor, and tells whether the cursor is in a block that
+/// holds declarations.
+fn read(dialect: Dialect, head: &str) -> (Scan, bool) {
+    if dialect == Dialect::Sass {
         // The indented syntax has no braces: a line is a statement, and a line that is
         // indented is in a block.
         let line = head.rfind('\n').map_or(0, |at| at + 1);
@@ -437,11 +460,15 @@ pub(super) fn complete(
             Some(block) => scan.blocks.len() > 1 || !holds_rules(&block.prelude),
         };
         (scan, in_block)
-    };
-    if scan.inside != Inside::Code {
-        return Vec::new();
     }
-    request.statement(&scan, in_block)
+}
+
+/// Where the statement that the cursor is in starts, when the cursor is in a block of
+/// declarations, outside of comments, strings and parentheses: where a declaration may be
+/// written.
+pub(super) fn declaration_start(dialect: Dialect, text: &str, offset: usize) -> Option<usize> {
+    let (scan, in_block) = read(dialect, &text[..offset]);
+    (in_block && scan.inside == Inside::Code && scan.parens.is_empty()).then_some(scan.start)
 }
 
 /// Whether `text` is the name of a property: letters, digits and hyphens, or a custom property.

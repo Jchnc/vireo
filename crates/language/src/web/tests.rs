@@ -602,3 +602,93 @@ fn an_offset_inside_a_character_does_not_panic() {
     let _ = complete(Dialect::Css, text, at, None);
     let _ = complete(Dialect::Css, text, text.len() + 10, None);
 }
+
+// ---- where an abbreviation may be written ----
+
+mod scope {
+    use super::super::{Dialect, Flavor, Scope, markup_scope, stylesheet_scope};
+
+    /// The scope at the `|` of `source`.
+    fn markup(flavor: Flavor, source: &str) -> Option<Scope> {
+        let offset = source.find('|').unwrap();
+        markup_scope(flavor, &source.replacen('|', "", 1), offset)
+    }
+
+    fn stylesheet(dialect: Dialect, source: &str) -> Option<Scope> {
+        let offset = source.find('|').unwrap();
+        stylesheet_scope(dialect, &source.replacen('|', "", 1), offset)
+    }
+
+    #[test]
+    fn markup_is_written_between_elements() {
+        for source in ["|", "<div>|", "<div>\n  ul|\n</div>", "<p>a</p>\n|"] {
+            assert_eq!(
+                markup(Flavor::Html, source),
+                Some(Scope::Markup),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn markup_is_not_written_inside_a_tag_a_value_a_comment_or_a_script() {
+        for source in [
+            "<div |",
+            "<div cl|",
+            "<a href=\"x|\"",
+            "<!-- x| -->",
+            "<script>var a = b|</script>",
+            "<div|",
+        ] {
+            assert_eq!(markup(Flavor::Html, source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_style_element_holds_declarations() {
+        let scope = markup(Flavor::Html, "<style>\n  a {\n    m|\n  }\n</style>");
+        let Some(Scope::Declaration { dialect, statement }) = scope else {
+            panic!("a declaration, not {scope:?}");
+        };
+        assert_eq!(dialect, Dialect::Css);
+        assert_eq!(
+            &"<style>\n  a {\n    m\n  }\n</style>"[statement..statement + 5],
+            "\n    "
+        );
+        assert_eq!(markup(Flavor::Html, "<style>\n  a| {\n  }\n</style>"), None);
+        // XML has no stylesheets of its own.
+        assert_eq!(markup(Flavor::Xml, "<style>a { m| }</style>"), None);
+    }
+
+    #[test]
+    fn a_declaration_is_written_in_a_block_that_holds_declarations() {
+        let at = |dialect, source| stylesheet(dialect, source).is_some();
+        assert!(at(Dialect::Css, "a { | }"));
+        assert!(at(Dialect::Css, "a { color: red; | }"));
+        assert!(at(Dialect::Scss, "a { b { | } }"));
+        assert!(at(Dialect::Css, "@media print { a { | } }"));
+        assert!(at(Dialect::Sass, "a\n  |"));
+    }
+
+    #[test]
+    fn a_declaration_is_not_written_outside_a_block_in_a_comment_a_string_or_a_function() {
+        let at = |dialect, source| stylesheet(dialect, source).is_some();
+        assert!(!at(Dialect::Css, "|"));
+        assert!(!at(Dialect::Css, "@media print { | }"));
+        assert!(!at(Dialect::Css, "a { /* x| */ }"));
+        assert!(!at(Dialect::Css, "a { content: \"x| }"));
+        assert!(!at(Dialect::Css, "a { width: calc(1px + | }"));
+        assert!(!at(Dialect::Sass, "a|"));
+    }
+
+    #[test]
+    fn the_statement_starts_after_the_last_semicolon() {
+        let source = "a { color: red; m";
+        let Some(Scope::Declaration { statement, .. }) =
+            stylesheet_scope(Dialect::Css, source, source.len())
+        else {
+            panic!("a declaration");
+        };
+        assert_eq!(&source[statement..], " m");
+    }
+}

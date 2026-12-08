@@ -225,6 +225,25 @@ fn scan(head: &str) -> Scan {
     finish(open, Place::Text)
 }
 
+/// Where the cursor is, for what is written there that is not an element.
+pub(super) enum Spot {
+    /// In the text between elements, where markup may be written.
+    Text,
+    /// In the text of a `<style>` element, which starts at the byte given.
+    Style(usize),
+    /// Anywhere else.
+    Elsewhere,
+}
+
+/// Where the cursor is, at the end of `head`.
+pub(super) fn spot(head: &str) -> Spot {
+    match scan(head).place {
+        Place::Text => Spot::Text,
+        Place::Raw { tag, start } if tag == "style" => Spot::Style(start),
+        _ => Spot::Elsewhere,
+    }
+}
+
 pub(super) fn complete(text: &str, offset: usize, trigger: Option<char>) -> Vec<Suggestion> {
     let head = &text[..offset];
     let scan = scan(head);
