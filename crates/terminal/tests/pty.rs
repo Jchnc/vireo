@@ -1,6 +1,7 @@
 //! End-to-end tests against a real shell in a pseudo-terminal (`ConPTY` on
 //! Windows). The shells are started without any window.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -153,10 +154,17 @@ fn missing_shell_is_a_spawn_error() {
 
 #[test]
 fn many_lines_fill_the_scrollback_which_can_be_scrolled() {
-    let mut options = run_script(
-        "for /L %i in (1,1,200) do @echo line%i",
-        "i=1; while [ $i -le 200 ]; do echo line$i; i=$((i+1)); done",
-    );
+    // The lines come from one process that copies a file, not from a loop of the shell, which
+    // runs at the pace of the machine and, when it is busy, is not done in any time that a test
+    // could wait.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut text = String::new();
+    for number in 1..=200 {
+        writeln!(text, "line{number}").expect("a string takes text");
+    }
+    std::fs::write(dir.path().join("lines.txt"), text).expect("the lines");
+    let mut options = run_script("type lines.txt", "cat lines.txt");
+    options.working_dir = Some(dir.path().to_path_buf());
     options.rows = 24;
     let session = start(&options);
     session.wait_for_exit();
