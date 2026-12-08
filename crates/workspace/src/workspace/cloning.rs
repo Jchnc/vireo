@@ -191,7 +191,7 @@ impl Workspace {
                     Toast::success(format!("{name} is ready.")).title("Repository cloned"),
                     cx,
                 );
-                self.set_project(folder.to_path_buf(), window, cx);
+                self.open_chosen_folder(folder, window, cx);
             }
             Err(GitError::Cancelled) => {
                 window.push_notification(Toast::info("The clone was stopped."), cx);

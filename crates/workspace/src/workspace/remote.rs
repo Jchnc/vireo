@@ -698,9 +698,15 @@ impl Workspace {
                     connection,
                     _git: vireo_git::register(git.root().to_path_buf(), Arc::new(git)),
                 };
-                this.open_project(root, source, window, cx);
-                this.remote_projects_changed(cx);
-                this.resume_offline_tabs(window, cx);
+                this.replace_folders_then(
+                    Box::new(move |this, window, cx| {
+                        this.open_project(root, source, window, cx);
+                        this.remote_projects_changed(cx);
+                        this.resume_offline_tabs(window, cx);
+                    }),
+                    window,
+                    cx,
+                );
             });
         })
         .detach();

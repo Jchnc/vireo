@@ -540,12 +540,26 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::Folder,
         group: "Auto Save",
         title: "Auto Save",
-        description: "When modified files save themselves.",
+        description: "When modified files save themselves. After a Delay saves a while after typing stops; On Focus Change saves when the editor loses the focus to another tab, pane or panel, and when the window is left; On Window Change saves only when the window is left. A file that saves itself is written as it is: it is never formatted, tidied or changed by code actions, which a save you ask for does.",
         kind: Kind::Enum(&[
             ("off", "Off"),
             ("after_delay", "After a Delay"),
             ("on_focus_change", "On Focus Change"),
+            ("on_window_change", "On Window Change"),
         ]),
+    },
+    SettingSpec {
+        key: "files.auto_save_delay",
+        section: Section::Files,
+        scope: Scope::Folder,
+        group: "Auto Save",
+        title: "Auto Save Delay",
+        description: "Seconds after the last edit at which After a Delay saves; each edit starts the wait again.",
+        kind: Kind::Number {
+            min: 0.5,
+            max: 600.0,
+            step: 0.5,
+        },
     },
     SettingSpec {
         key: "files.trim_trailing_whitespace",
@@ -1170,8 +1184,8 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Startup",
         title: "Open Folders in New Window",
-        description: "Where a folder you open goes. Default reuses a window that has nothing open and otherwise opens a new one; On always opens a new window; Off replaces the folder of the window you are in.",
-        kind: Kind::Enum(&[("default", "Default"), ("on", "On"), ("off", "Off")]),
+        description: "Where a folder you open goes. Default replaces the folder of the window you are in, after asking what to do with files that are not saved; On opens it in a new window. File > Open Folder in New Window always does.",
+        kind: Kind::Enum(&[("default", "Default"), ("on", "On")]),
     },
     SettingSpec {
         key: "window.zoom",

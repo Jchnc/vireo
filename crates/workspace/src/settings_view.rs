@@ -1628,6 +1628,7 @@ mod tests {
             keys(&listed[0].1),
             [
                 "files.auto_save",
+                "files.auto_save_delay",
                 "files.trim_trailing_whitespace",
                 "files.insert_final_newline",
                 "files.format_on_save",

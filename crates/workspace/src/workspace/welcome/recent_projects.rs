@@ -3,7 +3,7 @@
 //!
 //! A project is its initial in a soft square, its name with the color of its window and its
 //! branch, the shortened path below, and at the end when it was opened, which gives way to a
-//! pin and a remove button under the pointer. The end has a place of its own that the text
+//! buttons under the pointer to open it in a new window, pin it and remove it. The end has a place of its own that the text
 //! never reaches into, so the buttons cover nothing. A thin bar of the accent marks the row
 //! the pointer or the keyboard is on. What is divided where is decided in [`plan`], which also
 //! says where the keyboard can stop.
@@ -17,8 +17,8 @@ use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled, div,
+    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, div,
 };
 use vireo_ui::reveal::Reveal;
 use vireo_ui::zoom::{crisp, zoomed};
@@ -218,8 +218,13 @@ impl<'a> RecentProjects<'a> {
             .when(selected, |row| row.bg(active))
             .hover(move |style| style.bg(hover))
             .active(move |style| style.bg(active))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_chosen_folder(&open, window, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // Ctrl (Cmd on macOS) with the click keeps this window as it is.
+                if event.modifiers().secondary(cx) {
+                    this.open_folder_in_new_window_at(&open, window, cx);
+                } else {
+                    this.open_chosen_folder(&open, window, cx);
+                }
             }))
             .child(marker(size.height(), selected, &group, cx))
             .child(monogram(folder, size, cx))
@@ -479,7 +484,11 @@ fn end(
     let theme = cx.theme();
     let (muted, primary) = (theme.muted_foreground, theme.primary);
     let pinned = folder.pinned;
-    let (pin_path, forget_path): (PathBuf, PathBuf) = (folder.path.clone(), folder.path.clone());
+    let (pin_path, forget_path, window_path): (PathBuf, PathBuf, PathBuf) = (
+        folder.path.clone(),
+        folder.path.clone(),
+        folder.path.clone(),
+    );
     let at_rest = slot()
         .gap_1p5()
         .when(selected, Styled::invisible)
@@ -515,6 +524,13 @@ fn end(
         cx.stop_propagation();
         this.pin_recent_folder(&pin_path, !pinned, cx);
     }));
+    let new_window = IconButton::new(("recent-new-window", at), IconName::AppWindow)
+        .row()
+        .tooltip("Open in a new window")
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_folder_in_new_window_at(&window_path, window, cx);
+        }));
     let forget = IconButton::new(("recent-forget", at), IconName::X)
         .row()
         .tooltip("Remove from the list")
@@ -526,13 +542,14 @@ fn end(
         .gap_1()
         .when(!selected, Styled::invisible)
         .group_hover(group.clone(), Styled::visible)
+        .child(new_window)
         .child(pin)
         .child(forget);
     div()
         .relative()
         .flex_none()
         .h_full()
-        .w(zoomed(if narrow { 56.0 } else { 104.0 }))
+        .w(zoomed(if narrow { 84.0 } else { 132.0 }))
         .child(at_rest)
         .child(buttons)
 }

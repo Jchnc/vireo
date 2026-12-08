@@ -1,14 +1,12 @@
-//! Settings applied to editors, auto save, and the saved session.
+//! Settings applied to editors, and the saved session.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use vireo_editor_view::EditorView;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{App, Context, Entity, Window};
 use vireo_ui::toast::Toast;
 
-use super::save_conflict::Saving;
 use super::{TabKey, Workspace};
 use crate::actions::{
     OpenKeybindingsFile, OpenSettingsJson, ToggleBreadcrumbs, ToggleInlayHints, ToggleWordWrap,
@@ -19,12 +17,9 @@ use crate::session::{Page, Session, page_marker};
 use crate::settings::comment_tags;
 use crate::settings::layers::{self, Resolved};
 use crate::settings::{
-    AutoSave, InlayHints, Settings, WordWrap, detect_indentation, document, settings_path,
+    InlayHints, Settings, WordWrap, detect_indentation, document, settings_path,
 };
 use crate::view_state::Layout;
-
-/// Pause after typing before a file saves itself with `after_delay`.
-const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 
 /// Mistakes shown at most this many at a time.
 const PROBLEMS_SHOWN: usize = 6;
@@ -323,54 +318,6 @@ impl Workspace {
             window.defer(cx, move |window, cx| {
                 window.push_notification(problems_notification(&problems), cx);
             });
-        }
-    }
-
-    /// Saves `editor` a moment after typing stops, when so configured.
-    pub(super) fn schedule_auto_save(
-        &mut self,
-        editor: &Entity<EditorView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Notes and ideas are kept saved whatever the setting says: they are not files the
-        // user is careful with, but thoughts they would lose.
-        let path = editor.read(cx).path();
-        let scratch = path.is_some_and(Self::is_scratch_note);
-        if (self.window_settings.files.auto_save != AutoSave::AfterDelay && !scratch)
-            || path.is_none()
-        {
-            return;
-        }
-        let id = self.doc_id(editor);
-        let target = editor.clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(AUTO_SAVE_DELAY).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.auto_saves.remove(&id);
-                if target.read(cx).editor().is_dirty() {
-                    this.save_with(&target, Saving::Auto, window, cx, Box::new(|_, _, _| {}));
-                }
-            });
-        });
-        self.auto_saves.insert(id, task);
-    }
-
-    /// Saves every modified file that has a path, for `on_focus_change`.
-    pub(super) fn save_all_on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window_settings.files.auto_save != AutoSave::OnFocusChange {
-            return;
-        }
-        let dirty: Vec<_> = self
-            .hosts()
-            .filter(|editor| {
-                let view = editor.read(cx);
-                view.path().is_some() && view.editor().is_dirty()
-            })
-            .cloned()
-            .collect();
-        for editor in dirty {
-            self.save_with(&editor, Saving::Auto, window, cx, Box::new(|_, _, _| {}));
         }
     }
 

@@ -6,6 +6,17 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Auto Save has two modes more and a delay of your own: `files.auto_save` is `after_delay`, `on_focus_change` (when the editor loses the focus to another tab, split or panel, and when the window is left) or the new `on_window_change` (only when the window is left for another window or program), and `files.auto_save_delay` sets the wait of `after_delay` in seconds, a second by default, from 0.5 to 600. Each edit starts the wait again. Both are on the Files page of the settings editor.
+- A recent folder on the welcome page opens in a new window with Ctrl+click (Cmd on macOS) or with the button that shows under the pointer on its row.
+
+### Changed
+
+- Opening a folder (Open Folder, a recent folder, a folder dropped on the window, a folder on a remote host or a repository just cloned) now replaces the folder of the window you are in, after asking, as Save, Don't Save and Cancel, about files that are not saved. Before, a window with a folder opened it in a new one; Open Folder in New Window and `window.open_folders_in_new_window` set to `on` still do. A window without a folder just takes it.
+- Files that save themselves are written as they are: auto save no longer formats, trims whitespace or adds a final line break, which belong to a save you ask for. A failed auto save shows one notice for the file rather than a card that waits for a click, and closing the window or opening another folder saves what was waiting to be saved instead of asking about it.
+- `on_focus_change` still saves when the window is left, and now when the editor loses the focus inside the window as well.
+
 ### Fixed
 
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
