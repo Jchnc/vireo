@@ -1,7 +1,9 @@
-//! The formatters a project has installed: `prettier` or `biome` in the `node_modules/.bin` of
-//! the folder, or of one above it. They get the text on their standard input and the path of the
-//! file, which is how they find their configuration and their ignore files, and answer on their
-//! standard output. Nothing is installed or downloaded.
+//! The formatters a project or a machine has installed: `prettier` or `biome` in the
+//! `node_modules/.bin` of the folder, or of one above it, and the tools of the languages Vireo has
+//! no formatter for, such as `rubocop`, `dart` or `ruff`, in the folder of the project or on the
+//! `PATH`. They get the text on their standard input and the path of the file, which is how they
+//! find their configuration and their ignore files, and answer on their standard output. Nothing
+//! is installed or downloaded.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,13 +18,37 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// How far up from a file to look for `node_modules`.
 const MAX_LEVELS: usize = 24;
 
-/// A formatter a project may have installed.
+/// What separates what `rubocop` and `standardrb` say about a file from the file, when they write
+/// both to the standard output.
+const RUBY_SEPARATOR: &str = "====================\n";
+
+/// A formatter a project or a machine may have installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     /// `prettier`.
     Prettier,
     /// `biome`.
     Biome,
+    /// `mago`, which formats PHP.
+    Mago,
+    /// `php-cs-fixer`.
+    PhpCsFixer,
+    /// `dart`, which formats Dart.
+    Dart,
+    /// `rubocop`.
+    Rubocop,
+    /// `standardrb`.
+    Standardrb,
+    /// `swift-format`.
+    SwiftFormat,
+    /// `ruff`, which formats Python.
+    Ruff,
+    /// `black`.
+    Black,
+    /// `stylua`, which formats Lua and Luau.
+    Stylua,
+    /// `shfmt`, which formats shell scripts.
+    Shfmt,
 }
 
 impl Tool {
@@ -31,17 +57,169 @@ impl Tool {
         match self {
             Self::Prettier => "prettier",
             Self::Biome => "biome",
+            Self::Mago => "mago",
+            Self::PhpCsFixer => "php-cs-fixer",
+            Self::Dart => "dart",
+            Self::Rubocop => "rubocop",
+            Self::Standardrb => "standardrb",
+            Self::SwiftFormat => "swift-format",
+            Self::Ruff => "ruff",
+            Self::Black => "black",
+            Self::Stylua => "stylua",
+            Self::Shfmt => "shfmt",
+        }
+    }
+
+    /// Whether the project keeps it in its `node_modules`; the others are looked for in the
+    /// folders of the project that tools are kept in, and then on the `PATH`.
+    fn is_node_tool(self) -> bool {
+        matches!(self, Self::Prettier | Self::Biome)
+    }
+
+    /// Whether running it runs code of the project, as a configuration that is a program does,
+    /// so that it is run in a folder that is trusted only.
+    pub fn runs_project_code(self) -> bool {
+        matches!(
+            self,
+            Self::Prettier | Self::Biome | Self::PhpCsFixer | Self::Rubocop | Self::Standardrb
+        )
+    }
+
+    /// The folders of a project, from its root, that the tool may be kept in.
+    fn project_bins(self) -> &'static [&'static str] {
+        match self {
+            Self::Mago | Self::PhpCsFixer => &["vendor/bin"],
+            Self::Rubocop | Self::Standardrb => &["bin"],
+            Self::Ruff | Self::Black => &[".venv/Scripts", ".venv/bin", "venv/Scripts", "venv/bin"],
+            _ => &[],
         }
     }
 
     /// The arguments that make it format what it reads for the file `path`.
     fn arguments(self, path: &Path) -> Vec<String> {
         let path = path.to_string_lossy().into_owned();
+        let args: &[&str] = match self {
+            Self::Prettier => return vec!["--stdin-filepath".to_owned(), path],
+            Self::Biome => return vec!["format".to_owned(), format!("--stdin-file-path={path}")],
+            Self::Mago => &["fmt", "--stdin-input"],
+            Self::PhpCsFixer => &[
+                "fix",
+                "--no-interaction",
+                "--using-cache=no",
+                "--quiet",
+                "-",
+            ],
+            Self::Rubocop => {
+                return [
+                    "--stdin",
+                    path.as_str(),
+                    "-a",
+                    "--force-exclusion",
+                    "--stderr",
+                    "--format",
+                    "quiet",
+                ]
+                .map(str::to_owned)
+                .to_vec();
+            }
+            Self::Standardrb => {
+                return ["--stdin", path.as_str(), "--fix"]
+                    .map(str::to_owned)
+                    .to_vec();
+            }
+            Self::Dart | Self::SwiftFormat => &["format"],
+            Self::Ruff => {
+                return ["format", "--stdin-filename", path.as_str(), "-"]
+                    .map(str::to_owned)
+                    .to_vec();
+            }
+            Self::Black => {
+                return ["--quiet", "--stdin-filename", path.as_str(), "-"]
+                    .map(str::to_owned)
+                    .to_vec();
+            }
+            Self::Stylua => {
+                return ["--stdin-filepath", path.as_str(), "-"]
+                    .map(str::to_owned)
+                    .to_vec();
+            }
+            Self::Shfmt => {
+                return ["--filename", path.as_str()].map(str::to_owned).to_vec();
+            }
+        };
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    /// Whether the exit status `code` is one the tool formats with: `rubocop` ends with 1 when
+    /// what it could not fix is left, though the text it writes is what it fixed.
+    fn accepts(self, code: Option<i32>) -> bool {
         match self {
-            Self::Prettier => vec!["--stdin-filepath".to_owned(), path],
-            Self::Biome => vec!["format".to_owned(), format!("--stdin-file-path={path}")],
+            Self::Rubocop | Self::Standardrb => matches!(code, Some(0 | 1)),
+            _ => code == Some(0),
         }
     }
+
+    /// The text a tool answered, without what it says of the file before it.
+    fn clean(self, output: String) -> String {
+        match self {
+            Self::Rubocop | Self::Standardrb => match output.find(RUBY_SEPARATOR) {
+                Some(at) if at == 0 || output.as_bytes()[at - 1] == b'\n' => {
+                    output[at + RUBY_SEPARATOR.len()..].to_owned()
+                }
+                _ => output,
+            },
+            _ => output,
+        }
+    }
+}
+
+/// The tools that format a language, by the name the editor reads it as, the nearest to the
+/// project's choice first: for Ruby, `standardrb` when the project has a `.standard.yml`.
+pub fn tools_for(language: &str, file: &Path) -> Vec<Tool> {
+    match language {
+        "PHP" => vec![Tool::Mago, Tool::PhpCsFixer],
+        "Dart" => vec![Tool::Dart],
+        "Ruby" => {
+            if nearest(file, ".standard.yml").is_some() {
+                vec![Tool::Standardrb, Tool::Rubocop]
+            } else {
+                vec![Tool::Rubocop, Tool::Standardrb]
+            }
+        }
+        "Swift" => vec![Tool::SwiftFormat],
+        "Python" => vec![Tool::Ruff, Tool::Black],
+        "Lua" | "Luau" => vec![Tool::Stylua],
+        "Bash" => vec![Tool::Shfmt],
+        _ => Vec::new(),
+    }
+}
+
+/// What to do about a language that a tool could format and none is installed, or `None` for a
+/// language with no such tool.
+pub fn install_hint(language: &str) -> Option<&'static str> {
+    Some(match language {
+        "PHP" => "Install mago or php-cs-fixer to format PHP files.",
+        "Dart" => "Install the Dart SDK, which has dart format, to format Dart files.",
+        "Ruby" => "Install rubocop or standardrb to format Ruby files.",
+        "Swift" => "Install swift-format to format Swift files.",
+        "Python" => "Install ruff or black to format Python files.",
+        "Lua" | "Luau" => "Install stylua to format Lua files.",
+        "Bash" => "Install shfmt to format shell scripts.",
+        _ => return None,
+    })
+}
+
+/// The first of `names` that a folder of `file`, or one above it, has as a file.
+fn nearest(file: &Path, name: &str) -> Option<PathBuf> {
+    let mut dir = file.parent()?;
+    for _ in 0..MAX_LEVELS {
+        let found = dir.join(name);
+        if found.is_file() {
+            return Some(found);
+        }
+        dir = dir.parent()?;
+    }
+    None
 }
 
 /// An installed tool and the folder it is installed for.
@@ -55,8 +233,69 @@ pub struct Installed {
     pub project: PathBuf,
 }
 
-/// The `tool` installed for `file`, if the project has it.
+/// The `tool` installed for `file`: in the project, or, for the tools that are not Node's, on the
+/// `PATH`.
 pub fn find(tool: Tool, file: &Path) -> Option<Installed> {
+    if tool.is_node_tool() {
+        find_in_node_modules(tool, file)
+    } else {
+        find_in_project_or_path(tool, file)
+    }
+}
+
+/// The first tool of `language` that is installed for `file`, where `trusted` says whether the
+/// folder of the file is one whose tools may run: a tool that runs code of the project does not
+/// when it is not.
+pub fn find_for_language(language: &str, file: &Path, trusted: bool) -> Option<Installed> {
+    tools_for(language, file)
+        .into_iter()
+        .filter(|tool| trusted || !tool.runs_project_code())
+        .find_map(|tool| find(tool, file))
+}
+
+/// Where a tool that is not Node's is: in the folders of the project it may be kept in, from the
+/// file up, and then on the `PATH`.
+fn find_in_project_or_path(tool: Tool, file: &Path) -> Option<Installed> {
+    let folder = file.parent()?.to_path_buf();
+    let mut dir = Some(folder.as_path());
+    for _ in 0..MAX_LEVELS {
+        let Some(current) = dir else {
+            break;
+        };
+        for bin in tool.project_bins() {
+            for extension in executable_extensions() {
+                let program = current
+                    .join(bin)
+                    .join(format!("{}{extension}", tool.name()));
+                if program.is_file() {
+                    return Some(Installed {
+                        tool,
+                        program,
+                        project: folder,
+                    });
+                }
+            }
+        }
+        dir = current.parent();
+    }
+    let program = which::which(tool.name()).ok()?;
+    Some(Installed {
+        tool,
+        program,
+        project: folder,
+    })
+}
+
+/// What a program of a tool may be called with at the end, besides nothing.
+fn executable_extensions() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    }
+}
+
+fn find_in_node_modules(tool: Tool, file: &Path) -> Option<Installed> {
     let mut dir = file.parent()?;
     for _ in 0..MAX_LEVELS {
         let bin = dir.join("node_modules").join(".bin");
@@ -140,8 +379,9 @@ pub fn run(installed: &Installed, file: &Path, text: &str) -> Result<String, Err
     let _ = writer.join();
     let output = output.join().unwrap_or_default();
     let errors = errors.join().unwrap_or_default();
-    if status.success() {
+    if installed.tool.accepts(status.code()) {
         String::from_utf8(output)
+            .map(|text| installed.tool.clean(text))
             .map_err(|_| Error::External(format!("{name} did not answer with text")))
     } else {
         Err(Error::External(failure(
@@ -181,6 +421,179 @@ mod tests {
         assert_eq!(installed.project, dir.path());
         assert_eq!(installed.program, bin.join(name));
         assert!(find(Tool::Biome, &file).is_none());
+    }
+
+    #[test]
+    fn the_tools_of_the_languages_are_named_by_the_language() {
+        let file = Path::new("a.rb");
+        assert_eq!(tools_for("PHP", file), [Tool::Mago, Tool::PhpCsFixer]);
+        assert_eq!(tools_for("Dart", file), [Tool::Dart]);
+        assert_eq!(tools_for("Python", file), [Tool::Ruff, Tool::Black]);
+        assert_eq!(tools_for("Luau", file), [Tool::Stylua]);
+        assert_eq!(tools_for("Rust", file), Vec::<Tool>::new());
+        for language in [
+            "PHP", "Dart", "Ruby", "Swift", "Python", "Lua", "Luau", "Bash",
+        ] {
+            assert!(install_hint(language).is_some(), "{language}");
+            assert!(!tools_for(language, file).is_empty(), "{language}");
+        }
+        assert_eq!(install_hint("Rust"), None);
+    }
+
+    #[test]
+    fn a_project_that_has_a_standard_file_formats_ruby_with_standard() {
+        let dir = tempfile::tempdir().expect("folder");
+        let file = dir.path().join("lib").join("a.rb");
+        assert_eq!(tools_for("Ruby", &file), [Tool::Rubocop, Tool::Standardrb]);
+        std::fs::write(dir.path().join(".standard.yml"), "").expect("file");
+        assert_eq!(tools_for("Ruby", &file), [Tool::Standardrb, Tool::Rubocop]);
+    }
+
+    #[test]
+    fn a_tool_kept_in_the_project_is_found_before_one_on_the_path() {
+        let dir = tempfile::tempdir().expect("folder");
+        let bin = dir.path().join("vendor").join("bin");
+        std::fs::create_dir_all(&bin).expect("folders");
+        let name = if cfg!(windows) {
+            "php-cs-fixer.bat"
+        } else {
+            "php-cs-fixer"
+        };
+        std::fs::write(bin.join(name), "").expect("file");
+        let file = dir.path().join("src").join("a.php");
+        let installed = find(Tool::PhpCsFixer, &file).expect("found");
+        assert_eq!(installed.program, bin.join(name));
+        assert_eq!(installed.project, dir.path().join("src"));
+    }
+
+    #[test]
+    fn the_tools_that_run_code_of_the_project_wait_for_trust() {
+        let dir = tempfile::tempdir().expect("folder");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("folders");
+        let name = if cfg!(windows) {
+            "rubocop.bat"
+        } else {
+            "rubocop"
+        };
+        std::fs::write(bin.join(name), "").expect("file");
+        let file = dir.path().join("a.rb");
+        let found = |trusted| find_for_language("Ruby", &file, trusted).map(|i| i.tool);
+        assert_eq!(found(true), Some(Tool::Rubocop));
+        // Standard may be on this machine's PATH, but it runs project code as well.
+        assert_ne!(found(false), Some(Tool::Rubocop));
+        assert!(!Tool::Dart.runs_project_code());
+        assert!(!Tool::Ruff.runs_project_code());
+        assert!(Tool::PhpCsFixer.runs_project_code());
+    }
+
+    #[test]
+    fn each_tool_is_asked_for_the_file_it_formats() {
+        let path = Path::new("src/a.py");
+        let with = |tool: Tool| tool.arguments(path);
+        assert_eq!(
+            with(Tool::Ruff),
+            ["format", "--stdin-filename", "src/a.py", "-"]
+        );
+        assert_eq!(
+            with(Tool::Black),
+            ["--quiet", "--stdin-filename", "src/a.py", "-"]
+        );
+        assert_eq!(with(Tool::Stylua), ["--stdin-filepath", "src/a.py", "-"]);
+        assert_eq!(with(Tool::Shfmt), ["--filename", "src/a.py"]);
+        assert_eq!(with(Tool::Dart), ["format"]);
+        assert_eq!(with(Tool::Mago), ["fmt", "--stdin-input"]);
+        assert_eq!(with(Tool::SwiftFormat), ["format"]);
+        let rubocop = with(Tool::Rubocop);
+        assert_eq!(&rubocop[..2], ["--stdin", "src/a.py"]);
+        assert!(rubocop.contains(&"--stderr".to_owned()));
+        assert!(rubocop.contains(&"-a".to_owned()));
+        assert_eq!(with(Tool::Standardrb), ["--stdin", "src/a.py", "--fix"]);
+        assert_eq!(with(Tool::Prettier), ["--stdin-filepath", "src/a.py"]);
+    }
+
+    #[test]
+    fn rubocop_that_leaves_something_unfixed_still_formats() {
+        assert!(Tool::Rubocop.accepts(Some(0)));
+        assert!(Tool::Rubocop.accepts(Some(1)));
+        assert!(!Tool::Rubocop.accepts(Some(2)));
+        assert!(!Tool::Rubocop.accepts(None));
+        assert!(Tool::Ruff.accepts(Some(0)));
+        assert!(!Tool::Ruff.accepts(Some(1)));
+    }
+
+    #[test]
+    fn what_ruby_tools_say_before_the_file_is_taken_off() {
+        let said = "Inspecting 1 file
+C
+
+Offenses:
+
+====================
+puts 1
+"
+        .to_owned();
+        assert_eq!(
+            Tool::Rubocop.clean(said.clone()),
+            "puts 1
+"
+        );
+        assert_eq!(
+            Tool::Standardrb.clean(said),
+            "puts 1
+"
+        );
+        // What is not preceded by a report is the file.
+        assert_eq!(
+            Tool::Rubocop.clean(
+                "puts 1
+"
+                .to_owned()
+            ),
+            "puts 1
+"
+        );
+        let lines = "x = '====================
+'
+";
+        assert_eq!(Tool::Rubocop.clean(lines.to_owned()), lines);
+        assert_eq!(
+            Tool::Dart.clean(
+                "a
+====================
+b
+"
+                .to_owned()
+            ),
+            "a
+====================
+b
+"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs stylua"]
+    fn stylua_formats_lua_from_the_standard_input() {
+        let dir = tempfile::tempdir().expect("folder");
+        let file = dir.path().join("a.lua");
+        let installed = find(Tool::Stylua, &file).expect("stylua is installed");
+        let text = run(
+            &installed,
+            &file,
+            "local   x=1
+print( x )
+",
+        )
+        .expect("formats");
+        assert_eq!(
+            text,
+            "local x = 1
+print(x)
+"
+        );
+        let err = run(&installed, &file, "local = =").expect_err("does not parse");
+        assert!(err.to_string().starts_with("stylua:"), "{err}");
     }
 
     #[test]

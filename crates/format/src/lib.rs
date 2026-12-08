@@ -9,7 +9,7 @@
 //! as one undo step and keep the cursor, the selections and the marks where
 //! they were, and so that only the edits of a selection can be applied.
 //!
-//! XML, JSON (with comments) and Less are written here. JavaScript, TypeScript, CSS, SCSS,
+//! XML, JSON (with comments) and Less are written here, and SQL is formatted by `sqlformat`. JavaScript, TypeScript, CSS, SCSS,
 //! HTML, Vue, Svelte and Markdown are formatted by Biome's crates, whose output agrees with
 //! Prettier's on nearly every line, and the scripts and styles of HTML, Vue and Svelte by the
 //! formatters of their languages; YAML by `pretty_yaml`, which agrees too, and TOML by `taplo`.
@@ -32,6 +32,7 @@ mod json;
 mod language;
 mod less;
 mod options;
+mod sql;
 mod text;
 mod xml;
 
@@ -67,6 +68,7 @@ fn dispatch(language: Language, text: &str, options: &Options) -> Result<String,
             | Language::Markdown
             | Language::Yaml
             | Language::Toml
+            | Language::Sql
     );
     if to_check && once(language, &formatted, options).as_deref() != Ok(&formatted) {
         return Err(Error::Unsafe("formatting its result changes it".to_owned()));
@@ -91,6 +93,7 @@ fn once(language: Language, text: &str, options: &Options) -> Result<String, Err
         | Language::Svelte
         | Language::Markdown => biome::format(language, text, options),
         Language::Yaml | Language::Toml => data::format(language, text, options),
+        Language::Sql => sql::format(text, options),
     }
 }
 

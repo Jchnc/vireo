@@ -23,7 +23,12 @@ pub fn format(language: Language, text: &str, options: &Options) -> Result<Strin
             markup::format(language, text, options)?
         }
         Language::Markdown => markdown(text, options)?,
-        Language::Xml | Language::Json | Language::Jsonc | Language::Yaml | Language::Toml => {
+        Language::Xml
+        | Language::Json
+        | Language::Jsonc
+        | Language::Yaml
+        | Language::Toml
+        | Language::Sql => {
             return Err(Error::Unsafe(format!(
                 "{} is not formatted by Biome",
                 language.name()

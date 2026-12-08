@@ -580,7 +580,7 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::Restricted,
         group: "Formatter",
         title: "Formatter",
-        description: "Who formats the file. Auto uses Vireo's own formatter for XML, JSON, JavaScript, TypeScript, CSS, SCSS, Less, HTML, Vue, Svelte, Markdown, YAML and TOML, and the language server for the rest, and after it a formatter an extension registered; Extension picks that formatter over the others; Prettier and Biome are the ones the project has installed. Set it for one language in a \"[language]\" block.",
+        description: "Who formats the file. Auto uses Vireo's own formatter for XML, JSON, JavaScript, TypeScript, CSS, SCSS, Less, HTML, Vue, Svelte, Markdown, YAML, TOML and SQL, and the language server for the rest, and after it a formatter an extension registered, and after that the tool of the language that is installed (mago or php-cs-fixer, dart, rubocop or standardrb, swift-format, ruff or black, stylua, shfmt); Extension picks that formatter over the others; Prettier and Biome are the ones the project has installed. Set it for one language in a \"[language]\" block.",
         kind: Kind::Enum(&[
             ("auto", "Auto"),
             ("builtin", "Vireo"),
