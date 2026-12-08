@@ -1,0 +1,51 @@
+@use "sass:math"
+@use 'sass:map'
+
+// Design tokens
+$gap: 1rem
+$breakpoints: ( "small": 576px, "large": 992px )
+$palette: (
+  primary: #3366ff,
+    accent: #ff8800,
+  surface: (
+    light: #ffffff,
+    dark: #111111
+  )
+)
+
+=respond($name)
+  $width: map.get($breakpoints, $name)
+  @media (min-width: $width)
+    @content
+
+=card($pad:$gap,$radius : 4px)
+  padding: $pad
+  border-radius: $radius
+  box-shadow: 0 1px 2px rgba(0,0,0,.2)
+
+@function rem($px)
+  @return math.div($px,16px) * 1rem
+
+body
+  margin: 0
+  font: 16px/1.5 "Helvetica Neue",Arial,sans-serif
+  background: url(http://example.com/bg.png) no-repeat
+
+.card
+  +card
+  color:map.get($palette,primary)
+  &:hover,&:focus
+    box-shadow: none
+  &__title
+    font-size:rem(24px)
+    +respond(large)
+      font-size: rem(32px)
+  .no-js &
+    display:none
+  /* A block comment
+     over two lines */
+  > p
+    margin: 0 0 $gap
+  @each $name, $color in $palette
+    .text-#{$name}
+      color: $color !important

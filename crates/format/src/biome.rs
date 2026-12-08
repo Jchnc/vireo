@@ -1,5 +1,5 @@
-//! JavaScript, TypeScript, CSS, SCSS, Less, HTML, Vue, Svelte and Markdown, formatted by
-//! Biome's formatters.
+//! JavaScript, TypeScript, CSS, SCSS, Less, Sass, HTML, Vue, Svelte and Markdown, formatted by
+//! Biome's formatters and, for Less and Sass, by formatters of Vireo's own.
 //!
 //! Biome's output agrees with Prettier's on all but a few lines of a large corpus, which is
 //! what projects expect, and it is as fast as the file is long. The result is parsed again, and
@@ -19,6 +19,7 @@ pub fn format(language: Language, text: &str, options: &Options) -> Result<Strin
         }
         Language::Css | Language::Scss => stylesheet(language, text, options)?,
         Language::Less => crate::less::format(text, options)?,
+        Language::Sass => crate::sass::format(text, options)?,
         Language::Html | Language::Vue | Language::Svelte => {
             markup::format(language, text, options)?
         }
@@ -35,6 +36,11 @@ pub fn format(language: Language, text: &str, options: &Options) -> Result<Strin
             letters(text) == letters(&formatted)
         }
         Language::Less => skeleton(text) == skeleton(&formatted),
+        // Only whitespace is written differently.
+        Language::Sass => {
+            text.split_whitespace().collect::<String>()
+                == formatted.split_whitespace().collect::<String>()
+        }
         _ => true,
     };
     if same {

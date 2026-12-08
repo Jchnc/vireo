@@ -1,0 +1,114 @@
+@charset "utf-8";
+@import url("normalize.css") layer(base);
+@import "fonts.css" screen and (min-width: 600px);
+:root {
+  --brand: #3366ff;
+  --gap: calc(1rem * 1.5);
+  --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  line-height: 1.15;
+}
+body {
+  margin: 0;
+  font-family: var(--font);
+  color: #222;
+  background: #fff;
+}
+a:not([href]):not([tabindex]) {
+  color: inherit;
+  text-decoration: none;
+}
+a:hover,
+a:focus-visible {
+  color: var(--brand);
+  text-decoration: underline dotted;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  transition:
+    color 0.15s ease-in-out,
+    background-color 0.15s ease-in-out,
+    border-color 0.15s ease-in-out;
+}
+.btn:disabled,
+.btn.disabled {
+  opacity: 0.65;
+  pointer-events: none;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-areas: "header header" "sidebar main";
+}
+input[type="text"],
+input[type="email"] {
+  width: 100%;
+}
+@font-face {
+  font-family: "Inter";
+  src:
+    url(inter.woff2) format("woff2"),
+    url(inter.woff) format("woff");
+  font-display: swap;
+}
+@media (min-width: 768px) and (max-width: 991.98px) {
+  .container {
+    max-width: 720px;
+  }
+  .col-md-6 {
+    flex: 0 0 50%;
+  }
+}
+@media screen and (-webkit-min-device-pixel-ratio: 2), (min-resolution: 192dpi) {
+  .logo {
+    background-image: url(logo@2x.png);
+  }
+}
+@supports (display: grid) and (not (display: inline-grid)) {
+  .grid {
+    gap: 1rem;
+  }
+}
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@layer base, components;
+@layer components {
+  .card {
+    padding: 1rem;
+  }
+}
+.card {
+  /* nested */
+  &:hover {
+    box-shadow: 0 0 0 1px rgb(0 0 0/10%);
+  }
+  .title {
+    margin: 0 0 0.5rem;
+  }
+}
+.sr-only {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}

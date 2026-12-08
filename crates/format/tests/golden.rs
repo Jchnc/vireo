@@ -158,6 +158,11 @@ fn scss() {
 }
 
 #[test]
+fn sass() {
+    run("sass", by_extension);
+}
+
+#[test]
 fn less() {
     run("less", by_extension);
 }

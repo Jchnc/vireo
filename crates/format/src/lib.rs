@@ -32,6 +32,7 @@ mod json;
 mod language;
 mod less;
 mod options;
+mod sass;
 mod text;
 mod xml;
 
@@ -64,6 +65,7 @@ fn dispatch(language: Language, text: &str, options: &Options) -> Result<String,
             | Language::Vue
             | Language::Svelte
             | Language::Less
+            | Language::Sass
             | Language::Markdown
             | Language::Yaml
             | Language::Toml
@@ -86,6 +88,7 @@ fn once(language: Language, text: &str, options: &Options) -> Result<String, Err
         | Language::Css
         | Language::Scss
         | Language::Less
+        | Language::Sass
         | Language::Html
         | Language::Vue
         | Language::Svelte
