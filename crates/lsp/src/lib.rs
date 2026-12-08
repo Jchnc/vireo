@@ -26,6 +26,7 @@ mod server;
 mod symbols;
 pub mod toolchain;
 mod transport;
+pub mod typescript;
 mod uri;
 
 #[cfg(test)]
@@ -40,7 +41,7 @@ pub use lsp_types;
 pub use position::{
     PositionEncoding, lsp_position, lsp_range, offset_from_lsp, point_from_lsp, range_from_lsp,
 };
-pub use registry::{LanguageEntry, ServerRegistry, install_hint};
+pub use registry::{Folder, LanguageEntry, ServerRegistry, install_hint};
 pub use server::{
     CompletionResult, FileEdits, LanguageServer, ServerConfig, ServerEvent, ServerOptions,
     file_edits,

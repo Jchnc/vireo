@@ -102,6 +102,7 @@ mod tab_list;
 mod tasks;
 mod testing;
 mod tree_outline;
+mod typescript;
 mod unsaved;
 mod views;
 mod visits;

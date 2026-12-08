@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::ServerConfig;
+use crate::typescript::{self, Pick, Shortfall};
 
 /// How the editor refers to a language, its LSP id and the servers that can handle it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,9 +25,15 @@ struct Spec {
 }
 
 const TYPESCRIPT_SERVER: Spec = Spec {
-    name: "typescript-language-server",
+    name: typescript::CLASSIC,
     command: "typescript-language-server",
     args: &["--stdio"],
+    language_ids: &["typescript", "typescriptreact", "javascript"],
+};
+const TYPESCRIPT_NATIVE: Spec = Spec {
+    name: typescript::NATIVE,
+    command: "tsgo",
+    args: &typescript::NATIVE_ARGS,
     language_ids: &["typescript", "typescriptreact", "javascript"],
 };
 const BASEDPYRIGHT: Spec = Spec {
@@ -124,9 +131,21 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
         "rust",
         &[single("rust-analyzer", "rust-analyzer", &[], &["rust"])],
     ),
-    ("TypeScript", "typescript", &[TYPESCRIPT_SERVER]),
-    ("TSX", "typescriptreact", &[TYPESCRIPT_SERVER]),
-    ("JavaScript", "javascript", &[TYPESCRIPT_SERVER]),
+    (
+        "TypeScript",
+        "typescript",
+        &[TYPESCRIPT_NATIVE, TYPESCRIPT_SERVER],
+    ),
+    (
+        "TSX",
+        "typescriptreact",
+        &[TYPESCRIPT_NATIVE, TYPESCRIPT_SERVER],
+    ),
+    (
+        "JavaScript",
+        "javascript",
+        &[TYPESCRIPT_NATIVE, TYPESCRIPT_SERVER],
+    ),
     ("Python", "python", &[BASEDPYRIGHT, PYRIGHT, PYLSP]),
     ("Go", "go", &[single("gopls", "gopls", &[], &["go"])]),
     ("Java", "java", &[single("jdtls", "jdtls", &[], &["java"])]),
@@ -285,6 +304,11 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
     ("XML", "xml", &[single("lemminx", "lemminx", &[], &["xml"])]),
 ];
 
+/// Whether `server` is one of the two that serve TypeScript and JavaScript.
+fn is_typescript(server: &ServerConfig) -> bool {
+    server.name == typescript::CLASSIC || server.name == typescript::NATIVE
+}
+
 impl Spec {
     fn config(&self) -> ServerConfig {
         ServerConfig {
@@ -305,7 +329,8 @@ impl Spec {
 pub fn install_hint(name: &str) -> Option<&'static str> {
     Some(match name {
         "rust-analyzer" => "rustup component add rust-analyzer",
-        "typescript-language-server" => "npm install -g typescript-language-server typescript",
+        "typescript-language-server" => "npm install -g typescript-language-server typescript@6",
+        "tsgo" => "npm install -g @typescript/native-preview",
         "basedpyright" => "pip install basedpyright",
         "pyright" => "npm install -g pyright",
         "pylsp" => "pip install python-lsp-server",
@@ -344,6 +369,16 @@ pub fn install_hint(name: &str) -> Option<&'static str> {
         "lemminx" => "the release for the host from github.com/eclipse/lemminx",
         _ => return None,
     })
+}
+
+/// The folder a server is wanted for.
+#[derive(Debug, Clone, Copy)]
+pub struct Folder<'a> {
+    /// The root of the project.
+    pub root: &'a Path,
+    /// Whether the folder is one the user trusts to run its own programs, which a server that
+    /// the project keeps in its `node_modules` is.
+    pub trusted: bool,
 }
 
 /// Which language servers exist for each language, and which of them are installed.
@@ -421,6 +456,60 @@ impl ServerRegistry {
     /// the user installs a server.
     pub fn find(&self, language: &str) -> Option<ServerConfig> {
         self.find_with(language, |command| self.resolve(command))
+    }
+
+    /// The server for `language` in `folder`: like [`find`](Self::find), except that the
+    /// servers of TypeScript and JavaScript are chosen by the TypeScript the project and the
+    /// machine have, see [`typescript`](crate::typescript).
+    ///
+    /// # Errors
+    /// Fails with what is missing when no candidate can be started.
+    pub fn find_in(&self, language: &str, folder: &Folder<'_>) -> Result<ServerConfig, Shortfall> {
+        let entry = self.entry(language).ok_or(Shortfall::NoServer)?;
+        let mut shortfall = Shortfall::NoServer;
+        let mut asked = false;
+        for server in &entry.servers {
+            if is_typescript(server) {
+                // Both of its servers are one candidate, chosen once.
+                if std::mem::replace(&mut asked, true) {
+                    continue;
+                }
+                match self.typescript_server(folder) {
+                    Ok(found) => return Ok(found),
+                    Err(missing) => shortfall = missing,
+                }
+            } else if let Some(command) = self.resolve(&server.command) {
+                return Ok(ServerConfig {
+                    command,
+                    ..server.clone()
+                });
+            }
+        }
+        Err(shortfall)
+    }
+
+    fn typescript_server(&self, folder: &Folder<'_>) -> Result<ServerConfig, Shortfall> {
+        let read = |path: &Path| std::fs::read_to_string(path).ok();
+        let exists = |path: &Path| path.exists();
+        let which = |name: &str| self.resolve(Path::new(name));
+        let pick = typescript::choose(&typescript::Surroundings {
+            root: folder.root,
+            trusted: folder.trusted,
+            platform: typescript::host_platform(),
+            read: &read,
+            exists: &exists,
+            which: &which,
+        })?;
+        Ok(match pick {
+            Pick::Classic(command) => ServerConfig {
+                command,
+                ..TYPESCRIPT_SERVER.config()
+            },
+            Pick::Native(command) => ServerConfig {
+                command,
+                ..TYPESCRIPT_NATIVE.config()
+            },
+        })
     }
 
     /// Like [`find`](Self::find), with `resolve` saying where an executable is, or that it is
@@ -569,6 +658,14 @@ mod tests {
             .map(|server| server.name.as_str())
             .collect();
         assert_eq!(python, ["basedpyright", "pyright", "pylsp"]);
+        // On a host, where the project cannot be looked at, the native TypeScript is the better
+        // of the two: the TypeScript a fresh install brings is the native one.
+        let typescript: Vec<&str> = registry
+            .candidates("TypeScript")
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        assert_eq!(typescript, ["tsgo", "typescript-language-server"]);
         let toml = &registry.entry("TOML").expect("toml").servers[0];
         assert_eq!(toml.args, ["lsp", "stdio"]);
         let luau = &registry.entry("Luau").expect("luau").servers[0];
@@ -611,6 +708,156 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A project with TypeScript `version` in its `node_modules`, with the executable of the
+    /// native one when it is version 7.
+    fn project_with_typescript(version: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let package = dir.path().join("node_modules").join("typescript");
+        fs::create_dir_all(&package).expect("mkdir");
+        fs::write(
+            package.join("package.json"),
+            format!(r#"{{ "version": "{version}" }}"#),
+        )
+        .expect("write");
+        if version.starts_with("7.") {
+            let platform = typescript::host_platform().expect("a platform with a native build");
+            let lib = dir
+                .path()
+                .join("node_modules/@typescript")
+                .join(format!("typescript-{platform}"))
+                .join("lib");
+            fs::create_dir_all(&lib).expect("mkdir");
+            fs::write(lib.join(if cfg!(windows) { "tsc.exe" } else { "tsc" }), b"").expect("write");
+        } else {
+            fs::create_dir_all(package.join("lib")).expect("mkdir");
+            fs::write(package.join("lib/tsserver.js"), b"").expect("write");
+        }
+        dir
+    }
+
+    #[test]
+    fn typescript_of_a_project_picks_the_server_that_fits_it() {
+        if typescript::host_platform().is_none() {
+            return;
+        }
+        let tools = tempfile::tempdir().expect("tempdir");
+        install(tools.path(), "typescript-language-server");
+        let registry = registry_with(tools.path());
+        let native = project_with_typescript("7.0.2");
+        let found = registry
+            .find_in(
+                "TypeScript",
+                &Folder {
+                    root: native.path(),
+                    trusted: true,
+                },
+            )
+            .expect("a server");
+        assert_eq!(
+            (found.name.as_str(), found.args.as_slice()),
+            ("tsgo", ["--lsp", "--stdio"].map(String::from).as_slice())
+        );
+        assert!(
+            found.command.starts_with(native.path()),
+            "{:?}",
+            found.command
+        );
+        let classic = project_with_typescript("5.9.3");
+        let found = registry
+            .find_in(
+                "JavaScript",
+                &Folder {
+                    root: classic.path(),
+                    trusted: true,
+                },
+            )
+            .expect("a server");
+        assert_eq!(found.name, "typescript-language-server");
+        assert_eq!(found.args, ["--stdio"]);
+        assert_eq!(
+            found.language_ids,
+            ["typescript", "typescriptreact", "javascript"]
+        );
+    }
+
+    #[test]
+    fn the_executable_of_a_project_that_is_not_trusted_is_not_run() {
+        if typescript::host_platform().is_none() {
+            return;
+        }
+        let tools = tempfile::tempdir().expect("tempdir");
+        let project = project_with_typescript("7.0.2");
+        let registry = registry_with(tools.path());
+        let restricted = Folder {
+            root: project.path(),
+            trusted: false,
+        };
+        assert_eq!(
+            registry.find_in("TypeScript", &restricted),
+            Err(Shortfall::NoServer)
+        );
+        // The server of the machine is, once there is a TypeScript beside it to drive.
+        install(tools.path(), "typescript-language-server");
+        registry.clear_cache();
+        assert_eq!(
+            registry.find_in("TypeScript", &restricted),
+            Err(Shortfall::NoTypeScript)
+        );
+        let lib = tools.path().join("node_modules/typescript/lib");
+        fs::create_dir_all(&lib).expect("mkdir");
+        fs::write(lib.join("tsserver.js"), b"").expect("write");
+        let found = registry.find_in("TypeScript", &restricted).expect("server");
+        assert_eq!(found.name, "typescript-language-server");
+    }
+
+    #[test]
+    fn languages_without_a_choice_of_their_own_are_found_as_ever() {
+        let tools = tempfile::tempdir().expect("tempdir");
+        install(tools.path(), "pylsp");
+        let registry = registry_with(tools.path());
+        let folder = Folder {
+            root: tools.path(),
+            trusted: true,
+        };
+        assert_eq!(
+            registry.find_in("Python", &folder).expect("pylsp").name,
+            "pylsp"
+        );
+        assert_eq!(registry.find_in("Go", &folder), Err(Shortfall::NoServer));
+        assert_eq!(
+            registry.find_in("Brainfuck", &folder),
+            Err(Shortfall::NoServer)
+        );
+    }
+
+    #[test]
+    fn a_server_an_extension_puts_first_is_the_one_found() {
+        let tools = tempfile::tempdir().expect("tempdir");
+        install(tools.path(), "own-ts");
+        let mut registry = registry_with(tools.path());
+        let mut entry = registry.entry("TypeScript").expect("entry").clone();
+        entry.servers.insert(
+            0,
+            ServerConfig {
+                name: "own".to_owned(),
+                command: PathBuf::from("own-ts"),
+                args: Vec::new(),
+                language_ids: vec!["typescript".to_owned()],
+            },
+        );
+        registry.set(entry);
+        let found = registry
+            .find_in(
+                "TypeScript",
+                &Folder {
+                    root: tools.path(),
+                    trusted: true,
+                },
+            )
+            .expect("a server");
+        assert_eq!(found.name, "own");
     }
 
     #[test]

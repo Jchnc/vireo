@@ -5,7 +5,7 @@
 //! requests arrive here as events and the answers go back through the
 //! view's methods, converted to byte offsets of the right text version.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::future::Future;
 use std::ops::Range;
@@ -24,8 +24,9 @@ use vireo_extensions::{Provided, ProviderKind, Query};
 use vireo_lsp::lsp_types::{self, DiagnosticSeverity, NumberOrString};
 use vireo_lsp::safe::{self, Plan as SafePlan, Surroundings};
 use vireo_lsp::toolchain::{self, Toolchain};
+use vireo_lsp::typescript::Shortfall;
 use vireo_lsp::{
-    LanguageServer, Launcher, LocalLauncher, LspError, PositionEncoding, ServerEvent,
+    Folder, LanguageServer, Launcher, LocalLauncher, LspError, PositionEncoding, ServerEvent,
     ServerOptions, ServerRegistry, hover_markdown, install_hint, offset_from_lsp, path_from_uri,
 };
 use vireo_remote::{RemoteFs, RemoteLauncher};
@@ -37,7 +38,7 @@ use super::Workspace;
 use super::ext_language::{GRACE, Round, position_at};
 use super::project::ProjectSource;
 use super::tasks::shown_path;
-use super::{extension_schema, luau};
+use super::{extension_schema, luau, typescript};
 use crate::actions::RestartLanguageServers;
 use crate::tasks::matcher;
 use crate::tasks::merge::{self, notes};
@@ -236,8 +237,9 @@ pub(super) struct Lsp {
     /// dropped.
     generation: u64,
     extensions_applied: bool,
-    /// Whether the user was told that there is no Luau language server.
-    luau_missing_told: bool,
+    /// The notices about a language that has no server, by the name they are turned off by,
+    /// that were shown this run.
+    missing_told: HashSet<&'static str>,
 }
 
 /// The status bar's summary of the language servers.
@@ -370,18 +372,16 @@ impl Workspace {
             }
             return self.remote_server_for(key, &root, &host, window, cx);
         }
-        let Some(mut config) = self.lsp.registry.find(language) else {
-            if language == luau::LANGUAGE
-                && !self.hint_dismissed(luau::MISSING_SERVER_HINT)
-                && !std::mem::replace(&mut self.lsp.luau_missing_told, true)
-            {
-                // A file that opens with the window is opened before the window
-                // can show a notification.
-                cx.defer_in(window, |_, window, cx| {
-                    window.push_notification(luau::missing_server(), cx);
-                });
+        let folder = Folder {
+            root: &root,
+            trusted: crate::trust::standing(cx, &root).is_trusted(),
+        };
+        let mut config = match self.lsp.registry.find_in(language, &folder) {
+            Ok(config) => config,
+            Err(shortfall) => {
+                self.tell_no_server(language, shortfall, window, cx);
+                return None;
             }
-            return None;
         };
         if language == luau::LANGUAGE
             && let Some(types) = luau::vireo_types(path)
@@ -389,6 +389,45 @@ impl Workspace {
             config.args.push(luau::definitions_argument(&types));
         }
         self.start_server(key, &config, &root, &LocalLauncher, window, cx)
+    }
+
+    /// Tells the user, once a run, that there is no server for `language` when it is one that
+    /// has a notice for it.
+    fn tell_no_server(
+        &mut self,
+        language: &str,
+        shortfall: Shortfall,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A file that opens with the window is opened before the window can show a notification.
+        if language == luau::LANGUAGE {
+            self.tell_once(luau::MISSING_SERVER_HINT, luau::missing_server, window, cx);
+        } else if typescript::serves(language) {
+            self.tell_once(
+                typescript::MISSING_SERVER_HINT,
+                move || typescript::missing_server(shortfall),
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// Shows the notice `make` makes, unless it was shown this run or turned off for good under
+    /// `name`.
+    fn tell_once(
+        &mut self,
+        name: &'static str,
+        make: impl FnOnce() -> Toast + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hint_dismissed(name) || !self.lsp.missing_told.insert(name) {
+            return;
+        }
+        cx.defer_in(window, move |_, window, cx| {
+            window.push_notification(make(), cx);
+        });
     }
 
     /// Starts the server `config` describes with `launcher`, as the one of `key`, for the folder
@@ -447,6 +486,7 @@ impl Workspace {
                     safe_settings.as_ref(),
                 ),
                 env: safe_env,
+                pull_diagnostics: config.name == vireo_lsp::typescript::NATIVE,
             },
             move |event| {
                 let _ = sender.unbounded_send((name.clone(), generation, event));

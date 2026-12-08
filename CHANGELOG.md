@@ -6,6 +6,9 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+- TypeScript 7, the native port, has its language server: JavaScript, TypeScript and TSX files get completion, hover and diagnostics from the TypeScript of the project (`node_modules/typescript` of version 7 or `@typescript/native-preview`) or, without one, from `tsgo` or a global `typescript` of version 7. `typescript-language-server` is still used for a project with an older TypeScript, and when no server can be started a notification says what is missing and how to install one, instead of nothing happening.
+
 ## [1.2.0] - 2026-12-08
 
 Thirteen more languages and a hover that says more: PHP, C#, Ruby, SQL, PowerShell, Dart, Swift, Vue, Svelte, SCSS, Sass and Less with their own colors, comments and outline, stylesheets and HTML that complete without a language server, an auto save of your own pace that never formats, folders that open in the window you are in, and a connection card laid out anew with a JSON view.

@@ -10,11 +10,12 @@
 //! The decision is plain data in, plain data out: which server, where it is installed and what
 //! the project's files say.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use crate::toolchain::Toolchain;
+use crate::typescript;
 
 /// How a server is started for a folder that is not trusted.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +93,9 @@ pub fn plan(server: &str, around: &Surroundings<'_>) -> Plan {
             Plan::Held("it runs the project's TypeScript and its svelte.config.js".to_owned())
         }
         "dart" => dart(around),
-        // The servers whose work is reading files, which is what they are for.
+        // The servers whose work is reading files, which is what they are for: the native
+        // TypeScript is one, as it has no plugins, and the executable of a project is not
+        // chosen for a folder that is not trusted.
         _ => Plan::Unchanged,
     }
 }
@@ -324,35 +327,11 @@ fn dart(around: &Surroundings<'_>) -> Plan {
     }
 }
 
-/// The TypeScript the server comes with: the folder `lib` of the `typescript` package installed
-/// beside it. Searched in the layouts of a global npm install on each system, first the
-/// package a server brings, then the one installed next to it.
-fn bundled_typescript(around: &Surroundings<'_>) -> Option<PathBuf> {
-    let beside = around.command.parent()?;
-    let up = beside.parent();
-    let packages = [
-        Some(beside.join("node_modules")),
-        up.map(|up| up.join("lib").join("node_modules")),
-    ];
-    packages.into_iter().flatten().find_map(|modules| {
-        [
-            modules
-                .join("typescript-language-server")
-                .join("node_modules")
-                .join("typescript")
-                .join("lib"),
-            modules.join("typescript").join("lib"),
-        ]
-        .into_iter()
-        .find(|lib| (around.exists)(&lib.join("tsserver.js")))
-    })
-}
-
 /// TypeScript's own `tsserver` is the one that is told where to find it, so that the one in the
 /// project's `node_modules`, which is the project's code, is not used. When none comes with the
 /// server there is nothing safe to start.
 fn typescript(around: &Surroundings<'_>) -> Plan {
-    match bundled_typescript(around) {
+    match typescript::bundled_typescript(around.command, around.exists) {
         Some(lib) => Plan::Safer(Safe {
             initialization_options: Some(json!({
                 "tsserver": { "path": lib.display().to_string() }
@@ -399,6 +378,7 @@ fn merge(into: &mut Value, over: &Value) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -672,6 +652,12 @@ name = \"app\"
             path.as_str().map(|path| path.replace('\\', "/")),
             Some(lib.to_owned())
         );
+    }
+
+    #[test]
+    fn the_native_typescript_runs_none_of_the_project() {
+        let plan = World::new(&[], &[]).plan("tsgo", "/bin/tsgo");
+        assert_eq!(plan, Plan::Unchanged);
     }
 
     #[test]
