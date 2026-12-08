@@ -67,13 +67,30 @@ module.exports = grammar(CSS, {
     class_selector: $ => prec(1, seq(
       optional($._selector),
       choice('.', $.nesting_selector),
-      alias(choice($.identifier, $._concatenated_identifier), $.class_name),
+      alias(
+        choice($.identifier, $._concatenated_identifier, $._hyphen_concatenated_identifier),
+        $.class_name,
+      ),
     )),
 
     id_selector: $ => seq(
       optional($._selector),
       '#',
-      alias($.identifier, $.id_name),
+      alias(choice($.identifier, $._concatenated_identifier), $.id_name),
+    ),
+
+    attribute_selector: $ => seq(
+      optional($._selector),
+      '[',
+      alias(
+        choice($.identifier, $._concatenated_identifier, $.namespace_selector),
+        $.attribute_name,
+      ),
+      optional(seq(
+        choice('=', '~=', '^=', '|=', '*=', '$='),
+        $._value,
+      )),
+      ']',
     ),
 
     pseudo_class_selector: $ => seq(
@@ -96,6 +113,19 @@ module.exports = grammar(CSS, {
       repeat(seq(optional(','), $._value)),
       optional($.important),
       ';',
+    )),
+
+    // The declaration that ends a block needs no `;`, and is named like the others.
+    last_declaration: $ => prec(1, seq(
+      alias(
+        choice($.identifier, $.variable, $._concatenated_identifier, $.at_keyword),
+        $.property_name,
+      ),
+      optional($.merge_identifier),
+      ':',
+      $._value,
+      repeat(seq(optional(','), $._value)),
+      optional($.important),
     )),
 
     mixin_definition: $ => seq(
@@ -132,7 +162,23 @@ module.exports = grammar(CSS, {
       $.variable,
       $.escaped_string,
       alias($.negated_variable, $.variable),
+      $.negated_value,
     ),
+
+    // `-(@gap / 2)`: a group with its sign, which a difference could not tell from.
+    negated_value: $ => seq('-', $.parenthesized_value),
+
+    // A string may hold `@{variables}`, which Less replaces by their values.
+    string_value: $ => choice(
+      seq("'", repeat(choice($.interpolation, $._single_quoted_text, $._lone_at)), "'"),
+      seq('"', repeat(choice($.interpolation, $._double_quoted_text, $._lone_at)), '"'),
+    ),
+
+    // An `@` that opens no interpolation, because no `{` follows it.
+    _lone_at: _ => token.immediate('@'),
+
+    _single_quoted_text: _ => token.immediate(prec(1, /([^'\n@\\]|\\(.|\n)|@[^{'\n\\])+/)),
+    _double_quoted_text: _ => token.immediate(prec(1, /([^"\n@\\]|\\(.|\n)|@[^{"\n\\])+/)),
 
     // `-@gap`: a variable with its sign, which a sum could not tell from a difference.
     negated_variable: _ => token(seq('-', /@[a-zA-Z_-][a-zA-Z0-9_-]*/)),
@@ -191,12 +237,14 @@ module.exports = grammar(CSS, {
       ';',
     ),
 
+    // `%("%d/%d", @a, @b)` formats a string, and is the one function that has no name to read.
     call_expression: $ => seq(
-      alias(choice($.identifier, $.plain_value), $.function_name),
+      alias(choice($.identifier, $.plain_value, token(prec(-1, '%'))), $.function_name),
       $.arguments,
     ),
 
-    binary_expression: $ => prec.left(seq(
+    // Where a sign could end the sum or begin the value that follows, it is the sum's: `0 -(@a)`.
+    binary_expression: $ => prec.left(1, seq(
       $._value,
       choice('+', '-', '*', '/', '=', '==', '<', '>', '!=', '<=', '>=', '=<'),
       $._value,
@@ -238,6 +286,17 @@ module.exports = grammar(CSS, {
           choice($.interpolation, $.identifier, alias(token.immediate('-'), $.identifier)),
         )),
       ),
+    ),
+
+    // `&-@{state}`: a suffix that starts with the hyphen, which only a class can be given.
+    _hyphen_concatenated_identifier: $ => seq(
+      alias(token.immediate('-'), $.identifier),
+      $._concat,
+      $.interpolation,
+      repeat(seq(
+        $._concat,
+        choice($.interpolation, $.identifier, alias(token.immediate('-'), $.identifier)),
+      )),
     ),
 
     _extend_arguments: $ =>

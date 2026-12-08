@@ -60,7 +60,7 @@
 ; Declarations: a property and what is set to it.
 (property_name) @property
 ((property_name) @variable
-  (#match? @variable "^(--|[$@])"))
+  (#match? @variable "^(--|[$@][^{])"))
 ((plain_value) @variable
   (#match? @variable "^--"))
 

@@ -13,6 +13,7 @@
 "@@" @variable
 (interpolation "@{" @punctuation.special)
 (interpolation "}" @punctuation.special)
+(interpolation (plain_value) @variable)
 (detached_ruleset (property_name) @variable)
 
 ; A mixin is named like a class and is called like a function.

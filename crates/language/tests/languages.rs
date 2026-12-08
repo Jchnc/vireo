@@ -382,6 +382,146 @@ fn vue_colors_the_template_and_its_script_is_typescript() {
 }
 
 #[test]
+fn php_colors_operators_superglobals_and_the_code_in_strings() {
+    let text = "<?php\n$total = $price * 2 . $_SERVER['argv'][0];\n$s = \"Hi {$this->name} and $list[0]\";\n$v = $a?->b ?? 1;\nif ($x !== null && !$y) { f(); }\n";
+    let found = highlighted("php", text);
+    for operator in ["=", "*", ".", "->", "?->", "??", "!==", "&&", "!"] {
+        assert_has(&found, operator, Highlight::Operator);
+    }
+    // A superglobal is a variable, in its capitals as in its `$`.
+    assert_has(&found, "$_SERVER", Highlight::Variable);
+    assert_has(&found, "$this", Highlight::Keyword);
+    assert_has(&found, "name", Highlight::Property);
+    assert_has(&found, "$list", Highlight::Variable);
+    assert_has(&found, ";", Highlight::Punctuation);
+}
+
+#[test]
+fn powershell_colors_hash_keys_assignments_and_ranges() {
+    let text = "param([Parameter(Mandatory = $true)] [string]$Name)\n$h = @{ Key = 'value'; Other = $null }\nforeach ($i in 1..$Count) { $total += $i }\n$items | Where-Object { $_ -gt 1 }\n$global:Counter++\n";
+    let found = highlighted("powershell", text);
+    assert_has(&found, "Mandatory", Highlight::Property);
+    assert_has(&found, "Key", Highlight::Property);
+    assert_has(&found, "Other", Highlight::Property);
+    assert_has(&found, "=", Highlight::Operator);
+    assert_has(&found, "+=", Highlight::Operator);
+    assert_has(&found, "|", Highlight::Operator);
+    assert_has(&found, "++", Highlight::Operator);
+    assert_has(&found, "$total", Highlight::Variable);
+    // The grammar reads `1..$Count` as the name of a command, which must not be colored as one.
+    assert!(
+        !found.iter().any(|(text, _)| text.contains("..")),
+        "a range is colored in {found:?}"
+    );
+}
+
+#[test]
+fn swift_colors_enum_cases_and_leaves_the_wildcard_alone() {
+    let text =
+        "enum Result { case ok(Int), failure(String)\n  case plain }\nlet (data, _) = load()\n";
+    let found = highlighted("swift", text);
+    assert_has(&found, "ok", Highlight::Constant);
+    assert_has(&found, "failure", Highlight::Constant);
+    assert_has(&found, "plain", Highlight::Constant);
+    assert_has(&found, "_", Highlight::Variable);
+    assert!(
+        !found
+            .iter()
+            .any(|(text, class)| text == "_" && *class == Highlight::String),
+        "the wildcard is a string in {found:?}"
+    );
+}
+
+#[test]
+fn dart_names_with_a_capital_are_types_wherever_they_stand() {
+    let text = "void main() {\n  final u = Uri.parse('x');\n  await Future.delayed(const Duration(seconds: 1));\n  final width = MAX_WIDTH;\n  throw Exception('bad');\n}\n@Deprecated('use b')\nvoid old() {}\n";
+    let found = highlighted("dart", text);
+    assert_has(&found, "Uri", Highlight::Type);
+    assert_has(&found, "Future", Highlight::Type);
+    assert_has(&found, "Duration", Highlight::Type);
+    assert_has(&found, "Exception", Highlight::Type);
+    assert_has(&found, "@Deprecated", Highlight::Attribute);
+    // A name in capitals only is a constant, not a class.
+    assert!(
+        !found
+            .iter()
+            .any(|(text, class)| text == "MAX_WIDTH" && *class == Highlight::Type),
+        "a constant is a type in {found:?}"
+    );
+}
+
+#[test]
+fn csharp_colors_type_parameters_enum_members_and_pattern_words() {
+    let text = "interface IRepo<T> { }\nclass Box<T> where T : class { void M(object o) { var f = x => x; if (o is not null && o is A or B) { } } }\nenum Level { Low = 1, High }\n";
+    let found = highlighted("c#", text);
+    assert_has(&found, "T", Highlight::Type);
+    assert!(
+        !found
+            .iter()
+            .any(|(text, class)| text == "T" && *class == Highlight::Property),
+        "a type parameter is a property in {found:?}"
+    );
+    assert_has(&found, "Low", Highlight::Constant);
+    assert_has(&found, "High", Highlight::Constant);
+    assert_has(&found, "not", Highlight::Keyword);
+    assert_has(&found, "or", Highlight::Keyword);
+    assert_has(&found, "x", Highlight::Variable);
+}
+
+#[test]
+fn sql_constraints_are_keywords_and_indexes_have_their_names_and_columns() {
+    let text = "CREATE TABLE t (\n  email TEXT UNIQUE,\n  age INT CHECK (age > 0),\n  team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE\n);\nCREATE INDEX idx_t_email ON t (email);\nCREATE FUNCTION f() RETURNS INT AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;\n";
+    let found = highlighted("sql", text);
+    for keyword in ["UNIQUE", "CHECK", "CASCADE"] {
+        assert_has(&found, keyword, Highlight::Keyword);
+    }
+    assert_has(&found, "idx_t_email", Highlight::Type);
+    assert_has(&found, "email", Highlight::Property);
+    assert_has(&found, "id", Highlight::Property);
+    assert_has(&found, "plpgsql", Highlight::Constant);
+}
+
+#[test]
+fn vue_expressions_of_the_template_are_read_as_script() {
+    let text = "<template>
+  <li v-for=\"(item, index) in items\" :key=\"item.id\" @click.prevent=\"select(item)\" v-if=\"index > 0 && ready\">
+    {{ index + 1 }}: {{ item.name.toUpperCase() }}
+  </li>
+</template>
+";
+    let found = highlighted("vue", text);
+    assert_has(&found, "{{", Highlight::Punctuation);
+    assert_has(&found, "}}", Highlight::Punctuation);
+    assert_has(&found, "index", Highlight::Variable);
+    assert_has(&found, "+", Highlight::Operator);
+    assert_has(&found, "1", Highlight::Number);
+    assert_has(&found, "toUpperCase", Highlight::Function);
+    assert_has(&found, "name", Highlight::Property);
+    // `in` of a `v-for` and the operators of a condition.
+    assert_has(&found, "in", Highlight::Keyword);
+    assert_has(&found, "items", Highlight::Variable);
+    assert_has(&found, "select", Highlight::Function);
+    assert_has(&found, "&&", Highlight::Operator);
+    assert_has(&found, "0", Highlight::Number);
+}
+
+#[test]
+fn vue_dynamic_arguments_and_slots_are_colored() {
+    let text = "<template>
+  <Comp :[key]=\"value\" v-slot:header=\"{ item }\" #footer=\"{ total }\" />
+</template>
+";
+    let found = highlighted("vue", text);
+    assert_has(&found, "[", Highlight::Punctuation);
+    assert_has(&found, "key", Highlight::Variable);
+    assert_has(&found, "value", Highlight::Variable);
+    assert_has(&found, "item", Highlight::Variable);
+    assert_has(&found, "total", Highlight::Variable);
+    assert_has(&found, "#footer", Highlight::Attribute);
+    assert_has(&found, "\"", Highlight::Punctuation);
+}
+
+#[test]
 fn vue_style_without_a_language_is_css() {
     let text = "<template><p>x</p></template>\n<style scoped>\n.box { color: red; }\n</style>\n";
     let found = highlighted("vue", text);
@@ -405,6 +545,66 @@ fn svelte_colors_blocks_and_its_script_and_style_are_injected() {
     assert_has(&found, "let", Highlight::Keyword);
     assert_has(&found, "number", Highlight::Type);
     assert_has(&found, "color", Highlight::Property);
+}
+
+#[test]
+fn svelte_blocks_and_tags_are_keywords_and_their_expressions_are_script() {
+    let text = "{#if total > 1}
+  {label}
+{:else if total === 1}
+  one
+{:else}
+  none
+{/if}
+{#each items as item}
+  {@html item.html}
+  {@const doubled = item.n * 2}
+{/each}
+{#await promise}
+  wait
+{:catch error}
+  {error.message}
+{/await}
+";
+    let found = highlighted("svelte", text);
+    for keyword in [
+        "if", "else if", "else", "each", "as", "html", "const", "await", "catch",
+    ] {
+        assert_has(&found, keyword, Highlight::Keyword);
+    }
+    assert_has(&found, "#", Highlight::Tag);
+    assert_has(&found, ":", Highlight::Tag);
+    assert_has(&found, "@", Highlight::Tag);
+    assert_has(&found, "total", Highlight::Variable);
+    assert_has(&found, "1", Highlight::Number);
+    assert_has(&found, "===", Highlight::Operator);
+    assert_has(&found, "label", Highlight::Variable);
+    assert_has(&found, "html", Highlight::Property);
+    assert_has(&found, "doubled", Highlight::Variable);
+    assert_has(&found, "message", Highlight::Property);
+}
+
+#[test]
+fn svelte_attributes_and_directives_hold_script() {
+    let text =
+        "<Item on:click={() => select(item)} bind:value={item.name} class:active={on} {label} />
+{#snippet row(entry)}
+  <b>{entry}</b>
+{/snippet}
+{@render row(item)}
+";
+    let found = highlighted("svelte", text);
+    assert_has(&found, "on:click", Highlight::Attribute);
+    assert_has(&found, "bind:value", Highlight::Attribute);
+    assert_has(&found, "class:active", Highlight::Attribute);
+    assert_has(&found, "=>", Highlight::Operator);
+    assert_has(&found, "select", Highlight::Function);
+    assert_has(&found, "name", Highlight::Property);
+    assert_has(&found, "on", Highlight::Variable);
+    assert_has(&found, "label", Highlight::Variable);
+    assert_has(&found, "row", Highlight::Function);
+    assert_has(&found, "snippet", Highlight::Keyword);
+    assert_has(&found, "render", Highlight::Keyword);
 }
 
 #[test]

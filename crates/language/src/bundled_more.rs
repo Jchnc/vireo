@@ -229,7 +229,10 @@ pub(crate) static DEFS: &[Def] = &[
         line_comment: None,
         block_comment: HTML_BLOCK,
         grammar: svelte,
-        highlights: &[tree_sitter_svelte_next::HIGHLIGHTS_QUERY],
+        highlights: &[
+            tree_sitter_svelte_next::HIGHLIGHTS_QUERY,
+            include_str!("../queries/svelte.scm"),
+        ],
         injections: Some(include_str!("../queries/svelte_injections.scm")),
         hidden: false,
         extras: Extras {

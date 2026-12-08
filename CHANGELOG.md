@@ -6,6 +6,11 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Vue and Svelte templates are colored more completely: the brackets of a dynamic argument (`:[name]`) and the quotes of a directive in Vue, and in Svelte `{:else if}`, `{@const}` and the names of snippets, which were left plain or taken for types.
+- Less reads `@{interpolation}` wherever it is written: in strings and `url()`s, as a value, in property names, in ids (`#@{id}`), in attribute selectors and after `&` (`&-@{state}`), and colors it as a variable. It also reads the format function `%("%d", @a)`, groups with a sign such as `-(@gap / 2)`, and a last declaration with an interpolated name, which were errors that spoiled the colors after them.
+- PHP colors its operators, brackets and delimiters, `$_SERVER` and the other variables written in capitals, and the code inside strings; PowerShell the keys of hash tables, the named arguments of attributes, assignments and the pipeline, and no longer colors a range such as `1..$count` as a command; Swift the cases of an enum as constants and no longer a `_` as a string; Dart names that start with a capital letter as types; C# type parameters and enum members, and `not`, `and` and `or` in patterns; SQL `UNIQUE`, `CHECK` and `CASCADE` as keywords, with the names and columns of indexes.
+
 ## [1.2.0] - 2026-12-08
 
 Thirteen more languages and a hover that says more: PHP, C#, Ruby, SQL, PowerShell, Dart, Swift, Vue, Svelte, SCSS, Sass and Less with their own colors, comments and outline, stylesheets and HTML that complete without a language server, an auto save of your own pace that never formats, folders that open in the window you are in, and a connection card laid out anew with a JSON view.

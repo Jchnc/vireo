@@ -63,3 +63,16 @@
   "#error"
   "#warning"
 ] @keyword
+
+; The type parameters of a declaration and the constraints that name them.
+(type_parameter (identifier) @type)
+(type_parameter_constraints_clause (identifier) @type)
+
+; The members of an enum are constants, and the parameter of `x => x` is a variable.
+(enum_member_declaration name: (identifier) @constant)
+(implicit_parameter) @variable
+
+; The words of a pattern: `is not null`, `is A or B`.
+(negated_pattern "not" @keyword)
+(or_pattern "or" @keyword)
+(and_pattern "and" @keyword)

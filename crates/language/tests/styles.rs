@@ -353,6 +353,201 @@ fn less_variables_mixins_and_guards_have_their_colors() {
     assert_colored(&found, "@media", Highlight::Keyword);
 }
 
+#[test]
+fn less_reads_interpolation_wherever_it_is_written() {
+    for text in [
+        ".a { background: url(\"@{base}/img.png\"); }\n",
+        ".a { background: url('@{base}/img.png'); }\n",
+        ".a { background: url(@{base}/img.png); }\n",
+        ".a { background: url(\"@{base}/a-@{name}.png\") no-repeat; }\n",
+        ".a { background+: url(\"@{base}/img.png\"); }\n",
+        ".a { content: \"@{a} and @{b}\"; }\n",
+        ".a { content: \"mail@example.com\"; }\n",
+        ".a { content: \"\"; }\n",
+        ".a { content: \"@\"; }\n",
+        ".a { content: \"say \\\"hi\\\" @{x}\"; }\n",
+        ".a { width: ~\"@{w}px\"; }\n",
+        ".a { width: @{w}; }\n",
+        ".a { width: @{w}px; }\n",
+        ".a { @{prop}-color: red; }\n",
+        ".a { @{prop}: red; }\n",
+        ".a { background-@{prop}: red; }\n",
+        ".a { border-@{side}-width: 1px; }\n",
+        ".a { @{prop}-@{side}: 1px; }\n",
+        ".a { @{prop}-color: red; margin: 0; }\n",
+        ".a { margin: 0; @{prop}-color: red }\n",
+        "@{sel} { a: b }\n",
+        ".@{n} { a: b }\n",
+        ".@{n}-x { a: b }\n",
+        ".a-@{n} .b-@{m} > p { a: b }\n",
+        "#@{id} { a: b }\n",
+        "#@{id}-x .y { a: b }\n",
+        "a#@{id} { a: b }\n",
+        "[data-@{attr}] { a: b }\n",
+        "[data-@{attr}=\"x\"] { a: b }\n",
+        "[@{attr}=x] { a: b }\n",
+        ".a { .@{n}-inner { a: b } }\n",
+        ".a { &-@{n} { a: b } }\n",
+        ".a { &:hover { @{prop}-x: y } }\n",
+        ".a:hover .@{n} { a: b }\n",
+        "@media (min-width: @{w}) { a { b: c } }\n",
+        "@import \"@{themes}/tidal-wave.less\";\n",
+        "@property: color;\n.w { @{property}: #999; background-@{property}: #999; }\n",
+    ] {
+        assert_reads("Less", text);
+    }
+}
+
+#[test]
+fn less_reads_the_format_function() {
+    for text in [
+        ".a { width: %(\"%d/%d\", 1, 2); }\n",
+        ".a { content: %(\"hello %s\", \"world\"); }\n",
+        ".a { content: %(\"%a\", @x); }\n",
+        "@msg: %(\"a %a\", @x);\n",
+        ".a { content: %(\"%s\", \"@{x}\"); }\n",
+        ".a { width: 10%; height: 50% 20%; margin: @a * 100%; }\n",
+        ".a { width: percentage(0.5); }\n",
+        ".a { .m(%(\"%d\", 1)); }\n",
+    ] {
+        assert_reads("Less", text);
+    }
+}
+
+#[test]
+fn less_reads_operations_with_parentheses_and_signs() {
+    for text in [
+        ".a { margin: -(@gap / 2); }\n",
+        ".a { margin: -(@gap); }\n",
+        ".a { margin: -(2px); }\n",
+        ".a { margin: -(@a + @b) 0; }\n",
+        ".a { margin: -(@gap / 2) auto 0 -(@gap * 2); }\n",
+        ".a { margin: 0 -(@gap) 0 (-@gap); }\n",
+        ".a { margin: -((@a + @b) / 2); }\n",
+        ".a { margin: -(@gap / 2) -(@gap / 2); }\n",
+        ".a { height: (@a + @b) * 2; }\n",
+        ".a { height: (@a + @b) / 2; }\n",
+        ".a { height: (@a - @b) * -1; }\n",
+        ".a { height: ((@a + @b) * 2); }\n",
+        ".a { height: (@a + @b) * (@c - @d); }\n",
+        ".a { height: (@a + @b) * 2 + 1px; }\n",
+        ".a { height: @a * (@b + 1); }\n",
+        ".a { height: 2 * (@a + @b); }\n",
+        ".a { height: -@a; }\n",
+        ".a { margin: -@a -@b; }\n",
+        ".a { margin: 0 -@gap 0 0; }\n",
+        ".a { width: percentage((@a / @b)); }\n",
+        ".a { width: ~\"calc(100% - @{gap})\"; }\n",
+        ".a { width: calc(~\"100% - @{gap}\"); }\n",
+        ".a { width: calc(100% - (@gap * 2)); }\n",
+        ".a { .m(-(@gap / 2)); }\n",
+        ".a { .m((@a + @b) * 2); }\n",
+        ".a { .m(-(@a), (@b + 1)); }\n",
+        ".m(@g: -(@gap / 2)) { margin: @g; }\n",
+        "@half: -(@gap / 2);\n",
+        "@double: (@gap * 2);\n",
+        "@sum: (@a + @b) * 2;\n",
+        ".a when (@a > (@b + 1)) { c: d }\n",
+        ".m(@a) when (-(@a) < 0) { c: d }\n",
+    ] {
+        assert_reads("Less", text);
+    }
+}
+
+#[test]
+fn less_keeps_reading_what_it_read_before() {
+    for text in [
+        ".a { color: red; }\n",
+        ".a, .b > .c + .d ~ .e { color: red; }\n",
+        "a:hover, a:not(.b) { color: red; }\n",
+        "a::before { content: \"x\"; }\n",
+        "#main .inner[data-x=\"y\"] { a: b }\n",
+        "a[href^='http'] { a: b }\n",
+        ".a { &:hover { a: b } &-suffix { c: d } & + & { e: f } }\n",
+        "@c: #fff; @n: 10px; @s: \"str\";\n",
+        "@c2: @c; @name: @@c-name;\n",
+        ".a { color: @c; width: (@n * 2); }\n",
+        ".a { width: @n + 2; height: @n - 2; }\n",
+        ".a { margin: 5px -3px; }\n",
+        ".a { margin: -1px -2px; }\n",
+        ".a { margin: 0 auto; padding: .5em 1.5em; }\n",
+        ".a { font: 12px/1.5 \"Helvetica Neue\", sans-serif; }\n",
+        ".a { background: url(img.png) no-repeat; }\n",
+        ".a { background: url(\"img.png\"); }\n",
+        ".a { background: url(data:image/png;base64,iVBOR); }\n",
+        ".a { width: calc(100% - 10px); }\n",
+        ".a { color: rgba(0, 0, 0, .5); }\n",
+        ".a { color: darken(@c, 10%); }\n",
+        ".a { transition: opacity .3s ease, transform .3s ease; }\n",
+        ".a { filter: ~\"ms:alwaysHasItsOwnSyntax.For.Stuff()\"; }\n",
+        ".a { color: red !important; }\n",
+        ".a { @r: { color: red }; @r(); }\n",
+        ".a { .mixin(); .mixin; .mixin() !important; }\n",
+        ".mixin(@a; @b: 2) { c: @a @b }\n",
+        ".mixin(@rest...) { c: @rest }\n",
+        ".mixin(@a, @rest...) { c: @arguments }\n",
+        ".m() when (default()) { a: b }\n",
+        ".m(@a) when (isnumber(@a)) and (@a > 0) { a: b }\n",
+        ".m(@a) when not (@a = 0) { a: b }\n",
+        ".a when (@mode = dark) { b: c }\n",
+        "#ns { .m() { c: d } }\n.a { #ns.m(); #ns > .m(); }\n",
+        ".a { &:extend(.b all); }\n.c:extend(.d) { e: f }\n",
+        "@plugin \"my-plugin\";\n",
+        "@import (reference) \"foo\";\n@import url(\"foo.css\");\n",
+        "@media screen and (min-width: @w) { a { b: c } }\n",
+        "@media @phone { a { b: c } }\n",
+        "@media (min-width: 768px) and (max-width: 979px), (max-width: 480px) { a { b: c } }\n",
+        "@keyframes spin { from { a: b } to { a: c } }\n",
+        "@supports (display: grid) { a { b: c } }\n",
+        "@font-face { font-family: \"X\"; src: url(\"x.woff\"); }\n",
+        "@charset \"utf-8\";\n",
+        "@detached: { background: red; };\n.call { @detached(); }\n",
+        "each(@list, { .sel-@{value} { a: b } });\n",
+        "// line\n/* block */\n.a { // after\n  b: c; /* inline */ }\n",
+        ".a { .b; }\n",
+    ] {
+        assert_reads("Less", text);
+    }
+}
+
+#[test]
+fn less_interpolation_is_a_variable_inside_names_strings_and_urls() {
+    let found = colored(
+        "Less",
+        ".a {\n  background: url(\"@{base}/img.png\");\n  background: url(@{base}/img.png);\n  @{prop}-color: red;\n  border-@{side}: 1px;\n  content: \"@{label}\";\n}\n.@{name} { a: b }\n#@{id} { a: b }\n",
+    );
+    assert_colored(&found, "base", Highlight::Variable);
+    assert_colored(&found, "prop", Highlight::Variable);
+    assert_colored(&found, "side", Highlight::Variable);
+    assert_colored(&found, "label", Highlight::Variable);
+    assert_colored(&found, "name", Highlight::Variable);
+    assert_colored(&found, "id", Highlight::Variable);
+    assert_colored(&found, "@{", Highlight::Punctuation);
+    // What surrounds an interpolation keeps its own color.
+    assert_colored(&found, "-color", Highlight::Property);
+    assert_colored(&found, "border-", Highlight::Property);
+    assert_colored(&found, "/img.png", Highlight::String);
+    assert_colored(&found, "url", Highlight::Function);
+}
+
+#[test]
+fn less_format_function_and_negated_groups_are_colored() {
+    let found = colored(
+        "Less",
+        ".a {\n  width: %(\"%d/%d\", 1, 2);\n  margin: -(@gap / 2);\n  height: (@a + @b) * 2;\n  font-size: 10%;\n}\n",
+    );
+    assert_colored(&found, "%", Highlight::Function);
+    assert_colored(&found, "\"%d/%d\"", Highlight::String);
+    assert_colored(&found, "-", Highlight::Operator);
+    assert_colored(&found, "@gap", Highlight::Variable);
+    assert_colored(&found, "/", Highlight::Operator);
+    assert_colored(&found, "+", Highlight::Operator);
+    assert_colored(&found, "*", Highlight::Operator);
+    assert_colored(&found, "@b", Highlight::Variable);
+    // The sign of a unit is still part of the number it follows.
+    assert_colored(&found, "10%", Highlight::Number);
+}
+
 // ---- Sass ----
 
 const SASS: &str = "\
