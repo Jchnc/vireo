@@ -382,6 +382,106 @@ fn vue_colors_the_template_and_its_script_is_typescript() {
 }
 
 #[test]
+fn php_colors_operators_superglobals_and_the_code_in_strings() {
+    let text = "<?php\n$total = $price * 2 . $_SERVER['argv'][0];\n$s = \"Hi {$this->name} and $list[0]\";\n$v = $a?->b ?? 1;\nif ($x !== null && !$y) { f(); }\n";
+    let found = highlighted("php", text);
+    for operator in ["=", "*", ".", "->", "?->", "??", "!==", "&&", "!"] {
+        assert_has(&found, operator, Highlight::Operator);
+    }
+    // A superglobal is a variable, in its capitals as in its `$`.
+    assert_has(&found, "$_SERVER", Highlight::Variable);
+    assert_has(&found, "$this", Highlight::Keyword);
+    assert_has(&found, "name", Highlight::Property);
+    assert_has(&found, "$list", Highlight::Variable);
+    assert_has(&found, ";", Highlight::Punctuation);
+}
+
+#[test]
+fn powershell_colors_hash_keys_assignments_and_ranges() {
+    let text = "param([Parameter(Mandatory = $true)] [string]$Name)\n$h = @{ Key = 'value'; Other = $null }\nforeach ($i in 1..$Count) { $total += $i }\n$items | Where-Object { $_ -gt 1 }\n$global:Counter++\n";
+    let found = highlighted("powershell", text);
+    assert_has(&found, "Mandatory", Highlight::Property);
+    assert_has(&found, "Key", Highlight::Property);
+    assert_has(&found, "Other", Highlight::Property);
+    assert_has(&found, "=", Highlight::Operator);
+    assert_has(&found, "+=", Highlight::Operator);
+    assert_has(&found, "|", Highlight::Operator);
+    assert_has(&found, "++", Highlight::Operator);
+    assert_has(&found, "$total", Highlight::Variable);
+    // The grammar reads `1..$Count` as the name of a command, which must not be colored as one.
+    assert!(
+        !found.iter().any(|(text, _)| text.contains("..")),
+        "a range is colored in {found:?}"
+    );
+}
+
+#[test]
+fn swift_colors_enum_cases_and_leaves_the_wildcard_alone() {
+    let text =
+        "enum Result { case ok(Int), failure(String)\n  case plain }\nlet (data, _) = load()\n";
+    let found = highlighted("swift", text);
+    assert_has(&found, "ok", Highlight::Constant);
+    assert_has(&found, "failure", Highlight::Constant);
+    assert_has(&found, "plain", Highlight::Constant);
+    assert_has(&found, "_", Highlight::Variable);
+    assert!(
+        !found
+            .iter()
+            .any(|(text, class)| text == "_" && *class == Highlight::String),
+        "the wildcard is a string in {found:?}"
+    );
+}
+
+#[test]
+fn dart_names_with_a_capital_are_types_wherever_they_stand() {
+    let text = "void main() {\n  final u = Uri.parse('x');\n  await Future.delayed(const Duration(seconds: 1));\n  final width = MAX_WIDTH;\n  throw Exception('bad');\n}\n@Deprecated('use b')\nvoid old() {}\n";
+    let found = highlighted("dart", text);
+    assert_has(&found, "Uri", Highlight::Type);
+    assert_has(&found, "Future", Highlight::Type);
+    assert_has(&found, "Duration", Highlight::Type);
+    assert_has(&found, "Exception", Highlight::Type);
+    assert_has(&found, "@Deprecated", Highlight::Attribute);
+    // A name in capitals only is a constant, not a class.
+    assert!(
+        !found
+            .iter()
+            .any(|(text, class)| text == "MAX_WIDTH" && *class == Highlight::Type),
+        "a constant is a type in {found:?}"
+    );
+}
+
+#[test]
+fn csharp_colors_type_parameters_enum_members_and_pattern_words() {
+    let text = "interface IRepo<T> { }\nclass Box<T> where T : class { void M(object o) { var f = x => x; if (o is not null && o is A or B) { } } }\nenum Level { Low = 1, High }\n";
+    let found = highlighted("c#", text);
+    assert_has(&found, "T", Highlight::Type);
+    assert!(
+        !found
+            .iter()
+            .any(|(text, class)| text == "T" && *class == Highlight::Property),
+        "a type parameter is a property in {found:?}"
+    );
+    assert_has(&found, "Low", Highlight::Constant);
+    assert_has(&found, "High", Highlight::Constant);
+    assert_has(&found, "not", Highlight::Keyword);
+    assert_has(&found, "or", Highlight::Keyword);
+    assert_has(&found, "x", Highlight::Variable);
+}
+
+#[test]
+fn sql_constraints_are_keywords_and_indexes_have_their_names_and_columns() {
+    let text = "CREATE TABLE t (\n  email TEXT UNIQUE,\n  age INT CHECK (age > 0),\n  team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE\n);\nCREATE INDEX idx_t_email ON t (email);\nCREATE FUNCTION f() RETURNS INT AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;\n";
+    let found = highlighted("sql", text);
+    for keyword in ["UNIQUE", "CHECK", "CASCADE"] {
+        assert_has(&found, keyword, Highlight::Keyword);
+    }
+    assert_has(&found, "idx_t_email", Highlight::Type);
+    assert_has(&found, "email", Highlight::Property);
+    assert_has(&found, "id", Highlight::Property);
+    assert_has(&found, "plpgsql", Highlight::Constant);
+}
+
+#[test]
 fn vue_expressions_of_the_template_are_read_as_script() {
     let text = "<template>
   <li v-for=\"(item, index) in items\" :key=\"item.id\" @click.prevent=\"select(item)\" v-if=\"index > 0 && ready\">

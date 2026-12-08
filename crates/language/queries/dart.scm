@@ -11,3 +11,9 @@
 
 ; A for-in loop and its collection.
 (for_statement (identifier) @variable)
+
+; A name that starts with a capital letter is a class, in a call as in `Uri.parse(...)`; one
+; written in capitals only is a constant.
+((identifier) @type
+  (#match? @type "^_?[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*$"))
+(annotation name: (identifier) @attribute)

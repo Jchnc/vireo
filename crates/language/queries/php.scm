@@ -35,3 +35,69 @@
 (enum_case name: (name) @constant)
 (class_constant_access_expression (_) . (name) @constant)
 (const_element (name) @constant)
+
+; A name after `$` that is written in capitals is still a variable: `$_SERVER`, `$MAX`.
+((variable_name (name) @variable)
+  (#not-eq? @variable "this"))
+
+; The operators, which the grammar's queries leave out, and the brackets and delimiters.
+[
+  "="
+  "+"
+  "-"
+  "*"
+  "/"
+  "%"
+  "**"
+  "."
+  ".="
+  "+="
+  "-="
+  "*="
+  "/="
+  "%="
+  "**="
+  "??"
+  "??="
+  "&&"
+  "||"
+  "!"
+  "=="
+  "==="
+  "!="
+  "!=="
+  "<>"
+  "<"
+  ">"
+  "<="
+  ">="
+  "<=>"
+  "->"
+  "?->"
+  "=>"
+  "|"
+  "&"
+  "^"
+  "~"
+  "<<"
+  ">>"
+  "++"
+  "--"
+  "?"
+  "..."
+] @operator
+
+[
+  "("
+  ")"
+  "["
+  "]"
+  "{"
+  "}"
+] @punctuation.bracket
+
+[
+  ","
+  ";"
+  "::"
+] @punctuation.delimiter

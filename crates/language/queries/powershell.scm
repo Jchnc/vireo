@@ -24,3 +24,19 @@
 (invokation_expression (member_name) @function)
 
 (comment) @comment
+
+; The keys of a hash table and the named arguments of an attribute.
+(hash_entry (key_expression (simple_name) @property))
+(attribute_argument (simple_name) @property)
+
+; Assignments, the pipeline and the sign of an increment.
+(assignement_operator) @operator
+[
+  "|"
+  "++"
+  "--"
+] @operator
+
+; The grammar reads a range such as `1..$count` as the name of a command, which is not one.
+((command_name) @none
+  (#match? @none "^[0-9$][^ ]*\.\."))
