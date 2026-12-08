@@ -2,6 +2,7 @@
 //! turning what the server answers into what the editor's menu shows, and
 //! asking the server for more of an item once it is selected.
 
+mod fallback;
 mod resolve;
 
 use std::time::Duration;
@@ -311,8 +312,9 @@ impl Workspace {
             self.completion_sources(editor, (&rope, offset), trigger, cx);
         let order = self.window_settings.editor.snippet_suggestions;
         if server.is_none() && round.is_none() {
-            if !snippets.is_empty() {
-                let items = arrange(Vec::new(), snippets, order);
+            let words = Self::fallback_words(editor, &rope, offset, trigger, cx);
+            if !snippets.is_empty() || !words.is_empty() {
+                let items = arrange(words, snippets, order);
                 editor.update(cx, |view, cx| view.show_completions(items, cx));
             }
             return;
@@ -397,6 +399,28 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// What completes the word at `offset` when nothing answers for the document: the words the
+    /// language reserves and the words of the text. Prose is not completed unasked: only the code
+    /// and the data of a language that is known.
+    fn fallback_words(
+        editor: &Entity<EditorView>,
+        rope: &Rope,
+        offset: usize,
+        trigger: Option<char>,
+        cx: &Context<Self>,
+    ) -> Vec<(String, Completion)> {
+        let language = editor
+            .read(cx)
+            .language()
+            .map(|language| language.name().to_owned());
+        match language {
+            Some(name) if trigger.is_none() && !name.starts_with("Markdown") => {
+                fallback::complete(rope, offset, vireo_language::keywords(&name))
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Who is asked for the completions at `offset` of `rope`: the snippets, which are at hand
