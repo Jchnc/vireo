@@ -81,12 +81,41 @@ fn a_use_finds_the_definition_in_the_same_file() {
 }
 
 #[test]
-fn declarations_without_comments_have_no_documentation() {
-    assert!(at("TypeScript", "const x|y = 1;\n").is_none());
+fn declarations_without_comments_still_show_their_signature() {
+    let found = at("TypeScript", "const x|y = 1;\n").expect("a declaration");
+    assert_eq!(found.signature, "const xy = 1;");
+    assert_eq!(found.markdown, "");
     // Nothing documents what a blank line separates from it.
-    assert!(at("TypeScript", "/** Doc. */\n\nconst x|y = 1;\n").is_none());
+    let found = at("TypeScript", "/** Doc. */\n\nconst x|y = 1;\n").expect("a declaration");
+    assert_eq!(found.markdown, "");
     // A plain comment is not documentation in JavaScript.
-    assert!(at("JavaScript", "// plain\nfunction f|oo() {}\n").is_none());
+    let found = at("JavaScript", "// plain\nfunction f|oo() {}\n").expect("a declaration");
+    assert_eq!(found.signature, "function foo()");
+    assert_eq!(found.markdown, "");
+}
+
+#[test]
+fn a_use_of_an_undocumented_declaration_finds_it() {
+    let source = "export const tenures = enumValues<Tenure>()([\n  \"freehold\",\n]);\n\nconsole.log(ten|ures);\n";
+    let found = at("TypeScript", source).expect("a declaration");
+    assert_eq!(found.markdown, "");
+    assert_eq!(
+        found.signature,
+        "export const tenures = enumValues<Tenure>()([ \u{2026} ])"
+    );
+}
+
+#[test]
+fn values_that_go_on_are_shown_as_their_first_line() {
+    let source =
+        "/** Doc. */\nexport const resident|ialTypes = [\n  \"a\",\n  \"b\",\n] as const;\n";
+    assert_eq!(
+        signature("TypeScript", source),
+        "export const residentialTypes = [ \u{2026} ]"
+    );
+    // A value on one line is shown whole.
+    let source = "/** Doc. */\nconst co|unt = [1, 2];\n";
+    assert_eq!(signature("TypeScript", source), "const count = [1, 2];");
 }
 
 #[test]
@@ -274,7 +303,7 @@ fn bash_functions_take_the_comment_above() {
 #[test]
 fn a_trailing_comment_is_not_the_next_declarations() {
     let source = "let a = 1; /** about a */\nfunction f|oo() {}\n";
-    assert!(at("TypeScript", source).is_none());
+    assert_eq!(markdown("TypeScript", source), "");
 }
 
 #[test]
@@ -320,7 +349,7 @@ fn long_signatures_are_clipped() {
     let source = "/** Doc. */\nconst co|nfig = {\n  a: 1,\n  b: 2,\n};\n";
     assert_eq!(
         super::tests::signature("TypeScript", source),
-        "const config = {"
+        "const config = { \u{2026} }"
     );
 }
 

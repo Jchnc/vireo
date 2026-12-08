@@ -30,3 +30,43 @@ pub enum LspError {
     #[error("path `{0}` cannot be converted to a file URI")]
     InvalidPath(String),
 }
+
+impl LspError {
+    /// Whether the server gave up on the request because the text or its own state changed under
+    /// it (`ContentModified`, `ServerCancelled`), and asking again is what it expects. Servers
+    /// such as rust-analyzer say so to requests made while they index or after a keystroke.
+    #[must_use]
+    pub fn is_stale(&self) -> bool {
+        matches!(
+            self,
+            Self::Response {
+                code: -32801 | -32802,
+                ..
+            }
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(code: i64) -> LspError {
+        LspError::Response {
+            code,
+            message: "content modified".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_server_that_cancelled_a_request_expects_it_again() {
+        assert!(response(-32801).is_stale());
+        assert!(response(-32802).is_stale());
+    }
+
+    #[test]
+    fn other_failures_are_not_asked_again() {
+        assert!(!response(-32603).is_stale());
+        assert!(!LspError::ServerExited.is_stale());
+    }
+}

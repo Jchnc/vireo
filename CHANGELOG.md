@@ -10,14 +10,21 @@ Release notes on GitHub come from the section of the version in this file.
 
 - Auto Save has two modes more and a delay of your own: `files.auto_save` is `after_delay`, `on_focus_change` (when the editor loses the focus to another tab, split or panel, and when the window is left) or the new `on_window_change` (only when the window is left for another window or program), and `files.auto_save_delay` sets the wait of `after_delay` in seconds, a second by default, from 0.5 to 600. Each edit starts the wait again. Both are on the Files page of the settings editor.
 - A recent folder on the welcome page opens in a new window with Ctrl+click (Cmd on macOS) or with the button that shows under the pointer on its row.
+- The popup of a hover offers to go to the definition at its foot: a button, Go to definition, and the place it leads to, such as `src/lib.ts:12`, which is a link of its own. A language server tells where the symbol is defined, and without one the popup finds it in the same file when it can. A word on its own declaration is offered nothing.
+- A hover sets out the tags of a documentation comment: the parameters as a list under their own heading, what is returned and thrown, `@see`, an example with its code, and a note that the symbol is deprecated. It does for what a language server writes as for the comments of the file itself.
 
 ### Changed
-
 - Opening a folder (Open Folder, a recent folder, a folder dropped on the window, a folder on a remote host or a repository just cloned) now replaces the folder of the window you are in, after asking, as Save, Don't Save and Cancel, about files that are not saved. Before, a window with a folder opened it in a new one; Open Folder in New Window and `window.open_folders_in_new_window` set to `on` still do. A window without a folder just takes it.
 - Files that save themselves are written as they are: auto save no longer formats, trims whitespace or adds a final line break, which belong to a save you ask for. A failed auto save shows one notice for the file rather than a card that waits for a click, and closing the window or opening another folder saves what was waiting to be saved instead of asking about it.
 - `on_focus_change` still saves when the window is left, and now when the editor loses the focus inside the window as well.
+- A hover without a language server, or one that does not answer, now shows every declaration of the file, not only those with a comment above them: the declaration itself, without its documentation. A list, an object or a call that goes on over several lines is shown as its first line closed off, `export const kinds = [ … ]`, in place of a line that breaks off.
+- While a language server is still loading, the hover popup opens after a moment with what the source says and is filled in by the server's answer when it comes.
 
 ### Fixed
+
+- A hover asked of rust-analyzer while it was indexing, or just after a keystroke, showed nothing: the server answers such a request that its text changed, which Vireo took for no answer. It asks again a few times now.
+- The hover of a word inside a long diagnostic described the first word of the diagnostic. It describes the word under the pointer.
+- A hover whose answer was empty no longer leaves the popup blank when the source has something to say.
 
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
 

@@ -26,7 +26,7 @@ const MAX_SIGNATURE_BYTES: usize = 400;
 pub struct Documentation {
     /// The declaration up to its body, such as `export const f = (a: string) =>`.
     pub signature: String,
-    /// The comment above it, as Markdown.
+    /// The comment above it, as Markdown; empty when the declaration has none.
     pub markdown: String,
     /// Where the declared name is.
     pub name: Range<usize>,
@@ -165,7 +165,9 @@ pub(crate) fn documentation_at(
         None => definition(root, rope, at, offset)?,
     };
     let owner = outermost(owner);
-    let markdown = documentation_of(rope, style, &language.to_lowercase(), owner)?;
+    // A declaration nobody commented is still worth showing: its signature says what it is.
+    let markdown =
+        documentation_of(rope, style, &language.to_lowercase(), owner).unwrap_or_default();
     Some(Documentation {
         signature: signature(rope, owner),
         markdown,
@@ -441,12 +443,48 @@ fn python_docstring(rope: &Rope, owner: ts::Node<'_>) -> Option<String> {
     comment::docstring(&text(rope, first))
 }
 
-/// The declaration up to its body, cut to a few lines.
+/// The declaration up to its body, cut to a few lines. A value that goes on
+/// over several lines, such as a list or a call, is shown as its first line
+/// with the rest left out, so that the line does not look broken off.
 fn signature(rope: &Rope, owner: ts::Node<'_>) -> String {
-    let end = body_start(owner).unwrap_or_else(|| first_line_end(rope, owner));
+    let body = body_start(owner);
+    let end = body.unwrap_or_else(|| first_line_end(rope, owner));
     let start = owner.start_byte();
     let full = rope.byte_slice(start..end.max(start)).to_string();
-    clip(full.trim())
+    let clipped = clip(full.trim());
+    let continues = body.is_none() && owner.end_position().row > owner.start_position().row;
+    if continues && !clipped.ends_with('\u{2026}') {
+        elide(&clipped)
+    } else {
+        clipped
+    }
+}
+
+/// `line`, an opening line, with what follows it left out and what it opened
+/// closed: `const a = f([` is `const a = f([ … ])`.
+fn elide(line: &str) -> String {
+    let mut open = Vec::new();
+    let mut quote = None;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(') => open.push(')'),
+            (None, '[') => open.push(']'),
+            (None, '{') => open.push('}'),
+            (None, ')' | ']' | '}') => {
+                open.pop();
+            }
+            // Inside a quote, or anything else.
+            _ => {}
+        }
+    }
+    let closers: String = open.into_iter().rev().collect();
+    if closers.is_empty() {
+        format!("{line} \u{2026}")
+    } else {
+        format!("{line} \u{2026} {closers}")
+    }
 }
 
 /// Where the body of the function or type `owner` declares starts.
