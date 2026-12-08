@@ -41,7 +41,7 @@ impl Family {
             None => match language.map(str::to_ascii_lowercase).as_deref() {
                 Some("markdown") => Self::Markdown,
                 Some("javascript" | "typescript" | "tsx" | "jsx") => Self::Script,
-                Some("css" | "scss" | "less") => Self::Style,
+                Some("css" | "scss" | "sass" | "less") => Self::Style,
                 Some("html" | "xml") => Self::Markup,
                 _ => Self::Plain,
             },

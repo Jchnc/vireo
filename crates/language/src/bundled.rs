@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use vireo_editor_core::Typing;
+
 use crate::{
     language::DOTENV,
     spec::{Grammar, LanguageSpec, Queries, Source},
@@ -30,7 +32,26 @@ pub(crate) struct Def {
     /// Internal grammars (Markdown's inline half) that are only reachable
     /// through injection.
     pub hidden: bool,
+    pub extras: Extras,
 }
+
+/// What a bundled language has besides colors and injections: queries for folds, indentation
+/// and the outline, and the way it is typed.
+pub(crate) struct Extras {
+    pub folds: Option<&'static str>,
+    pub indents: Option<&'static str>,
+    pub outline: Option<&'static str>,
+    pub typing: Option<fn() -> Typing>,
+}
+
+/// A language that has none of them: its folds come from the nodes of its tree and its
+/// outline from the language server.
+const NONE: Extras = Extras {
+    folds: None,
+    indents: None,
+    outline: None,
+    typing: None,
+};
 
 impl Def {
     /// The description the registry works with.
@@ -56,9 +77,21 @@ impl Def {
                     .map(Source::Static)
                     .collect(),
                 injections: self.injections.map(Source::Static).into_iter().collect(),
-                ..Queries::default()
+                folds: self.extras.folds.map(Source::Static).into_iter().collect(),
+                indents: self
+                    .extras
+                    .indents
+                    .map(Source::Static)
+                    .into_iter()
+                    .collect(),
+                outline: self
+                    .extras
+                    .outline
+                    .map(Source::Static)
+                    .into_iter()
+                    .collect(),
             },
-            typing: None,
+            typing: self.extras.typing.map(|typing| typing()),
             hidden: self.hidden,
         }
     }
@@ -125,6 +158,15 @@ fn html() -> tree_sitter::Language {
 fn css() -> tree_sitter::Language {
     tree_sitter_css::LANGUAGE.into()
 }
+fn scss() -> tree_sitter::Language {
+    tree_sitter_scss::LANGUAGE.into()
+}
+fn less() -> tree_sitter::Language {
+    tree_sitter_less::LANGUAGE.into()
+}
+fn sass() -> tree_sitter::Language {
+    tree_sitter_sass::LANGUAGE.into()
+}
 fn bash() -> tree_sitter::Language {
     tree_sitter_bash::LANGUAGE.into()
 }
@@ -163,6 +205,36 @@ fn xml() -> tree_sitter::Language {
     tree_sitter_xml::LANGUAGE_XML.into()
 }
 
+/// How the stylesheet languages are typed: names hold hyphens, a quote is `"` or `'`, and a
+/// line that ends with `:` is not the start of a block.
+fn style_typing(word_chars: &[char]) -> Typing {
+    Typing {
+        quotes: vec!['"', '\''],
+        indent_after: Vec::new(),
+        word_chars: word_chars.to_vec(),
+        ..Typing::default()
+    }
+}
+fn css_typing() -> Typing {
+    style_typing(&['-'])
+}
+fn scss_typing() -> Typing {
+    style_typing(&['-', '$'])
+}
+fn less_typing() -> Typing {
+    style_typing(&['-', '@'])
+}
+fn sass_typing() -> Typing {
+    style_typing(&['-', '$', '%'])
+}
+fn html_typing() -> Typing {
+    Typing {
+        indent_after: Vec::new(),
+        word_chars: vec!['-'],
+        ..Typing::default()
+    }
+}
+
 const SLASH_LINE: Option<&str> = Some("// ");
 const HASH_LINE: Option<&str> = Some("# ");
 const C_BLOCK: Option<(&str, &str)> = Some(("/*", "*/"));
@@ -184,6 +256,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "TOML",
@@ -205,6 +278,7 @@ static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/toml.scm")],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "JSON",
@@ -221,6 +295,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "JavaScript",
@@ -238,6 +313,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "TypeScript",
@@ -255,6 +331,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "TSX",
@@ -273,6 +350,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Python",
@@ -289,6 +367,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Go",
@@ -305,6 +384,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Java",
@@ -321,6 +401,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Kotlin",
@@ -334,6 +415,7 @@ static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/kotlin.scm")],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "C",
@@ -347,6 +429,7 @@ static DEFS: &[Def] = &[
         highlights: &[tree_sitter_c::HIGHLIGHT_QUERY],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "C++",
@@ -364,6 +447,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "HTML",
@@ -375,23 +459,100 @@ static DEFS: &[Def] = &[
         line_comment: None,
         block_comment: Some(("<!-- ", " -->")),
         grammar: html,
-        highlights: &[tree_sitter_html::HIGHLIGHTS_QUERY],
+        highlights: &[
+            tree_sitter_html::HIGHLIGHTS_QUERY,
+            include_str!("../queries/html.scm"),
+        ],
         injections: Some(tree_sitter_html::INJECTIONS_QUERY),
         hidden: false,
+        extras: Extras {
+            folds: Some(include_str!("../queries/html_folds.scm")),
+            indents: Some(include_str!("../queries/html_indents.scm")),
+            outline: Some(include_str!("../queries/html_outline.scm")),
+            typing: Some(html_typing),
+        },
     },
     Def {
         name: "CSS",
         aliases: &[],
-        // SCSS and Less are read as CSS, which most of what they hold is.
-        extensions: &["css", "scss", "less"],
+        extensions: &["css"],
         file_names: &[],
         interpreters: &[],
         line_comment: None,
-        block_comment: Some(("/*", "*/")),
+        block_comment: C_BLOCK,
         grammar: css,
-        highlights: &[tree_sitter_css::HIGHLIGHTS_QUERY],
+        highlights: &[
+            include_str!("../queries/style.scm"),
+            include_str!("../queries/css.scm"),
+        ],
         injections: None,
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/css_outline.scm")),
+            typing: Some(css_typing),
+            ..NONE
+        },
+    },
+    Def {
+        name: "SCSS",
+        aliases: &[],
+        extensions: &["scss"],
+        file_names: &[],
+        interpreters: &[],
+        line_comment: SLASH_LINE,
+        block_comment: C_BLOCK,
+        grammar: scss,
+        highlights: &[
+            include_str!("../queries/style.scm"),
+            include_str!("../queries/scss.scm"),
+        ],
+        injections: None,
+        hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/scss_outline.scm")),
+            typing: Some(scss_typing),
+            ..NONE
+        },
+    },
+    Def {
+        name: "Sass",
+        aliases: &[],
+        extensions: &["sass"],
+        file_names: &[],
+        interpreters: &[],
+        line_comment: SLASH_LINE,
+        block_comment: C_BLOCK,
+        grammar: sass,
+        highlights: &[include_str!("../queries/sass.scm")],
+        injections: None,
+        hidden: false,
+        extras: Extras {
+            indents: Some(include_str!("../queries/sass_indents.scm")),
+            outline: Some(include_str!("../queries/sass_outline.scm")),
+            typing: Some(sass_typing),
+            ..NONE
+        },
+    },
+    Def {
+        name: "Less",
+        aliases: &[],
+        extensions: &["less"],
+        file_names: &[],
+        interpreters: &[],
+        line_comment: SLASH_LINE,
+        block_comment: C_BLOCK,
+        grammar: less,
+        highlights: &[
+            include_str!("../queries/style.scm"),
+            include_str!("../queries/less.scm"),
+        ],
+        injections: None,
+        hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/less_outline.scm")),
+            typing: Some(less_typing),
+            ..NONE
+        },
     },
     Def {
         name: "Bash",
@@ -419,6 +580,7 @@ static DEFS: &[Def] = &[
         highlights: &[tree_sitter_bash::HIGHLIGHT_QUERY],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "YAML",
@@ -440,6 +602,7 @@ static DEFS: &[Def] = &[
         highlights: &[tree_sitter_yaml::HIGHLIGHTS_QUERY],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Markdown",
@@ -456,6 +619,7 @@ static DEFS: &[Def] = &[
         ],
         injections: Some(tree_sitter_md::INJECTION_QUERY_BLOCK),
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Markdown Inline",
@@ -469,6 +633,7 @@ static DEFS: &[Def] = &[
         highlights: &[tree_sitter_md::HIGHLIGHT_QUERY_INLINE],
         injections: Some(tree_sitter_md::INJECTION_QUERY_INLINE),
         hidden: true,
+        extras: NONE,
     },
     Def {
         name: "Lua",
@@ -485,6 +650,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Luau",
@@ -498,6 +664,7 @@ static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/luau.scm")],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "JSONC",
@@ -527,6 +694,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: DOTENV,
@@ -543,6 +711,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Properties",
@@ -556,6 +725,7 @@ static DEFS: &[Def] = &[
         highlights: &[tree_sitter_properties::HIGHLIGHTS_QUERY],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "INI",
@@ -578,6 +748,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Ignore",
@@ -591,6 +762,7 @@ static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/ignore.scm")],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Git Attributes",
@@ -604,6 +776,7 @@ static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/gitattributes.scm")],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "CODEOWNERS",
@@ -617,6 +790,7 @@ static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/codeowners.scm")],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Dockerfile",
@@ -635,6 +809,7 @@ static DEFS: &[Def] = &[
         highlights: &[tree_sitter_containerfile::HIGHLIGHTS_QUERY],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "Makefile",
@@ -651,6 +826,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "XML",
@@ -711,6 +887,7 @@ static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: NONE,
     },
     Def {
         name: "HTTP",
@@ -724,5 +901,6 @@ static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/http.scm")],
         injections: Some(include_str!("../queries/http_injections.scm")),
         hidden: false,
+        extras: NONE,
     },
 ];
