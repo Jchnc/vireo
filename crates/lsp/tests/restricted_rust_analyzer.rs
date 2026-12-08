@@ -153,6 +153,7 @@ fn run(root: &Path, restricted: bool) {
             initialization_options: safe.initialization_options,
             settings: safe.settings,
             env: safe.env,
+            ..ServerOptions::default()
         }
     } else {
         ServerOptions::default()

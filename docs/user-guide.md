@@ -188,6 +188,22 @@ The snippets of the language of the file are in the completion list, found by th
 - The welcome page, shown while nothing is open, has cards for Open Folder, Clone Repository, New File and Connect to Remote, links to Open File, Go to File and the command palette, and a tip that changes every twelve seconds (the arrows beside it leaf through them). Below them are the recent folders, each with the branch it is on when it is a git repository, a shortened path (`~` for the home folder) and how long ago it was opened. Hover a folder for a pin, which keeps it at the top whatever its age, and a button that takes it off the list; or walk the list with Up and Down, then Enter opens, P pins and Delete removes. The page reads the list in the background and keeps to one column in a narrow window. Double-clicking an empty part of the page (or of an empty editor group) opens a new Untitled file.
 - The first time Vireo runs with a configuration folder that has no settings, theme or recent folders yet, a short setup card appears over the window: the first step shows each installed theme, picked with a click and applied at once, and the second switches Format on Save, Auto Save, Minimap, File Icons and Sticky Scroll and puts the tabs along the top or down the side. Choices are written to the settings file as they are made; Skip, Escape or Get Started ends it for good. Help > Welcome & Setup, or Help: Show Welcome / Onboarding in the command palette, brings it back.
 
+### TypeScript and JavaScript servers
+
+TypeScript 7 is the native port of the compiler, and it has no `tsserver.js`, so `typescript-language-server`, which drives that file, cannot use it. The language server of TypeScript 7 is its own executable, started with `--lsp --stdio`, and Vireo knows both. For a folder it picks, in this order: the native server of the folder's own TypeScript (`node_modules/typescript` of version 7, or `@typescript/native-preview`, looked for in the folder and the ones above it), then `typescript-language-server` when the folder's TypeScript is an older one that has a `tsserver.js`, and then what the machine has: a native server (`tsgo` on the `PATH`, or a global `typescript` of version 7) before `typescript-language-server`, which also needs a TypeScript with a `tsserver.js` beside it. The native server reports its diagnostics when Vireo asks for them after each change; the others publish them.
+
+When no server can be started, a notification says what is missing and how to get a server (`npm install -g typescript` installs TypeScript 7 with its server), and Language Servers: Restart looks again.
+
+### PowerShell
+
+PowerShell files get completion, hover, diagnostics, the outline and formatting from PowerShell Editor Services, the server the PowerShell extensions of other editors use. It is not a program on the `PATH` but a module that a PowerShell runs, so two things have to be there: PowerShell 7 (`pwsh`) or the Windows PowerShell that comes with Windows (`powershell`), and the folder its release archive was unpacked to.
+
+1. Download `PowerShellEditorServices.zip` from the [releases](https://github.com/PowerShell/PowerShellEditorServices/releases) and unpack it to a folder called `PowerShellEditorServices` in your home folder, in `%LOCALAPPDATA%` (`~/.local/share` or `~/Library/Application Support` elsewhere), or in a folder shared by all users (`%ProgramData%`, `%ProgramFiles%`, `/usr/local/share`, `/opt`). It holds the folders `PowerShellEditorServices`, `PSScriptAnalyzer` and `PSReadLine`.
+2. To keep it somewhere else, set `editor.powershell_editor_services` to the folder it was unpacked to (Settings, Editor, Language Features). That folder is then the only place looked in.
+3. Run Language Servers: Restart. A notification says so when the server cannot be found, and offers the releases page.
+
+The server starts as `pwsh -NoLogo -NoProfile -NonInteractive -File Start-EditorServices.ps1 -Stdio` with the folder of the archive as its modules, so your profile does not run, and it takes a few seconds to load. Format Document and Format Selection use the formatter of the server, PSScriptAnalyzer's `Invoke-Formatter`, in the style most PowerShell is written in: the opening brace at the end of the line, a space before each bracket and around operators, and the indentation of the editor. A project with a `PSScriptAnalyzerSettings.psd1` that names rules of its own (`CustomRulePath`) is not started while the folder is restricted, as the rules are modules that would run. PowerShell on a remote host is not served yet.
+
 ## Terminal and git
 
 Ctrl+` opens a terminal below the editor, in the open folder. On Windows it starts PowerShell 7 when installed, then Windows PowerShell, through the system pseudo console. Shell line-editing keys such as Ctrl+W, Ctrl+P or Ctrl+K go to the shell while it has focus; Ctrl+Shift+C and Ctrl+V copy and paste, and Ctrl+C copies when text is selected. Ctrl+Shift+` or the + button starts another shell; each shell has a tab in the panel header (middle-click closes it), and the last one closed hides the panel.
@@ -430,6 +446,8 @@ A language server reads a project to understand it, and some run parts of it to 
 | --- | --- |
 | rust-analyzer | Starts without build scripts, procedural macros and the check on save, which compile the project and so run its `build.rs`, and told to use the plain compiler rather than a wrapper from `.cargo/config.toml`. It runs on your default toolchain (the one `rustup default` names), not on the one a `rust-toolchain.toml` of the project asks for, which may be a program of the project; when rustup cannot say which is your default it is not started. It is not started either when a `rust-analyzer.toml` of the project (in the folder or in the folder of a Cargo workspace above it) sets more than how code is shown, such as `rustfmt.overrideCommand`, `check.overrideCommand`, `cargo.buildScripts` or `procMacro`: rust-analyzer lets a project's file win over what Vireo sends, so a start cannot override it. Completion and navigation work, with less knowledge of generated code and macros, and no compiler errors. |
 | typescript-language-server | Starts with the TypeScript that is installed beside it, not the `node_modules/typescript` of the project (which is the project's code). Without one beside the server it is not started. |
+| tsgo (the native TypeScript) | Starts as always, as it runs none of the project, but only the one that is installed on the machine: the executable in the `node_modules` of an untrusted folder is the project's code, so that folder gets `typescript-language-server` with its own TypeScript when there is no native server on the machine. |
+| PowerShellEditorServices | Starts as always, and is not started when the `PSScriptAnalyzerSettings.psd1` of the project names `CustomRulePath`, which loads modules of the project as rules. |
 | pylsp | Starts without the pylint, flake8, mypy and rope plugins, which run what the project configures, and with the environment pylsp itself runs in. |
 | Pyright, basedpyright | Not started when the project names a Python environment (`venv`, `venvPath` or `pythonPath` in `pyrightconfig.json` or `pyproject.toml`) or keeps one in `.venv` or `venv`: Pyright runs that interpreter. |
 | lua-language-server | Not started when `.luarc.json` or `.vscode/settings.json` names a plugin, which is a program. |
@@ -474,6 +492,7 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "word_wrap": "off",
     "breadcrumbs": true,
     "inlay_hints": "on",
+    "powershell_editor_services": "",
     "cursor_style": "line",
     "cursor_blinking": true,
     "line_numbers": "on",

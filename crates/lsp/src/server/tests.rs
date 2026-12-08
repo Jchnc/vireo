@@ -286,7 +286,7 @@ fn a_server_without_settings_is_answered_with_nothing_for_each_section() {
 #[test]
 fn client_capabilities_are_valid_lsp() {
     let capabilities: ClientCapabilities =
-        serde_json::from_value(client_capabilities()).expect("valid capabilities");
+        serde_json::from_value(client_capabilities(false)).expect("valid capabilities");
     let text_document = capabilities.text_document.expect("text document");
     let item = text_document
         .completion
@@ -339,6 +339,207 @@ fn client_capabilities_are_valid_lsp() {
     assert_eq!(workspace.workspace_folders, Some(true));
     let symbol = workspace.symbol.expect("workspace symbol");
     assert_eq!(kinds(symbol.symbol_kind), Some(26));
+}
+
+#[test]
+fn only_a_server_that_is_asked_for_diagnostics_is_told_the_client_can_be() {
+    let asks = |capabilities: Value| {
+        // The refresh is checked by its name in the protocol, which `lsp_types` spells otherwise.
+        let refreshes = capabilities["workspace"]["diagnostics"]["refreshSupport"] == json!(true);
+        let parsed: ClientCapabilities =
+            serde_json::from_value(capabilities).expect("valid capabilities");
+        let pulls = parsed
+            .text_document
+            .is_some_and(|document| document.diagnostic.is_some());
+        (pulls, refreshes)
+    };
+    assert_eq!(asks(client_capabilities(false)), (false, false));
+    assert_eq!(asks(client_capabilities(true)), (true, true));
+}
+
+fn pulling() -> Wiring {
+    Wiring {
+        local: true,
+        options: ServerOptions {
+            pull_diagnostics: true,
+            ..ServerOptions::default()
+        },
+        ..Wiring::default()
+    }
+}
+
+fn pulls_and_saves() -> FakeOptions {
+    FakeOptions::new(json!({
+        "textDocumentSync": {"change": 1, "save": true},
+        "diagnosticProvider": {"interFileDependencies": true, "workspaceDiagnostics": false},
+    }))
+}
+
+fn report(message: &str) -> Value {
+    json!({
+        "kind": "full",
+        "items": [{
+            "range": {
+                "start": {"line": 0, "character": 0},
+                "end": {"line": 0, "character": 1},
+            },
+            "message": message,
+        }],
+    })
+}
+
+/// The next diagnostics the server reported: their version and the first message.
+fn reported(events: &mpsc::Receiver<ServerEvent>) -> (Option<i32>, String) {
+    loop {
+        let event = events.recv_timeout(Duration::from_secs(5)).expect("event");
+        if let ServerEvent::Diagnostics {
+            version,
+            diagnostics,
+            ..
+        } = event
+        {
+            return (version, diagnostics[0].message.clone());
+        }
+    }
+}
+
+#[test]
+fn a_document_is_asked_about_when_it_opens_and_after_each_change() {
+    let harness = start_wired(
+        pulls_and_saves(),
+        pulling(),
+        canned(vec![(
+            "textDocument/diagnostic",
+            vec![report("first"), report("second")],
+        )]),
+    );
+    let path = file("a.ts");
+    harness
+        .server
+        .did_open(&path, "typescript", 1, &Rope::from_str("let a = 1;\n"))
+        .expect("open");
+    assert_eq!(reported(&harness.events), (Some(1), "first".to_owned()));
+    let text = Rope::from_str("let a = 2;\n");
+    harness
+        .server
+        .did_change(&path, 2, None, &[], &text)
+        .expect("change");
+    assert_eq!(reported(&harness.events), (Some(2), "second".to_owned()));
+    let messages = harness.finish();
+    assert_eq!(
+        methods(&messages),
+        [
+            "initialize",
+            "initialized",
+            "textDocument/didOpen",
+            "textDocument/diagnostic",
+            "textDocument/didChange",
+            "textDocument/diagnostic",
+            "shutdown",
+            "exit",
+        ]
+    );
+    let asked = messages
+        .iter()
+        .find(|message| message["method"] == "textDocument/diagnostic")
+        .expect("asked");
+    let uri = uri_from_path(&path).expect("uri");
+    assert_eq!(asked["params"]["textDocument"]["uri"], uri.as_str());
+}
+
+#[test]
+fn a_server_that_cannot_answer_is_not_asked() {
+    for (options, wiring) in [
+        (FakeOptions::new(json!({"textDocumentSync": 1})), pulling()),
+        (
+            pulls_and_saves(),
+            Wiring {
+                local: true,
+                ..Wiring::default()
+            },
+        ),
+    ] {
+        let harness = start_wired(options, wiring, ignore);
+        harness
+            .server
+            .did_open(&file("a.ts"), "typescript", 1, &Rope::from_str("x"))
+            .expect("open");
+        let messages = harness.finish();
+        assert!(
+            !methods(&messages).contains(&"textDocument/diagnostic"),
+            "{:?}",
+            methods(&messages)
+        );
+    }
+}
+
+#[test]
+fn an_answer_about_text_that_changed_since_is_dropped_and_the_new_text_is_asked_about() {
+    let mut held: Option<Value> = None;
+    let mut asked = 0;
+    let harness = start_wired(pulls_and_saves(), pulling(), move |message, peer| {
+        match message["method"].as_str() {
+            Some("textDocument/diagnostic") => {
+                asked += 1;
+                if asked == 1 {
+                    held = Some(message.clone());
+                } else {
+                    peer.reply(message, report("second"));
+                }
+            }
+            // The change came before the save, so the client has seen it by now.
+            Some("textDocument/didSave") => {
+                if let Some(first) = held.take() {
+                    peer.reply(&first, report("first"));
+                }
+            }
+            _ => {}
+        }
+    });
+    let path = file("a.ts");
+    harness
+        .server
+        .did_open(&path, "typescript", 1, &Rope::from_str("let a = 1;\n"))
+        .expect("open");
+    let text = Rope::from_str("let a = 2;\n");
+    harness
+        .server
+        .did_change(&path, 2, None, &[], &text)
+        .expect("change");
+    harness.server.did_save(&path, None).expect("save");
+    assert_eq!(reported(&harness.events), (Some(2), "second".to_owned()));
+    harness.finish();
+}
+
+#[test]
+fn a_refresh_asks_about_every_open_document_again_and_is_answered() {
+    let mut answered = 0;
+    let harness = start_wired(pulls_and_saves(), pulling(), move |message, peer| {
+        if message["method"] == "textDocument/diagnostic" {
+            answered += 1;
+            let text = if answered == 1 { "before" } else { "after" };
+            peer.reply(message, report(text));
+            if answered == 1 {
+                peer.send(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 90,
+                    "method": "workspace/diagnostic/refresh",
+                }));
+            }
+        }
+    });
+    harness
+        .server
+        .did_open(&file("a.ts"), "typescript", 1, &Rope::from_str("x"))
+        .expect("open");
+    assert_eq!(reported(&harness.events), (Some(1), "before".to_owned()));
+    assert_eq!(reported(&harness.events), (Some(1), "after".to_owned()));
+    let messages = harness.finish();
+    let answer = messages
+        .iter()
+        .find(|message| message["id"] == 90)
+        .expect("the refresh is answered");
+    assert_eq!(answer["result"], Value::Null);
 }
 
 #[test]

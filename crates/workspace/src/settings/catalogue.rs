@@ -458,6 +458,17 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Enum(ON_OFF),
     },
     SettingSpec {
+        key: "editor.powershell_editor_services",
+        section: Section::Editor,
+        scope: Scope::Restricted,
+        group: "Language Features",
+        title: "PowerShell Editor Services",
+        description: "The folder the release of PowerShell Editor Services was unpacked to, the one that holds PowerShellEditorServices and PSScriptAnalyzer. Empty looks for a folder called PowerShellEditorServices in your home folder and in the places programs keep their data.",
+        kind: Kind::Text {
+            placeholder: "Looked for automatically",
+        },
+    },
+    SettingSpec {
         key: "editor.inline_diagnostics",
         section: Section::Editor,
         scope: Scope::Folder,

@@ -31,6 +31,10 @@ use crate::symbols::{self, Symbol};
 use crate::transport::{Callback, Handler, Transport};
 use crate::uri::{UriMap, uri_from_path};
 
+mod pull;
+
+use pull::Pull;
+
 // How long a server gets to answer `shutdown` and to exit afterwards.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
@@ -64,6 +68,10 @@ pub struct ServerOptions {
     /// Variables set in the environment of the server's process, such as the toolchain a
     /// server that runs the compiler is pinned to.
     pub env: Vec<(String, String)>,
+    /// Ask the server for the diagnostics of a document, with `textDocument/diagnostic`, when it
+    /// answers that, as the servers that do not publish them need. Off, a server that
+    /// can do both publishes them.
+    pub pull_diagnostics: bool,
 }
 
 /// Something the server reported on its own initiative.
@@ -267,6 +275,25 @@ pub struct LanguageServer {
     core: Arc<Core>,
     process: Option<SharedProcess>,
     settings: SharedSettings,
+    /// Set for a server that is asked for its diagnostics.
+    pull: Option<Arc<Pull>>,
+}
+
+/// Where what the server reports goes. Shared by the threads that report.
+#[derive(Clone)]
+struct Emit(Arc<Mutex<Sink>>);
+
+/// What receives the events of a server.
+type Sink = Box<dyn Fn(ServerEvent) + Send>;
+
+impl Emit {
+    fn new(on_event: impl Fn(ServerEvent) + Send + 'static) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(on_event))))
+    }
+
+    fn send(&self, event: ServerEvent) {
+        (lock(&self.0))(event);
+    }
 }
 
 /// The settings of a server, which its handler answers `workspace/configuration` from and
@@ -363,17 +390,24 @@ impl LanguageServer {
             initialization_options,
             settings,
             env: _,
+            pull_diagnostics,
         } = options;
         let (process, stderr) = process.unzip();
         let pushed = settings.clone();
         let settings: SharedSettings = Arc::new(Mutex::new(settings));
+        let emit = Emit::new(on_event);
+        let pull = pull_diagnostics.then(|| Pull::new(emit.clone()));
         let handler = EventHandler {
-            on_event: Box::new(on_event),
+            emit,
             process: process.clone(),
             stderr,
             settings: Arc::clone(&settings),
+            pull: pull.clone(),
         };
         let transport = Transport::spawn(name, reader, writer, Box::new(handler), uri_map)?;
+        if let Some(pull) = &pull {
+            pull.attach(transport.clone());
+        }
         let core = Arc::new(Core {
             transport,
             gate: Mutex::new(Gate::Starting(Vec::new())),
@@ -382,18 +416,28 @@ impl LanguageServer {
         // Sent from here so it is the first thing the server receives.
         let answer = core.transport.request_future(
             "initialize",
-            initialize_params(root_uri, root, local, initialization_options),
+            initialize_params(
+                root_uri,
+                root,
+                local,
+                initialization_options,
+                pull_diagnostics,
+            ),
         );
         let for_thread = Arc::clone(&core);
+        let for_pull = pull.clone();
         std::thread::Builder::new()
             .name(format!("lsp-{name}-handshake"))
-            .spawn(move || finish_handshake(&for_thread, answer, pushed.as_ref()))
+            .spawn(move || {
+                finish_handshake(&for_thread, answer, pushed.as_ref(), for_pull.as_deref());
+            })
             .map_err(|error| LspError::Spawn(error.to_string()))?;
         Ok(Self {
             name: name.to_owned(),
             core,
             process,
             settings,
+            pull,
         })
     }
 
@@ -445,7 +489,7 @@ impl LanguageServer {
             "version": version,
             "text": text.to_string(),
         }});
-        self.notify_when_ready("textDocument/didOpen", params);
+        self.notify_document("textDocument/didOpen", params, uri, Some(version));
         Ok(())
     }
 
@@ -476,6 +520,7 @@ impl LanguageServer {
         let changes = changes.to_vec();
         let after = after.clone();
         let transport = self.core.transport.clone();
+        let pull = self.pull.clone();
         self.core.submit(Box::new(move |negotiated| {
             let Ok(negotiated) = negotiated else { return };
             if negotiated.sync == SyncKind::None {
@@ -489,6 +534,9 @@ impl LanguageServer {
                     "contentChanges": content,
                 }),
             );
+            if let Some(pull) = &pull {
+                pull.document(&uri, Some(version));
+            }
         }));
         Ok(())
     }
@@ -498,6 +546,7 @@ impl LanguageServer {
         let uri = uri_from_path(path)?;
         let text = text.cloned();
         let transport = self.core.transport.clone();
+        let pull = self.pull.clone();
         self.core.submit(Box::new(move |negotiated| {
             let Ok(negotiated) = negotiated else { return };
             if !negotiated.save {
@@ -508,6 +557,11 @@ impl LanguageServer {
                 params["text"] = Value::String(text.to_string());
             }
             transport.notify("textDocument/didSave", params);
+            // What a save changes, such as the files of other documents, is for the server to
+            // say with a refresh.
+            if let Some(pull) = &pull {
+                pull.document(&uri, None);
+            }
         }));
         Ok(())
     }
@@ -516,6 +570,9 @@ impl LanguageServer {
     pub fn did_close(&self, path: &Path) -> Result<(), LspError> {
         let uri = uri_from_path(path)?;
         let params = json!({"textDocument": {"uri": uri.as_str()}});
+        if let Some(pull) = &self.pull {
+            pull.forget(&uri);
+        }
         self.notify_when_ready("textDocument/didClose", params);
         Ok(())
     }
@@ -855,6 +912,22 @@ impl LanguageServer {
         // Drop kills what is left.
     }
 
+    /// Sends a notification about the document `uri`, which is then asked about when the server
+    /// is asked for diagnostics.
+    fn notify_document(&self, method: &'static str, params: Value, uri: Uri, version: Option<i32>) {
+        let transport = self.core.transport.clone();
+        let pull = self.pull.clone();
+        self.core.submit(Box::new(move |negotiated| {
+            if negotiated.is_err() {
+                return;
+            }
+            transport.notify(method, params);
+            if let Some(pull) = &pull {
+                pull.document(&uri, version);
+            }
+        }));
+    }
+
     fn notify_when_ready(&self, method: &'static str, params: Value) {
         let transport = self.core.transport.clone();
         self.core.submit(Box::new(move |negotiated| {
@@ -919,6 +992,7 @@ fn finish_handshake(
     core: &Core,
     answer: impl Future<Output = Result<Value, LspError>>,
     settings: Option<&Value>,
+    pull: Option<&Pull>,
 ) {
     match futures::executor::block_on(answer) {
         Ok(result) => {
@@ -927,6 +1001,11 @@ fn finish_handshake(
                 tracing::warn!(%error, "unreadable server capabilities, assuming none");
                 ServerCapabilities::default()
             });
+            if let Some(pull) = pull
+                && capabilities.diagnostic_provider.is_some()
+            {
+                pull.enable();
+            }
             core.transport.notify("initialized", json!({}));
             if let Some(settings) = settings {
                 core.transport.notify(
@@ -946,9 +1025,9 @@ fn finish_handshake(
 // Every `SymbolKind` of the protocol, so servers need not fall back to the older ones.
 const SYMBOL_KINDS: std::ops::RangeInclusive<u32> = 1..=26;
 
-fn client_capabilities() -> Value {
+fn client_capabilities(pull_diagnostics: bool) -> Value {
     let symbol_kinds = json!({"valueSet": SYMBOL_KINDS.collect::<Vec<u32>>()});
-    json!({
+    let mut capabilities = json!({
         "general": {"positionEncodings": ["utf-8", "utf-16"]},
         "textDocument": {
             "synchronization": {
@@ -1013,7 +1092,13 @@ fn client_capabilities() -> Value {
             "inlayHint": {"refreshSupport": true},
             "symbol": {"dynamicRegistration": false, "symbolKind": symbol_kinds},
         },
-    })
+    });
+    if pull_diagnostics {
+        capabilities["textDocument"]["diagnostic"] =
+            json!({"dynamicRegistration": false, "relatedDocumentSupport": false});
+        capabilities["workspace"]["diagnostics"] = json!({"refreshSupport": true});
+    }
+    capabilities
 }
 
 fn initialize_params(
@@ -1021,6 +1106,7 @@ fn initialize_params(
     root: &Path,
     local: bool,
     initialization_options: Option<Value>,
+    pull_diagnostics: bool,
 ) -> Value {
     let folder = root.file_name().map_or_else(
         || "workspace".to_owned(),
@@ -1033,7 +1119,7 @@ fn initialize_params(
         "clientInfo": {"name": "Vireo", "version": env!("CARGO_PKG_VERSION")},
         "rootUri": root_uri.as_str(),
         "workspaceFolders": [{"uri": root_uri.as_str(), "name": folder}],
-        "capabilities": client_capabilities(),
+        "capabilities": client_capabilities(pull_diagnostics),
     });
     if let Some(options) = initialization_options {
         params["initializationOptions"] = options;
@@ -1229,10 +1315,11 @@ fn inserted_range(change: &TextChange, later: &[TextChange]) -> Option<Range<usi
 }
 
 struct EventHandler {
-    on_event: Box<dyn Fn(ServerEvent) + Send>,
+    emit: Emit,
     process: Option<SharedProcess>,
     stderr: Option<Arc<StderrTail>>,
     settings: SharedSettings,
+    pull: Option<Arc<Pull>>,
 }
 
 impl Handler for EventHandler {
@@ -1263,7 +1350,7 @@ impl Handler for EventHandler {
             }
         };
         if let Some(event) = event {
-            (self.on_event)(event);
+            self.emit.send(event);
         }
     }
 
@@ -1274,14 +1361,20 @@ impl Handler for EventHandler {
                 .map(|settings| configuration(settings, params));
         }
         if method == "workspace/inlayHint/refresh" {
-            (self.on_event)(ServerEvent::InlayHintsStale);
+            self.emit.send(ServerEvent::InlayHintsStale);
+            return Some(Value::Null);
+        }
+        if method == "workspace/diagnostic/refresh" {
+            if let Some(pull) = &self.pull {
+                pull.refresh();
+            }
             return Some(Value::Null);
         }
         if method != "workspace/applyEdit" {
             return None;
         }
         let params = parse::<lsp_types::ApplyWorkspaceEditParams>(method, params.clone())?;
-        (self.on_event)(ServerEvent::ApplyEdit {
+        self.emit.send(ServerEvent::ApplyEdit {
             label: params.label,
             edit: params.edit,
         });
@@ -1296,7 +1389,7 @@ impl Handler for EventHandler {
             .as_ref()
             .and_then(|process| wait_for_exit(process, SHUTDOWN_GRACE));
         let stderr = self.stderr.as_ref().and_then(|tail| tail.text());
-        (self.on_event)(ServerEvent::Exited { status, stderr });
+        self.emit.send(ServerEvent::Exited { status, stderr });
     }
 }
 
