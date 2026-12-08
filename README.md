@@ -49,7 +49,7 @@ Vireo is a desktop editor built from scratch on [GPUI](https://www.gpui.rs). The
 ### Built in, nothing to install
 
 - **Java and Kotlin debugging with only a JDK.** Vireo includes a debugger that speaks the JVM's own wire protocol (JDWP). It needs no language server and no plugin, and it builds Maven and Gradle projects before launching.
-- **Formatting without a toolchain.** JavaScript, TypeScript, CSS, HTML, Markdown, JSON, XML, YAML and TOML are formatted in-process. Vireo reads a project's `.prettierrc`, `biome.json` or `dprint.json`, and can run the project's own `prettier` or `biome` on request.
+- **Formatting without a toolchain.** JavaScript, TypeScript, CSS, HTML, Markdown, JSON, XML, YAML, TOML and SQL are formatted in-process; PHP, Dart, Ruby, Swift, Python, Lua and shell scripts are formatted by the tool of the language when it is installed. Vireo reads a project's `.prettierrc`, `biome.json` or `dprint.json`, and can run the project's own `prettier` or `biome` on request.
 - **An HTTP client in your repository.** Requests live in plain `.http` files you can review and commit. They support environments, variables, cookies, proxies, server-sent events and cURL import and export, with a searchable history.
 - **A scratchpad.** Notes, todo lists and a whiteboard, kept as plain files per user or per project. They can link to a line of code and follow it through renames.
 - **A palette that does more than commands.** Quick open and commands share the palette with a calculator, unit and color conversion, and generators for IDs, passwords and text.

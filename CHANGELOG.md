@@ -6,6 +6,20 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Nine more languages with their own grammar, colors, comments and structure: PHP (with HTML outside its tags and the code in heredocs), C#, Ruby, SQL, PowerShell, Dart, Swift, Vue and Svelte, whose `<script>` and `<style>` blocks are colored as the languages they hold. Each is found by its extensions, file names and shebang, has the comment tokens that Toggle Comment uses, folds, shows its declarations in the outline, and is a built-in extension that can be switched off. Ruby also indents the lines inside its blocks.
+- Language servers for the new languages, found on the `PATH` with a hint on how to install them when they are not: phpactor or intelephense for PHP, csharp-ls or OmniSharp for C#, ruby-lsp or solargraph for Ruby, sqls for SQL, `dart language-server` for Dart, sourcekit-lsp for Swift, vue-language-server for Vue and svelteserver for Svelte, and kotlin-lsp, docker-langserver and lemminx for Kotlin, Dockerfiles and XML. In a restricted folder those that build or load the project (C#, Ruby, Swift, Kotlin, Vue, Svelte and a Dart project with analyzer plugins) are held back, as Java's already was.
+- With no language server for a file, the completion list offers the words the language reserves and the words of the file near the cursor, instead of nothing. Markdown and plain text are left as they were.
+- SQL is formatted by Vireo itself, on its own thread and without a tool installed; a result that has other words than the text is dropped.
+- Files of languages Vireo does not format itself are formatted by the tool of the language when it is installed, in the project or on the `PATH`, after the language server: `mago` or `php-cs-fixer` for PHP, `dart format` for Dart, `rubocop` or `standardrb` for Ruby, `swift-format` for Swift, `ruff` or `black` for Python, `stylua` for Lua and Luau and `shfmt` for shell scripts. A restricted folder does not run those that run its code (`rubocop`, `standardrb`, `php-cs-fixer`), and a language without a tool says which to install.
+- The outline, the breadcrumbs and Go to Symbol list the symbols of a file with no language server in Rust, Python, Go, JavaScript, TypeScript, TSX, Java, Kotlin, C, C++, Lua, Luau, Bash, Makefiles, INI, TOML and Markdown (its headings), by the structure of the file.
+
+### Changed
+
+- Vue and Svelte files are no longer read as HTML: they have their own languages, so a component is colored, folded and formatted as one.
+- When two patterns of an outline query find the same node, the one written first decides what it is, where the one found first by the parser did.
+
 ### Fixed
 
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
