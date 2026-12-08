@@ -19,7 +19,10 @@
 //!   `launch` starts, which the scope only waits for, the step goes on to the next code of the
 //!   program that the thread runs, which is what the library does next on its behalf: the
 //!   coroutine that waited for it, or the end of the program. A step out of the frames of the
-//!   library would run past the code that goes on.
+//!   library would run past the code that goes on. That code may be run by another thread, as
+//!   when the work was on another dispatcher than the coroutine that waits for it, so the step
+//!   also stops where any coroutine of the program is started: the one that waited for the work
+//!   is the next the library goes on with. When none is, the program runs on.
 //!
 //! Where a coroutine goes on, the step goes into its code, and does not end on the lines the
 //! program has no statement on: the one where the state machine dispatches, which is before the
@@ -102,6 +105,9 @@ pub struct Watch {
     wait: Option<Wait>,
     /// Whether the coroutine went on, and the step goes to the next line of its code.
     landed: bool,
+    /// The breakpoints where any coroutine of the program is started, which tell where the code
+    /// that goes on after work that nothing waits for is run.
+    anywhere: Vec<i32>,
 }
 
 impl Adapter {
@@ -155,6 +161,7 @@ impl Adapter {
             exit: Some(exit),
             wait,
             landed: false,
+            anywhere: Vec::new(),
         })
     }
 
@@ -169,14 +176,20 @@ impl Adapter {
         if let Some(wait) = watch.wait {
             let _ = vm.conn.clear_event(kind::BREAKPOINT, wait.request);
         }
+        for request in watch.anywhere {
+            let _ = vm.conn.clear_event(kind::BREAKPOINT, request);
+        }
     }
 
-    /// Whether the request is the one that waits for a coroutine to go on.
+    /// Whether the request is one that waits for a coroutine to go on.
     pub(super) fn is_resume(&self, request: i32) -> bool {
-        self.watch
-            .as_ref()
-            .and_then(|watch| watch.wait.as_ref())
-            .is_some_and(|wait| wait.request == request)
+        self.watch.as_ref().is_some_and(|watch| {
+            watch.anywhere.contains(&request)
+                || watch
+                    .wait
+                    .as_ref()
+                    .is_some_and(|wait| wait.request == request)
+        })
     }
 
     /// A method that is followed was left, with `value`. When it suspended, the step waits for
@@ -216,10 +229,21 @@ impl Adapter {
 
     /// Replaces the step, which would leave the frames of the library that called the coroutine
     /// and end where they return to, with a step into whatever code of the program the thread
-    /// runs next.
+    /// runs next, and a wait for any coroutine of the program to be started, for the code that
+    /// goes on may be run by another thread.
     fn step_to_next_code(&mut self, thread: ObjectId) {
-        self.end_watch();
         self.clear_step();
+        let (Some(vm), Some(watch)) = (self.vm.as_mut(), self.watch.as_mut()) else {
+            return;
+        };
+        // The coroutine the step began in is done: nothing starts it again.
+        if let Some(exit) = watch.exit.take() {
+            let _ = vm.conn.clear_event(kind::METHOD_EXIT_WITH_VALUE, exit);
+        }
+        if let Some(old) = watch.wait.take() {
+            let _ = vm.conn.clear_event(kind::BREAKPOINT, old.request);
+        }
+        watch.anywhere = watch_any_resume(vm);
         if let Ok(request) = self.request_step(thread, Step::Into) {
             self.step_request = Some(request);
         }
@@ -266,9 +290,9 @@ impl Adapter {
         else {
             return false;
         };
-        let library = vm.signature(caller.type_id).is_ok_and(|signature| {
-            signature.starts_with("Lkotlin") || signature.starts_with("Ljava")
-        });
+        let library = vm
+            .signature(caller.type_id)
+            .is_ok_and(|signature| is_library(&signature));
         library || vm.lines(caller.type_id, caller.method).lines.is_empty()
     }
 
@@ -320,8 +344,16 @@ impl Adapter {
     }
 
     /// A coroutine is started again, or another one is: when it is the one that is waited for,
-    /// the step goes into its code, which is said by `true`.
-    pub(super) fn coroutine_resumed(&mut self, thread: ObjectId) -> bool {
+    /// or any is, the step goes into its code, which is said by `true`.
+    pub(super) fn coroutine_resumed(&mut self, request: i32, thread: ObjectId) -> bool {
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|watch| watch.anywhere.contains(&request))
+        {
+            self.stop_waiting_anywhere();
+            return self.step_into_code(thread);
+        }
         let Some(wait) = self
             .watch
             .as_ref()
@@ -349,6 +381,21 @@ impl Adapter {
         if let (Some(exit), Some(vm)) = (exit, self.vm.as_ref()) {
             let _ = vm.conn.clear_event(kind::METHOD_EXIT_WITH_VALUE, exit);
         }
+        self.step_into_code(thread)
+    }
+
+    /// Takes back the breakpoints that wait for any coroutine to be started.
+    fn stop_waiting_anywhere(&mut self) {
+        let (Some(watch), Some(vm)) = (self.watch.as_mut(), self.vm.as_ref()) else {
+            return;
+        };
+        for request in watch.anywhere.drain(..) {
+            let _ = vm.conn.clear_event(kind::BREAKPOINT, request);
+        }
+    }
+
+    /// Goes on with a step into the code of the coroutine that was started in `thread`.
+    fn step_into_code(&mut self, thread: ObjectId) -> bool {
         self.clear_step();
         match self.request_step(thread, Step::Into) {
             Ok(request) => {
@@ -418,8 +465,46 @@ fn is_program_coroutine(vm: &mut super::vm::Vm, object: ObjectId) -> bool {
     };
     let library = vm
         .signature(class)
-        .is_ok_and(|signature| signature.starts_with("Lkotlin") || signature.starts_with("Ljava"));
+        .is_ok_and(|signature| is_library(&signature));
     !library && resume_point(vm, object).is_some()
+}
+
+/// Whether a type is one of the system's or of the language's libraries, whose code a step does
+/// not go into and whose coroutines are not the program's.
+fn is_library(signature: &str) -> bool {
+    ["Lkotlin", "Ljava", "Ljavax/", "Ljdk/", "Lsun/", "Lcom/sun/"]
+        .iter()
+        .any(|prefix| signature.starts_with(prefix))
+}
+
+/// Asks the machine to stop the program where any coroutine of the program is started, which is
+/// in the `invokeSuspend` of the classes the compiler makes of its suspend lambdas and of the
+/// functions that suspend. Those classes have a `$` in their names. Returns the requests.
+fn watch_any_resume(vm: &mut super::vm::Vm) -> Vec<i32> {
+    let Ok(classes) = vm.conn.all_classes() else {
+        return Vec::new();
+    };
+    let mut requests = Vec::new();
+    for class in classes {
+        if !class.prepared
+            || class.type_tag != 1
+            || !class.signature.contains('$')
+            || is_library(&class.signature)
+        {
+            continue;
+        }
+        vm.learn(&class);
+        let Some(at) = resume_location(vm, class.id) else {
+            continue;
+        };
+        if let Ok(request) =
+            vm.conn
+                .request_events(kind::BREAKPOINT, Suspend::All, &[Modifier::Location(at)])
+        {
+            requests.push(request);
+        }
+    }
+    requests
 }
 
 /// Asks the machine to stop the program where `coroutine` is started again, which only that
@@ -442,6 +527,11 @@ fn watch_resume(vm: &mut super::vm::Vm, coroutine: ObjectId) -> Option<Wait> {
 /// library's coroutines have not, that nothing of the program is waiting for.
 fn resume_point(vm: &mut super::vm::Vm, coroutine: ObjectId) -> Option<Location> {
     let (_, class) = vm.conn.object_type(coroutine).ok()?;
+    resume_location(vm, class)
+}
+
+/// [`resume_point`] of a class.
+fn resume_location(vm: &mut super::vm::Vm, class: TypeId) -> Option<Location> {
     let methods = vm.methods(class).ok()?;
     let method = methods
         .iter()
