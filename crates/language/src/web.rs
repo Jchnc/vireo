@@ -10,6 +10,7 @@
 
 mod css;
 mod css_data;
+mod css_docs;
 mod html;
 mod html_data;
 
@@ -93,6 +94,8 @@ pub struct Suggestion {
     pub replace: Range<usize>,
     /// The text the list is ordered by.
     pub sort: String,
+    /// What the details panel says, in Markdown, when it has more to tell than the label.
+    pub documentation: Option<String>,
 }
 
 impl Suggestion {
@@ -106,11 +109,17 @@ impl Suggestion {
             kind,
             detail: None,
             replace,
+            documentation: None,
         }
     }
 
     fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    fn documented(mut self, documentation: Option<String>) -> Self {
+        self.documentation = documentation;
         self
     }
 

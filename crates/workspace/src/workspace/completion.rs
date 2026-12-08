@@ -244,7 +244,7 @@ impl Request<'_> {
             additional_edits: Vec::new(),
             filter_text: suggestion.label.clone(),
             label: suggestion.label,
-            documentation: None,
+            documentation: suggestion.documentation.map(CompletionDocs::Markdown),
             kind: web_kind(suggestion.kind),
             insert_text,
             replace: suggestion.replace,

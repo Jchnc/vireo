@@ -692,3 +692,58 @@ mod scope {
         assert_eq!(&source[statement..], " m");
     }
 }
+
+#[test]
+fn a_property_is_described_with_the_syntax_of_its_value() {
+    let (_, found) = run(Dialect::Css, "a { ma| }", None);
+    let margin = get(&found, "margin");
+    assert_eq!(
+        margin.documentation.as_deref(),
+        Some(
+            "Shorthand for the space outside the box on all four sides.
+
+```
+[ <length-percentage> | auto ]{1,4}
+```"
+        )
+    );
+    // What is listed one by one for the keywords is taken from the words of the table.
+    let (_, found) = run(Dialect::Css, "a { box-siz| }", None);
+    let text = get(&found, "box-sizing").documentation.as_deref().unwrap();
+    assert!(
+        text.ends_with(
+            "```
+border-box | content-box
+```"
+        ),
+        "{text}"
+    );
+    // A side of a border is written from its family.
+    let (_, found) = run(Dialect::Scss, "a { border-block-start-w| }", None);
+    let text = get(&found, "border-block-start-width")
+        .documentation
+        .as_deref()
+        .unwrap();
+    assert!(
+        text.starts_with("The width of the border at the block-start edge"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(
+            "```
+<line-width>
+```"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn only_the_names_of_properties_have_documentation() {
+    let (_, found) = run(Dialect::Css, "a { display: |}", None);
+    assert!(
+        found
+            .iter()
+            .all(|suggestion| suggestion.documentation.is_none())
+    );
+}
