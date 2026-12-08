@@ -9,6 +9,9 @@ Release notes on GitHub come from the section of the version in this file.
 ### Added
 - `editor.font_ligatures` and `terminal.font_ligatures` set whether a font with ligatures (Fira Code, JetBrains Mono, Cascadia Code) draws `=>` or `!==` as one shape: `true` (the default), `false`, or the OpenType features to turn on, such as `"'calt', 'ss01'"`. Both are on the Editor and Terminal pages of the settings editor. The code in popups and the diff view follows the editor's setting.
 
+### Changed
+- The JSON view of the New and Edit Connection card is an editor of its own, with the colors of the theme, line numbers and undo, and Escape still leaves the card. Its text is checked as before and a password or passphrase is still never shown in it.
+
 ### Fixed
 - The caret, a selection and a click in a ligature that is one glyph for several characters land between the characters, where they used to jump to its end.
 - The list in the Restricted mode card, and in any dialog with a list, shows every line whole instead of squeezing the last ones until their text is cut off.
