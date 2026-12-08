@@ -13,6 +13,17 @@ static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
 
 static inline void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
 
+// Past the `{ ... }` of an `@{interpolation}`, whose `{` opens no block. The lookahead is its `{`.
+static void skip_interpolation(TSLexer *lexer) {
+    advance(lexer);
+    while (lexer->lookahead != '}' && lexer->lookahead != ';' && !lexer->eof(lexer)) {
+        advance(lexer);
+    }
+    if (lexer->lookahead == '}') {
+        advance(lexer);
+    }
+}
+
 void *tree_sitter_less_external_scanner_create() { return NULL; }
 
 void tree_sitter_less_external_scanner_destroy(void *payload) {}
@@ -73,13 +84,20 @@ bool tree_sitter_less_external_scanner_scan(void *payload, TSLexer *lexer, const
             if (iswspace(lexer->lookahead)) {
                 return false;
             }
+            int32_t previous = ':';
             for (;;) {
                 if (lexer->lookahead == ';' || lexer->lookahead == '}' || lexer->eof(lexer)) {
                     return false;
                 }
                 if (lexer->lookahead == '{') {
-                    return true;
+                    if (previous != '@') {
+                        return true;
+                    }
+                    skip_interpolation(lexer);
+                    previous = '}';
+                    continue;
                 }
+                previous = lexer->lookahead;
                 advance(lexer);
             }
         }
@@ -97,10 +115,14 @@ bool tree_sitter_less_external_scanner_scan(void *payload, TSLexer *lexer, const
             lexer->mark_end(lexer);
             // We need a { to be a pseudo class selector, a ; indicates a property
             while (lexer->lookahead != ';' && lexer->lookahead != '}' && lexer->lookahead != '$' && lexer->lookahead != '"' && !lexer->eof(lexer)) {
+                int32_t previous = lexer->lookahead;
                 advance(lexer);
                 if (lexer->lookahead == '{') {
-                    lexer->result_symbol = PSEUDO_CLASS_SELECTOR_COLON;
-                    return true;
+                    if (previous != '@') {
+                        lexer->result_symbol = PSEUDO_CLASS_SELECTOR_COLON;
+                        return true;
+                    }
+                    skip_interpolation(lexer);
                 }
             }
             return false;
