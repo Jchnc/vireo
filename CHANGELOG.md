@@ -12,6 +12,11 @@ Release notes on GitHub come from the section of the version in this file.
 ### Changed
 - The JSON view of the New and Edit Connection card is an editor of its own, with the colors of the theme, line numbers and undo, and Escape still leaves the card. Its text is checked as before and a password or passphrase is still never shown in it.
 
+- `vireo -n <folder>` (`--new-window`) opens the folder or file in a new window of the running Vireo, and `vireo -r <folder>` (`--reuse-window`) puts the folder in the window used last whatever `window.open_folders_in_new_window` says. Both are in `vireo --help`.
+
+### Changed
+- `vireo <folder>` while Vireo is running opens the folder as File > Open Folder does: in place of the folder of the window used last, after the question about files that are not saved, or in a new window when `window.open_folders_in_new_window` is `on`. Before, it always opened a new window. A folder that a window has open already still brings that window forward.
+
 ### Fixed
 - The caret, a selection and a click in a ligature that is one glyph for several characters land between the characters, where they used to jump to its end.
 - The list in the Restricted mode card, and in any dialog with a list, shows every line whole instead of squeezing the last ones until their text is cut off.
