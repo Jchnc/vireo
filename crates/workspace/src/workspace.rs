@@ -64,6 +64,7 @@ mod pages;
 mod panel;
 mod parts;
 mod perf;
+mod powershell;
 mod preferences;
 mod preview;
 mod problems;

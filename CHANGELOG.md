@@ -8,6 +8,7 @@ Release notes on GitHub come from the section of the version in this file.
 
 ### Added
 - TypeScript 7, the native port, has its language server: JavaScript, TypeScript and TSX files get completion, hover and diagnostics from the TypeScript of the project (`node_modules/typescript` of version 7 or `@typescript/native-preview`) or, without one, from `tsgo` or a global `typescript` of version 7. `typescript-language-server` is still used for a project with an older TypeScript, and when no server can be started a notification says what is missing and how to install one, instead of nothing happening.
+- PowerShell has its language server: PowerShell Editor Services, started through `pwsh` (or Windows PowerShell) from an unpacked release found in the usual places or at the folder named by `editor.powershell_editor_services`. PowerShell files get diagnostics, hover, completion and Format Document from the server, and a notification says how to install it when it is missing. In a restricted folder it is held back only when the folder's `PSScriptAnalyzerSettings.psd1` names custom rules, which would run the project's code.
 
 ## [1.2.0] - 2026-12-08
 

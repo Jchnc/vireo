@@ -14,6 +14,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::powershell;
 use crate::toolchain::Toolchain;
 use crate::typescript;
 
@@ -93,6 +94,7 @@ pub fn plan(server: &str, around: &Surroundings<'_>) -> Plan {
             Plan::Held("it runs the project's TypeScript and its svelte.config.js".to_owned())
         }
         "dart" => dart(around),
+        powershell::NAME => powershell_editor_services(around),
         // The servers whose work is reading files, which is what they are for: the native
         // TypeScript is one, as it has no plugins, and the executable of a project is not
         // chosen for a folder that is not trusted.
@@ -303,6 +305,24 @@ fn lua(around: &Surroundings<'_>) -> Plan {
         .any(|text| text.contains("\"plugin") || text.contains(".plugin\""));
     if names_plugin {
         Plan::Held("the project's configuration names a plugin to run".to_owned())
+    } else {
+        Plan::Unchanged
+    }
+}
+
+/// PowerShell Editor Services checks scripts with `PSScriptAnalyzer`, which reads the
+/// `PSScriptAnalyzerSettings.psd1` of the folder, and that file may name rule modules to load
+/// and so to run.
+fn powershell_editor_services(around: &Surroundings<'_>) -> Plan {
+    let Some(project) = around.project else {
+        return Plan::Held(
+            "the project's PSScriptAnalyzerSettings.psd1 cannot be looked at from here".to_owned(),
+        );
+    };
+    let names_rules = project("PSScriptAnalyzerSettings.psd1")
+        .is_some_and(|text| text.to_ascii_lowercase().contains("customrulepath"));
+    if names_rules {
+        Plan::Held("the project's PSScriptAnalyzerSettings.psd1 names rules to run".to_owned())
     } else {
         Plan::Unchanged
     }
@@ -658,6 +678,22 @@ name = \"app\"
     fn the_native_typescript_runs_none_of_the_project() {
         let plan = World::new(&[], &[]).plan("tsgo", "/bin/tsgo");
         assert_eq!(plan, Plan::Unchanged);
+    }
+
+    #[test]
+    fn powershell_runs_the_rules_a_project_names() {
+        let name = powershell::NAME;
+        assert_eq!(World::new(&[], &[]).plan(name, "pwsh"), Plan::Unchanged);
+        let plain = "@{ ExcludeRules = @('PSAvoidUsingWriteHost') }";
+        let settings = World::new(&[("PSScriptAnalyzerSettings.psd1", plain)], &[]);
+        assert_eq!(settings.plan(name, "pwsh"), Plan::Unchanged);
+        for text in [
+            "@{ CustomRulePath = @('.\rules.psm1') }",
+            "@{ customrulepath = '.\rules.psm1' }",
+        ] {
+            let world = World::new(&[("PSScriptAnalyzerSettings.psd1", text)], &[]);
+            assert!(held(&world.plan(name, "pwsh")).is_some(), "{text}");
+        }
     }
 
     #[test]

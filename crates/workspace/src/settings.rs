@@ -99,6 +99,9 @@ pub struct EditorSettings {
     /// `on` shows what language servers infer, such as types and parameter
     /// names, inside the code.
     pub inlay_hints: InlayHints,
+    /// The folder PowerShell Editor Services was unpacked to, when it is not in one of the
+    /// places looked in; empty looks in them.
+    pub powershell_editor_services: String,
     /// `line`, `block` or `underline`.
     pub cursor_style: CursorStyle,
     /// Whether the cursor blinks; off keeps it visible.
@@ -1108,6 +1111,7 @@ impl Default for EditorSettings {
             word_wrap: WordWrap::Off,
             breadcrumbs: true,
             inlay_hints: InlayHints::On,
+            powershell_editor_services: String::new(),
             cursor_style: CursorStyle::Line,
             cursor_blinking: true,
             line_numbers: LineNumberStyle::On,

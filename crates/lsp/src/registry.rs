@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::ServerConfig;
+use crate::powershell;
 use crate::typescript::{self, Pick, Shortfall};
 
 /// How the editor refers to a language, its LSP id and the servers that can handle it.
@@ -53,6 +54,14 @@ const PYLSP: Spec = Spec {
     command: "pylsp",
     args: &[],
     language_ids: &["python"],
+};
+// The program is the PowerShell that runs the server; the arguments are made when it is found,
+// as they name where the server was installed.
+const POWERSHELL_SERVER: Spec = Spec {
+    name: powershell::NAME,
+    command: "pwsh",
+    args: &[],
+    language_ids: &[powershell::LANGUAGE_ID],
 };
 const CLANGD: Spec = Spec {
     name: "clangd",
@@ -258,6 +267,7 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
         &[single("marksman", "marksman", &["server"], &["markdown"])],
     ),
     ("PHP", "php", &[INTELEPHENSE, PHPACTOR]),
+    ("PowerShell", powershell::LANGUAGE_ID, &[POWERSHELL_SERVER]),
     ("C#", "csharp", &[CSHARP_LS, OMNISHARP]),
     ("Ruby", "ruby", &[RUBY_LSP, SOLARGRAPH]),
     ("SQL", "sql", &[single("sqls", "sqls", &[], &["sql"])]),
@@ -304,6 +314,12 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
     ("XML", "xml", &[single("lemminx", "lemminx", &[], &["xml"])]),
 ];
 
+/// Whether `server` starts only from what is installed on this machine, as one that is run by a
+/// script of its own installation is: another machine has no way to say how.
+fn is_local_only(server: &ServerConfig) -> bool {
+    server.name == powershell::NAME
+}
+
 /// Whether `server` is one of the two that serve TypeScript and JavaScript.
 fn is_typescript(server: &ServerConfig) -> bool {
     server.name == typescript::CLASSIC || server.name == typescript::NATIVE
@@ -331,6 +347,9 @@ pub fn install_hint(name: &str) -> Option<&'static str> {
         "rust-analyzer" => "rustup component add rust-analyzer",
         "typescript-language-server" => "npm install -g typescript-language-server typescript@6",
         "tsgo" => "npm install -g @typescript/native-preview",
+        powershell::NAME => {
+            "the PowerShellEditorServices.zip of the latest release from github.com/PowerShell/PowerShellEditorServices, unpacked to a folder called PowerShellEditorServices in your home folder, or anywhere the editor.powershell_editor_services setting names"
+        }
         "basedpyright" => "pip install basedpyright",
         "pyright" => "npm install -g pyright",
         "pylsp" => "pip install python-lsp-server",
@@ -379,6 +398,8 @@ pub struct Folder<'a> {
     /// Whether the folder is one the user trusts to run its own programs, which a server that
     /// the project keeps in its `node_modules` is.
     pub trusted: bool,
+    /// Where the user says PowerShell Editor Services was unpacked to, when they do.
+    pub editor_services: Option<&'a Path>,
 }
 
 /// Which language servers exist for each language, and which of them are installed.
@@ -478,6 +499,10 @@ impl ServerRegistry {
                     Ok(found) => return Ok(found),
                     Err(missing) => shortfall = missing,
                 }
+            } else if server.name == powershell::NAME {
+                if let Some(found) = self.powershell_server(folder) {
+                    return Ok(found);
+                }
             } else if let Some(command) = self.resolve(&server.command) {
                 return Ok(ServerConfig {
                     command,
@@ -486,6 +511,20 @@ impl ServerRegistry {
             }
         }
         Err(shortfall)
+    }
+
+    /// PowerShell Editor Services, started from the bundle the folder's settings name or the
+    /// one in a usual place, by the PowerShell this machine has.
+    fn powershell_server(&self, folder: &Folder<'_>) -> Option<ServerConfig> {
+        let exists = |path: &Path| path.exists();
+        let which = |name: &str| self.resolve(Path::new(name));
+        let bundle = powershell::locate(
+            folder.editor_services,
+            &powershell::usual_folders(),
+            &exists,
+        )?;
+        let host = powershell::host(&which)?;
+        Some(powershell::config(host, &bundle, &std::env::temp_dir()))
     }
 
     fn typescript_server(&self, folder: &Folder<'_>) -> Result<ServerConfig, Shortfall> {
@@ -521,6 +560,9 @@ impl ServerRegistry {
         mut resolve: impl FnMut(&Path) -> Option<PathBuf>,
     ) -> Option<ServerConfig> {
         self.entry(language)?.servers.iter().find_map(|server| {
+            if is_local_only(server) {
+                return None;
+            }
             let command = resolve(&server.command)?;
             Some(ServerConfig {
                 command,
@@ -534,6 +576,16 @@ impl ServerRegistry {
     pub fn candidates(&self, language: &str) -> &[ServerConfig] {
         self.entry(language)
             .map_or(&[], |entry| entry.servers.as_slice())
+    }
+
+    /// The servers that can handle `language` on another machine, best first: the ones that
+    /// start from their own name, which is all that is known there.
+    pub fn remote_candidates(&self, language: &str) -> Vec<ServerConfig> {
+        self.candidates(language)
+            .iter()
+            .filter(|server| !is_local_only(server))
+            .cloned()
+            .collect()
     }
 
     /// Forgets which executables were found or missing.
@@ -620,6 +672,7 @@ mod tests {
             ("Markdown", "markdown"),
             ("Kotlin", "kotlin"),
             ("PHP", "php"),
+            ("PowerShell", "powershell"),
             ("C#", "csharp"),
             ("Ruby", "ruby"),
             ("SQL", "sql"),
@@ -752,6 +805,7 @@ mod tests {
                 &Folder {
                     root: native.path(),
                     trusted: true,
+                    editor_services: None,
                 },
             )
             .expect("a server");
@@ -771,6 +825,7 @@ mod tests {
                 &Folder {
                     root: classic.path(),
                     trusted: true,
+                    editor_services: None,
                 },
             )
             .expect("a server");
@@ -793,6 +848,7 @@ mod tests {
         let restricted = Folder {
             root: project.path(),
             trusted: false,
+            editor_services: None,
         };
         assert_eq!(
             registry.find_in("TypeScript", &restricted),
@@ -820,6 +876,7 @@ mod tests {
         let folder = Folder {
             root: tools.path(),
             trusted: true,
+            editor_services: None,
         };
         assert_eq!(
             registry.find_in("Python", &folder).expect("pylsp").name,
@@ -854,6 +911,7 @@ mod tests {
                 &Folder {
                     root: tools.path(),
                     trusted: true,
+                    editor_services: None,
                 },
             )
             .expect("a server");
@@ -932,6 +990,6 @@ mod tests {
         let found = registry.find("Rust").expect("override");
         assert_eq!(found.name, "mine");
         assert_eq!(found.args, ["--flag"]);
-        assert_eq!(registry.entries().len(), 32);
+        assert_eq!(registry.entries().len(), 33);
     }
 }

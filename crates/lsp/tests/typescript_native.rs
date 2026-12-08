@@ -41,6 +41,7 @@ fn hover_completion_and_diagnostics() {
         &Folder {
             root,
             trusted: true,
+            editor_services: None,
         },
     ) else {
         eprintln!("no TypeScript server installed, skipped");

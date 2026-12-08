@@ -38,7 +38,7 @@ use super::Workspace;
 use super::ext_language::{GRACE, Round, position_at};
 use super::project::ProjectSource;
 use super::tasks::shown_path;
-use super::{extension_schema, luau, typescript};
+use super::{extension_schema, luau, powershell, typescript};
 use crate::actions::RestartLanguageServers;
 use crate::tasks::matcher;
 use crate::tasks::merge::{self, notes};
@@ -372,9 +372,18 @@ impl Workspace {
             }
             return self.remote_server_for(key, &root, &host, window, cx);
         }
+        let editor_services = Some(
+            self.window_settings
+                .editor
+                .powershell_editor_services
+                .trim(),
+        )
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
         let folder = Folder {
             root: &root,
             trusted: crate::trust::standing(cx, &root).is_trusted(),
+            editor_services: editor_services.as_deref(),
         };
         let mut config = match self.lsp.registry.find_in(language, &folder) {
             Ok(config) => config,
@@ -403,6 +412,13 @@ impl Workspace {
         // A file that opens with the window is opened before the window can show a notification.
         if language == luau::LANGUAGE {
             self.tell_once(luau::MISSING_SERVER_HINT, luau::missing_server, window, cx);
+        } else if language == powershell::LANGUAGE {
+            self.tell_once(
+                powershell::MISSING_SERVER_HINT,
+                powershell::missing_server,
+                window,
+                cx,
+            );
         } else if typescript::serves(language) {
             self.tell_once(
                 typescript::MISSING_SERVER_HINT,
@@ -478,10 +494,15 @@ impl Workspace {
                     safe_init.as_ref(),
                 ),
                 settings: safe::merged(
-                    extension_schema::server_settings(
-                        &key.language,
-                        root,
-                        &crate::extensions::debuggers(cx),
+                    safe::merged(
+                        (config.name == vireo_lsp::powershell::NAME)
+                            .then(vireo_lsp::powershell::settings),
+                        extension_schema::server_settings(
+                            &key.language,
+                            root,
+                            &crate::extensions::debuggers(cx),
+                        )
+                        .as_ref(),
                     ),
                     safe_settings.as_ref(),
                 ),
@@ -531,6 +552,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(ServerKey, Arc<LanguageServer>)> {
+        // A server that is started by a script of its own installation has none to look for.
+        if self
+            .lsp
+            .registry
+            .remote_candidates(&key.language)
+            .is_empty()
+        {
+            return None;
+        }
         match self.lsp.remote.get(&key) {
             Some(RemoteLookup::Found(config)) => {
                 let config = config.clone();
@@ -557,7 +587,7 @@ impl Workspace {
         let candidates: Vec<String> = self
             .lsp
             .registry
-            .candidates(&key.language)
+            .remote_candidates(&key.language)
             .iter()
             .map(|server| server.command.to_string_lossy().into_owned())
             .collect();
@@ -608,7 +638,7 @@ impl Workspace {
             self.lsp.remote.insert(key.clone(), RemoteLookup::Missing);
             let message = not_installed_message(
                 &host,
-                self.lsp.registry.candidates(language),
+                &self.lsp.registry.remote_candidates(language),
                 "Restart Language Servers",
             );
             window.push_notification(
@@ -1349,7 +1379,7 @@ impl Workspace {
             self.lsp.remote.insert(key.clone(), RemoteLookup::Missing);
             let message = not_installed_message(
                 &host,
-                self.lsp.registry.candidates(language),
+                &self.lsp.registry.remote_candidates(language),
                 "Restart Language Servers",
             );
             window.push_notification(

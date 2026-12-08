@@ -20,6 +20,7 @@ mod hover;
 mod inlays;
 mod launch;
 mod position;
+pub mod powershell;
 mod registry;
 pub mod safe;
 mod server;

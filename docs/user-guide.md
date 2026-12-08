@@ -191,6 +191,16 @@ TypeScript 7 is the native port of the compiler, and it has no `tsserver.js`, so
 
 When no server can be started, a notification says what is missing and how to get a server (`npm install -g typescript` installs TypeScript 7 with its server), and Language Servers: Restart looks again.
 
+### PowerShell
+
+PowerShell files get completion, hover, diagnostics, the outline and formatting from PowerShell Editor Services, the server the PowerShell extensions of other editors use. It is not a program on the `PATH` but a module that a PowerShell runs, so two things have to be there: PowerShell 7 (`pwsh`) or the Windows PowerShell that comes with Windows (`powershell`), and the folder its release archive was unpacked to.
+
+1. Download `PowerShellEditorServices.zip` from the [releases](https://github.com/PowerShell/PowerShellEditorServices/releases) and unpack it to a folder called `PowerShellEditorServices` in your home folder, in `%LOCALAPPDATA%` (`~/.local/share` or `~/Library/Application Support` elsewhere), or in a folder shared by all users (`%ProgramData%`, `%ProgramFiles%`, `/usr/local/share`, `/opt`). It holds the folders `PowerShellEditorServices`, `PSScriptAnalyzer` and `PSReadLine`.
+2. To keep it somewhere else, set `editor.powershell_editor_services` to the folder it was unpacked to (Settings, Editor, Language Features). That folder is then the only place looked in.
+3. Run Language Servers: Restart. A notification says so when the server cannot be found, and offers the releases page.
+
+The server starts as `pwsh -NoLogo -NoProfile -NonInteractive -File Start-EditorServices.ps1 -Stdio` with the folder of the archive as its modules, so your profile does not run, and it takes a few seconds to load. Format Document and Format Selection use the formatter of the server, PSScriptAnalyzer's `Invoke-Formatter`, in the style most PowerShell is written in: the opening brace at the end of the line, a space before each bracket and around operators, and the indentation of the editor. A project with a `PSScriptAnalyzerSettings.psd1` that names rules of its own (`CustomRulePath`) is not started while the folder is restricted, as the rules are modules that would run. PowerShell on a remote host is not served yet.
+
 ## Terminal and git
 
 Ctrl+` opens a terminal below the editor, in the open folder. On Windows it starts PowerShell 7 when installed, then Windows PowerShell, through the system pseudo console. Shell line-editing keys such as Ctrl+W, Ctrl+P or Ctrl+K go to the shell while it has focus; Ctrl+Shift+C and Ctrl+V copy and paste, and Ctrl+C copies when text is selected. Ctrl+Shift+` or the + button starts another shell; each shell has a tab in the panel header (middle-click closes it), and the last one closed hides the panel.
@@ -434,6 +444,7 @@ A language server reads a project to understand it, and some run parts of it to 
 | rust-analyzer | Starts without build scripts, procedural macros and the check on save, which compile the project and so run its `build.rs`, and told to use the plain compiler rather than a wrapper from `.cargo/config.toml`. It runs on your default toolchain (the one `rustup default` names), not on the one a `rust-toolchain.toml` of the project asks for, which may be a program of the project; when rustup cannot say which is your default it is not started. It is not started either when a `rust-analyzer.toml` of the project (in the folder or in the folder of a Cargo workspace above it) sets more than how code is shown, such as `rustfmt.overrideCommand`, `check.overrideCommand`, `cargo.buildScripts` or `procMacro`: rust-analyzer lets a project's file win over what Vireo sends, so a start cannot override it. Completion and navigation work, with less knowledge of generated code and macros, and no compiler errors. |
 | typescript-language-server | Starts with the TypeScript that is installed beside it, not the `node_modules/typescript` of the project (which is the project's code). Without one beside the server it is not started. |
 | tsgo (the native TypeScript) | Starts as always, as it runs none of the project, but only the one that is installed on the machine: the executable in the `node_modules` of an untrusted folder is the project's code, so that folder gets `typescript-language-server` with its own TypeScript when there is no native server on the machine. |
+| PowerShellEditorServices | Starts as always, and is not started when the `PSScriptAnalyzerSettings.psd1` of the project names `CustomRulePath`, which loads modules of the project as rules. |
 | pylsp | Starts without the pylint, flake8, mypy and rope plugins, which run what the project configures, and with the environment pylsp itself runs in. |
 | Pyright, basedpyright | Not started when the project names a Python environment (`venv`, `venvPath` or `pythonPath` in `pyrightconfig.json` or `pyproject.toml`) or keeps one in `.venv` or `venv`: Pyright runs that interpreter. |
 | lua-language-server | Not started when `.luarc.json` or `.vscode/settings.json` names a plugin, which is a program. |
@@ -478,6 +489,7 @@ Preferences: Open Settings (JSON), or the button in the settings tab's header, o
     "word_wrap": "off",
     "breadcrumbs": true,
     "inlay_hints": "on",
+    "powershell_editor_services": "",
     "cursor_style": "line",
     "cursor_blinking": true,
     "line_numbers": "on",
