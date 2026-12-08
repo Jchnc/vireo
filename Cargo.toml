@@ -25,6 +25,7 @@ vireo-gallery = { path = "crates/gallery" }
 vireo-git = { path = "crates/git" }
 vireo-jvm = { path = "crates/jvm" }
 vireo-language = { path = "crates/language" }
+vireo-links = { path = "crates/links" }
 vireo-lsp = { path = "crates/lsp" }
 vireo-markdown = { path = "crates/markdown" }
 vireo-palette-tools = { path = "crates/palette-tools" }

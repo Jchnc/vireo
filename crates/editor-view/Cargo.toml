@@ -13,6 +13,7 @@ tracing.workspace = true
 unicode-width.workspace = true
 vireo-editor-core.workspace = true
 vireo-language.workspace = true
+vireo-links.workspace = true
 vireo-markdown.workspace = true
 vireo-search.workspace = true
 vireo-theme.workspace = true
