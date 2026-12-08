@@ -85,6 +85,9 @@ pub enum EditorEvent {
     SelectionsChanged,
     /// The text was written to its file.
     Saved,
+    /// The focus moved from the editor to something else in the window, such as another tab,
+    /// a panel or the sidebar.
+    FocusLost,
     /// The note about the rest of a large file, which could not be read, was asked to try again.
     RetryLoading,
     /// Completions are wanted at `offset`, after `trigger` was typed or on
@@ -487,6 +490,7 @@ impl EditorView {
             // stay over it. Focus that goes into a popup, to select its text, stays inside.
             cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
                 this.dismiss_popups(cx);
+                cx.emit(EditorEvent::FocusLost);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {

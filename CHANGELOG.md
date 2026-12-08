@@ -6,6 +6,15 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Auto Save has two modes more and a delay of your own: `files.auto_save` is `after_delay`, `on_focus_change` (when the editor loses the focus to another tab, split or panel, and when the window is left) or the new `on_window_change` (only when the window is left for another window or program), and `files.auto_save_delay` sets the wait of `after_delay` in seconds, a second by default, from 0.5 to 600. Each edit starts the wait again. Both are on the Files page of the settings editor.
+
+### Changed
+
+- Files that save themselves are written as they are: auto save no longer formats, trims whitespace or adds a final line break, which belong to a save you ask for. A failed auto save shows one notice for the file rather than a card that waits for a click, and closing the window saves what was waiting to be saved instead of asking about it.
+- `on_focus_change` still saves when the window is left, and now when the editor loses the focus inside the window as well.
+
 ### Fixed
 
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.

@@ -540,12 +540,26 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::Folder,
         group: "Auto Save",
         title: "Auto Save",
-        description: "When modified files save themselves.",
+        description: "When modified files save themselves. After a Delay saves a while after typing stops; On Focus Change saves when the editor loses the focus to another tab, pane or panel, and when the window is left; On Window Change saves only when the window is left. A file that saves itself is written as it is: it is never formatted, tidied or changed by code actions, which a save you ask for does.",
         kind: Kind::Enum(&[
             ("off", "Off"),
             ("after_delay", "After a Delay"),
             ("on_focus_change", "On Focus Change"),
+            ("on_window_change", "On Window Change"),
         ]),
+    },
+    SettingSpec {
+        key: "files.auto_save_delay",
+        section: Section::Files,
+        scope: Scope::Folder,
+        group: "Auto Save",
+        title: "Auto Save Delay",
+        description: "Seconds after the last edit at which After a Delay saves; each edit starts the wait again.",
+        kind: Kind::Number {
+            min: 0.5,
+            max: 600.0,
+            step: 0.5,
+        },
     },
     SettingSpec {
         key: "files.trim_trailing_whitespace",

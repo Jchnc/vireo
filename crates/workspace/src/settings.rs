@@ -270,9 +270,13 @@ impl InlayHints {
     reason = "each switch is a setting of its own in the settings file"
 )]
 pub struct FileSettings {
-    /// `off`, `after_delay` (a second after typing stops) or
-    /// `on_focus_change` (when the window loses focus).
+    /// `off`, `after_delay` (a while after typing stops),
+    /// `on_focus_change` (when the editor or the window loses the focus) or
+    /// `on_window_change` (when the window loses the focus).
     pub auto_save: AutoSave,
+    /// Seconds after the last edit at which `after_delay` saves, from half a
+    /// second to ten minutes.
+    pub auto_save_delay: f32,
     /// Remove spaces and tabs at the ends of lines on save.
     pub trim_trailing_whitespace: bool,
     /// End the file with a line break on save.
@@ -421,16 +425,31 @@ impl FormatSettings {
     }
 }
 
-/// When files save themselves.
+/// Seconds after the last edit at which `after_delay` saves, unless the
+/// settings say otherwise: long enough to type a word, short enough that a
+/// crash loses almost nothing.
+pub const AUTO_SAVE_DELAY_DEFAULT: f32 = 1.0;
+
+/// The least and the most seconds `auto_save_delay` may be. Below the least a
+/// file would be written between keystrokes; above the most the setting is
+/// as good as off.
+pub const AUTO_SAVE_DELAY_RANGE: (f32, f32) = (0.5, 600.0);
+
+/// When files save themselves. Whatever the mode, a file that saves itself is
+/// written as it is: formatting, the tidying of whitespace and code actions
+/// belong to a save the person asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoSave {
     /// Files save only when asked to.
     Off,
-    /// A second after typing stops.
+    /// A while after typing stops, as long as `auto_save_delay` says.
     AfterDelay,
-    /// When the window loses focus.
+    /// When the editor loses the focus to another tab, pane or panel, and when
+    /// the window is left.
     OnFocusChange,
+    /// When the window is left for another window or program.
+    OnWindowChange,
 }
 
 /// How the window starts.
@@ -1165,6 +1184,7 @@ impl Default for FileSettings {
     fn default() -> Self {
         Self {
             auto_save: AutoSave::Off,
+            auto_save_delay: AUTO_SAVE_DELAY_DEFAULT,
             trim_trailing_whitespace: false,
             insert_final_newline: false,
             format_on_save: false,
@@ -1401,6 +1421,28 @@ mod tests {
         assert!(Settings::parse(r#"{ "files": { "auto_save": "after_delay" } }"#).is_ok());
         // A file that is not JSON is the one mistake that loses the file.
         assert!(Settings::parse(r#"{ "editor": { "tab_size": } }"#).is_err());
+    }
+
+    #[test]
+    fn auto_save_has_four_modes_and_a_delay_of_a_second_unless_set() {
+        let defaults = Settings::default().files;
+        assert_eq!(defaults.auto_save, AutoSave::Off);
+        assert!((defaults.auto_save_delay - 1.0).abs() < f32::EPSILON);
+        for (name, mode) in [
+            ("off", AutoSave::Off),
+            ("after_delay", AutoSave::AfterDelay),
+            ("on_focus_change", AutoSave::OnFocusChange),
+            ("on_window_change", AutoSave::OnWindowChange),
+        ] {
+            let text = format!(r#"{{ "files": {{ "auto_save": "{name}" }} }}"#);
+            let settings = Settings::parse(&text).expect("valid");
+            assert_eq!(settings.files.auto_save, mode, "{name}");
+        }
+        let slow = Settings::parse(r#"{ "files": { "auto_save_delay": 2.5 } }"#).expect("valid");
+        assert!((slow.files.auto_save_delay - 2.5).abs() < f32::EPSILON);
+        // A whole number is a number of seconds too.
+        let whole = Settings::parse(r#"{ "files": { "auto_save_delay": 30 } }"#).expect("valid");
+        assert!((whole.files.auto_save_delay - 30.0).abs() < f32::EPSILON);
     }
 
     #[test]

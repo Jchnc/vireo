@@ -1,4 +1,5 @@
 mod accent;
+mod auto_save;
 mod blame;
 mod bookmarks;
 mod bottom;
@@ -202,6 +203,8 @@ struct Item {
 struct Told {
     /// The documents whose file another program changed that auto save left alone.
     conflicts: std::collections::HashSet<EntityId>,
+    /// The documents whose last save by itself failed, which was said.
+    save_failures: std::collections::HashSet<EntityId>,
     /// The formatter configurations that are programs, which formatting did not read.
     programs: std::collections::HashSet<PathBuf>,
 }
@@ -239,8 +242,8 @@ pub struct Workspace {
     /// The editor the go-to picker shows places in, while it is open.
     go_to_preview: Option<preview::Preview>,
     quick_input: Option<(Entity<QuickInput>, Subscription)>,
-    /// Pending saves of `auto_save = after_delay`, by editor.
-    auto_saves: std::collections::HashMap<EntityId, vireo_ui::gpui::Task<()>>,
+    /// Pending saves of `auto_save = after_delay`, by document.
+    auto_saves: auto_save::Pending,
     /// What the user was told once, so that it is not said again.
     told: Told,
     /// Pending inlay hint requests, by editor; a newer one replaces them.
@@ -406,7 +409,7 @@ impl Workspace {
             go_to: None,
             go_to_preview: None,
             quick_input: None,
-            auto_saves: std::collections::HashMap::new(),
+            auto_saves: auto_save::Pending::new(),
             told: Told::default(),
             inlay_tasks: std::collections::HashMap::new(),
             fold_tasks: std::collections::HashMap::new(),
@@ -548,7 +551,7 @@ impl Workspace {
                 // A while away is a while in which a release may have come out.
                 crate::updates::window_activated(cx);
             } else {
-                this.save_all_on_blur(window, cx);
+                this.auto_save_window_left(window, cx);
             }
         })
         .detach();
@@ -591,6 +594,7 @@ impl Workspace {
         match event {
             EditorEvent::Changed => self.editor_changed(editor, window, cx),
             EditorEvent::Saved => self.editor_saved(editor, window, cx),
+            EditorEvent::FocusLost => self.auto_save_editor_left(editor, window, cx),
             EditorEvent::RetryLoading => self.retry_reading_of(editor, window, cx),
             EditorEvent::ChipClicked { words, alternate } => {
                 self.note_chip_clicked(editor, &words, alternate, window, cx);
@@ -971,8 +975,9 @@ impl Workspace {
         self.lsp_close(&host);
         self.outlines.forget(host.entity_id());
         self.forget_git(&host);
-        self.auto_saves.remove(&host.entity_id());
+        self.auto_saves.cancel(host.entity_id());
         self.told.conflicts.remove(&host.entity_id());
+        self.told.save_failures.remove(&host.entity_id());
         self.items
             .retain(|item| item.editor != host && item.editor != *last);
     }
@@ -1387,13 +1392,17 @@ impl Workspace {
         if Self::refuse_to_save_partial(editor, saving == Saving::Auto, window, cx) {
             return;
         }
-        // Formatting first, when asked for and something can, then the save.
+        // Formatting first, when asked for and something can, then the save. A save that nobody
+        // asked for writes the text as it is.
         let format_on_save = self
             .editor_settings(editor, cx)
             .settings
             .files
             .format_on_save;
-        if format_on_save && editor.read(cx).path().is_some() {
+        if saving
+            .steps(format_on_save, editor.read(cx).path().is_some())
+            .format
+        {
             let target = editor.clone();
             self.format_document(
                 editor,
@@ -1419,13 +1428,17 @@ impl Workspace {
     ) {
         let resolved = self.editor_settings(editor, cx);
         let files = &resolved.settings.files;
+        let tidy = saving.steps(false, false).tidy;
         editor.update(cx, |view, cx| {
-            view.prepare_for_save(
-                files.trim_trailing_whitespace,
-                files.insert_final_newline,
-                window,
-                cx,
-            );
+            // Tidying the text changes it under the cursor, which is for a save asked for.
+            if tidy {
+                view.prepare_for_save(
+                    files.trim_trailing_whitespace,
+                    files.insert_final_newline,
+                    window,
+                    cx,
+                );
+            }
             // What .editorconfig asks of the bytes written, without a
             // change of the text.
             if let Some(ending) = resolved.line_ending
@@ -1446,15 +1459,21 @@ impl Workspace {
     fn save_local(
         &mut self,
         editor: &Entity<EditorView>,
+        saving: Saving,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: Then,
     ) {
         self.keep_before_save(editor, cx);
         match editor.update(cx, EditorView::save) {
+            // A file without a name is for the person to name, which a save by itself never asks.
+            None if saving == Saving::Auto => {}
             None => Self::save_as_then(editor, window, cx, then),
-            Some(Ok(())) => then(self, window, cx),
-            Some(Err(err)) => alert(window, cx, "The file could not be saved.", &err.to_string()),
+            Some(Ok(())) => {
+                self.auto_save_recovered(editor);
+                then(self, window, cx);
+            }
+            Some(Err(err)) => self.save_failed(editor, saving, &err.to_string(), window, cx),
         }
     }
 
@@ -1527,6 +1546,8 @@ impl Workspace {
     /// Whether the window may close now. With unsaved files it asks first
     /// and closes the window itself once they are dealt with.
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Files that were about to save themselves are not asked about.
+        self.flush_auto_saves(window, cx);
         self.flush_settings(cx);
         self.flush_scratch(cx);
         // The requests as they stand, edited since the last time the tabs changed.
@@ -1558,6 +1579,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: Box<dyn FnOnce(&mut vireo_ui::gpui::App)>,
     ) {
+        self.flush_auto_saves(window, cx);
         self.flush_settings(cx);
         self.flush_scratch(cx);
         // The requests as they stand, edited since the last time the tabs changed.

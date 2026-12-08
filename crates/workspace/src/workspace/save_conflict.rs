@@ -91,12 +91,12 @@ impl Workspace {
             Box::new(move |this, changed, window, cx| {
                 if !changed {
                     this.told.conflicts.remove(&this.doc_id(&target));
-                    this.write_file(&target, window, cx, then);
+                    this.write_file(&target, saving, window, cx, then);
                 } else if !is_dirty(&target, cx) {
                     // Nothing here to lose: the file is what there is to save.
                     let again = target.clone();
                     let done: Reloaded = Box::new(move |this, _, window, cx| {
-                        this.write_file(&target, window, cx, then);
+                        this.write_file(&target, saving, window, cx, then);
                     });
                     this.reload_now(&again, window, cx, done);
                 } else if saving == Saving::Asked {
@@ -341,6 +341,7 @@ impl Workspace {
     pub(super) fn write_file(
         &mut self,
         editor: &Entity<EditorView>,
+        saving: Saving,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: Then,
@@ -350,8 +351,8 @@ impl Workspace {
             .path()
             .and_then(|path| Some((self.remote_fs(path)?, path.to_path_buf())));
         match remote {
-            Some((fs, path)) => self.save_remote(editor, &fs, path, window, cx, then),
-            None => self.save_local(editor, window, cx, then),
+            Some((fs, path)) => self.save_remote(editor, (&fs, path), saving, window, cx, then),
+            None => self.save_local(editor, saving, window, cx, then),
         }
     }
 
@@ -360,8 +361,8 @@ impl Workspace {
     fn save_remote(
         &mut self,
         editor: &Entity<EditorView>,
-        fs: &Arc<dyn Fs>,
-        path: PathBuf,
+        (fs, path): (&Arc<dyn Fs>, PathBuf),
+        saving: Saving,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: Then,
@@ -390,15 +391,33 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => {
                     editor.update(cx, |view, _| view.note_disk(facts));
+                    this.auto_save_recovered(&editor);
                     then(this, window, cx);
                 }
                 Err(err) => {
                     editor.update(cx, EditorView::mark_unsaved);
-                    alert(window, cx, "The file could not be saved.", &err.to_string());
+                    this.save_failed(&editor, saving, &err.to_string(), window, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// Tells that the file of `editor` could not be written: in a card that waits
+    /// for an answer when the person asked for the save, and when it happened by
+    /// itself in one toast, said again only after a save worked in between.
+    pub(super) fn save_failed(
+        &mut self,
+        editor: &Entity<EditorView>,
+        saving: Saving,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match saving {
+            Saving::Asked => alert(window, cx, "The file could not be saved.", reason),
+            Saving::Auto => self.tell_auto_save_failed(editor, reason, window, cx),
+        }
     }
 
     /// Writes the text of `editor` over the file the other program changed,
@@ -417,6 +436,7 @@ impl Workspace {
         self.told.conflicts.remove(&self.doc_id(editor));
         self.write_file(
             editor,
+            Saving::Asked,
             window,
             cx,
             then.unwrap_or_else(|| Box::new(|_, _, _| {})),
