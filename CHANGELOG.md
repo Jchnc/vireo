@@ -6,6 +6,17 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+
+- SCSS, Sass (the indented syntax) and Less are languages of their own, with grammars that read their variables, mixins, guards, interpolation, placeholders and `@use` modules, so each is colored as what it is. Classes, ids, tags, pseudo-classes, properties, custom properties, numbers with their units, colors, functions and at-rules each have a color of their own in every stylesheet language and in `<style>` blocks, `//` comments are comments in SCSS, Sass and Less and not in CSS, and rules, mixins, functions and variables are in the outline and fold.
+- CSS, SCSS, Sass, Less and HTML complete without a language server: property names, the keywords, colors and units of each property, at-rules, pseudo-classes and pseudo-elements, the custom properties of the file inside `var()`, the variables, mixins and functions of SCSS and Sass, the variables and mixins of Less, and in HTML the elements, attributes, the words an attribute takes, the classes and ids of the page, character references and closing tags, with `<style>` blocks and `style` attributes completed as CSS. When a language server answers as well, what it names is listed once, as the server wrote it.
+- Sass files, `.sass`, are formatted: the tree that their indentation draws is kept and written again with the indent unit, the spaces at the ends of lines and the runs of blank lines are cut, and the colon of a declaration is followed by one space.
+- SCSS and Less files are served by the CSS language server, as CSS files are, when it is installed.
+
+### Changed
+
+- The guard of a Less mixin or rule is formatted with a space on each side of its comparisons: `when (@a >= 5)` where `when (@a>=5)` was left as written.
+
 ### Fixed
 
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
