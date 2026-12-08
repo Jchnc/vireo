@@ -11,6 +11,7 @@ Release notes on GitHub come from the section of the version in this file.
 
 ### Fixed
 - The caret, a selection and a click in a ligature that is one glyph for several characters land between the characters, where they used to jump to its end.
+- The list in the Restricted mode card, and in any dialog with a list, shows every line whole instead of squeezing the last ones until their text is cut off.
 
 ## [1.2.0] - 2026-12-08
 
