@@ -10,7 +10,7 @@
 mod hex_field;
 mod menu;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use vireo_palette_tools::OsRng;
@@ -20,9 +20,11 @@ use vireo_ui::gpui::{App, Context, Hsla, Window};
 use vireo_ui::toast::Toast;
 
 use super::Workspace;
+use super::project::ProjectSource;
 use super::remote::QuickInputHooks;
 use crate::accent::{self, Accent, PALETTE, SETTING, Setting, is_dark};
 use crate::actions::{AutoAccent, ChooseAccent, RandomAccent, ResetAccent};
+use crate::connections as saved;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::settings::catalogue;
 use crate::settings::document;
@@ -47,6 +49,18 @@ pub(super) struct Shown {
     settled: Option<Accent>,
     /// What a picker of it shows in its place while it is open.
     preview: Preview,
+    /// The pill of the title bar that offers to add a color, and when it is there.
+    pill: menu::Pill,
+}
+
+/// Where the accent of the window is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Home {
+    /// In the settings file of this folder on this computer.
+    Folder(PathBuf),
+    /// With the saved connection of this id, for a window on a host, which has no settings file
+    /// of its own to keep it in.
+    Connection(String),
 }
 
 /// A choice of the picker.
@@ -73,8 +87,53 @@ impl Workspace {
     /// the folders may have changed. `auto` reads the repository's remote, so this is not for
     /// every frame.
     pub(super) fn refresh_accent(&mut self) {
-        let setting = Setting::parse(&self.window_settings.workbench.accent_color);
-        self.accent.settled = setting.resolve(|| self.local_folder().map(accent::folder_seed));
+        let setting = Setting::parse(&self.accent_text());
+        self.accent.settled = setting.resolve(|| self.accent_seed());
+    }
+
+    /// Works the accent out again when it is kept with a saved connection, which another window
+    /// or an edit of the connection may have changed, or which the window just opened.
+    pub(super) fn refresh_connection_accent(&mut self) {
+        if matches!(self.accent_home(), Some(Home::Connection(_))) {
+            self.refresh_accent();
+        }
+    }
+
+    /// Where the window's accent is kept: with its first folder, or with the connection that
+    /// folder is on. A window on a host that is not a saved connection has nowhere.
+    fn accent_home(&self) -> Option<Home> {
+        let project = self.projects.first()?;
+        match &project.source {
+            ProjectSource::Local => Some(Home::Folder(project.root.clone())),
+            ProjectSource::Remote { connection, .. } => {
+                let id = connection.as_deref()?;
+                saved::with(|saved| saved.get(id).is_some())
+                    .then(|| Home::Connection(id.to_owned()))
+            }
+        }
+    }
+
+    /// What the setting of the accent says for the window: the connection's own choice when the
+    /// window is on one that has made it, else what the settings say.
+    fn accent_text(&self) -> String {
+        let own = match self.accent_home() {
+            Some(Home::Connection(id)) => {
+                saved::with(|saved| saved.get(&id).map(|c| c.accent.clone()))
+            }
+            _ => None,
+        };
+        own.filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| self.window_settings.workbench.accent_color.clone())
+    }
+
+    /// What the color that follows the window comes from: the repository or the folder's name,
+    /// or for a window on a host, the host's name, so that a machine keeps its color wherever it
+    /// is opened.
+    fn accent_seed(&self) -> Option<String> {
+        match self.accent_home()? {
+            Home::Folder(root) => Some(accent::folder_seed(&root)),
+            Home::Connection(id) => saved::with(|saved| saved.get(&id).map(|c| c.host.clone())),
+        }
     }
 
     /// The accent as it is drawn on the theme in use, previewed while a picker is open.
@@ -99,25 +158,54 @@ impl Workspace {
         self.preview_accent(None, cx);
     }
 
-    /// The folder whose settings file holds the accent, or a word to the user that there is
-    /// none: only a folder on this computer can have settings of its own.
-    fn accent_folder(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<&Path> {
-        let folder = self.local_folder();
-        if folder.is_none() {
-            let message = "Open a folder on this computer to give its window an accent color.";
+    /// Where the accent is kept, or a word to the user that there is no place: a window needs a
+    /// folder, and one on a host needs it to be a saved connection.
+    fn accent_home_or_say(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Home> {
+        let home = self.accent_home();
+        if home.is_none() {
+            let message = if self.projects.is_empty() {
+                "Open a folder to give its window an accent color."
+            } else {
+                "Save this host as a connection to give its window an accent color."
+            };
             window.push_notification(Toast::info(message), cx);
         }
-        folder
+        home
     }
 
-    /// Writes `value` as the accent into the folder's settings file, which takes it in at once.
-    /// An empty value takes the setting out of the file.
+    /// Writes `value` as the accent: into the folder's settings file, or with the connection,
+    /// which takes it in at once. An empty value takes it out again.
     fn save_accent(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.accent.preview = Preview::Settled;
-        let Some(root) = self.accent_folder(window, cx).map(Path::to_path_buf) else {
-            return;
-        };
-        let file = layers::folder_settings_path(&root);
+        match self.accent_home_or_say(window, cx) {
+            Some(Home::Folder(root)) => self.save_folder_accent(&root, value, window, cx),
+            Some(Home::Connection(id)) => {
+                let kept = saved::change(|saved| saved.set_accent(&id, value));
+                if kept == Some(true) {
+                    saved::announce(cx);
+                    self.refresh_accent();
+                } else {
+                    window.push_notification(
+                        Toast::error("The saved connections cannot be changed.")
+                            .title("The accent color could not be saved"),
+                        cx,
+                    );
+                }
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Writes `value` into the settings file of `root`.
+    fn save_folder_accent(
+        &mut self,
+        root: &Path,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = layers::folder_settings_path(root);
         let saved = catalogue::spec(SETTING)
             .ok_or_else(|| "the setting is not listed".to_owned())
             .and_then(|spec| document::save_value(&file, spec, &json!(value)))
@@ -133,7 +221,6 @@ impl Workspace {
                 cx,
             ),
         }
-        cx.notify();
     }
 
     /// Gives the window a color picked by chance.
@@ -176,22 +263,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.accent_folder(window, cx).is_none() {
+        if self.accent_home_or_say(window, cx).is_none() {
             return;
         }
         let dark = is_dark(cx);
         let current = self.accent.settled;
-        let seed = self.local_folder().map(accent::folder_seed);
+        let seed = self.accent_seed();
         let auto = seed.as_deref().map(Accent::derived);
 
-        let (choices, items): (Vec<_>, Vec<_>) = picks(
-            current,
-            self.window_settings.workbench.accent_color == accent::AUTO,
-            auto,
-            dark,
-        )
-        .into_iter()
-        .unzip();
+        let (choices, items): (Vec<_>, Vec<_>) =
+            picks(current, self.accent_text() == accent::AUTO, auto, dark)
+                .into_iter()
+                .unzip();
         let highlighted = current.and_then(|current| {
             choices
                 .iter()

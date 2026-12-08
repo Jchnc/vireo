@@ -137,6 +137,17 @@ impl Tint {
     }
 }
 
+/// What a change of a connection means for a session that is open on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveChange {
+    /// The session does not depend on what changed.
+    None,
+    /// Only the folder to open changed, which the window can switch to over the same session.
+    Folder,
+    /// The way to reach the machine changed, so the session is to be made again to follow it.
+    Reconnect,
+}
+
 /// A machine Vireo can connect to, as saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -168,6 +179,11 @@ pub struct Connection {
     /// The color it is marked with.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub tint: Option<Tint>,
+    /// The accent of the window that has this connection open, as the setting of the same name
+    /// writes it: a hex code, `auto`, or nothing at all. A window on a host has no folder of its
+    /// own to keep the choice in, so the connection holds it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub accent: String,
     /// Whether it is listed first.
     pub favorite: bool,
     /// When it was last connected to, in seconds since the epoch.
@@ -209,6 +225,7 @@ impl Default for Connection {
             folder: String::new(),
             group: String::new(),
             tint: None,
+            accent: String::new(),
             favorite: false,
             last_used: None,
             notes: String::new(),
@@ -308,6 +325,37 @@ impl Connection {
             Some(rest) => format!("{}/{rest}", home.trim_end_matches('/')),
             None => folder.to_owned(),
         }
+    }
+
+    /// What saving `edited` in place of this connection means for a session that is open on it:
+    /// whether it can carry on as it is, only has to show another folder, or is no longer the
+    /// way to reach the machine.
+    pub fn live_change(&self, edited: &Self) -> LiveChange {
+        let reached_alike = self.kind == edited.kind
+            && self.host == edited.host
+            && self.port == edited.port
+            && self.user == edited.user
+            && self.auth == edited.auth
+            && self.jump_hosts == edited.jump_hosts;
+        if !reached_alike {
+            LiveChange::Reconnect
+        } else if !self.same_folder(edited) {
+            LiveChange::Folder
+        } else {
+            LiveChange::None
+        }
+    }
+
+    /// Whether `other` opens the same folder: the home folder is the same whether it is left
+    /// empty or written as `~`.
+    pub fn same_folder(&self, other: &Self) -> bool {
+        fn key(connection: &Connection) -> &str {
+            match connection.folder.trim() {
+                "~" => "",
+                folder => folder,
+            }
+        }
+        key(self) == key(other)
     }
 
     /// The command that reaches the same machine from a terminal, for
@@ -444,6 +492,46 @@ mod tests {
             host: "build.example.com".into(),
             user: "ana".into(),
             ..Connection::default()
+        }
+    }
+
+    #[test]
+    fn an_edit_of_the_folder_alone_lets_the_open_session_carry_on() {
+        let open = connection();
+        let mut edited = open.clone();
+        assert_eq!(open.live_change(&edited), LiveChange::None);
+        // What is only a label, or only for the list, does not touch the session.
+        edited.name = "Renamed".into();
+        edited.group = "Work".into();
+        edited.tint = Some(Tint::Teal);
+        edited.favorite = true;
+        edited.notes = "n".into();
+        assert_eq!(open.live_change(&edited), LiveChange::None);
+        edited.folder = "/srv/app".into();
+        assert_eq!(open.live_change(&edited), LiveChange::Folder);
+        // The home folder is the home folder however it is written.
+        let mut home = open.clone();
+        home.folder = "~".into();
+        assert_eq!(open.live_change(&home), LiveChange::None);
+    }
+
+    #[test]
+    fn an_edit_of_how_the_machine_is_reached_asks_for_a_new_session() {
+        let open = connection();
+        let edits: [fn(&mut Connection); 6] = [
+            |c| c.host = "other.example.com".into(),
+            |c| c.port = 2222,
+            |c| c.user = "bo".into(),
+            |c| c.auth = Auth::Password,
+            |c| c.jump_hosts = vec!["gate".into()],
+            |c| c.kind = ConnectionKind::Sftp,
+        ];
+        for edit in edits {
+            let mut edited = open.clone();
+            edit(&mut edited);
+            // A new folder changes nothing about that: the session is made again either way.
+            edited.folder = "/srv/app".into();
+            assert_eq!(open.live_change(&edited), LiveChange::Reconnect);
         }
     }
 

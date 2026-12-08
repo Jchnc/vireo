@@ -12,6 +12,8 @@ Release notes on GitHub come from the section of the version in this file.
 - A recent folder on the welcome page opens in a new window with Ctrl+click (Cmd on macOS) or with the button that shows under the pointer on its row.
 - The popup of a hover offers to go to the definition at its foot: a button, Go to definition, and the place it leads to, such as `src/lib.ts:12`, which is a link of its own. A language server tells where the symbol is defined, and without one the popup finds it in the same file when it can. A word on its own declaration is offered nothing.
 - A hover sets out the tags of a documentation comment: the parameters as a list under their own heading, what is returned and thrown, `@see`, an example with its code, and a note that the symbol is deprecated. It does for what a language server writes as for the comments of the file itself.
+- A connection can be shown as JSON text and edited there: the New and Edit Connection card has a Form and JSON switch in its heading, the text and the fields read and write the same connection both ways, and what is wrong with the text is said with its line and column. Testing the connection works from either view. A password or a key passphrase is never in the text, which says `<stored in keychain>` in its place; one written there goes to the keychain when the connection is saved or tested and is taken out of the text.
+- A window on a saved connection can be given a color, which is kept with the connection: the pill beside the folder's name in the title bar and the Window Accent menu work for a folder on a host as they do for one on this computer.
 
 ### Changed
 - Opening a folder (Open Folder, a recent folder, a folder dropped on the window, a folder on a remote host or a repository just cloned) now replaces the folder of the window you are in, after asking, as Save, Don't Save and Cancel, about files that are not saved. Before, a window with a folder opened it in a new one; Open Folder in New Window and `window.open_folders_in_new_window` set to `on` still do. A window without a folder just takes it.
@@ -19,13 +21,14 @@ Release notes on GitHub come from the section of the version in this file.
 - `on_focus_change` still saves when the window is left, and now when the editor loses the focus inside the window as well.
 - A hover without a language server, or one that does not answer, now shows every declaration of the file, not only those with a comment above them: the declaration itself, without its documentation. A list, an object or a call that goes on over several lines is shown as its first line closed off, `export const kinds = [ … ]`, in place of a line that breaks off.
 - While a language server is still loading, the hover popup opens after a moment with what the source says and is filled in by the server's answer when it comes.
+- The New and Edit Connection card is laid out in sections that fit without scrolling: Connection (name, type, host and port on one row, user), Sign in (only the fields of the method chosen, with the password and passphrase shown on request), Folder to open, and a folded Advanced section for jump hosts, group, color and notes. What is wrong with a field is said under it as soon as it has been looked at, and what Test Connection finds is shown in the same strip as its button.
+- Changing the folder to open of a connection that is open in the window now opens that folder over the same connection, without connecting again, and keeps the open files. Changing how the machine is reached (host, port, user, sign-in, jump hosts or type) offers to reconnect.
 
 ### Fixed
-
 - A hover asked of rust-analyzer while it was indexing, or just after a keystroke, showed nothing: the server answers such a request that its text changed, which Vireo took for no answer. It asks again a few times now.
 - The hover of a word inside a long diagnostic described the first word of the diagnostic. It describes the word under the pointer.
 - A hover whose answer was empty no longer leaves the popup blank when the source has something to say.
-
+- The pill that adds a color to a window no longer disappears when the pointer moves toward it: it shows while the pointer is anywhere on the folder's name or on the pill, and stays a moment after, so it can be reached. It was drawn outside the name and shown only while the pointer was on the name itself. It now appears in windows on a host too.
 - A request tab that comes back with the session is sent with the variables its `.http` file declares and the environments beside the file again, as when it is opened from the file; before, `{{host}}` and the like stayed unfilled until it was.
 
 ## [1.1.0] - 2026-12-03
