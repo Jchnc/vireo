@@ -83,6 +83,17 @@ impl Workspace {
         .detach();
     }
 
+    /// Opens the folder or workspace file `root` in a window of its own, whatever the
+    /// settings say; one another window has is shown there.
+    pub(super) fn open_folder_in_new_window_at(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.place_folder_or_workspace(root, Some(true), window, cx);
+    }
+
     /// Opens a folder or workspace file the user chose where the settings
     /// say: in this window, or a new one. One another window has is shown
     /// there.

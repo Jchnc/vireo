@@ -465,9 +465,10 @@ pub struct WindowSettings {
     /// `compact` folds them into one button, and `hidden` shows them only
     /// while Alt is pressed.
     pub menu_bar: MenuBarStyle,
-    /// Where a folder chosen in a window opens: `default` reuses a window
-    /// that has nothing open and otherwise opens a new one, `on` always
-    /// opens a new window, and `off` always replaces the folder of this one.
+    /// Where a folder chosen in a window opens: `default` replaces the folder
+    /// of this window, after asking about what is not saved, and `on` opens it
+    /// in a new window. The command that opens a folder in a new window does so
+    /// whatever this says.
     pub open_folders_in_new_window: OpenFolders,
 }
 
@@ -476,24 +477,19 @@ pub struct WindowSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenFolders {
-    /// In the window if it has nothing open, else in a new window.
+    /// In the window, replacing the folder it has. `off`, which said the same
+    /// before this was the default, is read as this.
     #[default]
+    #[serde(alias = "off")]
     Default,
     /// In a new window.
     On,
-    /// In the window, replacing the folder it has.
-    Off,
 }
 
 impl OpenFolders {
-    /// Whether a folder opens in a new window, given whether the window
-    /// that chose it has nothing open.
-    pub fn in_new_window(self, window_is_empty: bool) -> bool {
-        match self {
-            Self::Default => !window_is_empty,
-            Self::On => true,
-            Self::Off => false,
-        }
+    /// Whether a folder opens in a new window.
+    pub fn in_new_window(self) -> bool {
+        self == Self::On
     }
 }
 
@@ -1376,11 +1372,9 @@ mod tests {
 
     #[test]
     fn a_folder_opens_in_a_new_window_as_the_setting_says() {
-        // By default a window with nothing open is reused and others are not.
-        assert!(!OpenFolders::Default.in_new_window(true));
-        assert!(OpenFolders::Default.in_new_window(false));
-        assert!(OpenFolders::On.in_new_window(true) && OpenFolders::On.in_new_window(false));
-        assert!(!OpenFolders::Off.in_new_window(true) && !OpenFolders::Off.in_new_window(false));
+        // By default a folder takes the place of the one the window has.
+        assert!(!OpenFolders::Default.in_new_window());
+        assert!(OpenFolders::On.in_new_window());
         assert_eq!(
             Settings::default().window.open_folders_in_new_window,
             OpenFolders::Default
@@ -1388,6 +1382,10 @@ mod tests {
         let on = Settings::parse(r#"{ "window": { "open_folders_in_new_window": "on" } }"#)
             .expect("valid");
         assert_eq!(on.window.open_folders_in_new_window, OpenFolders::On);
+        // The value that meant replacing the folder before it was the default still does.
+        let off = Settings::parse(r#"{ "window": { "open_folders_in_new_window": "off" } }"#)
+            .expect("valid");
+        assert_eq!(off.window.open_folders_in_new_window, OpenFolders::Default);
     }
 
     #[test]

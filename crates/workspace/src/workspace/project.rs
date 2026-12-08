@@ -18,10 +18,11 @@ use vireo_ui::gpui::{
     AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window,
 };
 
-use super::{Reloaded, Workspace, disk_facts, is_markdown};
+use super::{Reloaded, Then, Workspace, disk_facts, is_markdown};
 use crate::actions::{CloseFolder, ShowSearch};
 use crate::local_history::Reason;
 use crate::project_panel::{ProjectPanel, ProjectPanelEvent, rebase};
+use crate::workspace_file::is_workspace_file;
 
 use super::folders::RootsChange;
 use super::git::RootGit;
@@ -135,6 +136,77 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.close_all_then(Box::new(Self::drop_projects), window, cx);
                 });
+            }
+        })
+        .detach();
+    }
+
+    /// Opens `root`, a folder or a workspace file, in place of what this window has open. The
+    /// folder the window already has is left as it is.
+    pub(super) fn replace_folders_with(
+        &mut self,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let roots: Vec<&Path> = self.projects.iter().map(|p| p.root.as_path()).collect();
+        if reopens_only_folder(&roots, &root) {
+            self.focus_active(window, cx);
+            return;
+        }
+        self.replace_folders_then(
+            Box::new(move |this, window, cx| this.open_folder_here(root, window, cx)),
+            window,
+            cx,
+        );
+    }
+
+    /// Runs `next`, which opens other folders in place of the ones this window has, once what
+    /// belongs to the old ones is dealt with: files that were about to save themselves are saved,
+    /// the person decides about the files that are not saved and the tasks that are running, how
+    /// the files were left is written down for when they are opened again, and the tabs are
+    /// closed. Nothing is touched when the answer to a question is Cancel.
+    ///
+    /// A window without a folder has none to replace, and keeps the files it has open, which a
+    /// folder does not take away.
+    pub(super) fn replace_folders_then(
+        &mut self,
+        next: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.projects.is_empty() {
+            next(self, window, cx);
+            return;
+        }
+        // Not asked about, since they were as good as saved.
+        self.flush_auto_saves(window, cx);
+        let proceed = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.remember_now(cx);
+            this.close_all_then(
+                Box::new(move |this, window, cx| {
+                    this.close_task_terminals(window, cx);
+                    next(this, window, cx);
+                }),
+                window,
+                cx,
+            );
+        };
+        let running = self.running_task_labels();
+        if running.is_empty() {
+            proceed(self, window, cx);
+            return;
+        }
+        let answer = confirm(
+            window,
+            cx,
+            Prompt::new("Open another folder and stop the tasks?")
+                .message(running_tasks_message(&running))
+                .primary("Open Folder"),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.accepted() {
+                let _ = this.update_in(cx, proceed);
             }
         })
         .detach();
@@ -844,9 +916,30 @@ pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Whether opening `root` would only open again the one folder the window has, which is
+/// left as it is rather than closed and read anew.
+fn reopens_only_folder(roots: &[&Path], root: &Path) -> bool {
+    !is_workspace_file(root) && matches!(roots, [only] if *only == root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_a_window_has_is_not_opened_over_itself() {
+        let here = Path::new("work/app");
+        assert!(reopens_only_folder(&[here], here));
+        assert!(!reopens_only_folder(&[here], Path::new("work/other")));
+        // A window of several folders is replaced by one of them.
+        assert!(!reopens_only_folder(&[here, Path::new("work/lib")], here));
+        assert!(!reopens_only_folder(&[], here));
+        // A workspace file is opened, even when it lists only this folder.
+        let file = Path::new("work/app/app.vireo-workspace");
+        if is_workspace_file(file) {
+            assert!(!reopens_only_folder(&[file], file));
+        }
+    }
 
     #[test]
     fn verbatim_prefixes_are_removed() {

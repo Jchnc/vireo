@@ -221,7 +221,7 @@ impl Workspace {
         });
     }
 
-    /// Saves what is waiting to be saved, before the window goes away: the files whose
+    /// Saves what is waiting to be saved, before the window or the folder in it goes away: the files whose
     /// wait is not over, and with the focus and window modes every modified file, since
     /// going away is leaving. What this cannot save without asking, such as a file on
     /// another machine, is left to the question about unsaved files.

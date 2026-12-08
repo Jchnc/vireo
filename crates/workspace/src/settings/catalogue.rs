@@ -1184,8 +1184,8 @@ pub const CATALOGUE: &[SettingSpec] = &[
         scope: Scope::User,
         group: "Startup",
         title: "Open Folders in New Window",
-        description: "Where a folder you open goes. Default reuses a window that has nothing open and otherwise opens a new one; On always opens a new window; Off replaces the folder of the window you are in.",
-        kind: Kind::Enum(&[("default", "Default"), ("on", "On"), ("off", "Off")]),
+        description: "Where a folder you open goes. Default replaces the folder of the window you are in, after asking what to do with files that are not saved; On opens it in a new window. File > Open Folder in New Window always does.",
+        kind: Kind::Enum(&[("default", "Default"), ("on", "On")]),
     },
     SettingSpec {
         key: "window.zoom",

@@ -792,10 +792,10 @@ impl Workspace {
             crate::settings::settings(cx)
                 .window
                 .open_folders_in_new_window
-                .in_new_window(self.is_blank())
+                .in_new_window()
         });
         match windows::place_folder(path, self.window, in_new, cx) {
-            Placement::Here(path) => self.open_folder_here(path, window, cx),
+            Placement::Here(path) => self.replace_folders_with(path, window, cx),
             Placement::Shown => {}
         }
     }
