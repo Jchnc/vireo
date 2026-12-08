@@ -21,6 +21,8 @@ pub enum Language {
     Css,
     /// SCSS, which is CSS with variables, nesting and mixins.
     Scss,
+    /// Sass in its indented syntax, which has no braces or semicolons.
+    Sass,
     /// Less, which is CSS with variables, nesting and mixins of its own kind.
     Less,
     /// HTML.
@@ -98,6 +100,7 @@ impl Language {
         // component is formatted as the language it is written in.
         match extension {
             Some("scss") => return Some(Self::Scss),
+            Some("sass") => return Some(Self::Sass),
             Some("less") => return Some(Self::Less),
             Some("vue") => return Some(Self::Vue),
             Some("svelte") => return Some(Self::Svelte),
@@ -118,6 +121,7 @@ impl Language {
             Some("TSX") => return Some(Self::Tsx),
             Some("CSS") => return Some(Self::Css),
             Some("SCSS") => return Some(Self::Scss),
+            Some("Sass") => return Some(Self::Sass),
             Some("Less") => return Some(Self::Less),
             Some("HTML") => return Some(Self::Html),
             Some("Vue") => return Some(Self::Vue),
@@ -138,6 +142,7 @@ impl Language {
             "tsx" => Self::Tsx,
             "css" => Self::Css,
             "scss" => Self::Scss,
+            "sass" => Self::Sass,
             "less" => Self::Less,
             "html" | "htm" => Self::Html,
             "vue" => Self::Vue,
@@ -162,6 +167,7 @@ impl Language {
             Self::Tsx => "TSX",
             Self::Css => "CSS",
             Self::Scss => "SCSS",
+            Self::Sass => "Sass",
             Self::Less => "Less",
             Self::Html => "HTML",
             Self::Vue => "Vue",
@@ -182,7 +188,8 @@ impl Language {
             Self::JavaScript | Self::Jsx => "babel",
             Self::TypeScript | Self::Tsx => "typescript",
             Self::Css => "css",
-            Self::Scss => "scss",
+            // Prettier reads no indented syntax; its closest parser is the one for SCSS.
+            Self::Scss | Self::Sass => "scss",
             Self::Less => "less",
             Self::Html => "html",
             Self::Vue => "vue",
@@ -210,6 +217,7 @@ mod tests {
         assert_eq!(detect("main.mts"), Some(Language::TypeScript));
         assert_eq!(detect("theme/_vars.SCSS"), Some(Language::Scss));
         assert_eq!(detect("a.less"), Some(Language::Less));
+        assert_eq!(detect("a.sass"), Some(Language::Sass));
         assert_eq!(detect("App.vue"), Some(Language::Vue));
         assert_eq!(detect("Page.svelte"), Some(Language::Svelte));
         assert_eq!(detect("schema.SQL"), Some(Language::Sql));
@@ -223,6 +231,7 @@ mod tests {
         let detect = |file: &str, name: &str| Language::detect(path(file).as_deref(), Some(name));
         assert_eq!(detect("a.scss", "CSS"), Some(Language::Scss));
         assert_eq!(detect("a.less", "CSS"), Some(Language::Less));
+        assert_eq!(detect("a.sass", "CSS"), Some(Language::Sass));
         assert_eq!(detect("App.vue", "HTML"), Some(Language::Vue));
         assert_eq!(detect("Page.svelte", "HTML"), Some(Language::Svelte));
         assert_eq!(detect("a.css", "CSS"), Some(Language::Css));

@@ -1,0 +1,64 @@
+@import (reference) "variables.less";
+@plugin "plugin";
+@primary: #3366ff;
+@gap: 10px;
+@selector: ~".card";
+@min768: ~"(min-width: 768px)";
+@detached: {
+  background: red;
+}
+.bordered(@width: 2px; @style: solid) {
+  border: @width @style black;
+}
+.rounded(@r: 4px) {
+  -webkit-border-radius: @r;
+  border-radius: @r;
+}
+.mixin(@color; @padding: 2px) {
+  color: @color;
+  padding: @padding;
+}
+.mixin(@a) when (lightness(@a) >= 50%) {
+  background-color: black;
+}
+.mixin(@a) when (lightness(@a) < 50%) {
+  background-color: white;
+}
+#namespace {
+  .m() {
+    color: red;
+  }
+}
+@{selector} {
+  .rounded;
+  .bordered(1px; dashed);
+  &:extend(.base all);
+  color: darken(@primary, 10%);
+  width: ~"calc(100% - @{gap})";
+  height: (@gap*2);
+  margin: -@gap auto;
+  @media @min768 {
+    float: left;
+  }
+  #namespace>.m();
+  .inner {
+    @detached();
+  }
+  .@{name}-suffix {
+    prop-@{p}: v;
+  }
+}
+.guard when (@mode = dark) {
+  color: white;
+}
+.loop(@i) when (@i > 0) {
+  .w-@{i} {
+    width: (@i*10%);
+  }
+  .loop(@i - 1);
+}
+.loop(3);
+// trailing comment
+.a {
+  .mixin(#fff; 4px) !important;
+}

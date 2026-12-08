@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Landing &amp; pricing</title>
+    <link rel="stylesheet" href="style.css" />
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui;
+      }
+      .hero {
+        display: flex;
+        align-items: center;
+      }
+    </style>
+    <script async src="https://example.com/analytics.js"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag() {
+        dataLayer.push(arguments);
+      }
+      gtag("js", new Date());
+    </script>
+  </head>
+  <body class="home page">
+    <!-- Navigation -->
+    <header class="site-header">
+      <nav aria-label="Main">
+        <ul>
+          <li><a href="/" class="active">Home</a></li>
+          <li><a href="/pricing">Pricing</a></li>
+          <li>
+            <a href="/about" target="_blank" rel="noopener noreferrer"
+              >About us and the story of the company behind it</a
+            >
+          </li>
+        </ul>
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <h1>Build <em>faster</em> with <strong>less</strong> effort</h1>
+        <p>
+          Lorem ipsum dolor sit amet,
+          <a href="#more">consectetur adipiscing</a> elit, sed do eiusmod tempor
+          incididunt ut labore et dolore magna aliqua.
+        </p>
+        <img src="hero.png" alt="Hero image" width="640" height="480" /><br />
+        <button
+          type="button"
+          class="btn btn-primary btn-lg"
+          data-toggle="modal"
+          data-target="#signup"
+          disabled
+        >
+          Sign up
+        </button>
+      </section>
+      <form action="/subscribe" method="post">
+        <label for="email">Email</label>
+        <input
+          type="email"
+          id="email"
+          name="email"
+          placeholder="you@example.com"
+          required
+        />
+        <select name="plan">
+          <option value="free" selected>Free</option>
+          <option value="pro">Pro</option>
+        </select>
+        <textarea name="note" rows="3">
+  keep   this
+</textarea>
+      </form>
+      <table>
+        <thead>
+          <tr>
+            <th>Plan</th>
+            <th>Price</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Free</td>
+            <td>$0</td>
+          </tr>
+          <tr>
+            <td>Pro</td>
+            <td>$9</td>
+          </tr>
+        </tbody>
+      </table>
+      <pre>
+preformatted   text
+   stays
+</pre>
+    </main>
+    <footer><p>&copy; 2026 Example Inc. All rights reserved.</p></footer>
+  </body>
+</html>

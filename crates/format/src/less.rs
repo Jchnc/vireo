@@ -437,6 +437,7 @@ fn head_text(head: &str, margin: &str) -> String {
     } else {
         head
     };
+    let head = guard(&head);
     let mut out = String::new();
     for (index, piece) in split_commas(&head).into_iter().enumerate() {
         let mut piece = piece.trim_start_matches(' ');
@@ -456,6 +457,52 @@ fn head_text(head: &str, margin: &str) -> String {
             out.push_str(margin);
         }
         out.push_str(&combinators(piece.trim()));
+    }
+    out
+}
+
+/// The guard of a mixin or a rule, `when (@a>0)`, with a space on each side of its comparisons.
+/// What stands before `when` is left as it is.
+fn guard(head: &str) -> String {
+    let Some(at) = head.find(" when ") else {
+        return head.to_owned();
+    };
+    let (before, tail) = head.split_at(at);
+    let mut out = String::with_capacity(head.len() + 4);
+    out.push_str(before);
+    let mut quote = None;
+    let mut chars = tail.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(open) = quote {
+            out.push(ch);
+            if ch == '\\' {
+                out.extend(chars.next());
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                out.push(ch);
+            }
+            '<' | '>' | '=' => {
+                let mut operator = String::from(ch);
+                while let Some(next) = chars.next_if(|next| matches!(next, '<' | '>' | '=')) {
+                    operator.push(next);
+                }
+                let spaced = out.ends_with(' ');
+                if !spaced {
+                    out.push(' ');
+                }
+                out.push_str(&operator);
+                if chars.peek() != Some(&' ') {
+                    out.push(' ');
+                }
+            }
+            _ => out.push(ch),
+        }
     }
     out
 }

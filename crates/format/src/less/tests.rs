@@ -25,7 +25,7 @@ fn variables_and_mixins_are_read_as_they_are_written() {
     let less = "@color:#FF0000;\n.mixin(@a;@b:2){width:@a}\n.box{.mixin(1px;2px);&:extend(.b all);\n  .inner when (@pad>5){padding:@pad}}\n";
     assert_eq!(
         format(less),
-        "@color: #FF0000;\n.mixin(@a; @b: 2) {\n  width: @a;\n}\n.box {\n  .mixin(1px; 2px);\n  &:extend(.b all);\n  .inner when (@pad>5) {\n    padding: @pad;\n  }\n}\n"
+        "@color: #FF0000;\n.mixin(@a; @b: 2) {\n  width: @a;\n}\n.box {\n  .mixin(1px; 2px);\n  &:extend(.b all);\n  .inner when (@pad > 5) {\n    padding: @pad;\n  }\n}\n"
     );
 }
 
@@ -99,5 +99,22 @@ fn tabs_indent_when_the_options_say_so() {
     assert_eq!(
         super::format("a{b:c}", &options).expect("formats"),
         "a {\n\tb: c;\n}\n"
+    );
+}
+
+#[test]
+fn the_comparisons_of_a_guard_have_a_space_on_each_side() {
+    assert_eq!(
+        format(".m(@a) when (lightness(@a)>=50%){c:d}"),
+        ".m(@a) when (lightness(@a) >= 50%) {\n  c: d;\n}\n"
+    );
+    assert_eq!(
+        format(".g when (@mode=dark) and (@i<3),(@x =< 1){c:d}"),
+        ".g when (@mode = dark) and (@i < 3),\n(@x =< 1) {\n  c: d;\n}\n"
+    );
+    // A selector before `when` and a string in the guard are not touched.
+    assert_eq!(
+        format(".a>.b when (@s=\"a>b\"){c:d}"),
+        ".a > .b when (@s = \"a>b\") {\n  c: d;\n}\n"
     );
 }

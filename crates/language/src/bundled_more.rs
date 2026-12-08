@@ -2,10 +2,7 @@
 //! grammar of their own, kept apart from the first table so that each addition is one
 //! definition and the queries it needs.
 
-use crate::{
-    bundled::Def,
-    spec::{Queries, Source},
-};
+use crate::bundled::{Def, Extras, NONE};
 
 fn php() -> tree_sitter::Language {
     tree_sitter_php::LANGUAGE_PHP.into()
@@ -60,6 +57,10 @@ pub(crate) static DEFS: &[Def] = &[
         ],
         injections: Some(include_str!("../queries/php_injections.scm")),
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/outline/php.scm")),
+            ..NONE
+        },
     },
     Def {
         name: "C#",
@@ -76,6 +77,10 @@ pub(crate) static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/outline/csharp.scm")),
+            ..NONE
+        },
     },
     Def {
         name: "Ruby",
@@ -111,6 +116,11 @@ pub(crate) static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/ruby.scm")],
         injections: None,
         hidden: false,
+        extras: Extras {
+            indents: Some(include_str!("../queries/indents/ruby.scm")),
+            outline: Some(include_str!("../queries/outline/ruby.scm")),
+            ..NONE
+        },
     },
     Def {
         name: "SQL",
@@ -127,6 +137,10 @@ pub(crate) static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/outline/sql.scm")),
+            ..NONE
+        },
     },
     Def {
         name: "PowerShell",
@@ -143,6 +157,10 @@ pub(crate) static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/outline/powershell.scm")),
+            ..NONE
+        },
     },
     Def {
         name: "Dart",
@@ -160,6 +178,10 @@ pub(crate) static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/outline/dart.scm")),
+            ..NONE
+        },
     },
     Def {
         name: "Swift",
@@ -176,6 +198,10 @@ pub(crate) static DEFS: &[Def] = &[
         ],
         injections: None,
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/outline/swift.scm")),
+            ..NONE
+        },
     },
     Def {
         name: "Vue",
@@ -189,6 +215,10 @@ pub(crate) static DEFS: &[Def] = &[
         highlights: &[include_str!("../queries/vue.scm")],
         injections: Some(include_str!("../queries/vue_injections.scm")),
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/outline/vue.scm")),
+            ..NONE
+        },
     },
     Def {
         name: "Svelte",
@@ -200,49 +230,11 @@ pub(crate) static DEFS: &[Def] = &[
         block_comment: HTML_BLOCK,
         grammar: svelte,
         highlights: &[tree_sitter_svelte_next::HIGHLIGHTS_QUERY],
-        injections: Some(tree_sitter_svelte_next::INJECTIONS_QUERY),
+        injections: Some(include_str!("../queries/svelte_injections.scm")),
         hidden: false,
+        extras: Extras {
+            outline: Some(include_str!("../queries/outline/svelte.scm")),
+            ..NONE
+        },
     },
 ];
-
-/// The queries other than highlights and injections that the language called `name` has: what
-/// its outline lists and how deep its lines are indented. They are kept apart from the
-/// definitions so that a language of either table can have them.
-pub(crate) fn extra(name: &str) -> Queries {
-    let one = |text: &'static str| vec![Source::Static(text)];
-    let outline = |text: &'static str| Queries {
-        outline: one(text),
-        ..Queries::default()
-    };
-    match name {
-        "PHP" => outline(include_str!("../queries/outline/php.scm")),
-        "C#" => outline(include_str!("../queries/outline/csharp.scm")),
-        "Ruby" => Queries {
-            outline: one(include_str!("../queries/outline/ruby.scm")),
-            indents: one(include_str!("../queries/indents/ruby.scm")),
-            ..Queries::default()
-        },
-        "SQL" => outline(include_str!("../queries/outline/sql.scm")),
-        "PowerShell" => outline(include_str!("../queries/outline/powershell.scm")),
-        "Dart" => outline(include_str!("../queries/outline/dart.scm")),
-        "Swift" => outline(include_str!("../queries/outline/swift.scm")),
-        "Vue" => outline(include_str!("../queries/outline/vue.scm")),
-        "Svelte" => outline(include_str!("../queries/outline/svelte.scm")),
-        "Rust" => outline(include_str!("../queries/outline/rust.scm")),
-        "Python" => outline(include_str!("../queries/outline/python.scm")),
-        "Go" => outline(include_str!("../queries/outline/go.scm")),
-        "JavaScript" => outline(include_str!("../queries/outline/javascript.scm")),
-        "TypeScript" | "TSX" => outline(include_str!("../queries/outline/typescript.scm")),
-        "Java" => outline(include_str!("../queries/outline/java.scm")),
-        "Kotlin" => outline(include_str!("../queries/outline/kotlin.scm")),
-        "C" => outline(include_str!("../queries/outline/c.scm")),
-        "C++" => outline(include_str!("../queries/outline/cpp.scm")),
-        "Lua" | "Luau" => outline(include_str!("../queries/outline/lua.scm")),
-        "Bash" => outline(include_str!("../queries/outline/bash.scm")),
-        "Makefile" => outline(include_str!("../queries/outline/make.scm")),
-        "INI" => outline(include_str!("../queries/outline/ini.scm")),
-        "TOML" => outline(include_str!("../queries/outline/toml.scm")),
-        "Markdown" => outline(include_str!("../queries/outline/markdown.scm")),
-        _ => Queries::default(),
-    }
-}

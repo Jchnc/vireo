@@ -375,8 +375,9 @@ mod tests {
             ("a.html", "HTML"),
             ("a.htm", "HTML"),
             ("a.css", "CSS"),
-            ("a.scss", "CSS"),
-            ("a.less", "CSS"),
+            ("a.scss", "SCSS"),
+            ("a.sass", "Sass"),
+            ("a.less", "Less"),
             ("App.vue", "Vue"),
             ("Page.svelte", "Svelte"),
             ("index.php", "PHP"),
@@ -483,7 +484,7 @@ mod tests {
         let registry = LanguageRegistry::new();
         assert!(registry.names().iter().all(|n| n != "Markdown Inline"));
         assert!(registry.by_name("markdown_inline").is_some());
-        assert_eq!(registry.names().len(), 39);
+        assert_eq!(registry.names().len(), 42);
     }
 
     #[test]
@@ -530,6 +531,9 @@ mod tests {
         assert_eq!(get("json").line_comment(), None);
         assert_eq!(get("json").block_comment(), None);
         assert_eq!(get("css").line_comment(), None);
+        assert_eq!(get("scss").line_comment(), Some("// "));
+        assert_eq!(get("less").line_comment(), Some("// "));
+        assert_eq!(get("sass").line_comment(), Some("// "));
         assert_eq!(get("css").block_comment(), Some(("/*", "*/")));
         assert_eq!(get("html").block_comment(), Some(("<!-- ", " -->")));
         assert_eq!(get("markdown").block_comment(), Some(("<!-- ", " -->")));
@@ -717,7 +721,7 @@ mod tests {
                 .as_deref(),
             Some("Python")
         );
-        assert_eq!(registry.names().len(), 37);
+        assert_eq!(registry.names().len(), 40);
         assert!(registry.for_path(Path::new("a.md"), None).is_none());
     }
 
@@ -727,7 +731,7 @@ mod tests {
         let python = registry.by_name("python").expect("bundled");
         registry.configure(&[], Vec::new());
         assert!(registry.for_path(Path::new("main.rs"), None).is_some());
-        assert_eq!(registry.names().len(), 39);
+        assert_eq!(registry.names().len(), 42);
         // The languages that stayed are not made again, so what they compiled is kept.
         assert!(Arc::ptr_eq(
             &python,
@@ -830,7 +834,7 @@ mod tests {
     #[test]
     fn the_bundled_specs_are_the_languages_the_registry_starts_from() {
         let specs = bundled_specs();
-        assert_eq!(specs.len(), 40);
+        assert_eq!(specs.len(), 43);
         assert_eq!(specs.iter().filter(|spec| spec.hidden).count(), 1);
         assert_eq!(specs[0].name, "Rust");
     }

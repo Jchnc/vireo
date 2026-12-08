@@ -273,9 +273,9 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
     languages(
         "vireo.web",
         "HTML and CSS",
-        "Recognizes HTML files and stylesheets, and colors them, with the scripts and \
-         styles inside pages colored as the languages they are written in.",
-        &["HTML", "CSS"],
+        "Recognizes HTML files and stylesheets in CSS, SCSS, Sass and Less, and colors them, \
+         with the scripts and styles inside pages colored as the languages they are written in.",
+        &["HTML", "CSS", "SCSS", "Sass", "Less"],
     ),
     languages(
         "vireo.xml",

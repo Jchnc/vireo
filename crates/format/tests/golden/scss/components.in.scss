@@ -1,0 +1,35 @@
+@use "sass:math";
+@use "../abstracts" as *;
+@forward "tokens" show $gap,$radius;
+$breakpoints:(small:576px,medium:768px,large:992px)!default;
+$font-stack:"Helvetica Neue",Helvetica,Arial,sans-serif;
+%visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@mixin respond($name){
+  $width:map-get($breakpoints,$name);
+  @if $width{@media (min-width:$width){@content}}@else{@warn "Unknown breakpoint #{$name}";}
+}
+@mixin button-variant($bg,$border:darken($bg,5%),$hover:lighten($bg,10%)){
+  background:$bg;border-color:$border;
+  &:hover{background:$hover}
+}
+@function rem($px,$base:16px){@return math.div($px,$base)*1rem}
+.nav{
+  display:flex;
+  &__item{padding:rem(12px) rem(16px);
+    &--active{font-weight:700}
+    &:not(:last-child){margin-right:$gap}
+  }
+  .is-open &{display:block}
+  @include respond(large){flex-direction:row}
+  @extend %visually-hidden;
+  + .nav{margin-top:1rem}
+  > li{list-style:none}
+  #{$self}-item{color:red}
+  @each $name,$color in (primary:#3366ff,danger:#dc3545){
+    .btn-#{$name}{@include button-variant($color)}
+  }
+  @for $i from 1 through 3{.mt-#{$i}{margin-top:#{$i*.25}rem}}
+  width:calc(100% - #{$gap*2});
+  // line comment
+  height:math.div(100%,3);
+}

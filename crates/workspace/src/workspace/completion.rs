@@ -1,6 +1,6 @@
-//! Completion from language servers: asking for the items under the cursor,
-//! turning what the server answers into what the editor's menu shows, and
-//! asking the server for more of an item once it is selected.
+//! Completion: asking the language server, the providers of extensions and the built-in
+//! tables for the items under the cursor, turning what they answer into what the editor's menu
+//! shows, and asking the server for more of an item once it is selected.
 
 mod fallback;
 mod resolve;
@@ -11,6 +11,7 @@ use ropey::Rope;
 use vireo_editor_core::{Edit, Snippet, Variables};
 use vireo_editor_view::{Completion, CompletionDocs, CompletionKind, EditorView};
 use vireo_extensions::{ItemKind, Provided, ProviderInfo, ProviderKind, Query};
+use vireo_language::web::{self, Dialect};
 use vireo_lsp::lsp_types::{
     self, CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation,
 };
@@ -214,6 +215,47 @@ impl Request<'_> {
     }
 }
 
+/// What the menu draws for a kind of suggestion the built-in tables made.
+fn web_kind(kind: web::Kind) -> CompletionKind {
+    match kind {
+        web::Kind::Property | web::Kind::Attribute => CompletionKind::Property,
+        web::Kind::Value | web::Kind::Color | web::Kind::Unit => CompletionKind::Constant,
+        web::Kind::Function | web::Kind::Mixin => CompletionKind::Function,
+        web::Kind::Keyword => CompletionKind::Keyword,
+        web::Kind::Selector | web::Kind::Tag => CompletionKind::Type,
+        web::Kind::Variable => CompletionKind::Variable,
+    }
+}
+
+impl Request<'_> {
+    /// The suggestion of the built-in tables as the menu shows it, with the text it is sorted by.
+    fn built_in(&self, suggestion: web::Suggestion) -> (String, Completion) {
+        let written = suggestion
+            .insert
+            .unwrap_or_else(|| suggestion.label.clone());
+        let (insert_text, stops) = if suggestion.snippet {
+            let expansion = Snippet::parse(&written).expand_with(self.variables);
+            (expansion.text, expansion.stops)
+        } else {
+            (written, Vec::new())
+        };
+        let completion = Completion {
+            detail: suggestion.detail,
+            additional_edits: Vec::new(),
+            filter_text: suggestion.label.clone(),
+            label: suggestion.label,
+            documentation: None,
+            kind: web_kind(suggestion.kind),
+            insert_text,
+            replace: suggestion.replace,
+            stops,
+            resolve: None,
+            preselect: false,
+        };
+        (suggestion.sort, completion)
+    }
+}
+
 /// The completion lists the providers answered, and whether any of them is incomplete.
 fn provided_lists(answers: Vec<Answer>) -> (Vec<vireo_extensions::CompletionItem>, bool) {
     let mut items = Vec::new();
@@ -263,6 +305,9 @@ struct Listing {
     provided: Vec<vireo_extensions::CompletionItem>,
     snippets: Vec<(String, Completion)>,
     order: SnippetSuggestions,
+    /// The web language whose built-in tables add to what the others answered, and the
+    /// character that was typed.
+    built_in: Option<(Dialect, Option<char>)>,
 }
 
 impl Listing {
@@ -282,6 +327,22 @@ impl Listing {
             .map(|(item, key)| request.completion(item, self.resolvable.then_some(key)))
             .collect();
         items.extend(self.provided.into_iter().map(|item| request.provided(item)));
+        if let Some((dialect, trigger)) = self.built_in {
+            // What a server also names is its own: it knows the version and the settings of the
+            // project.
+            let named: std::collections::HashSet<String> = items
+                .iter()
+                .map(|(_, item)| item.label.trim_end_matches([':', '(']).to_owned())
+                .collect();
+            let text = self.rope.to_string();
+            let suggestions = web::complete(dialect, &text, self.offset, trigger);
+            items.extend(
+                suggestions
+                    .into_iter()
+                    .filter(|suggestion| !named.contains(&suggestion.label))
+                    .map(|suggestion| request.built_in(suggestion)),
+            );
+        }
         arrange(items, self.snippets, self.order)
     }
 }
@@ -311,7 +372,8 @@ impl Workspace {
         let (snippets, round, server) =
             self.completion_sources(editor, (&rope, offset), trigger, cx);
         let order = self.window_settings.editor.snippet_suggestions;
-        if server.is_none() && round.is_none() {
+        let built_in = Self::built_in_dialect(editor, trigger, cx);
+        if server.is_none() && round.is_none() && built_in.is_none() {
             let words = Self::fallback_words(editor, &rope, offset, trigger, cx);
             if !snippets.is_empty() || !words.is_empty() {
                 let items = arrange(words, snippets, order);
@@ -389,6 +451,7 @@ impl Workspace {
                 provided,
                 snippets,
                 order,
+                built_in,
             };
             let items = cx
                 .background_executor()
@@ -399,6 +462,18 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// The web language of `editor`'s document when it has tables of its own: CSS, SCSS, Sass,
+    /// Less and HTML. They are not given the words of the file as well, which would only crowd
+    /// them, and the `trigger` is what was typed.
+    fn built_in_dialect(
+        editor: &Entity<EditorView>,
+        trigger: Option<char>,
+        cx: &Context<Self>,
+    ) -> Option<(Dialect, Option<char>)> {
+        let language = editor.read(cx).language()?;
+        Dialect::of_language(language.name()).map(|dialect| (dialect, trigger))
     }
 
     /// What completes the word at `offset` when nothing answers for the document: the words the
@@ -605,6 +680,61 @@ mod tests {
             variables: &variables,
         }
         .provided(item)
+    }
+
+    /// What the menu lists for `source`, which has `|` where the cursor is, in a language the
+    /// built-in tables serve, after a server that named `named`.
+    fn listed(dialect: Dialect, source: &str, named: &[&str]) -> Vec<Completion> {
+        let offset = source.find('|').unwrap();
+        Listing {
+            rope: Rope::from_str(&source.replacen('|', "", 1)),
+            encoding: PositionEncoding::Utf16,
+            offset,
+            variables: Variables::default(),
+            server: named
+                .iter()
+                .map(|label| CompletionItem {
+                    label: (*label).to_owned(),
+                    ..CompletionItem::default()
+                })
+                .collect(),
+            first: 0,
+            resolvable: false,
+            provided: Vec::new(),
+            snippets: Vec::new(),
+            order: SnippetSuggestions::default(),
+            built_in: Some((dialect, None)),
+        }
+        .items()
+    }
+
+    #[test]
+    fn the_built_in_tables_complete_a_stylesheet_without_a_server() {
+        let items = listed(Dialect::Css, "a { disp| }", &[]);
+        let display = items.iter().find(|item| item.label == "display").unwrap();
+        assert_eq!(display.kind, CompletionKind::Property);
+        // A property is written with its colon, and the cursor goes where the value does.
+        assert_eq!(display.insert_text, "display: ;");
+        assert_eq!(display.stops[0].ranges[0], 9..9);
+        assert_eq!(display.replace, 4..8);
+    }
+
+    #[test]
+    fn what_a_server_names_is_not_listed_twice() {
+        let items = listed(Dialect::Css, "a { co| }", &["color"]);
+        assert_eq!(items.iter().filter(|item| item.label == "color").count(), 1);
+        // The one that is left is the server's.
+        let color = items.iter().find(|item| item.label == "color").unwrap();
+        assert_eq!(color.insert_text, "color");
+        assert!(items.iter().any(|item| item.label == "column-count"));
+    }
+
+    #[test]
+    fn markup_is_completed_too() {
+        let items = listed(Dialect::Html, "<p><di|", &[]);
+        assert!(items.iter().any(|item| item.label == "div"));
+        let items = listed(Dialect::Html, "<div><span></|", &[]);
+        assert_eq!(items[0].label, "</span>");
     }
 
     #[test]

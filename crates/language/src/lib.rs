@@ -25,6 +25,7 @@ mod runnables;
 mod spec;
 mod syntax;
 mod wasm;
+pub mod web;
 mod window;
 
 pub use check::{Problem, Severity, check};
