@@ -35,6 +35,8 @@ pub enum Language {
     Yaml,
     /// TOML.
     Toml,
+    /// SQL, of whatever database.
+    Sql,
 }
 
 /// Extensions of files that are XML though no one calls them that.
@@ -123,6 +125,7 @@ impl Language {
             Some("Markdown") => return Some(Self::Markdown),
             Some("YAML") => return Some(Self::Yaml),
             Some("TOML") => return Some(Self::Toml),
+            Some("SQL") => return Some(Self::Sql),
             _ => {}
         }
         Some(match extension? {
@@ -142,6 +145,7 @@ impl Language {
             "md" | "markdown" => Self::Markdown,
             "yml" | "yaml" => Self::Yaml,
             "toml" => Self::Toml,
+            "sql" | "ddl" | "dml" | "pgsql" | "psql" | "mysql" | "tsql" => Self::Sql,
             _ => return None,
         })
     }
@@ -165,6 +169,7 @@ impl Language {
             Self::Markdown => "Markdown",
             Self::Yaml => "YAML",
             Self::Toml => "TOML",
+            Self::Sql => "SQL",
         }
     }
 
@@ -185,6 +190,7 @@ impl Language {
             Self::Markdown => "markdown",
             Self::Yaml => "yaml",
             Self::Toml => "toml",
+            Self::Sql => "sql",
         }
     }
 }
@@ -206,6 +212,7 @@ mod tests {
         assert_eq!(detect("a.less"), Some(Language::Less));
         assert_eq!(detect("App.vue"), Some(Language::Vue));
         assert_eq!(detect("Page.svelte"), Some(Language::Svelte));
+        assert_eq!(detect("schema.SQL"), Some(Language::Sql));
         assert_eq!(detect("README"), None);
         assert_eq!(detect("a.rs"), None);
     }

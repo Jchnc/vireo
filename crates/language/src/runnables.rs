@@ -62,6 +62,23 @@ impl Runnable {
     }
 }
 
+/// The most text whose lines are read for the tests of a language that has no rules for its tree.
+const SCAN_LIMIT_BYTES: usize = 1024 * 1024;
+
+/// The runnable items of `rope`, a file of `language`, which are not found in its tree but by
+/// reading its lines, when that is how the tests of the language are found, as for the languages
+/// of `scan`: they have a grammar for their colors and no rules for their tests.
+pub(crate) fn scanned(language: &str, rope: &Rope) -> Option<Vec<Runnable>> {
+    if !matches!(language, "C#" | "PHP" | "Ruby" | "Dart" | "Swift") {
+        return None;
+    }
+    Some(if rope.len_bytes() > SCAN_LIMIT_BYTES {
+        Vec::new()
+    } else {
+        scan::find(language, &rope.to_string())
+    })
+}
+
 /// The runnable items of the tree `root` of `rope`, in the order of the
 /// file, when `language` has rules for them.
 pub(crate) fn find(language: &str, root: ts::Node<'_>, rope: &Rope) -> Vec<Runnable> {

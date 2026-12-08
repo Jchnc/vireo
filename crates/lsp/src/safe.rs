@@ -74,6 +74,24 @@ pub fn plan(server: &str, around: &Surroundings<'_>) -> Plan {
         "jdtls" => {
             Plan::Held("it imports the project by running its Maven or Gradle build".to_owned())
         }
+        "kotlin-lsp" | "kotlin-language-server" => {
+            Plan::Held("it imports the project by running its Gradle or Maven build".to_owned())
+        }
+        "csharp-ls" | "OmniSharp" => Plan::Held(
+            "it loads the project with MSBuild, which runs its build targets and analyzers"
+                .to_owned(),
+        ),
+        "ruby-lsp" | "solargraph" => {
+            Plan::Held("it runs the project's Gemfile and the gems it names".to_owned())
+        }
+        "sourcekit-lsp" => Plan::Held(
+            "it builds the project with SwiftPM, which runs its Package.swift".to_owned(),
+        ),
+        "vue-language-server" => Plan::Held("it would use the project's own TypeScript".to_owned()),
+        "svelteserver" => {
+            Plan::Held("it runs the project's TypeScript and its svelte.config.js".to_owned())
+        }
+        "dart" => dart(around),
         // The servers whose work is reading files, which is what they are for.
         _ => Plan::Unchanged,
     }
@@ -282,6 +300,25 @@ fn lua(around: &Surroundings<'_>) -> Plan {
         .any(|text| text.contains("\"plugin") || text.contains(".plugin\""));
     if names_plugin {
         Plan::Held("the project's configuration names a plugin to run".to_owned())
+    } else {
+        Plan::Unchanged
+    }
+}
+
+/// The Dart analysis server loads the analyzer plugins that an `analysis_options.yaml` names,
+/// which are packages with code in them.
+fn dart(around: &Surroundings<'_>) -> Plan {
+    let Some(project) = around.project else {
+        return Plan::Held(
+            "the project's analysis options cannot be looked at from here".to_owned(),
+        );
+    };
+    let names_plugin = project("analysis_options.yaml").is_some_and(|text| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with("plugins:"))
+    });
+    if names_plugin {
+        Plan::Held("the project's analysis options name a plugin to run".to_owned())
     } else {
         Plan::Unchanged
     }
@@ -714,9 +751,57 @@ name = \"app\"
     }
 
     #[test]
+    fn the_servers_that_build_or_load_the_project_are_held_back() {
+        let world = World::new(&[], &[]);
+        for (server, word) in [
+            ("kotlin-lsp", "Gradle"),
+            ("kotlin-language-server", "Gradle"),
+            ("csharp-ls", "MSBuild"),
+            ("OmniSharp", "MSBuild"),
+            ("ruby-lsp", "Gemfile"),
+            ("solargraph", "Gemfile"),
+            ("sourcekit-lsp", "Package.swift"),
+            ("vue-language-server", "TypeScript"),
+            ("svelteserver", "svelte.config.js"),
+        ] {
+            let plan = world.plan(server, "x");
+            assert!(
+                held(&plan).is_some_and(|reason| reason.contains(word)),
+                "{server}: {plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dart_is_held_back_for_the_plugins_its_options_name() {
+        let plain = World::new(
+            &[(
+                "analysis_options.yaml",
+                "linter:\n  rules:\n    - camel_case_types\n",
+            )],
+            &[],
+        );
+        assert_eq!(plain.plan("dart", "dart"), Plan::Unchanged);
+        assert_eq!(World::new(&[], &[]).plan("dart", "dart"), Plan::Unchanged);
+        let plugin = World::new(
+            &[(
+                "analysis_options.yaml",
+                "analyzer:\n  plugins:\n    - custom_lint\n",
+            )],
+            &[],
+        );
+        assert!(held(&plugin.plan("dart", "dart")).is_some());
+    }
+
+    #[test]
     fn the_servers_that_only_read_files_start_as_they_are() {
         let world = World::new(&[], &[]);
         for server in [
+            "intelephense",
+            "phpactor",
+            "sqls",
+            "docker-langserver",
+            "lemminx",
             "gopls",
             "clangd",
             "luau-lsp",
@@ -754,6 +839,7 @@ name = \"app\"
         assert!(held(&unreadable("pyright")).is_some());
         assert!(held(&unreadable("lua-language-server")).is_some());
         assert!(held(&unreadable("rust-analyzer")).is_some());
+        assert!(held(&unreadable("dart")).is_some());
         assert_eq!(unreadable("gopls"), Plan::Unchanged);
     }
 

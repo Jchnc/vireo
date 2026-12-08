@@ -160,6 +160,10 @@ impl Workspace {
                 known
                     || self.server_can_format(editor)
                     || formatter_for(editor, false, cx).is_some()
+                    || view
+                        .language()
+                        .and_then(|language| external::install_hint(language.name()))
+                        .is_some()
             }
             Formatter::LanguageServer => self.server_can_format(editor),
             Formatter::Extension => formatter_for(editor, false, cx).is_some(),
@@ -190,6 +194,22 @@ impl Workspace {
             path.filter(|_| local && trusted)
                 .and_then(|path| external::find(tool, path))
                 .map(Engine::External)
+        };
+        let language_name = view.language().map(|language| language.name());
+        // The tools of the languages Vireo has no formatter for, which are on the machine.
+        let system_tool = |trusted: bool| {
+            path.filter(|_| local)
+                .zip(language_name)
+                .and_then(|(path, name)| external::find_for_language(name, path, trusted))
+                .map(Engine::External)
+        };
+        // Whether a tool of the language was not looked for because it runs code of the project.
+        let held_back = |path: Option<&Path>, name: Option<&str>| {
+            path.zip(name).is_some_and(|(path, name)| {
+                external::tools_for(name, path)
+                    .iter()
+                    .any(|tool| tool.runs_project_code())
+            })
         };
         let missing_tool =
             |tool: &'static str| Plan::Missing(if trusted { tool } else { Limit::Tools.reason() });
@@ -223,8 +243,17 @@ impl Workspace {
                     Plan::Server
                 } else if let Some(provider) = formatter_for(editor, ranged, cx) {
                     Plan::Provider(provider)
+                } else if let Some(engine) = system_tool(trusted) {
+                    Plan::Engine(engine)
                 } else {
-                    Plan::Missing("Nothing can format this kind of file.")
+                    Plan::Missing(match language_name.and_then(external::install_hint) {
+                        // Tools of the project that were not tried, as the folder is restricted.
+                        Some(_) if local && !trusted && held_back(path, language_name) => {
+                            Limit::Tools.reason()
+                        }
+                        Some(hint) if local => hint,
+                        _ => "Nothing can format this kind of file.",
+                    })
                 }
             }
         }

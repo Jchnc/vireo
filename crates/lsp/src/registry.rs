@@ -54,6 +54,55 @@ const CLANGD: Spec = Spec {
     language_ids: &["c", "cpp"],
 };
 
+const INTELEPHENSE: Spec = Spec {
+    name: "intelephense",
+    command: "intelephense",
+    args: &["--stdio"],
+    language_ids: &["php"],
+};
+const PHPACTOR: Spec = Spec {
+    name: "phpactor",
+    command: "phpactor",
+    args: &["language-server"],
+    language_ids: &["php"],
+};
+const CSHARP_LS: Spec = Spec {
+    name: "csharp-ls",
+    command: "csharp-ls",
+    args: &[],
+    language_ids: &["csharp"],
+};
+const OMNISHARP: Spec = Spec {
+    name: "OmniSharp",
+    command: "OmniSharp",
+    args: &["-lsp"],
+    language_ids: &["csharp"],
+};
+const RUBY_LSP: Spec = Spec {
+    name: "ruby-lsp",
+    command: "ruby-lsp",
+    args: &[],
+    language_ids: &["ruby"],
+};
+const SOLARGRAPH: Spec = Spec {
+    name: "solargraph",
+    command: "solargraph",
+    args: &["stdio"],
+    language_ids: &["ruby"],
+};
+const KOTLIN_LSP: Spec = Spec {
+    name: "kotlin-lsp",
+    command: "kotlin-lsp",
+    args: &["--stdio"],
+    language_ids: &["kotlin"],
+};
+const KOTLIN_LANGUAGE_SERVER: Spec = Spec {
+    name: "kotlin-language-server",
+    command: "kotlin-language-server",
+    args: &[],
+    language_ids: &["kotlin"],
+};
+
 const fn single(
     name: &'static str,
     command: &'static str,
@@ -81,6 +130,7 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
     ("Python", "python", &[BASEDPYRIGHT, PYRIGHT, PYLSP]),
     ("Go", "go", &[single("gopls", "gopls", &[], &["go"])]),
     ("Java", "java", &[single("jdtls", "jdtls", &[], &["java"])]),
+    ("Kotlin", "kotlin", &[KOTLIN_LSP, KOTLIN_LANGUAGE_SERVER]),
     ("C", "c", &[CLANGD]),
     ("C++", "cpp", &[CLANGD]),
     (
@@ -168,6 +218,51 @@ const BUILTIN: &[(&str, &str, &[Spec])] = &[
         "markdown",
         &[single("marksman", "marksman", &["server"], &["markdown"])],
     ),
+    ("PHP", "php", &[INTELEPHENSE, PHPACTOR]),
+    ("C#", "csharp", &[CSHARP_LS, OMNISHARP]),
+    ("Ruby", "ruby", &[RUBY_LSP, SOLARGRAPH]),
+    ("SQL", "sql", &[single("sqls", "sqls", &[], &["sql"])]),
+    (
+        "Dart",
+        "dart",
+        &[single("dart", "dart", &["language-server"], &["dart"])],
+    ),
+    (
+        "Swift",
+        "swift",
+        &[single("sourcekit-lsp", "sourcekit-lsp", &[], &["swift"])],
+    ),
+    (
+        "Vue",
+        "vue",
+        &[single(
+            "vue-language-server",
+            "vue-language-server",
+            &["--stdio"],
+            &["vue"],
+        )],
+    ),
+    (
+        "Svelte",
+        "svelte",
+        &[single(
+            "svelteserver",
+            "svelteserver",
+            &["--stdio"],
+            &["svelte"],
+        )],
+    ),
+    (
+        "Dockerfile",
+        "dockerfile",
+        &[single(
+            "docker-langserver",
+            "docker-langserver",
+            &["--stdio"],
+            &["dockerfile"],
+        )],
+    ),
+    ("XML", "xml", &[single("lemminx", "lemminx", &[], &["xml"])]),
 ];
 
 impl Spec {
@@ -206,6 +301,27 @@ pub fn install_hint(name: &str) -> Option<&'static str> {
         "taplo" => "cargo install taplo-cli --locked",
         "marksman" => "the release for the host from github.com/artempyanykh/marksman",
         "jdtls" => "the release from download.eclipse.org/jdtls, with its bin folder on the PATH",
+        "kotlin-lsp" => {
+            "the release from github.com/Kotlin/kotlin-lsp, with its folder on the PATH"
+        }
+        "kotlin-language-server" => {
+            "the release from github.com/fwcd/kotlin-language-server, with its bin folder on the PATH"
+        }
+        "intelephense" => "npm install -g intelephense",
+        "phpactor" => "the phar from phpactor.com, or composer global require phpactor/phpactor",
+        "csharp-ls" => "dotnet tool install --global csharp-ls",
+        "OmniSharp" => "the release for the host from github.com/OmniSharp/omnisharp-roslyn",
+        "ruby-lsp" => "gem install ruby-lsp",
+        "solargraph" => "gem install solargraph",
+        "sqls" => "go install github.com/sqls-server/sqls@latest",
+        "dart" => "the Dart SDK from dart.dev, which has the language server in it",
+        "sourcekit-lsp" => {
+            "the Swift toolchain from swift.org/install, which has it in its bin folder"
+        }
+        "vue-language-server" => "npm install -g @vue/language-server",
+        "svelteserver" => "npm install -g svelte-language-server",
+        "docker-langserver" => "npm install -g dockerfile-language-server-nodejs",
+        "lemminx" => "the release for the host from github.com/eclipse/lemminx",
         _ => return None,
     })
 }
@@ -391,6 +507,17 @@ mod tests {
             ("YAML", "yaml"),
             ("TOML", "toml"),
             ("Markdown", "markdown"),
+            ("Kotlin", "kotlin"),
+            ("PHP", "php"),
+            ("C#", "csharp"),
+            ("Ruby", "ruby"),
+            ("SQL", "sql"),
+            ("Dart", "dart"),
+            ("Swift", "swift"),
+            ("Vue", "vue"),
+            ("Svelte", "svelte"),
+            ("Dockerfile", "dockerfile"),
+            ("XML", "xml"),
         ];
         assert_eq!(registry.entries().len(), expected.len());
         for (language, id) in expected {
@@ -427,6 +554,41 @@ mod tests {
             (luau.name.as_str(), luau.args.as_slice()),
             ("luau-lsp", ["lsp".to_owned()].as_slice())
         );
+    }
+
+    #[test]
+    fn the_servers_of_the_languages_added_later_start_the_way_they_are_told_to() {
+        let registry = ServerRegistry::builtin();
+        let first = |language: &str| {
+            let server = &registry.candidates(language)[0];
+            (server.command.clone(), server.args.clone())
+        };
+        assert_eq!(
+            first("Dart"),
+            (PathBuf::from("dart"), vec!["language-server".to_owned()])
+        );
+        assert_eq!(
+            first("PHP"),
+            (PathBuf::from("intelephense"), vec!["--stdio".to_owned()])
+        );
+        assert_eq!(first("Swift"), (PathBuf::from("sourcekit-lsp"), Vec::new()));
+        let ruby: Vec<&str> = registry
+            .candidates("Ruby")
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        assert_eq!(ruby, ["ruby-lsp", "solargraph"]);
+        // Each server is told the language id of the languages it serves.
+        for entry in registry.entries() {
+            for server in &entry.servers {
+                assert!(
+                    server.language_ids.contains(&entry.language_id),
+                    "{} does not serve {}",
+                    server.name,
+                    entry.language
+                );
+            }
+        }
     }
 
     #[test]
@@ -501,6 +663,6 @@ mod tests {
         let found = registry.find("Rust").expect("override");
         assert_eq!(found.name, "mine");
         assert_eq!(found.args, ["--flag"]);
-        assert_eq!(registry.entries().len(), 19);
+        assert_eq!(registry.entries().len(), 30);
     }
 }

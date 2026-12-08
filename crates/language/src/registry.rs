@@ -377,8 +377,21 @@ mod tests {
             ("a.css", "CSS"),
             ("a.scss", "CSS"),
             ("a.less", "CSS"),
-            ("App.vue", "HTML"),
-            ("Page.svelte", "HTML"),
+            ("App.vue", "Vue"),
+            ("Page.svelte", "Svelte"),
+            ("index.php", "PHP"),
+            ("page.phtml", "PHP"),
+            ("Program.cs", "C#"),
+            ("script.csx", "C#"),
+            ("app.rb", "Ruby"),
+            ("tasks.rake", "Ruby"),
+            ("my.gemspec", "Ruby"),
+            ("schema.sql", "SQL"),
+            ("deploy.ps1", "PowerShell"),
+            ("module.psm1", "PowerShell"),
+            ("manifest.psd1", "PowerShell"),
+            ("main.dart", "Dart"),
+            ("App.swift", "Swift"),
             ("a.sh", "Bash"),
             ("a.bash", "Bash"),
             ("a.zsh", "Bash"),
@@ -410,6 +423,10 @@ mod tests {
             (".zshrc", "Bash"),
             (".profile", "Bash"),
             (".bash_profile", "Bash"),
+            ("Gemfile", "Ruby"),
+            ("/work/Rakefile", "Ruby"),
+            ("Vagrantfile", "Ruby"),
+            (".irbrc", "Ruby"),
         ] {
             assert_eq!(detect(path, None).as_deref(), Some(name), "{path}");
         }
@@ -427,6 +444,11 @@ mod tests {
             ("#!/usr/bin/env node", "JavaScript"),
             ("#!/usr/bin/env lua", "Lua"),
             ("#!/usr/bin/env luau", "Luau"),
+            ("#!/usr/bin/env ruby", "Ruby"),
+            ("#!/usr/bin/ruby -w", "Ruby"),
+            ("#!/usr/bin/env php", "PHP"),
+            ("#!/usr/bin/env pwsh", "PowerShell"),
+            ("#!/usr/bin/env dart", "Dart"),
         ] {
             assert_eq!(
                 detect("script", Some(line)).as_deref(),
@@ -451,7 +473,7 @@ mod tests {
         assert_eq!(detect("LICENSE", None), None);
         assert_eq!(detect(".nvmrc", None), None);
         assert_eq!(detect("script", Some("not a shebang")), None);
-        assert_eq!(detect("script", Some("#!/usr/bin/env ruby")), None);
+        assert_eq!(detect("script", Some("#!/usr/bin/env perl")), None);
         assert_eq!(detect("script", Some("#!")), None);
         assert_eq!(detect("script", Some("")), None);
     }
@@ -461,7 +483,7 @@ mod tests {
         let registry = LanguageRegistry::new();
         assert!(registry.names().iter().all(|n| n != "Markdown Inline"));
         assert!(registry.by_name("markdown_inline").is_some());
-        assert_eq!(registry.names().len(), 30);
+        assert_eq!(registry.names().len(), 39);
     }
 
     #[test]
@@ -479,6 +501,13 @@ mod tests {
             ("yml", "YAML"),
             ("md", "Markdown"),
             ("py", "Python"),
+            ("csharp", "C#"),
+            ("cs", "C#"),
+            ("rb", "Ruby"),
+            ("postgres", "SQL"),
+            ("mysql", "SQL"),
+            ("pwsh", "PowerShell"),
+            ("ps1", "PowerShell"),
         ] {
             assert_eq!(
                 registry
@@ -508,6 +537,27 @@ mod tests {
         assert_eq!(get("lua").line_comment(), Some("-- "));
         assert_eq!(get("luau").line_comment(), Some("-- "));
         assert_eq!(get("luau").block_comment(), Some(("--[[", "]]")));
+    }
+
+    #[test]
+    fn comment_tokens_of_the_application_languages() {
+        let registry = LanguageRegistry::new();
+        for (name, line, block) in [
+            ("PHP", Some("// "), Some(("/*", "*/"))),
+            ("C#", Some("// "), Some(("/*", "*/"))),
+            ("Dart", Some("// "), Some(("/*", "*/"))),
+            ("Swift", Some("// "), Some(("/*", "*/"))),
+            ("SQL", Some("-- "), Some(("/*", "*/"))),
+            ("PowerShell", Some("# "), Some(("<#", "#>"))),
+            // Ruby's block comment has to stand on lines of its own, which wrapping cannot do.
+            ("Ruby", Some("# "), None),
+            ("Vue", None, Some(("<!-- ", " -->"))),
+            ("Svelte", None, Some(("<!-- ", " -->"))),
+        ] {
+            let language = registry.by_name(name).expect(name);
+            assert_eq!(language.line_comment(), line, "{name}");
+            assert_eq!(language.block_comment(), block, "{name}");
+        }
     }
 
     fn named(name: &'static str) -> LanguageSpec {
@@ -667,7 +717,7 @@ mod tests {
                 .as_deref(),
             Some("Python")
         );
-        assert_eq!(registry.names().len(), 28);
+        assert_eq!(registry.names().len(), 37);
         assert!(registry.for_path(Path::new("a.md"), None).is_none());
     }
 
@@ -677,7 +727,7 @@ mod tests {
         let python = registry.by_name("python").expect("bundled");
         registry.configure(&[], Vec::new());
         assert!(registry.for_path(Path::new("main.rs"), None).is_some());
-        assert_eq!(registry.names().len(), 30);
+        assert_eq!(registry.names().len(), 39);
         // The languages that stayed are not made again, so what they compiled is kept.
         assert!(Arc::ptr_eq(
             &python,
@@ -780,7 +830,7 @@ mod tests {
     #[test]
     fn the_bundled_specs_are_the_languages_the_registry_starts_from() {
         let specs = bundled_specs();
-        assert_eq!(specs.len(), 31);
+        assert_eq!(specs.len(), 40);
         assert_eq!(specs.iter().filter(|spec| spec.hidden).count(), 1);
         assert_eq!(specs[0].name, "Rust");
     }

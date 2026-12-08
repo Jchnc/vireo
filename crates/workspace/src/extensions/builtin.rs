@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(lines("Languages"), ["Rust: .rs"]);
         assert_eq!(lines("Names in code fences"), ["Rust: rs"]);
         assert_eq!(lines("Grammars"), ["Rust: tree-sitter, built in"]);
-        assert_eq!(lines("Queries"), ["Rust: colors"]);
+        assert_eq!(lines("Queries"), ["Rust: colors, outline"]);
         assert_eq!(lines("Language servers"), ["rust-analyzer for Rust"]);
         assert_eq!(
             lines("In use"),

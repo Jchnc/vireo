@@ -228,7 +228,8 @@ impl Syntax {
     /// The programs, tests and groups of tests the file declares, in file
     /// order. `rope` must be the text this syntax was parsed from.
     pub fn runnables(&self, rope: &Rope) -> Vec<Runnable> {
-        runnables::find(self.language.name(), self.tree.root_node(), rope)
+        runnables::scanned(self.language.name(), rope)
+            .unwrap_or_else(|| runnables::find(self.language.name(), self.tree.root_node(), rope))
     }
 
     /// The documentation of the declaration at `offset`, or of the definition
