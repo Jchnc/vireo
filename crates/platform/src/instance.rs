@@ -40,6 +40,35 @@ pub struct Request {
     /// not know the field only comes to the front.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub urls: Vec<String>,
+    /// In which window what is opened goes. An instance of an earlier version that does not know
+    /// the field opens a folder in a window of its own.
+    #[serde(default, skip_serializing_if = "WindowChoice::is_settings")]
+    pub window: WindowChoice,
+}
+
+/// Which window a launch asks the running instance to open a folder or a file in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowChoice {
+    /// As the settings say: a folder replaces the folder of the window used last, or opens in a
+    /// new window when `window.open_folders_in_new_window` is on.
+    #[default]
+    Settings,
+    /// In a new window.
+    New,
+    /// In the window used last, whatever the settings say.
+    Reuse,
+}
+
+impl WindowChoice {
+    /// Whether the settings decide, which is what a request that says nothing means.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a reference"
+    )]
+    fn is_settings(&self) -> bool {
+        *self == Self::Settings
+    }
 }
 
 /// Why a message could not be read.
@@ -60,6 +89,7 @@ impl Request {
         Self {
             open: paths.into_iter().collect(),
             urls: Vec::new(),
+            window: WindowChoice::Settings,
         }
     }
 
@@ -67,6 +97,13 @@ impl Request {
     #[must_use]
     pub fn with_urls(mut self, urls: impl IntoIterator<Item = String>) -> Self {
         self.urls = urls.into_iter().collect();
+        self
+    }
+
+    /// The request with `window` as the window to open in.
+    #[must_use]
+    pub fn with_window(mut self, window: WindowChoice) -> Self {
+        self.window = window;
         self
     }
 
@@ -423,6 +460,21 @@ mod tests {
         assert_eq!(
             Request::decode(r#"{"open":["/a"]}"#).expect("reads").urls,
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_window_asked_for_travels_and_is_left_out_when_the_settings_decide() {
+        for window in [WindowChoice::New, WindowChoice::Reuse] {
+            let request = Request::open([PathBuf::from("/work/api")]).with_window(window);
+            assert_eq!(Request::decode(&request.encode()), Ok(request));
+        }
+        let plain = Request::open([PathBuf::from("/a")]).encode();
+        assert!(!plain.contains("window"), "{plain}");
+        // What an earlier version wrote has no such field.
+        assert_eq!(
+            Request::decode(r#"{"open":["/a"]}"#).expect("reads").window,
+            WindowChoice::Settings
         );
     }
 

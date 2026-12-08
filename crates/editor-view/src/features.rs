@@ -15,7 +15,7 @@ use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     AnyElement, App, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, SharedString, Styled as _, StyledText, Window,
-    anchored, div, font, point,
+    anchored, div, point,
 };
 use vireo_ui::overlay::overlay;
 use vireo_ui::surface::{Surface, popover};
@@ -644,7 +644,7 @@ impl EditorView {
                     .max_w(zoomed(POPUP_MAX_WIDTH))
                     .px_2()
                     .py_1()
-                    .font(font(mono))
+                    .font(mono)
                     .text_size(zoomed(12.5))
                     .child(StyledText::new(signature.label.clone()).with_highlights(highlights)),
                 "signature-in",

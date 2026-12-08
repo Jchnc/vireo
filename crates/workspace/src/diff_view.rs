@@ -666,7 +666,10 @@ impl Style {
         Self {
             scroll_x: 0.0,
             share: DIFF_SHARE_DEFAULT,
-            font: font(editor_font.family),
+            font: Font {
+                features: editor_font.features,
+                ..font(editor_font.family)
+            },
             size,
             row_height,
             gutter: snap(px(

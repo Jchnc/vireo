@@ -14,9 +14,9 @@ use vireo_language::{CommentSyntax, HighlightSpan, Runnable};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, EntityId, EventEmitter, FocusHandle,
-    Focusable, HitboxId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    Focusable, Font, HitboxId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    SharedString, Stateful, Styled as _, Subscription, Task, Window, div, point, px, size,
+    SharedString, Stateful, Styled as _, Subscription, Task, Window, div, font, point, px, size,
 };
 use vireo_ui::menu::ContextMenuExt as _;
 
@@ -483,12 +483,12 @@ impl Focusable for EditorView {
 }
 
 impl EditorView {
-    /// The family the text of this editor is drawn in, which the popups over it share: the font
-    /// of the window it is in, as of the last time it was drawn.
-    pub(crate) fn code_font(&self, cx: &App) -> SharedString {
+    /// The font the text of this editor is drawn in, which the popups over it share: the font of
+    /// the window it is in, as of the last time it was drawn, with its ligatures.
+    pub(crate) fn code_font(&self, cx: &App) -> Font {
         self.style.as_ref().map_or_else(
-            || cx.theme().mono_font_family.clone(),
-            |style| style.font.family.clone(),
+            || font(cx.theme().mono_font_family.clone()),
+            |style| style.font.clone(),
         )
     }
 

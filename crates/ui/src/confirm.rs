@@ -64,8 +64,19 @@ const TINT: f32 = 0.15;
 /// How much of its color the ring around the badge shows.
 const RING: f32 = 0.34;
 
-/// Height from which a list of names scrolls.
-const LIST_MAX_HEIGHT: f32 = 118.0;
+/// Height of the line of one name in a list, and the room a list leaves between names and around
+/// them.
+const ITEM_HEIGHT: f32 = 20.0;
+const ITEM_GAP: f32 = 2.0;
+const LIST_PADDING: f32 = 12.0;
+
+/// How many names a list shows before it scrolls.
+pub const LIST_ITEMS: usize = 8;
+
+/// Height from which a list of names scrolls: that of [`LIST_ITEMS`] names.
+#[expect(clippy::cast_precision_loss, reason = "a handful of names")]
+const LIST_MAX_HEIGHT: f32 =
+    LIST_ITEMS as f32 * ITEM_HEIGHT + (LIST_ITEMS - 1) as f32 * ITEM_GAP + LIST_PADDING;
 
 /// What a dialog is about, which decides its icon and color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -437,9 +448,13 @@ impl Body {
                     .gap_0p5()
                     .children(self.request.items.iter().map(|item| {
                         div()
+                            // A name that may be cut short hides its overflow, which lets the
+                            // column squeeze it below its height when the list is taller than its
+                            // limit, cutting the text in half instead of scrolling.
+                            .flex_none()
                             .when(!self.request.whole_items, gpui_kit::Styled::truncate)
                             .text_size(zoomed(12.5))
-                            .line_height(zoomed(20.0))
+                            .line_height(zoomed(ITEM_HEIGHT))
                             .text_color(theme.foreground)
                             .child(item.clone())
                     })),

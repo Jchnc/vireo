@@ -20,6 +20,9 @@ use std::sync::Arc;
 use futures::channel::{mpsc, oneshot};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
+use vireo_editor_core::{Buffer, Editor};
+use vireo_editor_view::actions::CollapseSelections;
+use vireo_editor_view::{Appearance, EditorEvent, EditorView, LineNumbers};
 use vireo_remote::{
     AuthChoice, ConnectOptions, Connection, ConnectionKind, Draft, Field, FolderCheck, JsonProblem,
     JsonSecrets, PasswordAnswer, Problem, Programs, Prompts, Report, SavedAnswers, Secret, Tint,
@@ -35,8 +38,8 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Window, div, px,
 };
 use vireo_ui::loading::Spinner;
 use vireo_ui::popup_scrollbar;
@@ -66,6 +69,9 @@ const PORT_WIDTH: f32 = 76.0;
 
 /// Side of a color to pick.
 const TINT_SIDE: f32 = 18.0;
+
+/// How many lines of text the JSON editor shows at a time.
+const JSON_ROWS: f32 = 16.0;
 
 /// The most lines of what is wrong with the JSON text that are listed.
 const JSON_PROBLEMS_SHOWN: usize = 4;
@@ -205,9 +211,13 @@ struct Body {
     folder: Entity<InputState>,
     group: Entity<InputState>,
     notes: Entity<TextareaState>,
-    /// The connection as JSON text, which holds what the fields held when it was opened and
-    /// what has been typed since. Empty while the fields are shown.
-    json: Entity<TextareaState>,
+    /// The connection as JSON text in an editor that colors it, which holds what the fields held
+    /// when it was opened and what has been typed since. Empty while the fields are shown. It is
+    /// made again whenever its text is set, so that nothing is left in its undo history that the
+    /// text no longer says, such as a secret that was taken out of it.
+    json: Entity<EditorView>,
+    /// Looks at the JSON text again as it changes.
+    json_watch: Subscription,
     mode: Mode,
     kind: ConnectionKind,
     auth: AuthChoice,
@@ -293,11 +303,7 @@ impl Body {
             state.set_value(draft.notes.clone(), window, cx);
             state
         });
-        let json = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("{ }")
-                .auto_grow(14, 18)
-        });
+        let (json, json_watch) = Self::json_editor("", window, cx);
         let advanced = !draft.jump_hosts.is_empty()
             || !draft.group.is_empty()
             || !draft.notes.is_empty()
@@ -346,6 +352,7 @@ impl Body {
             group: field(window, cx, "No group", &draft.group, false),
             notes,
             json,
+            json_watch,
             mode: Mode::Form,
             kind: draft.kind,
             auth: draft.auth,
@@ -404,12 +411,53 @@ impl Body {
             )
             .detach();
         }
-        cx.subscribe_in(&self.json, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
+    }
+
+    /// An editor over `text` that colors it as JSON, and the subscription that has the card look
+    /// at the text again as it changes.
+    fn json_editor(
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<EditorView>, Subscription) {
+        let editor = cx.new(|cx| {
+            let mut view = EditorView::new(Editor::new(Buffer::new(text)), window, cx);
+            view.set_appearance(
+                Appearance {
+                    line_numbers: LineNumbers::On,
+                    folding: false,
+                    minimap: false,
+                    sticky_scroll: false,
+                    run_buttons: false,
+                    lightbulb: false,
+                    completion_docs: false,
+                    mouse_wheel_zoom: false,
+                    ..Appearance::default()
+                },
+                window,
+                cx,
+            );
+            if let Some(language) = vireo_editor_view::languages(cx).by_name("json") {
+                view.set_language(Some(language), cx);
+            }
+            view
+        });
+        let watch = cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, _, cx| {
+            if matches!(event, EditorEvent::Changed) {
                 this.recheck_json(cx);
             }
-        })
-        .detach();
+        });
+        (editor, watch)
+    }
+
+    /// The JSON text as it is now.
+    fn json_text(&self, cx: &App) -> String {
+        self.json.read(cx).editor().buffer().rope().to_string()
+    }
+
+    /// Replaces the JSON text with `text`, in an editor of its own that holds no history.
+    fn set_json(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        (self.json, self.json_watch) = Self::json_editor(text, window, cx);
     }
 
     /// The id of the saved connection being changed; none for a new one, even when it starts
@@ -496,7 +544,7 @@ impl Body {
 
     /// Looks at the JSON text again: whether it is a connection, and whether it carries a secret.
     fn recheck_json(&mut self, cx: &mut Context<Self>) {
-        let text = self.json.read(cx).value().to_string();
+        let text = self.json_text(cx);
         match self.draft(cx).from_json(&text) {
             Ok(read) => {
                 self.json_problems.clear();
@@ -533,8 +581,8 @@ impl Body {
         match mode {
             Mode::Json => {
                 let text = self.draft(cx).to_json();
-                self.json
-                    .update(cx, |state, cx| state.set_value(text, window, cx));
+                self.set_json(&text, window, cx);
+                window.focus(&self.json.focus_handle(cx), cx);
                 self.mode = Mode::Json;
                 self.json_problems.clear();
                 self.json_secret = false;
@@ -554,7 +602,7 @@ impl Body {
     /// the text goes into its masked field and is no longer in the text, which is emptied. When
     /// the text is no connection, says why and stays.
     fn take_json(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let text = self.json.read(cx).value().to_string();
+        let text = self.json_text(cx);
         let read = match self.draft(cx).from_json(&text) {
             Ok(read) => read,
             Err(problems) => {
@@ -565,8 +613,7 @@ impl Body {
         };
         self.fill(&read.draft, window, cx);
         self.put_secrets(&read.secrets, window, cx);
-        self.json
-            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.set_json("", window, cx);
         self.json_problems.clear();
         self.json_secret = false;
         self.mode = Mode::Form;
@@ -586,7 +633,7 @@ impl Body {
         if self.mode == Mode::Form {
             return true;
         }
-        let text = self.json.read(cx).value().to_string();
+        let text = self.json_text(cx);
         let read = match self.draft(cx).from_json(&text) {
             Ok(read) => read,
             Err(problems) => {
@@ -600,8 +647,7 @@ impl Body {
         self.put_secrets(&read.secrets, window, cx);
         if had_secret {
             let text = read.draft.to_json();
-            self.json
-                .update(cx, |state, cx| state.set_value(text, window, cx));
+            self.set_json(&text, window, cx);
             self.json_secret = false;
         }
         self.json_problems.clear();
@@ -686,8 +732,11 @@ impl Body {
     /// one.
     fn wipe(&self, window: &mut Window, cx: &mut App) {
         secret_field::wipe(&[&self.password, &self.passphrase], window, cx);
-        self.json
-            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.json.update(cx, |view, cx| {
+            let end = view.editor().buffer().len();
+            view.select_range(0..end, window, cx);
+            view.insert_text("", window, cx);
+        });
     }
 
     fn pick_key_file(window: &mut Window, cx: &mut Context<Self>) {
@@ -1259,7 +1308,7 @@ impl Body {
     }
 
     /// The connection as JSON text, with what is wrong with it.
-    fn json_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn json_view(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let mut lines: Vec<AnyElement> = self
             .json_problems
@@ -1292,13 +1341,32 @@ impl Body {
                 cx,
             ));
         }
+        let height = vireo_ui::editor_font(window, cx).row_height() * JSON_ROWS;
+        let border = if self.json_problems.is_empty() {
+            theme.border
+        } else {
+            theme.danger
+        };
         v_flex()
             .gap_2p5()
             .child(
-                TextArea::new("connection-json", &self.json)
-                    .size(FieldSize::Medium)
-                    .invalid(!self.json_problems.is_empty())
-                    .font_family(theme.mono_font_family.clone()),
+                div()
+                    .id("connection-json")
+                    .h(px(height))
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(border)
+                    .overflow_hidden()
+                    // Escape leaves the card, as it does from the fields, once it has nothing
+                    // else to do in the text: collapsing several cursors.
+                    .capture_action(cx.listener(|this, _: &CollapseSelections, window, cx| {
+                        let alone = this.json.read(cx).editor().selections();
+                        if alone.len() == 1 && alone.newest().is_empty() {
+                            this.cancel(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(self.json.clone()),
             )
             .children(lines)
             .child(
@@ -1494,7 +1562,7 @@ impl Body {
     fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let shown = match self.mode {
             Mode::Form => self.fields(cx),
-            Mode::Json => self.json_view(cx),
+            Mode::Json => self.json_view(window, cx),
         };
         let content = v_flex()
             .id("connection-body")

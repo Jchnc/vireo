@@ -9,10 +9,20 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
+pub use vireo_platform::instance::WindowChoice;
+
 /// Prints how long the window took to appear and quits.
 pub const STARTUP_TIME_FLAG: &str = "--startup-time";
 /// Starts a Vireo of its own even when one is already running.
 pub const NEW_INSTANCE_FLAG: &str = "--new-instance";
+/// Opens a folder or a file in a new window of the Vireo that runs already.
+pub const NEW_WINDOW_FLAG: &str = "--new-window";
+/// The short form of [`NEW_WINDOW_FLAG`].
+pub const SHORT_NEW_WINDOW_FLAG: &str = "-n";
+/// Opens a folder in the window used last, in place of its folder.
+pub const REUSE_WINDOW_FLAG: &str = "--reuse-window";
+/// The short form of [`REUSE_WINDOW_FLAG`].
+pub const SHORT_REUSE_WINDOW_FLAG: &str = "-r";
 /// Keeps the terminal the program was started from busy until it ends, and what it prints there.
 pub const FOREGROUND_FLAG: &str = "--foreground";
 /// Prints the version and quits.
@@ -35,15 +45,22 @@ Usage: vireo [options] [file or folder] [web address]
        vireo update [--check]
 
 Opens a file or a folder in Vireo, in the one that runs already, and gives the
-terminal back at once. A web address (http:// or https://) opens in a browser
-tab, beside the file or folder when one is given.
+terminal back at once. A folder opens as File > Open Folder does: in place of
+the folder of the window used last, after asking about files that are not
+saved, unless the setting window.open_folders_in_new_window is on; a folder
+that a window has open already brings that window forward. A file opens as a
+tab. A web address (http:// or https://) opens in a browser tab, beside the
+file or folder when one is given.
 
 Options:
-  --new-instance   start a Vireo of its own even when one runs already
-  --foreground     stay in the terminal until Vireo ends, and print its log there
-  --startup-time   print the microseconds the window took to appear, and quit
-  -V, --version    print the version and quit
-  -h, --help       print this and quit
+  -n, --new-window    open the folder or file in a new window
+  -r, --reuse-window  open the folder in the window used last, whatever
+                      window.open_folders_in_new_window says
+  --new-instance      start a Vireo of its own even when one runs already
+  --foreground        stay in the terminal until Vireo ends, and print its log there
+  --startup-time      print the microseconds the window took to appear, and quit
+  -V, --version       print the version and quit
+  -h, --help          print this and quit
 
 Commands:
   ext              create, check, package and publish extensions (vireo ext --help)
@@ -57,6 +74,8 @@ pub struct Args {
     pub print_startup_only: bool,
     /// Starts a Vireo of its own.
     pub new_instance: bool,
+    /// In which window of the running Vireo the folder or file opens.
+    pub window: WindowChoice,
     /// Stays in the terminal.
     pub foreground: bool,
     /// The file or folder to open.
@@ -74,6 +93,9 @@ pub enum ArgsError {
     /// A second file or folder: one window opens one.
     #[error("only one file can be opened: {0}")]
     SecondPath(String),
+    /// Both a new window and the window used last were asked for.
+    #[error("--new-window and --reuse-window ask for different windows")]
+    TwoWindows,
 }
 
 impl Args {
@@ -96,6 +118,10 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, ArgsErro
             parsed.new_instance = true;
         } else if arg == FOREGROUND_FLAG {
             parsed.foreground = true;
+        } else if arg == NEW_WINDOW_FLAG || arg == SHORT_NEW_WINDOW_FLAG {
+            parsed.window = chosen(parsed.window, WindowChoice::New)?;
+        } else if arg == REUSE_WINDOW_FLAG || arg == SHORT_REUSE_WINDOW_FLAG {
+            parsed.window = chosen(parsed.window, WindowChoice::Reuse)?;
         } else if arg.to_string_lossy().starts_with("--") {
             return Err(ArgsError::UnknownOption(arg.to_string_lossy().into_owned()));
         } else if parsed.path.is_some() {
@@ -105,6 +131,16 @@ pub fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, ArgsErro
         }
     }
     Ok(parsed)
+}
+
+/// The window that `asked` stands for once `before` was asked for: the same twice is fine,
+/// two kinds are not.
+fn chosen(before: WindowChoice, asked: WindowChoice) -> Result<WindowChoice, ArgsError> {
+    match before {
+        WindowChoice::Settings => Ok(asked),
+        same if same == asked => Ok(asked),
+        _ => Err(ArgsError::TwoWindows),
+    }
 }
 
 /// Whether `arg` is a web address that Vireo's browser shows, rather than a file or a folder.
@@ -197,6 +233,27 @@ mod tests {
     }
 
     #[test]
+    fn the_window_is_the_settings_unless_one_is_asked_for() {
+        assert_eq!(parsed(&["project"]).window, WindowChoice::Settings);
+        for flag in [NEW_WINDOW_FLAG, SHORT_NEW_WINDOW_FLAG] {
+            assert_eq!(parsed(&[flag, "project"]).window, WindowChoice::New);
+            // The flag may come after the path, and be given twice.
+            assert_eq!(parsed(&["project", flag, flag]).window, WindowChoice::New);
+        }
+        for flag in [REUSE_WINDOW_FLAG, SHORT_REUSE_WINDOW_FLAG] {
+            assert_eq!(parsed(&[flag, "project"]).window, WindowChoice::Reuse);
+        }
+        assert_eq!(
+            parse_args(args(&["-n", "--reuse-window", "."]).into_iter()),
+            Err(ArgsError::TwoWindows)
+        );
+        assert_eq!(
+            parse_args(args(&["--new-window", "-r"]).into_iter()),
+            Err(ArgsError::TwoWindows)
+        );
+    }
+
+    #[test]
     fn web_addresses_open_in_the_browser_beside_a_path() {
         let launch = parsed(&[
             "project",
@@ -233,6 +290,8 @@ mod tests {
             &["C:\\Users\\Me\\My Project"],
             &["--new-instance"],
             &["--new-instance", "."],
+            &["-n", "."],
+            &["--reuse-window", "."],
             &["https://example.com"],
             &[".", "http://localhost:5173"],
             // A file may be named like a command when it is not the first argument.
@@ -265,6 +324,7 @@ mod tests {
         for launch in [
             &["--wait", "."][..],
             &["a", "b"],
+            &["-n", "-r", "."],
             &["--version", "notes.md"],
             &["--jvm-debug-adapter"],
         ] {
@@ -278,6 +338,10 @@ mod tests {
             STARTUP_TIME_FLAG,
             NEW_INSTANCE_FLAG,
             FOREGROUND_FLAG,
+            NEW_WINDOW_FLAG,
+            SHORT_NEW_WINDOW_FLAG,
+            REUSE_WINDOW_FLAG,
+            SHORT_REUSE_WINDOW_FLAG,
             VERSION_FLAG,
             SHORT_VERSION_FLAG,
             HELP_FLAG,

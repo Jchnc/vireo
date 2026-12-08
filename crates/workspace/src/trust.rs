@@ -513,4 +513,9 @@ mod tests {
             assert!(limit.reason().starts_with("Restricted mode:"));
         }
     }
+
+    #[test]
+    fn the_dialog_lists_every_limit_without_scrolling() {
+        assert!(Limit::ALL.len() <= vireo_ui::confirm::LIST_ITEMS);
+    }
 }

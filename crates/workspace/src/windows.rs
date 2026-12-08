@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::Result;
+use vireo_platform::instance::WindowChoice;
 use vireo_ui::gpui::base::Root;
 use vireo_ui::gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Global, Pixels, Point, WeakEntity,
@@ -20,7 +21,7 @@ use vireo_ui::gpui::{
 use vireo_ui::{ActiveVireoTheme as _, window_background};
 
 use crate::session::{Session, Sessions};
-use crate::settings;
+use crate::settings::{self, OpenFolders};
 use crate::workspace::{Start, Workspace};
 use crate::workspace_file::is_workspace_file;
 
@@ -417,12 +418,13 @@ pub(crate) fn open_blank(cx: &mut App) {
     }
 }
 
-/// Does what a launch of Vireo asked of the running instance: opens each
-/// folder in a window of its own (a window with nothing open is used
-/// first), or brings forward the window that has it, opens a file in the
-/// window whose folder holds it or else the window used last, and with
-/// nothing to open brings that window forward.
-pub fn open_requested(paths: Vec<PathBuf>, cx: &mut App) {
+/// Does what a launch of Vireo asked of the running instance, in the window `window` says:
+/// brings forward the window that has a folder open already, and puts any other folder where
+/// File > Open Folder would, in place of the folder of the window used last or, as the settings
+/// say, in a new window. A file opens in the window whose folder holds it or else the window
+/// used last, and with nothing to open the window used last comes forward. Only the first
+/// folder follows `window` and the settings: each of the others gets a window of its own.
+pub fn open_requested(paths: Vec<PathBuf>, window: WindowChoice, cx: &mut App) {
     if paths.is_empty() {
         match last_used(cx) {
             Some(target) => target.activate(cx),
@@ -430,24 +432,46 @@ pub fn open_requested(paths: Vec<PathBuf>, cx: &mut App) {
         }
         return;
     }
+    let mut folders = 0;
     for path in paths {
         if path.is_dir() || is_workspace_file(&path) {
-            open_folder_anywhere(path, cx);
-        } else if let Some(target) = roster(cx, |roster| {
-            roster
-                .holding(&normalized(path.clone()))
-                .or_else(|| roster.last_used())
-                .cloned()
-        }) {
-            let opening = path.clone();
-            target.update(cx, |workspace, window, cx| {
-                workspace.open_requested_file(opening, window, cx);
-            });
-            target.activate(cx);
-        } else if let Err(err) = open_window(Start::Path(path), cx) {
-            tracing::error!("cannot open a window: {err:#}");
+            let choice = if folders == 0 {
+                window
+            } else {
+                WindowChoice::New
+            };
+            folders += 1;
+            open_folder_anywhere(path, choice, cx);
+        } else {
+            open_file_anywhere(path, window, cx);
         }
     }
+}
+
+/// Opens the file `path` as a tab where it belongs, or in a window of its own when `window`
+/// asks for a new one.
+fn open_file_anywhere(path: PathBuf, window: WindowChoice, cx: &mut App) {
+    let target = (window != WindowChoice::New)
+        .then(|| {
+            roster(cx, |roster| {
+                roster
+                    .holding(&normalized(path.clone()))
+                    .or_else(|| roster.last_used())
+                    .cloned()
+            })
+        })
+        .flatten();
+    let Some(target) = target else {
+        if let Err(err) = open_window(Start::Path(path), cx) {
+            tracing::error!("cannot open a window: {err:#}");
+        }
+        return;
+    };
+    let opening = path.clone();
+    target.update(cx, |workspace, window, cx| {
+        workspace.open_requested_file(opening, window, cx);
+    });
+    target.activate(cx);
 }
 
 /// Shows each web address of `urls` in a browser tab of the window used last, which comes
@@ -470,26 +494,68 @@ pub fn open_urls(urls: Vec<String>, cx: &mut App) {
     target.activate(cx);
 }
 
-/// Where the folder `root` is, in any window: shows that window, or opens
-/// it in a window with nothing open, or in a new one.
-fn open_folder_anywhere(root: PathBuf, cx: &mut App) {
+/// Where the folder `root` goes when another launch asks for it: see [`route_folder`].
+fn open_folder_anywhere(root: PathBuf, window: WindowChoice, cx: &mut App) {
     let root = normalized(root);
-    if let Some(target) = roster(cx, |roster| showing(roster, &root).cloned()) {
-        target.activate(cx);
-        return;
-    }
-    if let Some(target) = roster(cx, |roster| roster.blank().cloned()) {
-        let taken = target.update(cx, |workspace, window, cx| {
-            workspace.open_folder_here(root.clone(), window, cx);
-        });
-        if taken.is_some() {
-            target.activate(cx);
-            return;
+    let setting = settings::settings(cx).window.open_folders_in_new_window;
+    match roster(cx, |roster| route_folder(roster, &root, window, setting)) {
+        FolderRoute::Show(target) => target.activate(cx),
+        FolderRoute::Replace(target) => {
+            let taken = target.update(cx, |workspace, window, cx| {
+                workspace.open_requested_folder(root.clone(), window, cx);
+            });
+            if taken.is_some() {
+                target.activate(cx);
+            } else if let Err(err) = open_window(Start::Path(root), cx) {
+                tracing::error!("cannot open a window: {err:#}");
+            }
+        }
+        FolderRoute::NewWindow => {
+            if let Err(err) = open_window(Start::Path(root), cx) {
+                tracing::error!("cannot open a window: {err:#}");
+            }
         }
     }
-    if let Err(err) = open_window(Start::Path(root), cx) {
-        tracing::error!("cannot open a window: {err:#}");
+}
+
+/// What becomes of a folder that another launch asks to open.
+#[derive(Debug, PartialEq, Eq)]
+enum FolderRoute<H> {
+    /// A window has it open: that window comes forward.
+    Show(H),
+    /// The window takes it in place of the folder it has, after asking about what is not saved.
+    Replace(H),
+    /// A window of its own is opened for it.
+    NewWindow,
+}
+
+/// Decides where the folder `root` goes. A window that has it open comes forward, whatever else
+/// is asked. Otherwise it opens in a new window when `window` asks for one, or when it leaves
+/// the decision to the settings and `setting` is on, and then a window with nothing open is
+/// used first. In every other case it takes the place of the folder of the window used last,
+/// which is what File > Open Folder does.
+fn route_folder<H: Clone + PartialEq>(
+    roster: &Roster<H>,
+    root: &Path,
+    window: WindowChoice,
+    setting: OpenFolders,
+) -> FolderRoute<H> {
+    if let Some(open) = showing(roster, root) {
+        return FolderRoute::Show(open.clone());
     }
+    let in_new_window = match window {
+        WindowChoice::New => true,
+        WindowChoice::Reuse => false,
+        WindowChoice::Settings => setting.in_new_window(),
+    };
+    let candidate = if in_new_window {
+        roster.blank()
+    } else {
+        roster.last_used()
+    };
+    candidate.map_or(FolderRoute::NewWindow, |target| {
+        FolderRoute::Replace(target.clone())
+    })
 }
 
 /// Places the folder `root` that the window `here` chose: shows the window
@@ -519,7 +585,7 @@ pub(crate) fn place_folder(
 }
 
 /// The window that has the folder or the workspace file `path` open.
-fn showing<'a>(roster: &'a Roster<Target>, path: &Path) -> Option<&'a Target> {
+fn showing<'a, H: Clone + PartialEq>(roster: &'a Roster<H>, path: &Path) -> Option<&'a H> {
     if is_workspace_file(path) {
         roster.showing_workspace(path)
     } else {
@@ -597,6 +663,105 @@ mod tests {
 
     fn report(roster: &mut Roster<u32>, window: u32, folder: &str) {
         roster.report(&window, session(folder), folder.to_owned(), false);
+    }
+
+    fn route(
+        roster: &Roster<u32>,
+        folder: &str,
+        window: WindowChoice,
+        setting: OpenFolders,
+    ) -> FolderRoute<u32> {
+        route_folder(roster, Path::new(folder), window, setting)
+    }
+
+    #[test]
+    fn a_folder_replaces_the_one_of_the_window_used_last() {
+        let mut roster = roster_of(&[1, 2]);
+        report(&mut roster, 1, "/work/api");
+        report(&mut roster, 2, "/work/web");
+        roster.activated(&1);
+        let routed = route(
+            &roster,
+            "/work/docs",
+            WindowChoice::Settings,
+            OpenFolders::Default,
+        );
+        assert_eq!(routed, FolderRoute::Replace(1));
+    }
+
+    #[test]
+    fn a_folder_that_a_window_has_open_brings_that_window_forward_whatever_is_asked() {
+        let mut roster = roster_of(&[1, 2]);
+        report(&mut roster, 1, "/work/api");
+        report(&mut roster, 2, "/work/web");
+        roster.activated(&1);
+        for window in [
+            WindowChoice::Settings,
+            WindowChoice::New,
+            WindowChoice::Reuse,
+        ] {
+            for setting in [OpenFolders::Default, OpenFolders::On] {
+                assert_eq!(
+                    route(&roster, "/work/web", window, setting),
+                    FolderRoute::Show(2),
+                    "{window:?} {setting:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_setting_or_the_flag_opens_a_folder_in_a_new_window_unless_a_window_is_blank() {
+        let mut roster = roster_of(&[1]);
+        report(&mut roster, 1, "/work/api");
+        for (window, setting) in [
+            (WindowChoice::Settings, OpenFolders::On),
+            (WindowChoice::New, OpenFolders::Default),
+            (WindowChoice::New, OpenFolders::On),
+        ] {
+            assert_eq!(
+                route(&roster, "/work/docs", window, setting),
+                FolderRoute::NewWindow,
+                "{window:?} {setting:?}"
+            );
+        }
+        // A window with nothing open takes the folder first, as it always did.
+        roster.add(2);
+        assert_eq!(
+            route(
+                &roster,
+                "/work/docs",
+                WindowChoice::New,
+                OpenFolders::Default
+            ),
+            FolderRoute::Replace(2)
+        );
+    }
+
+    #[test]
+    fn reusing_the_window_wins_over_the_setting() {
+        let mut roster = roster_of(&[1, 2]);
+        report(&mut roster, 1, "/work/api");
+        report(&mut roster, 2, "/work/web");
+        assert_eq!(
+            route(&roster, "/work/docs", WindowChoice::Reuse, OpenFolders::On),
+            FolderRoute::Replace(2)
+        );
+    }
+
+    #[test]
+    fn a_folder_with_no_window_open_gets_one() {
+        let roster = roster_of(&[]);
+        for window in [
+            WindowChoice::Settings,
+            WindowChoice::New,
+            WindowChoice::Reuse,
+        ] {
+            assert_eq!(
+                route(&roster, "/work/api", window, OpenFolders::Default),
+                FolderRoute::NewWindow
+            );
+        }
     }
 
     #[test]

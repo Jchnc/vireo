@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::{Theme as ComponentTheme, ThemeConfig, ThemeConfigColors, ThemeMode};
-use gpui_kit::{App, Global, Rgba, SharedString, WindowBackgroundAppearance, rgba};
+use gpui_kit::{App, FontFeatures, Global, Rgba, SharedString, WindowBackgroundAppearance, rgba};
 use vireo_theme::{Appearance, Backdrop, Color, Fonts, Theme};
 
 use crate::zoom;
@@ -141,6 +141,8 @@ pub struct FontOverrides {
     pub editor_size: Option<f32>,
     /// Editor line height as a multiple of the font size.
     pub editor_line_height: Option<f32>,
+    /// OpenType features of the editor font, which switch its ligatures on or off.
+    pub editor_features: Option<FontFeatures>,
     /// Interface font size in logical pixels.
     pub ui_size: Option<f32>,
     /// Points added to the editor font size, for zooming the text of the editors of a window alone.

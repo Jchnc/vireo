@@ -122,6 +122,17 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
+    /// Opens a folder or workspace file another launch of the application asked for, in place of
+    /// what this window has open, after asking about what is not saved.
+    pub(crate) fn open_requested_folder(
+        &mut self,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_folders_with(root, window, cx);
+    }
+
     /// Opens a file another launch of the application asked for.
     pub(crate) fn open_requested_file(
         &mut self,

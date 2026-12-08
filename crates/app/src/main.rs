@@ -8,7 +8,7 @@ use anyhow::Result;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use tracing::{Level, debug, error, info};
-use vireo_cli::{Args, parse_args};
+use vireo_cli::{Args, WindowChoice, parse_args};
 use vireo_platform::diagnostics;
 use vireo_platform::instance::{self, Endpoint, Request, Role, Server};
 use vireo_theme::Appearance;
@@ -39,6 +39,7 @@ fn main() -> Result<()> {
     let Args {
         print_startup_only,
         new_instance,
+        window,
         path,
         urls,
         ..
@@ -49,7 +50,7 @@ fn main() -> Result<()> {
     let (_instance, requests) = if print_startup_only || new_instance {
         (None, None)
     } else {
-        match claim_instance(path.as_deref(), &urls) {
+        match claim_instance(path.as_deref(), &urls, window) {
             Launch::Delegated => {
                 record_handoff(path.as_deref(), urls.len());
                 return Ok(());
@@ -59,13 +60,7 @@ fn main() -> Result<()> {
         }
     };
     if !print_startup_only {
-        if !new_instance {
-            diagnostics::note_previous_run();
-        }
-        diagnostics::record_session(&diagnostics::start_event(
-            vireo_update::VERSION,
-            new_instance,
-        ));
+        record_start(new_instance);
     }
 
     let phase = Phases(started);
@@ -175,12 +170,26 @@ enum Launch {
     Alone,
 }
 
-/// Hands `path` and the web addresses `urls` to the running Vireo of this profile, or becomes it.
-fn claim_instance(path: Option<&Path>, urls: &[String]) -> Launch {
+/// Notes how the last run ended, unless this one leaves it alone, and that this one started.
+fn record_start(new_instance: bool) {
+    if !new_instance {
+        diagnostics::note_previous_run();
+    }
+    diagnostics::record_session(&diagnostics::start_event(
+        vireo_update::VERSION,
+        new_instance,
+    ));
+}
+
+/// Hands `path` and the web addresses `urls` to the running Vireo of this profile, to open in the
+/// window `window` says, or becomes it.
+fn claim_instance(path: Option<&Path>, urls: &[String], window: WindowChoice) -> Launch {
     let Some(profile) = vireo_platform::config_dir() else {
         return Launch::Alone;
     };
-    let request = Request::open(path.map(absolute_path)).with_urls(urls.iter().cloned());
+    let request = Request::open(path.map(absolute_path))
+        .with_urls(urls.iter().cloned())
+        .with_window(window);
     let (sender, receiver) = unbounded();
     let role = instance::claim(&Endpoint::for_profile(&profile), &request, move |request| {
         let _ = sender.unbounded_send(request);
@@ -209,7 +218,7 @@ fn serve_launches(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
             cx.update(|cx| {
                 // With only addresses to show, the window comes forward for them.
                 if !request.open.is_empty() || request.urls.is_empty() {
-                    vireo_workspace::open_requested(request.open, cx);
+                    vireo_workspace::open_requested(request.open, request.window, cx);
                 }
                 vireo_workspace::open_urls(request.urls, cx);
             });
@@ -223,7 +232,7 @@ fn serve_opened(mut opened: UnboundedReceiver<Vec<PathBuf>>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(paths) = opened.next().await {
             info!("the system handed over {} path(s) to open", paths.len());
-            cx.update(|cx| vireo_workspace::open_requested(paths, cx));
+            cx.update(|cx| vireo_workspace::open_requested(paths, WindowChoice::Settings, cx));
         }
     })
     .detach();

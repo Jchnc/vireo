@@ -50,6 +50,7 @@ use crate::settings::catalogue::{
 };
 use crate::settings::document::default_of;
 use crate::settings::extension;
+use crate::settings::ligatures::FontLigatures;
 
 pub(crate) mod controls;
 mod file_state;
@@ -434,6 +435,13 @@ fn number_value(number: f64, whole: bool) -> Value {
     }
 }
 
+/// What the field of a ligatures setting says for `value`: `on`, `off` or the features.
+fn ligatures_text(value: &Value) -> String {
+    serde_json::from_value::<FontLigatures>(value.clone())
+        .map(|ligatures| ligatures.field_text())
+        .unwrap_or_default()
+}
+
 /// Whether a numeric setting holds whole numbers.
 fn is_whole(spec: &SettingSpec) -> bool {
     default_of(spec.key).is_some_and(|default| !default.is_f64())
@@ -499,9 +507,10 @@ impl SettingsView {
         for spec in CATALOGUE.iter().chain(extension::specs()) {
             resets.insert(spec.key, cx.focus_handle());
             match spec.kind {
-                Kind::Text { .. } | Kind::Number { .. } => {
+                Kind::Text { .. } | Kind::Number { .. } | Kind::Ligatures => {
                     let placeholder = match spec.kind {
                         Kind::Text { placeholder } => placeholder,
+                        Kind::Ligatures => "on",
                         _ => "",
                     };
                     let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -820,6 +829,7 @@ impl SettingsView {
             let value = self.value_of(spec);
             if let Some(input) = self.inputs.get(spec.key) {
                 let text = match &value {
+                    _ if matches!(spec.kind, Kind::Ligatures) => ligatures_text(&value),
                     Value::String(text) => text.clone(),
                     Value::Number(number) => format_number(number.as_f64().unwrap_or_default()),
                     _ => String::new(),
@@ -916,6 +926,17 @@ impl SettingsView {
                     }
                 }
             }
+            Kind::Ligatures => match FontLigatures::from_field(&text) {
+                Ok(ligatures) => {
+                    self.errors.remove(spec.key);
+                    let value = serde_json::to_value(&ligatures).unwrap_or(Value::Null);
+                    self.commit(spec, &value, false, window, cx);
+                }
+                Err(message) => {
+                    self.errors.insert(spec.key, message);
+                    cx.notify();
+                }
+            },
             _ => self.commit(
                 spec,
                 &Value::String(text.trim().to_owned()),
@@ -1475,7 +1496,7 @@ impl SettingsView {
                         .into_any_element()
                 },
             ),
-            Kind::Text { .. } => self.inputs.get(spec.key).map_or_else(
+            Kind::Text { .. } | Kind::Ligatures => self.inputs.get(spec.key).map_or_else(
                 || div().into_any_element(),
                 |input| {
                     control_width(TextField::new(id, input), stacked)
