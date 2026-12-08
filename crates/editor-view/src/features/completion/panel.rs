@@ -13,6 +13,7 @@ use vireo_ui::gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, anchored, div, point, px,
 };
 use vireo_ui::overlay::overlay;
+use vireo_ui::swatch;
 use vireo_ui::{OnLink, popup_scrollbar};
 
 use super::layout::PanelPlace;
@@ -120,6 +121,7 @@ impl CompletionKind {
             Self::Type => "Type",
             Self::Variable => "Variable",
             Self::Constant => "Constant",
+            Self::Color => "Color",
             Self::Keyword => "Keyword",
             Self::Module => "Module",
             Self::Property => "Property",
@@ -139,6 +141,7 @@ impl CompletionKind {
             Self::Type => IconName::Boxes,
             Self::Variable => IconName::Variable,
             Self::Constant => IconName::Hash,
+            Self::Color => IconName::Palette,
             Self::Keyword => IconName::Code,
             Self::Module => IconName::Package,
             Self::Property => IconName::Wrench,
@@ -171,6 +174,7 @@ impl EditorView {
             .map(|language| language.name().to_lowercase());
         let content = content(item, language.as_deref());
         let (kind, copied) = (item.kind, headline(item));
+        let swatch = super::swatch_of(item);
         let scroll = menu.panel_scroll.clone();
         let muted = cx.theme().muted_foreground;
 
@@ -199,11 +203,13 @@ impl EditorView {
                     .gap(zoomed(6.0))
                     .text_size(zoomed(11.5))
                     .text_color(muted)
-                    .child(
-                        Icon::new(kind.icon())
+                    .child(match swatch {
+                        Some(color) => swatch::dot_in(13.0, 9.0, color).into_any_element(),
+                        None => Icon::new(kind.icon())
                             .with_size(zoomed(13.0))
-                            .text_color(tint.unwrap_or(muted)),
-                    )
+                            .text_color(tint.unwrap_or(muted))
+                            .into_any_element(),
+                    })
                     .child(kind.label()),
             )
             .child(

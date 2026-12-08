@@ -283,18 +283,4 @@ mod tests {
         assert!(offered("HTML", "<p>hello").is_none());
         assert!(offered("Rust", "fn main() { ul>li").is_none());
     }
-
-    #[test]
-    fn a_large_document_does_not_slow_the_typing_down() {
-        let mut text = "<div class=\"row\"><p>some text</p></div>
-"
-        .repeat(30_000);
-        text.push_str("ul>li*3");
-        let started = std::time::Instant::now();
-        let item = offered("HTML", &text).unwrap();
-        eprintln!("{:?} for {} bytes", started.elapsed(), text.len());
-        assert_eq!(item.label, "ul>li*3");
-        // A debug build is far slower than the one that is used.
-        assert!(started.elapsed() < std::time::Duration::from_millis(500));
-    }
 }

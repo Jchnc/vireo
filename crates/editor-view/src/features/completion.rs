@@ -59,6 +59,8 @@ pub enum CompletionKind {
     Snippet,
     /// An abbreviation Emmet expands, which has places to type in.
     Emmet,
+    /// A color, which the menu shows as a swatch of it when it can be drawn.
+    Color,
     /// A file, which the menu shows with the icon its name has.
     File,
     /// A line of a file, which a reference can point at.
@@ -568,12 +570,19 @@ impl EditorView {
                         };
                         let element = ListRow::new(("completion", row))
                             .w_full()
-                            .selected(selected)
-                            .icon(
-                                file.as_ref()
-                                    .map_or_else(|| Icon::new(item.kind.icon()), FileIcon::glyph),
-                            )
-                            .when_some(tint, ListRow::icon_color)
+                            .selected(selected);
+                        // A color is shown as itself, in the place of the icon.
+                        let element =
+                            match swatch_of(item) {
+                                Some(swatch) => element.swatch(swatch),
+                                None => element
+                                    .icon(file.as_ref().map_or_else(
+                                        || Icon::new(item.kind.icon()),
+                                        FileIcon::glyph,
+                                    ))
+                                    .when_some(tint, ListRow::icon_color),
+                            };
+                        let element = element
                             .label(div().text_color(label_color).child(item.label.clone()))
                             .when_some(
                                 item.detail.clone().filter(|detail| *detail != item.label),
@@ -628,6 +637,23 @@ impl EditorView {
     }
 }
 
+/// The color an entry stands for, when it can be drawn: the entry is a color and names it, or
+/// is a variable or a constant whose value, which its detail tells, is one.
+fn swatch_of(item: &Completion) -> Option<Hsla> {
+    let value = match item.kind {
+        CompletionKind::Color => item
+            .detail
+            .as_deref()
+            .filter(|detail| vireo_language::web::color_of(detail).is_some())
+            .unwrap_or(&item.label),
+        CompletionKind::Variable | CompletionKind::Constant => item.detail.as_deref()?,
+        _ => return None,
+    };
+    let [red, green, blue, alpha] = vireo_language::web::color_of(value)?;
+    // What is see-through all through has nothing to show.
+    (alpha > 0).then(|| color(vireo_theme::Color::rgba(red, green, blue, alpha)).into())
+}
+
 /// Menu label color per completion kind, from the syntax theme.
 fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hsla> + 'static {
     let theme = cx.vireo_theme().clone();
@@ -635,7 +661,7 @@ fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hs
         let key = match kind {
             CompletionKind::Function => "function",
             CompletionKind::Type | CompletionKind::Module => "type",
-            CompletionKind::Constant => "constant",
+            CompletionKind::Constant | CompletionKind::Color => "constant",
             CompletionKind::Keyword => "keyword",
             CompletionKind::Property => "property",
             CompletionKind::Variable
@@ -653,5 +679,62 @@ fn kind_colors(cx: &Context<EditorView>) -> impl Fn(CompletionKind) -> Option<Hs
             .get(key)
             .and_then(|style| style.color)
             .map(|value| color(value).into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(kind: CompletionKind, label: &str, detail: Option<&str>) -> Completion {
+        Completion {
+            label: label.to_owned(),
+            detail: detail.map(str::to_owned),
+            documentation: None,
+            kind,
+            filter_text: label.to_owned(),
+            insert_text: label.to_owned(),
+            replace: 0..0,
+            stops: Vec::new(),
+            additional_edits: Vec::new(),
+            resolve: None,
+            preselect: false,
+        }
+    }
+
+    fn drawn(item: &Completion) -> Option<[f32; 4]> {
+        swatch_of(item).map(|color| {
+            let rgba = vireo_ui::gpui::Rgba::from(color);
+            [rgba.r, rgba.g, rgba.b, rgba.a]
+        })
+    }
+
+    #[test]
+    fn a_color_is_drawn_as_the_color_it_names() {
+        let red = item(CompletionKind::Color, "red", None);
+        assert_eq!(drawn(&red), Some([1.0, 0.0, 0.0, 1.0]));
+        // A detail that is a color is the one drawn, as for a server that names colors by roles.
+        let accent = item(CompletionKind::Color, "accent", Some("#00ff00"));
+        assert_eq!(drawn(&accent), Some([0.0, 1.0, 0.0, 1.0]));
+        for name in ["currentcolor", "transparent", "rgba(0, 0, 0, 0)", "accent"] {
+            assert_eq!(
+                drawn(&item(CompletionKind::Color, name, None)),
+                None,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_variable_holding_a_color_shows_it_and_other_things_show_nothing() {
+        let variable = item(CompletionKind::Variable, "--brand", Some("#3b82f6"));
+        assert!(swatch_of(&variable).is_some());
+        let constant = item(CompletionKind::Constant, "$ink", Some("rgb(10 20 30)"));
+        assert!(swatch_of(&constant).is_some());
+        let size = item(CompletionKind::Variable, "--gap", Some("12px"));
+        assert!(swatch_of(&size).is_none());
+        // A word that happens to be a color, in anything but a color, is a word.
+        assert!(swatch_of(&item(CompletionKind::Keyword, "red", None)).is_none());
+        assert!(swatch_of(&item(CompletionKind::Function, "red", Some("#fff"))).is_none());
     }
 }

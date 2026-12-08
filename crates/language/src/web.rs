@@ -8,6 +8,7 @@
 //! SCSS, Sass and Less, the classes of a page. A language server that answers as well has the
 //! last word on what is the same: the caller drops the suggestions whose labels it also got.
 
+mod color;
 mod css;
 mod css_data;
 mod css_docs;
@@ -76,6 +77,8 @@ pub enum Kind {
     /// A unit of measure.
     Unit,
 }
+
+pub use color::color_of;
 
 /// One thing the cursor may be completed with.
 #[derive(Clone, Debug, PartialEq, Eq)]

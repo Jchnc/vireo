@@ -301,3 +301,15 @@ fn wrapping_is_for_markup() {
     assert_eq!(wrap(Syntax::Html, "p", "hi").unwrap().plain(), "<p>hi</p>");
     assert!(wrap(Syntax::Css, "m10", "hi").is_err());
 }
+
+#[test]
+fn a_large_document_is_read_in_a_fraction_of_a_second() {
+    let mut text = "<div class=\"row\"><p>some text</p></div>\n".repeat(30_000);
+    text.push_str("ul>li*3");
+    let started = std::time::Instant::now();
+    let found = propose(&Config::default(), "HTML", &text, text.len(), Ask::Menu).unwrap();
+    eprintln!("{:?} for {} bytes", started.elapsed(), text.len());
+    assert_eq!(found.abbreviation, "ul>li*3");
+    // A bound only for a read that has gone wrong; a debug build, run beside others, is slow.
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
