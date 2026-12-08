@@ -70,8 +70,10 @@ impl Kind {
 pub(crate) enum Dragged {
     /// A tab, with its position and tab group when it comes from this strip
     /// alone: tabs from another strip, or carried with others, always land.
+    /// A pinned one lands among the pinned tabs and no other does.
     Tab {
         from: Option<(usize, Option<TabGroupId>)>,
+        pinned: bool,
     },
     /// A whole tab group, over the positions `first` to `end` of this strip
     /// when it comes from it, else from another strip, where it always lands.
@@ -121,6 +123,43 @@ pub(crate) fn insertion_for(dragged: Dragged, items: &[Item], count: usize, x: f
     }
 }
 
+/// `insertion` moved to the boundary after the first `pinned` tabs when it is on the wrong side of
+/// it for `dragged`: a pinned tab stays among the pinned ones, and nothing else lands among
+/// them. A drop among the pinned tabs joins no tab group.
+pub(crate) fn keep_pinned_apart(
+    insertion: Insertion,
+    dragged: Dragged,
+    items: &[Item],
+    pinned: usize,
+) -> Insertion {
+    let among = matches!(dragged, Dragged::Tab { pinned: true, .. });
+    let wrong_side = if among {
+        insertion.index > pinned
+    } else {
+        insertion.index < pinned
+    };
+    let boundary = pinned
+        .checked_sub(1)
+        .and_then(|last| {
+            items
+                .iter()
+                .find(|item| matches!(item.kind, Kind::Tab { index, .. } if index == last))
+        })
+        .map(|item| item.end);
+    match boundary {
+        Some(x) if wrong_side => Insertion {
+            index: pinned,
+            join: None,
+            x,
+        },
+        Some(_) if among => Insertion {
+            join: None,
+            ..insertion
+        },
+        _ => insertion,
+    }
+}
+
 /// The gap at `x` for a tab group: between tabs and whole tab groups, never
 /// inside another group, so a group that is dropped on one goes to its
 /// nearer end.
@@ -164,8 +203,9 @@ pub(crate) fn changes_nothing(dragged: Dragged, insertion: &Insertion) -> bool {
     match dragged {
         Dragged::Tab {
             from: Some((from, group)),
+            ..
         } => landing(from, insertion.index) == from && insertion.join == group,
-        Dragged::Tab { from: None } | Dragged::Group { from: None } => false,
+        Dragged::Tab { from: None, .. } | Dragged::Group { from: None } => false,
         Dragged::Group {
             from: Some((first, end)),
         } => (first..=end).contains(&insertion.index),
@@ -385,6 +425,7 @@ mod tests {
             x: 0.0,
         };
         let from = |position, group| Dragged::Tab {
+            pinned: false,
             from: Some((position, group)),
         };
         assert!(changes_nothing(from(2, None), &at(2, None)));
@@ -396,7 +437,13 @@ mod tests {
         assert!(!changes_nothing(from(2, Some(a)), &at(3, None)));
         assert!(changes_nothing(from(2, Some(a)), &at(3, Some(a))));
         // A tab from another strip always lands.
-        assert!(!changes_nothing(Dragged::Tab { from: None }, &at(2, None)));
+        assert!(!changes_nothing(
+            Dragged::Tab {
+                from: None,
+                pinned: false
+            },
+            &at(2, None)
+        ));
     }
 
     #[test]
@@ -448,5 +495,72 @@ mod tests {
         assert_eq!(scrolled(-100.0, 100.0, 0.5, 300.0), -150.0);
         assert_eq!(scrolled(-100.0, -100.0, 0.5, 300.0), -50.0);
         assert_eq!(scrolled(-5.0, 100.0, 0.5, -3.0), 0.0);
+    }
+
+    fn at(index: usize, x: f32) -> Insertion {
+        Insertion {
+            index,
+            join: None,
+            x,
+        }
+    }
+
+    const PIN: Dragged = Dragged::Tab {
+        from: None,
+        pinned: true,
+    };
+    const LOOSE: Dragged = Dragged::Tab {
+        from: None,
+        pinned: false,
+    };
+
+    #[test]
+    fn a_pinned_tab_cannot_be_dropped_after_the_pinned_ones() {
+        // Two pinned tabs of three: the boundary is where the second ends.
+        let moved = keep_pinned_apart(at(3, 300.0), PIN, &plain(), 2);
+        assert_eq!((moved.index, moved.x), (2, 200.0));
+        let kept = keep_pinned_apart(at(1, 100.0), PIN, &plain(), 2);
+        assert_eq!((kept.index, kept.x), (1, 100.0));
+        let edge = keep_pinned_apart(at(2, 200.0), PIN, &plain(), 2);
+        assert_eq!((edge.index, edge.x), (2, 200.0));
+    }
+
+    #[test]
+    fn an_ordinary_tab_cannot_be_dropped_among_the_pinned_ones() {
+        let moved = keep_pinned_apart(at(0, 0.0), LOOSE, &plain(), 2);
+        assert_eq!((moved.index, moved.x), (2, 200.0));
+        let moved = keep_pinned_apart(at(1, 100.0), LOOSE, &plain(), 2);
+        assert_eq!(moved.index, 2);
+        let kept = keep_pinned_apart(at(3, 300.0), LOOSE, &plain(), 2);
+        assert_eq!(kept.index, 3);
+    }
+
+    #[test]
+    fn with_no_pinned_tabs_nothing_moves() {
+        let kept = keep_pinned_apart(at(0, 0.0), LOOSE, &plain(), 0);
+        assert_eq!((kept.index, kept.x), (0, 0.0));
+        let kept = keep_pinned_apart(at(3, 300.0), PIN, &plain(), 0);
+        assert_eq!(kept.index, 3);
+    }
+
+    #[test]
+    fn a_drop_among_the_pinned_tabs_joins_no_tab_group() {
+        let (group, _) = ids();
+        let joining = Insertion {
+            index: 1,
+            join: Some(group),
+            x: 100.0,
+        };
+        assert_eq!(keep_pinned_apart(joining, PIN, &plain(), 2).join, None);
+        // After the pinned tabs the drop is as it was.
+        let after = Insertion {
+            index: 3,
+            join: Some(group),
+            x: 300.0,
+        };
+        assert_eq!(
+            keep_pinned_apart(after, LOOSE, &plain(), 2).join,
+            Some(group)
+        );
     }
 }

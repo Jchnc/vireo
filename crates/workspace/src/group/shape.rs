@@ -25,11 +25,22 @@ pub(crate) enum Shape<T> {
         /// The named runs of neighboring tabs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tab_groups: Vec<TabGroupShape>,
+        /// How many of the first tabs are pinned.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        pinned: usize,
     },
     Split {
         axis: Axis,
         children: Vec<Branch<T>>,
     },
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// A child of a [`Shape::Split`].
@@ -47,6 +58,7 @@ impl<T> Shape<T> {
             active,
             focused: true,
             tab_groups: Vec::new(),
+            pinned: 0,
         }
     }
 
@@ -60,11 +72,13 @@ impl<T> Shape<T> {
                 active,
                 focused,
                 tab_groups,
+                pinned,
             } => {
                 let mut kept = Vec::new();
                 let mut flags = Vec::with_capacity(tabs.len());
                 let mut before = 0;
                 let mut showing = None;
+                let mut pins = 0;
                 for (at, tab) in tabs.into_iter().enumerate() {
                     let tab = keep(tab);
                     flags.push(tab.is_some());
@@ -75,6 +89,9 @@ impl<T> Shape<T> {
                         if at < active {
                             before += 1;
                         }
+                        if at < pinned {
+                            pins += 1;
+                        }
                         kept.push(tab);
                     }
                 }
@@ -83,6 +100,7 @@ impl<T> Shape<T> {
                     tabs: kept,
                     focused,
                     tab_groups: retain_shapes(tab_groups, &flags),
+                    pinned: pins,
                 })
             }
             Self::Split { axis, children } => {
@@ -143,6 +161,17 @@ impl<T> Shape<T> {
         }
     }
 
+    /// How many of the first tabs of each group are pinned, in reading order.
+    pub(crate) fn pins(&self) -> Vec<usize> {
+        match self {
+            Self::Group { pinned, .. } => vec![*pinned],
+            Self::Split { children, .. } => children
+                .iter()
+                .flat_map(|child| child.shape.pins())
+                .collect(),
+        }
+    }
+
     /// The tab showing in the focused group, or in the first when none is
     /// marked.
     pub(crate) fn showing(&self) -> Option<&T> {
@@ -162,6 +191,7 @@ impl<T> Shape<T> {
                 active: 0,
                 focused: *focused,
                 tab_groups: Vec::new(),
+                pinned: 0,
             },
             Self::Split { axis, children } => Shape::Split {
                 axis: *axis,
@@ -185,6 +215,7 @@ impl<T: Clone> Node<T> {
                 active: group.active,
                 focused: group.id == focused,
                 tab_groups: group.tab_groups.shapes(),
+                pinned: group.pinned,
             },
             Self::Split(split) => Shape::Split {
                 axis: split.axis,
@@ -211,6 +242,7 @@ impl<T> Node<T> {
                 active,
                 focused,
                 tab_groups,
+                pinned,
             } => {
                 let id = GroupId(*next);
                 *next += 1;
@@ -221,8 +253,10 @@ impl<T> Node<T> {
                     id,
                     active: active.min(tabs.len().saturating_sub(1)),
                     tab_groups: TabGroups::from_shapes(tabs.len(), &tab_groups),
+                    pinned: pinned.min(tabs.len()),
                     tabs,
                 };
+                group.keep_pins_out_of_tab_groups();
                 // The tab showing is never behind a collapsed tab group.
                 group.activate(group.active);
                 Some(Self::Group(group))
@@ -286,6 +320,7 @@ mod tests {
             active,
             focused,
             tab_groups: Vec::new(),
+            pinned: 0,
         }
     }
 
@@ -307,12 +342,14 @@ mod tests {
                 tabs,
                 active,
                 focused,
+                pinned,
                 ..
             } => Shape::Group {
                 tabs,
                 active,
                 focused,
                 tab_groups: groups,
+                pinned,
             },
             split @ Shape::Split { .. } => split,
         }

@@ -11,7 +11,8 @@ use std::time::Instant;
 use vireo_ui::gpui::{Bounds, Pixels, Point, ScrollHandle, px};
 
 use super::insertion::{
-    Dragged, Insertion, Item, Kind, auto_scroll, changes_nothing, insertion_for, scrolled,
+    Dragged, Insertion, Item, Kind, auto_scroll, changes_nothing, insertion_for, keep_pinned_apart,
+    scrolled,
 };
 use super::wrap::{self, Piece};
 use crate::group::{Axis, TabGroupId};
@@ -57,6 +58,8 @@ pub(crate) struct TabStrip {
     kinds: RefCell<Vec<Kind>>,
     /// How many tabs there are.
     tabs: Cell<usize>,
+    /// How many of the first tabs are pinned.
+    pinned: Cell<usize>,
     /// The pointer's place along the strip, and what it carries, while it
     /// is over the strip.
     pointer: Cell<Option<(f32, Dragged)>>,
@@ -82,7 +85,13 @@ impl TabStrip {
     /// Records what the strip draws, in order, for `tabs` tabs, along
     /// `axis`. A strip that changes axis starts from its beginning. A strip that wraps has its
     /// rows `pitch` pixels apart, and does not scroll.
-    pub(crate) fn set_layout(&self, axis: Axis, kinds: Vec<Kind>, tabs: usize, pitch: Option<f32>) {
+    pub(crate) fn set_layout(
+        &self,
+        axis: Axis,
+        kinds: Vec<Kind>,
+        (tabs, pinned): (usize, usize),
+        pitch: Option<f32>,
+    ) {
         let moved = self.axis.replace(Some(axis)).is_some_and(|was| was != axis)
             || self.pitch.replace(pitch) != pitch;
         if moved {
@@ -92,6 +101,7 @@ impl TabStrip {
         }
         *self.kinds.borrow_mut() = kinds;
         self.tabs.set(tabs);
+        self.pinned.set(pinned);
     }
 
     /// The place of `point` along the strip, in window coordinates. In a strip that wraps it
@@ -320,7 +330,9 @@ impl TabStrip {
     /// The drop that `dragged` would make with the pointer at `at` along
     /// the window.
     pub(crate) fn aim_at(&self, at: f32, dragged: Dragged) -> Aim {
-        let insertion = insertion_for(dragged, &self.items(), self.tabs.get(), at);
+        let items = self.items();
+        let insertion = insertion_for(dragged, &items, self.tabs.get(), at);
+        let insertion = keep_pinned_apart(insertion, dragged, &items, self.pinned.get());
         Aim {
             insertion,
             dragged,
@@ -405,20 +417,23 @@ mod tests {
         let pointer = point(px(30.0), px(90.0));
         // A strip is the top one until it is told otherwise.
         assert!((strip.along(pointer) - 30.0).abs() < f32::EPSILON);
-        strip.set_layout(Axis::Vertical, Vec::new(), 0, None);
+        strip.set_layout(Axis::Vertical, Vec::new(), (0, 0), None);
         assert!((strip.along(pointer) - 90.0).abs() < f32::EPSILON);
-        strip.set_layout(Axis::Horizontal, Vec::new(), 0, None);
+        strip.set_layout(Axis::Horizontal, Vec::new(), (0, 0), None);
         assert!((strip.along(pointer) - 30.0).abs() < f32::EPSILON);
     }
 
     #[test]
     fn a_strip_that_changes_axis_forgets_where_the_pointer_was() {
         let strip = TabStrip::default();
-        strip.set_layout(Axis::Horizontal, Vec::new(), 0, None);
-        let tab = Dragged::Tab { from: None };
+        strip.set_layout(Axis::Horizontal, Vec::new(), (0, 0), None);
+        let tab = Dragged::Tab {
+            from: None,
+            pinned: false,
+        };
         strip.point(Some((120.0, tab)));
         assert!(strip.bar().is_none() || strip.aim.get().is_some());
-        strip.set_layout(Axis::Vertical, Vec::new(), 0, None);
+        strip.set_layout(Axis::Vertical, Vec::new(), (0, 0), None);
         assert!(strip.aim.get().is_none());
         assert!(strip.pointer.get().is_none());
     }
@@ -427,8 +442,14 @@ mod tests {
     fn an_empty_strip_takes_a_drop_at_its_start_on_either_axis() {
         for axis in [Axis::Horizontal, Axis::Vertical] {
             let strip = TabStrip::default();
-            strip.set_layout(axis, Vec::new(), 0, None);
-            let aim = strip.aim_at(75.0, Dragged::Tab { from: None });
+            strip.set_layout(axis, Vec::new(), (0, 0), None);
+            let aim = strip.aim_at(
+                75.0,
+                Dragged::Tab {
+                    from: None,
+                    pinned: false,
+                },
+            );
             assert_eq!(aim.insertion.index, 0);
             assert!(!aim.noop);
         }

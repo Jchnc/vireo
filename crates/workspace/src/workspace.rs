@@ -64,6 +64,7 @@ mod pages;
 mod panel;
 mod parts;
 mod perf;
+mod pins;
 mod preferences;
 mod preview;
 mod problems;

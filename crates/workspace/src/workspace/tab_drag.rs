@@ -27,7 +27,10 @@ impl Workspace {
             .locate(&tab.key)
             .filter(|(owner, _)| *owner == group && tab.keys.len() < 2)
             .map(|(_, at)| (at, self.group(group).and_then(|g| g.tab_groups.of(at))));
-        Dragged::Tab { from }
+        Dragged::Tab {
+            from,
+            pinned: self.is_pinned(tab.key),
+        }
     }
 
     /// The tab group as strip `group` sees it: the place it has there if it

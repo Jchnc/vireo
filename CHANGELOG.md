@@ -6,6 +6,9 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+- Tabs can be pinned: Pin Tab and Unpin Tab in the right-click menu of a tab (Pin 3 Tabs for several picked together), Tabs: Pin/Unpin Tab in the command palette and Ctrl+K Ctrl+P. A pinned tab moves to the start of its editor group, shows a pin in place of the close button, and by default is compact, only its icon, with its name in the tip; `workbench.pinned_tab_size` set to `normal` keeps the name. Close Others, Close to the Right, Close Saved and Close All leave pinned tabs open, a pinned tab can be dragged among the pinned ones only and nothing is dropped among them, pinned tabs sit outside tab groups, and pins come back with the session. It works in the strip, with wrapped rows, and in the list of tabs down the side.
+
 ## [1.2.0] - 2026-12-08
 
 Thirteen more languages and a hover that says more: PHP, C#, Ruby, SQL, PowerShell, Dart, Swift, Vue, Svelte, SCSS, Sass and Less with their own colors, comments and outline, stylesheets and HTML that complete without a language server, an auto save of your own pace that never formats, folders that open in the window you are in, and a connection card laid out anew with a JSON view.
