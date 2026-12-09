@@ -32,6 +32,8 @@ pub enum Section {
     Update,
     /// Registries of extensions and their updates.
     Gallery,
+    /// Abbreviations that expand into markup and style rules.
+    Emmet,
     /// Which folders may run their own code.
     Security,
 }
@@ -53,6 +55,7 @@ impl Section {
             Self::Requests => "requests",
             Self::Update => "update",
             Self::Gallery => "gallery",
+            Self::Emmet => "emmet",
             Self::Security => "security",
         }
     }
@@ -73,6 +76,7 @@ impl Section {
             Self::Requests => "Requests",
             Self::Update => "Updates",
             Self::Gallery => "Extension Gallery",
+            Self::Emmet => "Emmet",
             Self::Security => "Security",
         }
     }
@@ -95,6 +99,7 @@ impl Section {
             }
             Self::Update => "Which new versions of Vireo it looks for, and where.",
             Self::Gallery => "Where extensions are found, and how they are kept up to date.",
+            Self::Emmet => "Abbreviations that expand into markup and style rules.",
             Self::Security => "Which folders may run their tasks, tests and tools.",
         }
     }
@@ -209,7 +214,11 @@ pub const FILE_ONLY: &[&str] = &["terminal.shell_args"];
 
 /// Lists kept in the file only that are only the user's own, like the
 /// settings of the window.
-pub const FILE_ONLY_USER: &[&str] = &["editor.comment_tags", "workbench.browser_devices"];
+pub const FILE_ONLY_USER: &[&str] = &[
+    "editor.comment_tags",
+    "workbench.browser_devices",
+    "emmet.languages",
+];
 
 /// All settings, in the order they are listed.
 pub const CATALOGUE: &[SettingSpec] = &[
@@ -1184,6 +1193,24 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "emmet.enabled",
+        section: Section::Emmet,
+        scope: Scope::Folder,
+        group: "Abbreviations",
+        title: "Enable Emmet",
+        description: "Offer abbreviations such as ul>li*3 or m10 at the top of the completion list in HTML, XML, Vue, Svelte, JSX and stylesheets, and expand them. Words and anything inside a string, a comment or an attribute value are left alone.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
+        key: "emmet.trigger_on_tab",
+        section: Section::Emmet,
+        scope: Scope::Folder,
+        group: "Abbreviations",
+        title: "Expand with Tab",
+        description: "Pressing Tab expands the abbreviation before the cursor, such as ul or .box. Turn off to expand only from the completion list or the Expand Abbreviation command.",
+        kind: Kind::Bool,
+    },
+    SettingSpec {
         key: "security.workspace_trust",
         section: Section::Security,
         scope: Scope::User,
@@ -1374,6 +1401,7 @@ mod tests {
             Section::Requests,
             Section::Update,
             Section::Gallery,
+            Section::Emmet,
             Section::Security,
         ] {
             let listed = groups(section);

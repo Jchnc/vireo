@@ -19,6 +19,7 @@ use super::css_data::{
     OTHER_UNITS, PROPERTIES, PSEUDO_CLASSES, PSEUDO_ELEMENTS, SASS_AT_RULES, SCSS_FUNCTIONS,
     TIME_UNITS, VALUE_FUNCTIONS,
 };
+use super::css_docs::{description, syntax};
 use super::{Dialect, Kind, Suggestion, html_data, word_start, words};
 
 // ---- reading the text before the cursor ----
@@ -185,6 +186,10 @@ struct Property {
     /// The words that are values of the property, with the kind each is.
     words: Vec<(String, Kind)>,
     takes: Vec<Takes>,
+    /// The words and the kinds of the table as the syntax of the property writes them.
+    syntax: String,
+    /// What the details panel says of the property.
+    documentation: Option<String>,
 }
 
 impl Property {
@@ -209,7 +214,10 @@ fn tables() -> &'static Tables {
             let mut property = Property {
                 words: Vec::new(),
                 takes: Vec::new(),
+                syntax: String::new(),
+                documentation: None,
             };
+            let mut shown: Vec<String> = Vec::new();
             let mut pending: Vec<&str> = spec.split_whitespace().collect();
             pending.reverse();
             while let Some(word) = pending.pop() {
@@ -218,6 +226,7 @@ fn tables() -> &'static Tables {
                         pending.extend(members.split_whitespace().rev());
                     }
                 } else if let Some(kind) = word.strip_prefix('<') {
+                    shown.push(word.to_owned());
                     let takes = match kind.trim_end_matches('>') {
                         "color" => Takes::Color,
                         "image" => Takes::Image,
@@ -230,15 +239,58 @@ fn tables() -> &'static Tables {
                     };
                     property.takes.push(takes);
                 } else if word.ends_with('(') {
+                    shown.push(format!("{word})"));
                     property.words.push((word.to_owned(), Kind::Function));
                 } else {
+                    shown.push(word.to_owned());
                     property.words.push((word.to_owned(), Kind::Value));
                 }
             }
+            // A word that comes from two groups is written once.
+            let mut seen = std::collections::HashSet::new();
+            shown.retain(|word| seen.insert(word.clone()));
+            property.syntax = shown.join(" | ");
+            let keywords: Vec<&str> = property
+                .words
+                .iter()
+                .filter(|(_, kind)| *kind == Kind::Value)
+                .map(|(word, _)| word.as_str())
+                .collect();
+            property.documentation = documentation(name, &property.syntax, &keywords);
             properties.insert(name, property);
         }
         Tables { properties }
     })
+}
+
+/// What the details panel says of the property `name`: what it does, and the syntax of its value,
+/// which is the table's own `derived` one unless the documentation writes it out more fully. A
+/// property that has no line of text has no panel.
+fn documentation(name: &str, derived: &str, keywords: &[&str]) -> Option<String> {
+    let line = description(name)?;
+    let syntax = match syntax(name) {
+        Some(written) => written.replace("{words}", &keywords.join(" | ")),
+        None => derived.to_owned(),
+    };
+    Some(if syntax.is_empty() {
+        line
+    } else {
+        format!("{line}\n\n```\n{syntax}\n```")
+    })
+}
+
+/// The keywords that the property `name` takes, in the order of the table, or `None` for a name
+/// that is not a property.
+pub(super) fn property_keywords(name: &str) -> Option<Vec<&'static str>> {
+    let property = tables().properties.get(name)?;
+    Some(
+        property
+            .words
+            .iter()
+            .filter(|(_, kind)| *kind == Kind::Value)
+            .map(|(word, _)| word.as_str())
+            .collect(),
+    )
 }
 
 // ---- the names the document defines ----
@@ -418,8 +470,17 @@ pub(super) fn complete(
         offset,
         trigger,
     };
-    let head = &text[..offset];
-    let (scan, in_block) = if dialect == Dialect::Sass {
+    let (scan, in_block) = read(dialect, &text[..offset]);
+    if scan.inside != Inside::Code {
+        return Vec::new();
+    }
+    request.statement(&scan, in_block)
+}
+
+/// Reads `head`, the text before the cursor, and tells whether the cursor is in a block that
+/// holds declarations.
+fn read(dialect: Dialect, head: &str) -> (Scan, bool) {
+    if dialect == Dialect::Sass {
         // The indented syntax has no braces: a line is a statement, and a line that is
         // indented is in a block.
         let line = head.rfind('\n').map_or(0, |at| at + 1);
@@ -437,11 +498,15 @@ pub(super) fn complete(
             Some(block) => scan.blocks.len() > 1 || !holds_rules(&block.prelude),
         };
         (scan, in_block)
-    };
-    if scan.inside != Inside::Code {
-        return Vec::new();
     }
-    request.statement(&scan, in_block)
+}
+
+/// Where the statement that the cursor is in starts, when the cursor is in a block of
+/// declarations, outside of comments, strings and parentheses: where a declaration may be
+/// written.
+pub(super) fn declaration_start(dialect: Dialect, text: &str, offset: usize) -> Option<usize> {
+    let (scan, in_block) = read(dialect, &text[..offset]);
+    (in_block && scan.inside == Inside::Code && scan.parens.is_empty()).then_some(scan.start)
 }
 
 /// Whether `text` is the name of a property: letters, digits and hyphens, or a custom property.
@@ -723,9 +788,10 @@ impl Request<'_> {
         };
         tables()
             .properties
-            .keys()
-            .map(|name| {
-                let found = Suggestion::new(*name, Kind::Property, start..self.offset, 0);
+            .iter()
+            .map(|(name, property)| {
+                let found = Suggestion::new(*name, Kind::Property, start..self.offset, 0)
+                    .documented(property.documentation.clone());
                 if followed {
                     found
                 } else {
@@ -1063,4 +1129,59 @@ fn top_level_colon(text: &str) -> Option<usize> {
 /// The first `:` of a declaration before the cursor, ignoring those inside parentheses.
 fn top_level_colon_outside(text: &str) -> Option<usize> {
     top_level_colon(text.trim_start()).map(|at| at + (text.len() - text.trim_start().len()))
+}
+
+#[cfg(test)]
+mod docs_tests {
+    use super::*;
+
+    #[test]
+    fn every_property_says_what_it_does_and_how_its_value_is_written() {
+        let missing: Vec<_> = tables()
+            .properties
+            .iter()
+            .filter(|(_, property)| property.documentation.is_none())
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(missing.is_empty(), "no documentation: {missing:?}");
+        for (name, property) in &tables().properties {
+            let text = property.documentation.as_deref().expect(name);
+            let (line, rest) = text.split_once("\n\n```\n").expect(name);
+            assert!(!line.contains('\n') && !line.is_empty(), "{name}");
+            assert!(rest.ends_with("\n```"), "{name}");
+            let syntax = rest.trim_end_matches("\n```");
+            assert!(!syntax.is_empty() && !syntax.contains("{words}"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_length_is_never_written_without_saying_whether_a_percentage_goes_too() {
+        // The table only says that a property takes a length; the syntax says how.
+        let loose: Vec<_> = property_names()
+            .into_iter()
+            .filter(|(name, property)| property.takes(Takes::Length) && syntax(name).is_none())
+            .map(|(name, _)| name)
+            .collect();
+        assert!(loose.is_empty(), "these take a length: {loose:?}");
+    }
+
+    #[test]
+    fn what_the_documentation_describes_is_a_property_of_the_tables() {
+        let known = &tables().properties;
+        for (table, label) in [
+            (super::super::css_docs::described(), "described"),
+            (super::super::css_docs::written(), "written"),
+        ] {
+            for name in table {
+                assert!(
+                    known.contains_key(name) || description(name).is_some() && name.contains('-'),
+                    "{label}: `{name}` is not a property"
+                );
+            }
+        }
+    }
+
+    fn property_names() -> Vec<(&'static str, &'static Property)> {
+        tables().properties.iter().map(|(k, v)| (*k, v)).collect()
+    }
 }

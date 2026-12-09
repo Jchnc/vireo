@@ -24,6 +24,7 @@ vireo-cli.workspace = true
 vireo-dap.workspace = true
 vireo-editor-core.workspace = true
 vireo-editor-view.workspace = true
+vireo-emmet.workspace = true
 vireo-explain.workspace = true
 vireo-extensions.workspace = true
 vireo-format.workspace = true

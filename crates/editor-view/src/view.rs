@@ -22,15 +22,16 @@ use vireo_ui::menu::ContextMenuExt as _;
 
 use crate::accents::{self, AccentTag};
 use crate::actions::{
-    AddCursorAbove, AddCursorBelow, CodeActions, CollapseSelections, ColumnSelectDown,
-    ColumnSelectLeft, ColumnSelectRight, ColumnSelectUp, Copy, Cut, DeleteLines, DeleteWordLeft,
-    DeleteWordRight, DuplicateLines, End, Find, FindReferences, FindReplace, FormatDocument,
-    FormatSelection, GoToDefinition, Home, JumpToBracket, MoveDown, MoveLeft, MoveLinesDown,
-    MoveLinesUp, MoveRight, MoveToEnd, MoveToStart, MoveUp, MoveWordLeft, MoveWordRight, Newline,
-    Outdent, PageDown, PageUp, Paste, PastePlain, Redo, RenameSymbol, SelectAll, SelectDown,
-    SelectEnd, SelectHome, SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp,
-    SelectRight, SelectToEnd, SelectToStart, SelectUp, SelectWordLeft, SelectWordRight,
-    ShowCompletions, ShowInlineSuggestion, Tab, Undo,
+    AddCursorAbove, AddCursorBelow, BalanceInward, BalanceOutward, CodeActions, CollapseSelections,
+    ColumnSelectDown, ColumnSelectLeft, ColumnSelectRight, ColumnSelectUp, Copy, Cut, DeleteLines,
+    DeleteWordLeft, DeleteWordRight, DuplicateLines, End, ExpandAbbreviation, Find, FindReferences,
+    FindReplace, FormatDocument, FormatSelection, GoToDefinition, GoToMatchingPair, Home,
+    JumpToBracket, MoveDown, MoveLeft, MoveLinesDown, MoveLinesUp, MoveRight, MoveToEnd,
+    MoveToStart, MoveUp, MoveWordLeft, MoveWordRight, Newline, Outdent, PageDown, PageUp, Paste,
+    PastePlain, Redo, RemoveTag, RenameSymbol, SelectAll, SelectDown, SelectEnd, SelectHome,
+    SelectLeft, SelectNextOccurrence, SelectPageDown, SelectPageUp, SelectRight, SelectToEnd,
+    SelectToStart, SelectUp, SelectWordLeft, SelectWordRight, ShowCompletions,
+    ShowInlineSuggestion, Tab, Undo, WrapWithAbbreviation,
 };
 use crate::appearance::Appearance;
 use crate::blame::{BlameCommit, InlineBlame, blame_keys};
@@ -267,6 +268,13 @@ pub enum EditorEvent {
         start: usize,
         /// Byte offset where it ends.
         end: usize,
+    },
+    /// The user asked to wrap `range`, the selection or the element or line the cursor is in,
+    /// in an abbreviation; the window asks which, and answers with
+    /// [`EditorView::wrap_with_abbreviation`].
+    EmmetWrapRequested {
+        /// The text to wrap, as byte offsets.
+        range: Range<usize>,
     },
     /// The entry `index` of the list of [`EditorView::show_code_actions`] was chosen.
     CodeActionChosen {
@@ -2104,6 +2112,7 @@ fn completion_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Statefu
             cx.stop_propagation();
         } else if this.accept_suggestion(window, cx)
             || this.step_snippet(true, window, cx)
+            || this.expand_emmet(vireo_emmet::Ask::Tab, window, cx)
             || this.enter_widget(true, window, cx)
         {
             cx.stop_propagation();
@@ -2162,6 +2171,21 @@ fn find_keys(root: Stateful<Div>, cx: &mut Context<EditorView>) -> Stateful<Div>
     .on_action(cx.listener(EditorView::find_previous))
     .on_action(cx.listener(|this, _: &JumpToBracket, window, cx| {
         this.apply(window, cx, Editor::jump_to_bracket);
+    }))
+    .on_action(cx.listener(|this, _: &ExpandAbbreviation, window, cx| {
+        this.dismiss_popups(cx);
+        this.expand_emmet(vireo_emmet::Ask::Command, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &WrapWithAbbreviation, _, cx| this.request_emmet_wrap(cx)))
+    .on_action(cx.listener(|this, _: &BalanceOutward, window, cx| {
+        this.balance_tags(true, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &BalanceInward, window, cx| {
+        this.balance_tags(false, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &RemoveTag, window, cx| this.remove_tag(window, cx)))
+    .on_action(cx.listener(|this, _: &GoToMatchingPair, window, cx| {
+        this.go_to_matching_tag(window, cx);
     }))
 }
 

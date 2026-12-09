@@ -212,6 +212,15 @@ fn code_commands() -> Vec<Command> {
         command!("Format Selection", editor::FormatSelection),
         command!("Paste Plain", editor::PastePlain),
         command!("Quick Fix…", editor::CodeActions),
+        command!("Emmet: Expand Abbreviation", editor::ExpandAbbreviation),
+        command!(
+            "Emmet: Wrap with Abbreviation…",
+            editor::WrapWithAbbreviation
+        ),
+        command!("Emmet: Balance Outward", editor::BalanceOutward),
+        command!("Emmet: Balance Inward", editor::BalanceInward),
+        command!("Emmet: Go to Matching Pair", editor::GoToMatchingPair),
+        command!("Emmet: Remove Tag", editor::RemoveTag),
         command!("Find…", editor::Find),
         command!("Replace…", editor::FindReplace),
     ]

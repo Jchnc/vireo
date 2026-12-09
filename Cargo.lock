@@ -11310,12 +11310,20 @@ dependencies = [
  "tracing",
  "unicode-width",
  "vireo-editor-core",
+ "vireo-emmet",
  "vireo-language",
  "vireo-links",
  "vireo-markdown",
  "vireo-search",
  "vireo-theme",
  "vireo-ui",
+]
+
+[[package]]
+name = "vireo-emmet"
+version = "1.2.0"
+dependencies = [
+ "vireo-language",
 ]
 
 [[package]]
@@ -11740,6 +11748,7 @@ dependencies = [
  "vireo-dap",
  "vireo-editor-core",
  "vireo-editor-view",
+ "vireo-emmet",
  "vireo-explain",
  "vireo-extensions",
  "vireo-format",

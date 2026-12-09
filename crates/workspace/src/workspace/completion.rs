@@ -56,6 +56,7 @@ fn completion_kind(kind: Option<CompletionItemKind>) -> CompletionKind {
         ) => CompletionKind::Type,
         Some(CompletionItemKind::MODULE) => CompletionKind::Module,
         Some(CompletionItemKind::FIELD | CompletionItemKind::PROPERTY) => CompletionKind::Property,
+        Some(CompletionItemKind::COLOR) => CompletionKind::Color,
         Some(CompletionItemKind::VARIABLE) => CompletionKind::Variable,
         Some(
             CompletionItemKind::CONSTANT
@@ -219,7 +220,8 @@ impl Request<'_> {
 fn web_kind(kind: web::Kind) -> CompletionKind {
     match kind {
         web::Kind::Property | web::Kind::Attribute => CompletionKind::Property,
-        web::Kind::Value | web::Kind::Color | web::Kind::Unit => CompletionKind::Constant,
+        web::Kind::Color => CompletionKind::Color,
+        web::Kind::Value | web::Kind::Unit => CompletionKind::Constant,
         web::Kind::Function | web::Kind::Mixin => CompletionKind::Function,
         web::Kind::Keyword => CompletionKind::Keyword,
         web::Kind::Selector | web::Kind::Tag => CompletionKind::Type,
@@ -244,7 +246,7 @@ impl Request<'_> {
             additional_edits: Vec::new(),
             filter_text: suggestion.label.clone(),
             label: suggestion.label,
-            documentation: None,
+            documentation: suggestion.documentation.map(CompletionDocs::Markdown),
             kind: web_kind(suggestion.kind),
             insert_text,
             replace: suggestion.replace,
@@ -717,6 +719,21 @@ mod tests {
         assert_eq!(display.insert_text, "display: ;");
         assert_eq!(display.stops[0].ranges[0], 9..9);
         assert_eq!(display.replace, 4..8);
+    }
+
+    #[test]
+    fn a_property_is_listed_with_what_it_does_and_the_names_of_colors_as_colors() {
+        let items = listed(Dialect::Css, "a { disp| }", &[]);
+        let display = items.iter().find(|item| item.label == "display").unwrap();
+        let docs = display.documentation.as_ref().unwrap().text();
+        assert!(
+            docs.starts_with("How the box takes part in layout"),
+            "{docs}"
+        );
+        let items = listed(Dialect::Css, "a { color: re| }", &[]);
+        let red = items.iter().find(|item| item.label == "red").unwrap();
+        assert_eq!(red.kind, CompletionKind::Color);
+        assert!(red.documentation.is_none());
     }
 
     #[test]

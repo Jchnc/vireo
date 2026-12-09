@@ -58,6 +58,8 @@ pub struct Settings {
     pub update: UpdateSettings,
     /// Finding and updating extensions in registries.
     pub gallery: GallerySettings,
+    /// Abbreviations that expand into markup and style rules.
+    pub emmet: EmmetSettings,
     /// How the HTTP client sends requests.
     pub requests: RequestSettings,
     /// Which folders may run their own code.
@@ -764,6 +766,53 @@ impl Default for GallerySettings {
         Self {
             registries: String::new(),
             check_updates: true,
+        }
+    }
+}
+
+/// Abbreviations that expand into markup and style rules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EmmetSettings {
+    /// Offer abbreviations in the completion list and expand them.
+    pub enabled: bool,
+    /// Expand the abbreviation before the cursor when Tab is pressed.
+    pub trigger_on_tab: bool,
+    /// Languages read as a syntax besides the ones that are known, each written
+    /// `language=syntax`, such as `Handlebars=html`. The syntax is one of `html`, `xml`,
+    /// `jsx`, `css`, `scss`, `sass` or `less`; the language is named as in the status bar.
+    pub languages: Vec<String>,
+}
+
+impl Default for EmmetSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trigger_on_tab: true,
+            languages: Vec::new(),
+        }
+    }
+}
+
+impl EmmetSettings {
+    /// The settings as the engine reads them. A language written in a way that is not
+    /// understood is left out.
+    #[must_use]
+    pub fn config(&self) -> vireo_emmet::Config {
+        let languages = self
+            .languages
+            .iter()
+            .filter_map(|entry| {
+                let (language, syntax) = entry.split_once('=')?;
+                let syntax = vireo_emmet::Syntax::from_name(syntax.trim())?;
+                let language = language.trim();
+                (!language.is_empty()).then(|| (language.to_owned(), syntax))
+            })
+            .collect();
+        vireo_emmet::Config {
+            enabled: self.enabled,
+            trigger_on_tab: self.trigger_on_tab,
+            languages,
         }
     }
 }
@@ -1560,6 +1609,26 @@ mod tests {
         ] {
             assert!(rejected(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn emmet_is_on_and_reads_the_languages_it_is_given() {
+        let defaults = Settings::default().emmet.config();
+        assert!(defaults.enabled && defaults.trigger_on_tab && defaults.languages.is_empty());
+        let parsed = Settings::parse(
+            r#"{ "emmet": { "trigger_on_tab": false,
+                 "languages": ["Handlebars = html", "Broken", "Nothing=nope", "=css", "Pug=XML"] } }"#,
+        )
+        .expect("valid");
+        let config = parsed.emmet.config();
+        assert!(config.enabled && !config.trigger_on_tab);
+        assert_eq!(
+            config.languages,
+            [
+                ("Handlebars".to_owned(), vireo_emmet::Syntax::Html),
+                ("Pug".to_owned(), vireo_emmet::Syntax::Xml)
+            ]
+        );
     }
 
     #[test]

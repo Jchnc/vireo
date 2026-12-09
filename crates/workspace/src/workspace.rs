@@ -20,6 +20,7 @@ mod dnd;
 mod documents;
 mod editor_area;
 mod editor_menu;
+mod emmet;
 mod empty_space;
 mod env_values;
 mod exchange;
@@ -654,6 +655,7 @@ impl Workspace {
             EditorEvent::CodeActionsRequested { start, end } => {
                 self.lsp_code_actions(editor, start..end, window, cx);
             }
+            EditorEvent::EmmetWrapRequested { range } => self.emmet_wrap(editor, range, window, cx),
             EditorEvent::CodeActionChosen { index } => {
                 self.code_action_chosen(editor, index, window, cx);
             }
@@ -663,16 +665,10 @@ impl Workspace {
             EditorEvent::InlineSuggestionRequested
             | EditorEvent::CodeLensClicked { .. }
             | EditorEvent::BlockClicked { .. } => {}
-            EditorEvent::BlameRequested => self.load_blame(editor, cx),
-            EditorEvent::CommitDetailsRequested { id } => {
-                Self::load_commit_details(editor, id, cx);
-            }
-            EditorEvent::CommitChangesRequested { commit } => {
-                self.open_blame_commit(editor, &commit, window, cx);
-            }
-            EditorEvent::StageHunks { version, rows } => {
-                self.stage_hunks(editor, version, rows, window, cx);
-            }
+            event @ (EditorEvent::BlameRequested
+            | EditorEvent::CommitDetailsRequested { .. }
+            | EditorEvent::CommitChangesRequested { .. }
+            | EditorEvent::StageHunks { .. }) => self.git_event(editor, event, window, cx),
             EditorEvent::ChangesRequested => self.show_changes_of(editor, window, cx),
             EditorEvent::HistoryRequested => Self::show_history_of(editor, window, cx),
             EditorEvent::ScratchRequested => self.add_scratch_here(editor, window, cx),
@@ -691,6 +687,29 @@ impl Workspace {
             EditorEvent::RunRequested { runnable, action } => {
                 self.run_requested(editor, runnable, action, window, cx);
             }
+        }
+    }
+
+    /// Handles what an editor asks of the repository: blame, commit details and staging.
+    fn git_event(
+        &mut self,
+        editor: &Entity<EditorView>,
+        event: EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EditorEvent::BlameRequested => self.load_blame(editor, cx),
+            EditorEvent::CommitDetailsRequested { id } => {
+                Self::load_commit_details(editor, id, cx);
+            }
+            EditorEvent::CommitChangesRequested { commit } => {
+                self.open_blame_commit(editor, &commit, window, cx);
+            }
+            EditorEvent::StageHunks { version, rows } => {
+                self.stage_hunks(editor, version, rows, window, cx);
+            }
+            _ => {}
         }
     }
 

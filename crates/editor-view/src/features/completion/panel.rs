@@ -13,6 +13,7 @@ use vireo_ui::gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, anchored, div, point, px,
 };
 use vireo_ui::overlay::overlay;
+use vireo_ui::swatch;
 use vireo_ui::{OnLink, popup_scrollbar};
 
 use super::layout::PanelPlace;
@@ -70,7 +71,7 @@ fn docs_blocks(docs: &CompletionDocs) -> Option<Vec<Block>> {
 /// snippet, the text it inserts, with its places to type holding their
 /// default text.
 fn headline(item: &Completion) -> String {
-    if item.kind == CompletionKind::Snippet {
+    if matches!(item.kind, CompletionKind::Snippet | CompletionKind::Emmet) {
         item.insert_text.trim_end().to_owned()
     } else {
         signature(item)
@@ -120,10 +121,12 @@ impl CompletionKind {
             Self::Type => "Type",
             Self::Variable => "Variable",
             Self::Constant => "Constant",
+            Self::Color => "Color",
             Self::Keyword => "Keyword",
             Self::Module => "Module",
             Self::Property => "Property",
             Self::Snippet => "Snippet",
+            Self::Emmet => "Emmet abbreviation",
             Self::File => "File",
             Self::Line => "Line",
             Self::Action => "Code action",
@@ -138,10 +141,12 @@ impl CompletionKind {
             Self::Type => IconName::Boxes,
             Self::Variable => IconName::Variable,
             Self::Constant => IconName::Hash,
+            Self::Color => IconName::Palette,
             Self::Keyword => IconName::Code,
             Self::Module => IconName::Package,
             Self::Property => IconName::Wrench,
             Self::Snippet => IconName::TextCursorInput,
+            Self::Emmet => IconName::Zap,
             Self::File => IconName::FileText,
             Self::Line => IconName::TextAlignStart,
             Self::Action => IconName::Lightbulb,
@@ -169,6 +174,7 @@ impl EditorView {
             .map(|language| language.name().to_lowercase());
         let content = content(item, language.as_deref());
         let (kind, copied) = (item.kind, headline(item));
+        let swatch = super::swatch_of(item);
         let scroll = menu.panel_scroll.clone();
         let muted = cx.theme().muted_foreground;
 
@@ -197,21 +203,25 @@ impl EditorView {
                     .gap(zoomed(6.0))
                     .text_size(zoomed(11.5))
                     .text_color(muted)
-                    .child(
-                        Icon::new(kind.icon())
+                    .child(match swatch {
+                        Some(color) => swatch::dot_in(13.0, 9.0, color).into_any_element(),
+                        None => Icon::new(kind.icon())
                             .with_size(zoomed(13.0))
-                            .text_color(tint.unwrap_or(muted)),
-                    )
+                            .text_color(tint.unwrap_or(muted))
+                            .into_any_element(),
+                    })
                     .child(kind.label()),
             )
             .child(
                 IconButton::new("completion-copy", IconName::Copy)
                     .row()
-                    .tooltip(if kind == CompletionKind::Snippet {
-                        "Copy snippet"
-                    } else {
-                        "Copy signature"
-                    })
+                    .tooltip(
+                        if matches!(kind, CompletionKind::Snippet | CompletionKind::Emmet) {
+                            "Copy snippet"
+                        } else {
+                            "Copy signature"
+                        },
+                    )
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     }),
