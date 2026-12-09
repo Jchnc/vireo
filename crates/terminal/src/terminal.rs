@@ -115,6 +115,9 @@ pub struct Terminal {
     backend: Backend,
     /// Lines of history, kept to rebuild the configuration when it changes.
     scrollback: usize,
+    /// Whether growing the screen brings lines of the history back into it; see
+    /// [`Config::pull_history_on_grow`].
+    pulls_history: bool,
     /// Where the commands of the shell are, when it has integration.
     tracker: Arc<Mutex<Tracker>>,
 }
@@ -139,7 +142,17 @@ impl Terminal {
 
         let shared = Arc::new(Shared::new(Box::new(on_event), window_size));
         let scrollback = options.scrollback;
-        let term = new_term(scrollback, options.cursor, columns, rows, &shared);
+        // The pseudoconsole of Windows repaints the screen from the top whenever it is resized,
+        // over the lines that would have come back from the history.
+        let pulls_history = !cfg!(windows);
+        let term = new_term(
+            scrollback,
+            options.cursor,
+            pulls_history,
+            columns,
+            rows,
+            &shared,
+        );
         let tracker = Arc::<Mutex<Tracker>>::default();
         let (sender, thread) = start_shell(options, window_size, &term, &shared, &tracker)?;
 
@@ -151,6 +164,7 @@ impl Terminal {
                 thread: Some(thread),
             },
             scrollback,
+            pulls_history,
             tracker,
         })
     }
@@ -217,7 +231,7 @@ impl Terminal {
         let callback: Callback = Box::new(on_event);
         let shared = Arc::new(Shared::new(callback, window_size));
         let scrollback = TerminalOptions::default().scrollback;
-        let term = new_term(scrollback, CursorShape::Block, columns, rows, &shared);
+        let term = new_term(scrollback, CursorShape::Block, true, columns, rows, &shared);
         let tracker = Arc::<Mutex<Tracker>>::default();
         Self {
             term,
@@ -226,6 +240,7 @@ impl Terminal {
                 stream: Stream::new(Arc::clone(&tracker)),
             },
             scrollback,
+            pulls_history: true,
             tracker,
         }
     }
@@ -250,7 +265,7 @@ impl Terminal {
         let shared = Arc::new(Shared::new(Box::new(on_event), window_size));
         shared.set_link(Arc::clone(&program));
         let scrollback = options.scrollback;
-        let term = new_term(scrollback, options.cursor, columns, rows, &shared);
+        let term = new_term(scrollback, options.cursor, true, columns, rows, &shared);
         let tracker = Arc::<Mutex<Tracker>>::default();
         let feeder = Feeder {
             term: Arc::clone(&term),
@@ -262,6 +277,7 @@ impl Terminal {
             shared,
             backend: Backend::Linked { program },
             scrollback,
+            pulls_history: true,
             tracker,
         };
         (terminal, feeder)
@@ -365,12 +381,21 @@ impl Terminal {
             // The lines of the shell are not in reach while a program has the whole screen.
             tracker.reset();
         }
+        if reflows && tracker.is_integrated() && size.lines != term.screen_lines() {
+            // The height alone moves no line, so the marks stay where they are; the lines are
+            // matched from the bottom, which needs the same number of them before and after.
+            let columns = term.columns();
+            term.resize(Size {
+                columns,
+                lines: size.lines,
+            });
+        }
         let before =
             (reflows && tracker.is_integrated()).then(|| blocks::LineStarts::of(term.grid()));
         term.resize(size);
         if let Some(before) = before {
             let grid = term.grid();
-            tracker.reflow(&before, &blocks::LineStarts::of(grid), grid.dropped_lines());
+            tracker.reflow(&before, &blocks::LineStarts::of(grid));
         }
     }
 
@@ -680,7 +705,7 @@ impl Terminal {
     pub fn set_cursor_shape(&self, cursor: CursorShape) {
         self.term
             .lock()
-            .set_options(config(self.scrollback, cursor));
+            .set_options(config(self.scrollback, cursor, self.pulls_history));
     }
 
     /// The selected text, or `None` when nothing is selected.
@@ -757,13 +782,14 @@ fn integrate(options: &TerminalOptions, args: &[String]) -> Option<integration::
     )
 }
 
-fn config(scrollback: usize, cursor: CursorShape) -> Config {
+fn config(scrollback: usize, cursor: CursorShape, pull_history_on_grow: bool) -> Config {
     Config {
         scrolling_history: scrollback.min(MAX_SCROLLBACK),
         default_cursor_style: CursorStyle {
             shape: cursor.to_vte(),
             blinking: false,
         },
+        pull_history_on_grow,
         ..Config::default()
     }
 }
@@ -771,11 +797,12 @@ fn config(scrollback: usize, cursor: CursorShape) -> Config {
 fn new_term(
     scrollback: usize,
     cursor: CursorShape,
+    pull_history_on_grow: bool,
     columns: u16,
     rows: u16,
     shared: &Arc<Shared>,
 ) -> Arc<FairMutex<Term<Proxy>>> {
-    let config = config(scrollback, cursor);
+    let config = config(scrollback, cursor, pull_history_on_grow);
     let size = Size {
         columns: usize::from(columns),
         lines: usize::from(rows),
@@ -1437,11 +1464,74 @@ mod tests {
         assert_eq!(shape(&terminal), CursorShape::Underline);
     }
 
+    /// A terminal that keeps `history` lines and does not bring them back when it grows, as one
+    /// of a pseudoconsole does.
+    fn anchored(history: usize, rows: u16) -> Terminal {
+        let terminal = Terminal::headless(12, rows);
+        terminal
+            .term
+            .lock()
+            .set_options(config(history, CursorShape::Block, false));
+        terminal
+    }
+
+    /// Every line from the oldest kept, and how many lines left before it.
+    fn lines_and_dropped(terminal: &Terminal) -> (Vec<String>, usize) {
+        let lines = terminal
+            .cell_lines()
+            .iter()
+            .map(|line| line.text().to_owned())
+            .collect();
+        (lines, terminal.term.lock().grid().dropped_lines())
+    }
+
+    #[test]
+    fn a_terminal_that_does_not_pull_history_keeps_its_lines_when_it_grows() {
+        for history in [100, 8] {
+            let terminal = anchored(history, 4);
+            let mut input = String::new();
+            for line in 0..30 {
+                let _ = write!(input, "line{line}\r\n");
+            }
+            terminal.feed(input.as_bytes());
+            let (before, dropped) = lines_and_dropped(&terminal);
+            let cursor = terminal.term.lock().grid().cursor.point.line.0;
+
+            for rows in [5, 9, 40] {
+                terminal.resize(12, rows, 8, 16);
+                let (after, now_dropped) = lines_and_dropped(&terminal);
+
+                assert_eq!(now_dropped, dropped, "history {history}, {rows} rows");
+                assert_eq!(
+                    after[..before.len()],
+                    before[..],
+                    "history {history}, {rows} rows"
+                );
+                assert!(after[before.len()..].iter().all(String::is_empty));
+                assert_eq!(terminal.term.lock().grid().cursor.point.line.0, cursor);
+            }
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_pulls_history_shows_the_lines_that_come_back() {
+        let terminal = Terminal::headless(12, 4);
+        let mut input = String::new();
+        for line in 0..30 {
+            let _ = write!(input, "line{line}\r\n");
+        }
+        terminal.feed(input.as_bytes());
+
+        terminal.resize(12, 9, 8, 16);
+
+        let top = terminal.viewport_line(0).expect("the first line");
+        assert_eq!(top.text(), "line22");
+    }
     #[test]
     fn history_is_capped() {
-        assert_eq!(config(7, CursorShape::Block).scrolling_history, 7);
+        assert_eq!(config(7, CursorShape::Block, true).scrolling_history, 7);
         assert_eq!(
-            config(usize::MAX, CursorShape::Block).scrolling_history,
+            config(usize::MAX, CursorShape::Block, true).scrolling_history,
             MAX_SCROLLBACK
         );
     }

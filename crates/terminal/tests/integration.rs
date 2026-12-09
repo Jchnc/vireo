@@ -217,3 +217,100 @@ fn bash_prints_its_marks_with_the_exit_codes_and_the_folder() {
     assert_eq!(blocks.items[2].state, BlockState::Empty);
     assert_eq!(shell.output(&blocks.items[3]), "after");
 }
+
+impl Shell {
+    /// Waits until what is on the screen stops changing, as after a resize, when the pseudoconsole
+    /// draws the screen again.
+    fn settle(&self) {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut stable = 0;
+        let mut last = self.terminal.cell_lines().len();
+        let mut text = self.terminal.snapshot().text();
+        while stable < 5 {
+            assert!(Instant::now() < deadline, "the screen never settled");
+            std::thread::sleep(Duration::from_millis(100));
+            let now = self.terminal.snapshot().text();
+            let lines = self.terminal.cell_lines().len();
+            stable = if now == text && lines == last {
+                stable + 1
+            } else {
+                0
+            };
+            (text, last) = (now, lines);
+        }
+    }
+}
+
+#[test]
+fn powershell_blocks_stay_on_their_commands_when_the_terminal_is_resized() {
+    let Some(program) = powershell() else {
+        eprintln!("skipped: no PowerShell on this machine");
+        return;
+    };
+    let shell = start(
+        program,
+        &["-NoLogo", "-NoProfile"],
+        PromptStyle::Minimal,
+        &[],
+    );
+    shell.terminal.resize(80, 12, 8, 16);
+    shell.ready();
+    shell.run("Write-Output one", 0);
+    shell.run("Write-Output two; Write-Output three", 1);
+    shell.run("Get-Item .\\missing-file-zz", 2);
+    shell.terminal.write(b"Start-Sleep 30\r");
+    shell.wait("the sleep to run", |blocks| {
+        blocks
+            .items
+            .last()
+            .is_some_and(|block| matches!(block.state, BlockState::Running { .. }))
+    });
+
+    // The screen gets taller and shorter, which the pseudoconsole answers by drawing it again
+    // from the top; the lines it draws over must be those it has, not ones that came back from
+    // the history.
+    for rows in [40, 8, 30, 12] {
+        shell.terminal.resize(80, rows, 8, 16);
+        shell.settle();
+        let blocks = shell
+            .terminal
+            .blocks()
+            .unwrap_or_else(|| panic!("no blocks at {rows} rows"));
+        let commands: Vec<_> = blocks
+            .items
+            .iter()
+            .map(|block| block.command.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "Write-Output one",
+                "Write-Output two; Write-Output three",
+                "Get-Item .\\missing-file-zz",
+                "Start-Sleep 30"
+            ],
+            "at {rows} rows"
+        );
+        for block in &blocks.items {
+            let prompt = shell.terminal.row_text(block.start).expect("a prompt row");
+            let typed = prompt.text().trim_start_matches('\u{203a}').trim();
+            assert_eq!(Some(typed), block.command.as_deref(), "at {rows} rows");
+        }
+        assert!(matches!(blocks.items[3].state, BlockState::Running { .. }));
+    }
+
+    // The width changes what the pseudoconsole draws, which no longer matches the lines the
+    // terminal has: the blocks are as they were or gone, and never out of place.
+    for columns in [50, 120, 30, 80] {
+        shell.terminal.resize(columns, 12, 8, 16);
+        shell.settle();
+        if let Some(blocks) = shell.terminal.blocks() {
+            let mut after = 0;
+            for block in &blocks.items {
+                assert!(after <= block.start && block.start <= block.output_start);
+                assert!(block.output_start <= block.end && block.end <= blocks.end);
+                after = block.end;
+            }
+        }
+    }
+}

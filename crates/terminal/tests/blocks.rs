@@ -326,3 +326,236 @@ fn rows_are_read_and_selected_by_their_place_in_the_history() {
     assert_eq!(terminal.text_of_rows(10, 13), "row 10\nrow 11\nrow 12");
     assert_eq!(terminal.text_of_rows(5, 5), "");
 }
+
+/// A command with `lines` lines of output, each `width` characters long at most, that has not
+/// ended: what a shell prints up to a long run.
+fn running(n: usize, lines: usize, width: usize) -> String {
+    let text = format!("cmd{n}");
+    format!(
+        "{text}\r\n{}{}{}",
+        mark("133;C"),
+        mark(&format!("633;E;{text}")),
+        output_lines(n, lines, width)
+    )
+}
+
+/// The end of what [`running`] started.
+fn ended(code: i32) -> String {
+    mark(&format!("133;D;{code}"))
+}
+
+/// Lines that name their command and their place, padded to `width`: the first, `n3-l0`, is
+/// what tells a block's output from the others.
+fn output_lines(n: usize, lines: usize, width: usize) -> String {
+    let mut out = String::new();
+    for line in 0..lines {
+        let text = format!("n{n}-l{line}");
+        let _ = write!(out, "{text:x<width$}\r\n", width = width.max(text.len()));
+    }
+    out
+}
+
+fn finished(n: usize, lines: usize, width: usize) -> String {
+    format!("{}{}", running(n, lines, width), ended(0))
+}
+
+fn total_rows(terminal: &Terminal) -> usize {
+    terminal.cell_lines().len()
+}
+
+/// What has to hold for the blocks of whatever the shell printed and however the terminal was
+/// resized: they are in order and on the lines, each is at its own prompt, and its output is
+/// its own.
+fn assert_blocks_hold(terminal: &Terminal, blocks: &Blocks) {
+    let total = total_rows(terminal);
+    assert!(blocks.end <= total, "{blocks:#?}");
+    let mut after = 0;
+    for block in &blocks.items {
+        assert!(
+            after <= block.start
+                && block.start <= block.output_start
+                && block.output_start <= block.end,
+            "{blocks:#?}"
+        );
+        assert!(block.end <= blocks.end, "{blocks:#?}");
+        if let Some(input) = block.input {
+            assert!(input.row >= block.start && input.row < blocks.end);
+        }
+        after = block.end;
+
+        let prompt = terminal.row_text(block.start).expect("the prompt row");
+        assert!(prompt.text().starts_with('\u{203a}'), "{:?}", prompt.text());
+        if let Some(command) = &block.command {
+            let typed = prompt.text().trim_start_matches('\u{203a}').trim_start();
+            assert!(
+                typed.starts_with(command.as_str()),
+                "{command:?} at {typed:?}"
+            );
+            let n = command.trim_start_matches("cmd");
+            let first = output_of(terminal, block);
+            if !first.is_empty() {
+                assert_eq!(
+                    first.lines().next().map(|line| line.trim_end_matches('x')),
+                    Some(format!("n{n}-l0").as_str()),
+                    "{blocks:#?}"
+                );
+            }
+        }
+    }
+}
+
+fn shown(terminal: &Terminal) -> Vec<(String, usize, usize)> {
+    blocks_of(terminal)
+        .items
+        .iter()
+        .map(|block| {
+            (
+                block.command.clone().unwrap_or_default(),
+                block.start,
+                block.end - block.output_start,
+            )
+        })
+        .collect()
+}
+
+/// A terminal with `commands` finished commands of `lines` lines of output each, then one that
+/// runs, and the prompt of none.
+fn busy(rows: u16, commands: usize, lines: usize) -> Terminal {
+    let terminal = Terminal::headless(40, rows);
+    for n in 0..commands {
+        terminal.feed(prompt("/work").as_bytes());
+        terminal.feed(finished(n, lines, 8).as_bytes());
+    }
+    terminal.feed(prompt("/work").as_bytes());
+    terminal.feed(running(commands, 2, 8).as_bytes());
+    terminal
+}
+
+#[test]
+fn blocks_stay_on_their_lines_when_the_screen_grows_and_shrinks() {
+    // Some history, as when the panel is small, and a command that runs.
+    let terminal = busy(6, 4, 3);
+    let before = shown(&terminal);
+    assert_eq!(before.len(), 5);
+
+    for rows in [30, 7, 6, 5, 12, 60, 3, 6] {
+        terminal.resize(40, rows, 8, 16);
+        assert_eq!(shown(&terminal), before, "after {rows} rows");
+        assert_blocks_hold(&terminal, &blocks_of(&terminal));
+    }
+
+    // The command that runs goes on from where it was.
+    terminal.feed(output_lines(4, 1, 8).replace("l0", "l2").as_bytes());
+    terminal.feed(ended(0).as_bytes());
+    terminal.feed(prompt("/work").as_bytes());
+    let blocks = blocks_of(&terminal);
+    assert_eq!(blocks.items.len(), 6);
+    assert_eq!(state_of(&blocks.items[4]), "finished Some(0)");
+    assert_blocks_hold(&terminal, &blocks);
+}
+
+#[test]
+fn blocks_follow_the_lines_when_the_columns_change_with_a_command_running() {
+    // Output long enough to be in the history, with lines that wrap at 20 columns but not at 40.
+    let terminal = Terminal::headless(40, 6);
+    for n in 0..3 {
+        terminal.feed(prompt("/work").as_bytes());
+        terminal.feed(finished(n, 12, 30).as_bytes());
+    }
+    terminal.feed(prompt("/work").as_bytes());
+    terminal.feed(running(3, 4, 30).as_bytes());
+    let before = blocks_of(&terminal);
+    assert_eq!(before.items.len(), 4);
+
+    for (columns, rows) in [(20, 6), (12, 9), (40, 6), (90, 4), (25, 40), (40, 6)] {
+        terminal.resize(columns, rows, 8, 16);
+        let blocks = blocks_of(&terminal);
+        assert_eq!(blocks.items.len(), 4, "{columns}x{rows}");
+        assert_blocks_hold(&terminal, &blocks);
+        assert_eq!(state_of(&blocks.items[3]), "running", "{columns}x{rows}");
+    }
+    assert_eq!(shown(&terminal).len(), 4);
+}
+
+#[test]
+fn blocks_that_were_drawn_over_are_left_out_instead_of_being_shown_in_the_wrong_place() {
+    // A program that draws the screen again from its top, over the lines the blocks stood on, as
+    // a pseudoconsole does when it is resized: the marks it does not know of are lost, and what
+    // the blocks say is not what is there.
+    let terminal = busy(20, 3, 2);
+    assert_eq!(blocks_of(&terminal).items.len(), 4);
+    terminal.feed(b"\x1b[H\x1b[J");
+
+    assert_eq!(terminal.blocks(), None);
+
+    // The next prompt is where it is and is a block again.
+    terminal.feed(prompt("/work").as_bytes());
+    let blocks = blocks_of(&terminal);
+    assert_eq!(blocks.items.len(), 1);
+    assert_eq!(state_of(&blocks.items[0]), "prompt");
+    assert_blocks_hold(&terminal, &blocks);
+
+    // The same when the first thing seen after is the prompt, drawn above the blocks.
+    let terminal = busy(20, 3, 2);
+    terminal.feed(b"\x1b[H\x1b[J");
+    terminal.feed(prompt("/work").as_bytes());
+    let blocks = blocks_of(&terminal);
+    assert_eq!(blocks.items.len(), 1);
+    assert_blocks_hold(&terminal, &blocks);
+}
+
+/// A sequence of numbers that is the same every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u16) -> u16 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        u16::try_from(self.0 % u64::from(sides)).expect("below the sides")
+    }
+}
+
+#[test]
+fn blocks_hold_through_any_run_of_commands_and_resizes() {
+    for seed in 1..=24u64 {
+        let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let terminal = Terminal::headless(30 + dice.roll(30), 4 + dice.roll(20));
+        let mut next = 0;
+        let mut runs = false;
+        for step in 0..60 {
+            match dice.roll(5) {
+                0..=1 if runs => {
+                    terminal.feed(ended(0).as_bytes());
+                    runs = false;
+                }
+                0..=2 => {
+                    if runs {
+                        terminal.feed(ended(1).as_bytes());
+                    }
+                    terminal.feed(prompt("/work").as_bytes());
+                    let (lines, width) =
+                        (usize::from(dice.roll(25)), 5 + usize::from(dice.roll(50)));
+                    if dice.roll(3) == 0 {
+                        terminal.feed(running(next, lines, width).as_bytes());
+                        runs = true;
+                    } else {
+                        terminal.feed(finished(next, lines, width).as_bytes());
+                        runs = false;
+                    }
+                    next += 1;
+                }
+                _ => {
+                    let columns = 10 + dice.roll(70);
+                    let rows = 3 + dice.roll(40);
+                    terminal.resize(columns, rows, 8, 16);
+                }
+            }
+            if let Some(blocks) = terminal.blocks() {
+                assert_blocks_hold(&terminal, &blocks);
+            } else {
+                assert!(next == 0, "seed {seed} step {step}: blocks went away");
+            }
+        }
+    }
+}
