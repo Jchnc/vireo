@@ -8,6 +8,7 @@
 > - parameters and arguments of mixins that are separated by `;`, take several values each,
 >   and are written alike in a call and in a definition, which is why a mixin can be defined
 >   inside a rule;
+> - calls of mixins (`#ns > .mixin();`, `.mixin;`) outside any rule, which only a block read;
 > - guards (`when (default())`, `when (@mode = dark)`, `and`, `not`) on mixins and on rules,
 >   which the scanner no longer takes for a tag that follows the selectors;
 > - detached rulesets (`@frame: { ... };`) and calls of them (`@frame();`);
