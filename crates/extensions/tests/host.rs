@@ -542,13 +542,21 @@ impl Collector {
 fn a_slow_main_script_does_not_block_the_caller() {
     let root = TempDir::new().unwrap();
     let (host, collector) = host(Limits {
-        time_budget: Duration::from_secs(1),
+        time_budget: Duration::from_secs(3),
         ..Limits::default()
     });
     let ext = make(root.path(), "acme.slowmain", "", "while true do end");
-    let started = Instant::now();
     host.activate(&ext).unwrap();
-    assert!(started.elapsed() < Duration::from_millis(500));
+    // The caller was let go while the script was still running: its failure, which only the end
+    // of its time budget brings, was not there yet. How long it took to start the thread and the
+    // VM does not matter, which is why this is no limit on the time `activate` took.
+    assert!(
+        !collector
+            .requests()
+            .iter()
+            .any(|request| matches!(request, Request::ScriptError { .. })),
+        "the caller waited for the script"
+    );
     assert!(collector.wait_error().contains("main script failed"));
 }
 
