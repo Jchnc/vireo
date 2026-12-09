@@ -9,6 +9,7 @@ use std::{
     },
 };
 
+use regex::Regex;
 use ropey::{Rope, iter::Chunks};
 use tree_sitter::{self as ts, StreamingIterator};
 use vireo_editor_core::TextChange;
@@ -21,7 +22,7 @@ use crate::{
     indents,
     language::Language,
     outline::{self, OutlineItem},
-    query::InjectionQuery,
+    query::{InjectionQuery, narrowed},
     runnables::{self, Runnable},
     wasm,
 };
@@ -278,8 +279,16 @@ fn capture_layer(
         let Some(class) = compiled.roles[capture.index as usize] else {
             continue;
         };
-        let start = capture.node.start_byte().max(range.start);
-        let end = capture.node.end_byte().min(range.end);
+        let mut covered = capture.node.byte_range();
+        if let Some(narrowing) = &compiled.narrowings[found.pattern_index] {
+            let text = rope.byte_slice(covered.clone()).to_string();
+            let Some(part) = narrowed(narrowing, &text) else {
+                continue;
+            };
+            covered = covered.start + part.start..covered.start + part.end;
+        }
+        let start = covered.start.max(range.start);
+        let end = covered.end.min(range.end);
         if start < end {
             raw.push(RawSpan {
                 start,
@@ -420,7 +429,12 @@ fn find_injections(
             else {
                 continue;
             };
-            let ranges = content_ranges(content);
+            let ranges = match &query.narrowings[m.pattern_index] {
+                Some(narrowing) => narrowed_range(narrowing, content, rope)
+                    .into_iter()
+                    .collect(),
+                None => content_ranges(content),
+            };
             if !ranges.is_empty() {
                 found.push((language, ranges));
             }
@@ -439,6 +453,26 @@ fn language_token(info: &str) -> &str {
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '{' | '}' | ':'))
         .next()
         .unwrap_or_default()
+}
+
+/// The part of the text of `node` that `narrowing` selects, as a range of `rope`.
+fn narrowed_range(narrowing: &Regex, node: ts::Node, rope: &Rope) -> Option<ts::Range> {
+    let text = rope.byte_slice(node.byte_range()).to_string();
+    let part = narrowed(narrowing, &text)?;
+    let point = |byte: usize| {
+        let row = rope.byte_to_line(byte);
+        ts::Point {
+            row,
+            column: byte - rope.line_to_byte(row),
+        }
+    };
+    let (start_byte, end_byte) = (node.start_byte() + part.start, node.start_byte() + part.end);
+    Some(ts::Range {
+        start_byte,
+        end_byte,
+        start_point: point(start_byte),
+        end_point: point(end_byte),
+    })
 }
 
 /// The node's own text: its range minus its named children, which are syntax

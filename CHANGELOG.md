@@ -7,6 +7,7 @@ Release notes on GitHub come from the section of the version in this file.
 ## [Unreleased]
 
 ### Fixed
+- In a Svelte file, `then` and `catch` of `{#await promise then value}` are keywords and what they bind is a variable, and in `{#each items as item, i (item.id)}` the index is a variable like the item, where it was read as a call of the key. A language's highlight and injection queries can now narrow a pattern to part of a node's text with `highlight.match` and `injection.match`.
 - The preview of an Emmet abbreviation, and of a snippet, in the panel of the completion list is indented with the indentation of the file, as the text is when it goes in, in place of wide tabs.
 
 ## [1.3.0] - 2026-12-08
