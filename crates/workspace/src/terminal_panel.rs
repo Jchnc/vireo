@@ -30,6 +30,7 @@ use vireo_ui::{ActiveVireoTheme as _, color};
 use crate::bottom_tabs;
 use crate::settings::TerminalSettings;
 
+mod blocks;
 mod chips;
 mod clipboard;
 mod find;
@@ -52,7 +53,13 @@ use vireo_ui::zoom::{crisp, zoomed};
 
 const KEY_CONTEXT: &str = "Terminal";
 
+/// The space round the grid, above and below it, and at its sides until the shell has shown
+/// that it has the integration that makes blocks of it.
 const PADDING: f32 = 8.0;
+
+/// The space at the sides of the grid and of the blocks of a shell with the integration, which
+/// stays the same when a program takes the whole screen, so that the shell keeps its size.
+const INSET: f32 = 16.0;
 
 /// Workspace shortcuts on Ctrl that shells use for line editing; inside
 /// the terminal they reach the shell instead.
@@ -135,6 +142,8 @@ struct Session {
     label: Option<SharedString>,
     /// How far the output was read for the addresses of servers.
     servers: OutputReader,
+    /// How the commands of the shell are shown as blocks.
+    blocks: blocks::State,
     _events: Task<()>,
 }
 
@@ -384,6 +393,7 @@ impl TerminalPanel {
             args: config.shell_args,
             scrollback: config.scrollback,
             cursor: config.cursor_style.shape(),
+            prompt: Some(config.prompt.style()),
             ..self.options.clone()
         }
     }
@@ -507,6 +517,7 @@ impl TerminalPanel {
             log: None,
             label: None,
             servers: OutputReader::default(),
+            blocks: blocks::State::default(),
             _events: Task::ready(()),
         };
         match spawned {
@@ -652,6 +663,16 @@ impl TerminalPanel {
         }
     }
 
+    /// The line of the terminal, counted from the oldest, and the column of the cell under
+    /// `position`, if it is on text the terminal draws.
+    fn row_cell_at(&self, position: vireo_ui::gpui::Point<Pixels>) -> Option<(usize, u16)> {
+        if self.blocks_shown() {
+            return self.block_cell(position);
+        }
+        let (line, column) = self.cell_inside(position)?;
+        Some((self.active_terminal()?.top_row() + line, column))
+    }
+
     fn cell_at(&self, position: vireo_ui::gpui::Point<Pixels>) -> Option<ViewportPoint> {
         let bounds = self.grid_bounds.get()?;
         let x = (position.x - bounds.left()).as_f32().max(0.0);
@@ -714,6 +735,10 @@ impl TerminalPanel {
             cx.stop_propagation();
             return;
         }
+        if self.blocks_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let Some(terminal) = self.active_terminal() else {
             return;
         };
@@ -742,6 +767,7 @@ impl TerminalPanel {
         if let Some(bytes) = bytes {
             terminal.clear_selection();
             terminal.write(&bytes);
+            self.blocks_typed();
             cx.stop_propagation();
         }
     }
@@ -749,6 +775,9 @@ impl TerminalPanel {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         if event.modifiers.secondary(cx) && self.open_link_at(event.position, cx) {
+            return;
+        }
+        if self.blocks_mouse_down(event, cx) {
             return;
         }
         let (Some(terminal), Some(point)) = (self.active_terminal(), self.cell_at(event.position))
@@ -781,6 +810,9 @@ impl TerminalPanel {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.update_hover(Some(event.position), event.modifiers.secondary(cx), cx);
+        if self.blocks_mouse_move(event, cx) {
+            return;
+        }
         if !self.selecting || !event.dragging() {
             self.selecting = false;
             return;
@@ -794,6 +826,9 @@ impl TerminalPanel {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_scroll(event, cx) {
+            return;
+        }
         let Some(terminal) = self.active_terminal() else {
             return;
         };
@@ -1217,18 +1252,33 @@ impl TerminalPanel {
             || (Vec::new(), Vec::new()),
             |snapshot| {
                 (
-                    self.overlays(snapshot, focused, cx),
+                    self.overlays(
+                        snapshot,
+                        snapshot
+                            .history_size
+                            .saturating_sub(snapshot.display_offset),
+                        focused,
+                        cx,
+                    ),
                     text_lines(snapshot, palette, mono, self.metrics.line_height),
                 )
             },
         );
         let bounds = Rc::clone(&self.grid_bounds);
         let entity = cx.entity().downgrade();
+        // A shell with the integration keeps the inset of its blocks while a program has the
+        // whole screen, so that it is not resized as the program starts and ends.
+        let across = if self.active_terminal().is_some_and(Terminal::integrated) {
+            INSET
+        } else {
+            PADDING
+        };
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            .m(crisp(PADDING))
+            .mx(crisp(across))
+            .my(crisp(PADDING))
             .overflow_hidden()
             .font(mono.clone())
             .text_size(px(self.metrics.font_size))
@@ -1265,7 +1315,12 @@ impl Render for TerminalPanel {
             features: self.settings.font_ligatures.features(),
             ..font(theme.mono_font_family.clone())
         };
-        let grid = self.render_grid(&palette, &mono, window, cx);
+        let grid = match self.render_transcript(&palette, &mono, window, cx) {
+            Some(blocks) => blocks,
+            None => self
+                .render_grid(&palette, &mono, window, cx)
+                .into_any_element(),
+        };
         let panel = cx.entity().downgrade();
 
         v_flex()
@@ -1290,6 +1345,7 @@ impl Render for TerminalPanel {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered {
                     this.update_hover(None, false, cx);
+                    this.blocks_pointer_left(cx);
                 }
             }))
             .child(header::measure(self.width.clone(), cx.entity_id()))
@@ -1314,7 +1370,11 @@ impl Render for TerminalPanel {
                         let alive = panel
                             .read_with(cx, |this, _| !this.exited())
                             .unwrap_or(false);
-                        Self::build_menu(&panel, selected, text && alive)
+                        let block = panel
+                            .read_with(cx, |this, _| this.hovered_block())
+                            .ok()
+                            .flatten();
+                        Self::build_menu(&panel, selected, text && alive, block)
                     }),
             )
             .when(self.exited(), |el| {

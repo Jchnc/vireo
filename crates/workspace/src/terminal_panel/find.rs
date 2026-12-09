@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use vireo_terminal::{SearchMatch, SearchQuery, Snapshot, Terminal};
+use vireo_terminal::{SearchMatch, SearchQuery, Terminal};
 // The derive inside `actions!` expands to `gpui::...` paths.
 use vireo_ui::form::{FieldSize, IconButton, SearchField};
 use vireo_ui::gpui;
@@ -265,13 +265,19 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    fn reveal_current(&self) {
+    fn reveal_current(&mut self) {
         let row = self
             .find
             .as_ref()
             .and_then(|bar| bar.matches.get(bar.current?))
             .map(|found| found.row);
-        if let (Some(row), Some(terminal)) = (row, self.active_terminal()) {
+        let Some(row) = row else {
+            return;
+        };
+        if self.reveal_in_blocks(row) {
+            return;
+        }
+        if let Some(terminal) = self.active_terminal() {
             terminal.reveal_row(row);
         }
     }
@@ -283,18 +289,16 @@ impl TerminalPanel {
         }
     }
 
-    /// The matches in view, drawn under the text; the current one is outlined.
-    pub(super) fn find_highlights(&self, snapshot: &Snapshot, cx: &App) -> Vec<AnyElement> {
+    /// The matches in the `rows` lines from line `top` of the terminal, drawn under the text; the
+    /// current one is outlined.
+    pub(super) fn find_highlights(&self, top: usize, rows: usize, cx: &App) -> Vec<AnyElement> {
         let Some(bar) = &self.find else {
             return Vec::new();
         };
         let colors = &cx.vireo_theme().colors;
         let fill = Hsla::from(color(colors.accent)).opacity(0.22);
         let outline = color(colors.cursor);
-        let top = snapshot
-            .history_size
-            .saturating_sub(snapshot.display_offset);
-        let bottom = top + usize::from(snapshot.rows);
+        let bottom = top + rows;
         let first = bar.matches.partition_point(|found| found.row < top);
         bar.matches
             .iter()

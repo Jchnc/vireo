@@ -91,6 +91,7 @@ mod tests {
             log: None,
             label: Some("app.js".into()),
             servers: vireo_terminal::OutputReader::default(),
+            blocks: crate::terminal_panel::blocks::State::default(),
             _events: vireo_ui::gpui::Task::ready(()),
         }
     }

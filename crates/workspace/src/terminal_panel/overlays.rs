@@ -24,9 +24,18 @@ pub(super) fn laid_at(span: Span) -> Div {
 }
 
 impl TerminalPanel {
-    pub(super) fn overlays(&self, snapshot: &Snapshot, focused: bool, cx: &App) -> Vec<AnyElement> {
+    /// What is drawn over the lines of `snapshot`, the first of which is line `first` of the
+    /// terminal, counted from the oldest.
+    pub(super) fn overlays(
+        &self,
+        snapshot: &Snapshot,
+        first: usize,
+        focused: bool,
+        cx: &App,
+    ) -> Vec<AnyElement> {
         let selection = cx.theme().selection;
-        let mut overlays = self.find_highlights(snapshot, cx);
+        let rows = snapshot.cells.len();
+        let mut overlays = self.find_highlights(first, rows, cx);
         for span in &snapshot.selection {
             let cells = self.metrics.cells(
                 f32::from(span.line),
@@ -39,7 +48,7 @@ impl TerminalPanel {
             let caret = color(cx.vireo_theme().colors.cursor).into();
             overlays.push(cursor_overlay(*cursor, focused, caret, &self.metrics));
         }
-        if let Some(underline) = self.hover_underline() {
+        if let Some(underline) = self.hover_underline(first, rows) {
             overlays.push(
                 laid_at(underline)
                     .bg(color(cx.vireo_theme().colors.editor_foreground))

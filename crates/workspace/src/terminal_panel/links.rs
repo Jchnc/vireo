@@ -14,8 +14,8 @@ use super::{TerminalPanel, TerminalPanelEvent};
 /// The link the pointer is over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HoverLink {
-    /// Viewport line it is on.
-    pub line: u16,
+    /// The line it is on, counted from the oldest line of the terminal.
+    pub row: usize,
     /// Cells it covers.
     pub columns: Range<u16>,
     target: LinkTarget,
@@ -42,15 +42,15 @@ impl TerminalPanel {
 
     /// The link at `position`, when it leads somewhere.
     fn link_under(&self, position: Point<Pixels>) -> Option<HoverLink> {
-        let (line, column) = self.cell_inside(position)?;
-        let text = self.active_terminal()?.viewport_line(line)?;
+        let (row, column) = self.row_cell_at(position)?;
+        let text = self.active_terminal()?.row_text(row)?;
         let found = vireo_links::link_at(text.text(), text.byte_at(column)?)?;
         // The system would run a file that a program printed the address of.
         if matches!(&found.target, LinkTarget::Url(url) if url.starts_with("file://")) {
             return None;
         }
         let hover = HoverLink {
-            line: u16::try_from(line).ok()?,
+            row,
             columns: text.cells_of(found.range),
             target: found.target,
         };
@@ -95,11 +95,13 @@ impl TerminalPanel {
         true
     }
 
-    /// The underline drawn below the hovered link, over the grid.
-    pub(super) fn hover_underline(&self) -> Option<Span> {
+    /// The underline drawn below the hovered link, over the `rows` lines that start at line
+    /// `first`.
+    pub(super) fn hover_underline(&self, first: usize, rows: usize) -> Option<Span> {
         let hover = self.hover.as_ref()?;
+        let line = hover.row.checked_sub(first).filter(|line| *line < rows)?;
         let cells = self.metrics.cells(
-            f32::from(hover.line),
+            f32::from(u16::try_from(line).ok()?),
             f32::from(hover.columns.start),
             f32::from(hover.columns.end - hover.columns.start),
         );
