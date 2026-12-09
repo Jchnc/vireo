@@ -351,6 +351,11 @@ pub struct Config {
 
     /// OSC52 support mode.
     pub osc52: Osc52,
+
+    /// Whether growing the screen brings lines back from the history into it, as terminals do.
+    /// A program that repaints the whole screen from the top on every resize, as the Windows
+    /// pseudoconsole does, needs it off: the lines that came back would be drawn over.
+    pub pull_history_on_grow: bool,
 }
 
 impl Default for Config {
@@ -362,6 +367,7 @@ impl Default for Config {
             vi_mode_cursor_style: Default::default(),
             kitty_keyboard: Default::default(),
             osc52: Default::default(),
+            pull_history_on_grow: true,
         }
     }
 }
@@ -667,15 +673,16 @@ impl<T> Term<T> {
         debug!("New num_cols is {num_cols} and num_lines is {num_lines}");
 
         // Move vi mode cursor with the content.
-        let history_size = self.history_size();
+        let pull = self.config.pull_history_on_grow;
+        let history_size = if pull { self.history_size() } else { 0 };
         let mut delta = num_lines as i32 - old_lines as i32;
         let min_delta = cmp::min(0, num_lines as i32 - self.grid.cursor.point.line.0 - 1);
         delta = cmp::min(cmp::max(delta, min_delta), history_size as i32);
         self.vi_mode_cursor.point.line += delta;
 
         let is_alt = self.mode.contains(TermMode::ALT_SCREEN);
-        self.grid.resize(!is_alt, num_lines, num_cols);
-        self.inactive_grid.resize(is_alt, num_lines, num_cols);
+        self.grid.resize_with(!is_alt, pull, num_lines, num_cols);
+        self.inactive_grid.resize_with(is_alt, pull, num_lines, num_cols);
 
         // Invalidate selection and tabs only when necessary.
         if old_cols != num_cols {

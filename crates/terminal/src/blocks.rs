@@ -165,6 +165,24 @@ impl Tracker {
         }
     }
 
+    /// Drops the blocks that are not where they must be, and those before them: each starts below
+    /// the one before it and above `end`, the line after the last one in use. What the shell
+    /// drew again over lines that had moved, as a pseudoconsole does after a resize, leaves marks
+    /// that are not, and a block that is not where it says is worse than none.
+    fn forget_misplaced(&mut self, dropped: usize, end: usize) {
+        let mut below = end;
+        let mut keep_from = 0;
+        for (index, record) in self.records.iter().enumerate().rev() {
+            let start = record.prompt.row.saturating_sub(dropped);
+            if start >= below {
+                keep_from = index + 1;
+                break;
+            }
+            below = start;
+        }
+        self.records.drain(..keep_from);
+    }
+
     /// Drops the blocks above `row`, which the screen was cleared of.
     pub(crate) fn forget_above(&mut self, row: usize) {
         while self.records.len() > 1 && self.records[1].prompt.row <= row {
@@ -173,9 +191,10 @@ impl Tracker {
     }
 
     /// Puts the marks on the lines they are on after the columns changed, which joined and split
-    /// lines. Each mark is kept at the same place in the same line, counted from the bottom, which
-    /// the history being cut short does not move.
-    pub(crate) fn reflow(&mut self, before: &LineStarts, after: &LineStarts, dropped: usize) {
+    /// lines. Each mark is kept at the same place in the same line, counted from the line the
+    /// cursor is on: the grid keeps that one with its text, while blank lines below it are added
+    /// or taken away and the oldest ones go when the history is full.
+    pub(crate) fn reflow(&mut self, before: &LineStarts, after: &LineStarts) {
         for record in &mut self.records {
             for pos in [
                 Some(&mut record.prompt),
@@ -185,8 +204,7 @@ impl Tracker {
             .into_iter()
             .flatten()
             {
-                let row = pos.row.saturating_sub(dropped);
-                pos.row = dropped + after.moved(before, row);
+                pos.row = after.moved(before, pos.row);
             }
             record.content_end = None;
         }
@@ -209,51 +227,73 @@ fn finish(record: &mut Record, code: Option<i32>, now: Instant) {
 /// longer than the screen is wide goes on in the next row.
 #[derive(Debug, Default)]
 pub(crate) struct LineStarts {
+    /// The rows, from the oldest one kept, at which a line starts.
     starts: Vec<usize>,
+    /// Which of the lines the cursor is on.
+    cursor: usize,
+    /// How many lines left the history before the oldest one kept.
+    dropped: usize,
 }
 
 impl LineStarts {
     pub(crate) fn of<T>(grid: &Grid<T>) -> Self
     where
-        T: alacritty_terminal::grid::GridCell,
+        T: alacritty_terminal::grid::GridCell + Default + PartialEq,
     {
         let last = Column(grid.columns().saturating_sub(1));
         let history = i32::try_from(grid.history_size()).unwrap_or(i32::MAX);
         let total = grid.history_size() + grid.screen_lines();
+        let cursor_row =
+            grid.history_size() + usize::try_from(grid.cursor.point.line.0).unwrap_or(0);
         let mut starts = Vec::new();
+        let mut cursor = 0;
         let mut continued = false;
         for row in 0..total {
             let line = Line(i32::try_from(row).unwrap_or(i32::MAX) - history);
             if !continued {
                 starts.push(row);
             }
+            if row == cursor_row {
+                cursor = starts.len() - 1;
+            }
             continued = grid[line][last].flags().contains(Flags::WRAPLINE);
         }
-        Self { starts }
+        Self {
+            starts,
+            cursor,
+            dropped: grid.dropped_lines(),
+        }
     }
 
-    /// Where the row `row` of `before` is in this, which has the same lines in other rows: in the
-    /// line that is as far from the bottom, at the same distance from its start, or at the
-    /// start of the oldest line there is when it is gone.
+    /// Where the row `row` of `before`, counted from the first the terminal ever had, is in this,
+    /// which has the same lines in other rows: in the line that is as far from the one of the
+    /// cursor, at the same distance from its start, or at the start of the oldest line there is
+    /// when it is gone.
     fn moved(&self, before: &Self, row: usize) -> usize {
-        let Some(line) = before
-            .starts
-            .partition_point(|start| *start <= row)
-            .checked_sub(1)
-        else {
-            return 0;
+        let Some(line) = row.checked_sub(before.dropped).and_then(|row| {
+            before
+                .starts
+                .partition_point(|start| *start <= row)
+                .checked_sub(1)
+        }) else {
+            return self.dropped;
         };
-        let offset = row - before.starts[line];
-        let from_bottom = before.starts.len() - 1 - line;
-        let Some(line) = self.starts.len().checked_sub(1 + from_bottom) else {
-            return 0;
+        let offset = row - before.dropped - before.starts[line];
+        // How many lines above the cursor's it is, which is negative below it.
+        let above = before.cursor.cast_signed() - line.cast_signed();
+        let target = self.cursor.cast_signed() - above;
+        let Ok(target) = usize::try_from(target) else {
+            return self.dropped;
         };
-        let start = self.starts[line];
+        let target = target.min(self.starts.len().saturating_sub(1));
+        let Some(&start) = self.starts.get(target) else {
+            return self.dropped;
+        };
         let length = self
             .starts
-            .get(line + 1)
+            .get(target + 1)
             .map_or(usize::MAX, |next| next - start);
-        start + offset.min(length.saturating_sub(1))
+        self.dropped + start + offset.min(length.saturating_sub(1))
     }
 }
 
@@ -375,8 +415,8 @@ pub struct Blocks {
     pub input_empty: bool,
 }
 
-/// The blocks of `term`, or `None` when its shell has no integration or a program of the whole
-/// screen runs.
+/// The blocks of `term`, or `None` when its shell has no integration, a program of the whole
+/// screen runs, or the places of the blocks cannot be trusted.
 pub(crate) fn view<U>(tracker: &mut Tracker, term: &Term<U>) -> Option<Blocks> {
     if !tracker.integrated || term.mode().contains(TermMode::ALT_SCREEN) {
         return None;
@@ -388,6 +428,10 @@ pub(crate) fn view<U>(tracker: &mut Tracker, term: &Term<U>) -> Option<Blocks> {
     let screen = grid.screen_lines();
     let cursor_row = history + usize::try_from(grid.cursor.point.line.0).unwrap_or(0);
     let end = content_end(grid, history, screen, cursor_row);
+    tracker.forget_misplaced(dropped, end);
+    if tracker.records.is_empty() {
+        return None;
+    }
     let row_of = |abs: usize| abs.saturating_sub(dropped);
 
     let count = tracker.records.len();
@@ -403,8 +447,11 @@ pub(crate) fn view<U>(tracker: &mut Tracker, term: &Term<U>) -> Option<Blocks> {
         let start = row_of(record.prompt.row);
         let block_end = next.unwrap_or(end);
         let output_start = record.output.map_or(block_end, |pos| {
-            let row = row_of(pos.row) + usize::from(pos.column > 0);
-            row.clamp(start, block_end)
+            within(
+                row_of(pos.row) + usize::from(pos.column > 0),
+                start,
+                block_end,
+            )
         });
         let state = match (record.output, record.finish) {
             (None, _) if last => BlockState::Prompt,
@@ -425,14 +472,17 @@ pub(crate) fn view<U>(tracker: &mut Tracker, term: &Term<U>) -> Option<Blocks> {
                 let abs = *record.content_end.get_or_insert_with(|| {
                     dropped + trimmed_end(grid, history, output_start, block_end)
                 });
-                row_of(abs).clamp(output_start, block_end)
+                within(row_of(abs), output_start, block_end)
             }
             _ => block_end,
         };
-        let input = record.input.map(|pos| RowPoint {
-            row: row_of(pos.row),
-            column: pos.column,
-        });
+        let input = record
+            .input
+            .map(|pos| RowPoint {
+                row: row_of(pos.row),
+                column: pos.column,
+            })
+            .filter(|point| point.row < block_end);
         if last && state == BlockState::Prompt {
             input_empty = match (input, position(term)) {
                 (Some(input), Some(at)) => input.row == row_of(at.row) && input.column == at.column,
@@ -455,6 +505,11 @@ pub(crate) fn view<U>(tracker: &mut Tracker, term: &Term<U>) -> Option<Blocks> {
         end,
         input_empty,
     })
+}
+
+/// `row` kept between `low` and `high`, which never panics when `low` is above `high`: `high` wins.
+fn within(row: usize, low: usize, high: usize) -> usize {
+    row.max(low).min(high)
 }
 
 /// The line after the last one that has something on it or the cursor.
@@ -486,23 +541,22 @@ fn trimmed_end(grid: &Grid<Cell>, history: usize, from: usize, to: usize) -> usi
 /// What was typed after the prompt, read from the screen.
 fn guess_command<U>(term: &Term<U>, record: &Record, dropped: usize) -> Option<String> {
     let (input, output) = (record.input?, record.output?);
-    if input.row < dropped {
-        return None;
-    }
     let grid = term.grid();
     let history = i32::try_from(grid.history_size()).ok()?;
-    let line = |abs: usize| Some(Line(i32::try_from(abs - dropped).ok()? - history));
-    let start = Point::new(
-        line(input.row)?,
-        Column(input.column.min(grid.columns() - 1)),
-    );
+    let total = grid.history_size() + grid.screen_lines();
+    let last_column = grid.columns().saturating_sub(1);
+    let point = |abs: usize, column: usize| {
+        let row = abs.checked_sub(dropped).filter(|row| *row < total)?;
+        Some(Point::new(
+            Line(i32::try_from(row).ok()? - history),
+            Column(column.min(last_column)),
+        ))
+    };
+    let start = point(input.row, input.column)?;
     let end = if output.column > 0 {
-        Point::new(line(output.row)?, Column(output.column - 1))
+        point(output.row, output.column - 1)?
     } else {
-        Point::new(
-            line(output.row.checked_sub(1)?)?,
-            Column(grid.columns() - 1),
-        )
+        point(output.row.checked_sub(1)?, last_column)?
     };
     if end < start {
         return None;
@@ -652,15 +706,19 @@ mod tests {
         assert_eq!(tracker.records[0].id, 10);
     }
 
+    fn line_starts(starts: &[usize], cursor: usize, dropped: usize) -> LineStarts {
+        LineStarts {
+            starts: starts.to_vec(),
+            cursor,
+            dropped,
+        }
+    }
+
     #[test]
     fn marks_follow_their_lines_when_lines_are_joined_and_split() {
         // Before: the line of rows 2 and 3 is one; after joining, it is a row.
-        let before = LineStarts {
-            starts: vec![0, 1, 2, 4, 5],
-        };
-        let after = LineStarts {
-            starts: vec![0, 1, 2, 3, 4],
-        };
+        let before = line_starts(&[0, 1, 2, 4, 5], 4, 0);
+        let after = line_starts(&[0, 1, 2, 3, 4], 4, 0);
         assert_eq!(after.moved(&before, 0), 0);
         assert_eq!(after.moved(&before, 2), 2);
         // The second row of the line goes where the line is now, a single row.
@@ -675,13 +733,69 @@ mod tests {
 
     #[test]
     fn a_mark_whose_line_the_history_lost_goes_to_the_oldest_line() {
-        let before = LineStarts {
-            starts: vec![0, 1, 2, 3],
-        };
-        let after = LineStarts { starts: vec![0, 1] };
+        let before = line_starts(&[0, 1, 2, 3], 3, 0);
+        let after = line_starts(&[0, 1], 1, 0);
 
         assert_eq!(after.moved(&before, 3), 1);
         assert_eq!(after.moved(&before, 2), 0);
         assert_eq!(after.moved(&before, 0), 0);
+    }
+
+    #[test]
+    fn marks_are_counted_from_the_cursor_so_blank_lines_below_it_do_not_move_them() {
+        // The cursor is on the third line, and the screen has two blank lines under it that the
+        // reflow takes away.
+        let before = line_starts(&[0, 1, 2, 3, 4], 2, 0);
+        let after = line_starts(&[0, 1, 2], 2, 0);
+        assert_eq!(after.moved(&before, 1), 1);
+        assert_eq!(after.moved(&before, 2), 2);
+
+        // Or adds a blank one.
+        let taller = line_starts(&[0, 1, 2, 3, 4, 5], 2, 0);
+        assert_eq!(taller.moved(&before, 1), 1);
+        assert_eq!(taller.moved(&before, 2), 2);
+    }
+
+    #[test]
+    fn marks_are_counted_from_the_first_line_when_lines_leave_the_history() {
+        // A line left the history while the lines were split, so the rows now start at the next.
+        let before = line_starts(&[0, 1, 2, 3], 3, 3);
+        let after = line_starts(&[0, 1, 2], 2, 4);
+
+        assert_eq!(after.moved(&before, 6), 6);
+        assert_eq!(after.moved(&before, 5), 5);
+        // The mark of the line that is gone goes to the oldest.
+        assert_eq!(after.moved(&before, 3), 4);
+    }
+
+    #[test]
+    fn marks_below_the_cursor_or_past_the_last_line_stay_on_the_lines() {
+        let before = line_starts(&[0, 1, 2, 3], 1, 0);
+        let after = line_starts(&[0, 1], 1, 0);
+
+        assert_eq!(after.moved(&before, 3), 1);
+        assert_eq!(LineStarts::default().moved(&before, 3), 0);
+    }
+
+    #[test]
+    fn blocks_that_are_not_in_order_or_below_the_last_line_are_forgotten_with_those_before_them() {
+        let mut tracker = tracker_with(&[
+            (Mark::PromptStart, 0, 0),
+            (Mark::PromptStart, 4, 0),
+            (Mark::PromptStart, 8, 0),
+        ]);
+
+        tracker.forget_misplaced(0, 20);
+        assert_eq!(tracker.records.len(), 3);
+
+        // The screen was drawn again with the last prompt above the one before it.
+        tracker.records[2].prompt.row = 3;
+        tracker.forget_misplaced(0, 20);
+        assert_eq!(tracker.records.len(), 1);
+        assert_eq!(tracker.records[0].prompt.row, 3);
+
+        // Or a prompt is below the last line there is.
+        tracker.forget_misplaced(0, 3);
+        assert!(tracker.records.is_empty());
     }
 }

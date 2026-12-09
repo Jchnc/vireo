@@ -46,8 +46,8 @@ use crate::features::{Diagnostic, Features};
 use crate::folding::{FoldUi, fold_keys};
 use crate::folds::Folds;
 use crate::geometry::{
-    Granularity, clamp_scroll, count_f32, drag_scroll_step, floor_index, max_scroll_left,
-    max_scroll_top, scroll_for_thumb, thumb,
+    Granularity, clamp_scroll, count_f32, floor_index, max_scroll_left, max_scroll_top,
+    scroll_for_thumb, thumb,
 };
 use crate::hover::{hover_keys, hover_pointer};
 use crate::inlays::{InlayHint, Inlays};
@@ -1661,13 +1661,13 @@ impl EditorView {
         let bounds = layout.bounds;
         let text_left = (bounds.left() + px(layout.gutter)).as_f32();
         let line_height = layout.line_height;
-        let down = drag_scroll_step(
+        let down = vireo_ui::drag::step(
             position.y.as_f32(),
             bounds.top().as_f32(),
             bounds.bottom().as_f32(),
             line_height,
         );
-        let across = drag_scroll_step(
+        let across = vireo_ui::drag::step(
             position.x.as_f32(),
             text_left,
             bounds.right().as_f32(),

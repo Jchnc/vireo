@@ -1,15 +1,18 @@
 //! Drawing the blocks: only those in view, and of a long output only the lines in view.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use vireo_terminal::{Block, PromptStyle, TermColor};
 use vireo_ui::form::IconButton;
 use vireo_ui::gpui::assets::IconName as Lucide;
 use vireo_ui::gpui::component::{h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
-    AnyElement, App, Context, Div, Font, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, Styled, Window, canvas, div, px,
+    AnyElement, App, Bounds, Context, Div, Font, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, SharedString, Styled, Window, canvas,
+    div, px,
 };
-use vireo_ui::menu::Menu;
 use vireo_ui::zoom::{crisp, hairline, snap, zoomed};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -94,7 +97,7 @@ impl TerminalPanel {
             .map(|index| self.render_block(&scene, index, cx))
             .collect();
 
-        let area = std::rc::Rc::clone(&self.grid_bounds);
+        let area = Rc::clone(&self.grid_bounds);
         let entity = cx.entity().downgrade();
         Some(
             div()
@@ -344,13 +347,27 @@ impl TerminalPanel {
         };
         let id = block.id;
         let key = usize::try_from(id).unwrap_or_default();
-        let panel = cx.entity().downgrade();
-        let more = IconButton::new(("block-more", key), Lucide::Ellipsis)
-            .row()
-            .tooltip("More")
-            .dropdown(("block-more-menu", key), move |_, _| {
-                TerminalPanel::block_menu(Menu::new(), &panel, facts)
-            });
+        // The menu is the one of the right button, which the body of the panel keeps: it has to
+        // outlive these buttons, which go when the menu covers the pointer.
+        let anchor = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let measured = Rc::clone(&anchor);
+        let menu = self.block_menu.clone();
+        let more = div()
+            .relative()
+            .flex_none()
+            .child(
+                IconButton::new(("block-more", key), Lucide::Ellipsis)
+                    .row()
+                    .tooltip("More")
+                    .on_click(move |_, window, cx| menu.open_below(anchor.get(), window, cx)),
+            )
+            .child(
+                canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            );
         h_flex()
             .absolute()
             .top(px(top))

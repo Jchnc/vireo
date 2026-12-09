@@ -80,10 +80,16 @@ impl Frame {
 }
 
 impl TerminalPanel {
-    /// Whether the shown shell is drawn as blocks.
+    /// Whether the shown shell is drawn as blocks. The frame is from before a program that
+    /// takes the whole screen may have started, which the terminal says at once.
     pub(super) fn blocks_shown(&self) -> bool {
-        self.session()
-            .is_some_and(|session| session.blocks.frame.is_some())
+        self.session().is_some_and(|session| {
+            session.blocks.frame.is_some()
+                && session
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|terminal| !terminal.alternate_screen())
+        })
     }
 
     /// What a block shows of the shown shell: its sizes at the zoom now.
@@ -276,8 +282,14 @@ impl TerminalPanel {
     /// line the terminal draws, whatever is under the pointer.
     fn block_drag_point(&self, position: Point<Pixels>) -> Option<RowPoint> {
         let frame = self.frame()?;
+        let area = self.block_viewport()?;
         let top = frame.layout.total();
-        let y = self.block_y(position)?.clamp(0.0, (top - 0.01).max(0.0));
+        // A pointer beyond the blocks stands for their first or last line, whatever the distance.
+        let inside = position
+            .y
+            .as_f32()
+            .clamp(area.top().as_f32(), area.bottom().as_f32());
+        let y = (frame.view_top + inside - area.top().as_f32()).clamp(0.0, (top - 0.01).max(0.0));
         let (index, region) = frame.layout.locate(y)?;
         let spec = &frame.layout.specs()[index];
         let last = spec.end.saturating_sub(1).max(spec.start);
@@ -333,6 +345,7 @@ impl TerminalPanel {
                     };
                     terminal.start_selection_at(point, kind);
                     self.selecting = true;
+                    self.begin_drag(event.position, cx);
                 }
             }
             _ => {}
@@ -341,15 +354,10 @@ impl TerminalPanel {
         true
     }
 
-    /// Follows the pointer over the blocks: the one under it shows its buttons, and a selection
-    /// being made reaches it. Whether the move was for the blocks.
-    pub(super) fn blocks_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    /// Follows the pointer over the blocks: the one under it shows its buttons.
+    pub(super) fn blocks_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.blocks_shown() {
-            return false;
+            return;
         }
         let hovered = self.block_at(event.position).and_then(|(index, _)| {
             let spec = &self.frame()?.layout.specs()[index];
@@ -361,17 +369,52 @@ impl TerminalPanel {
             state.hovered = hovered;
             cx.notify();
         }
-        if !self.selecting || !event.dragging() {
-            self.selecting = false;
-            return true;
-        }
-        if let (Some(terminal), Some(point)) = (
-            self.active_terminal(),
-            self.block_drag_point(event.position),
-        ) {
+    }
+
+    /// Takes the selection to the line and column of the blocks `position` stands for.
+    pub(super) fn blocks_extend_selection(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(terminal), Some(point)) =
+            (self.active_terminal(), self.block_drag_point(position))
+        {
             terminal.update_selection_at(point);
             cx.notify();
         }
+    }
+
+    /// Scrolls the blocks by what a drag with the pointer at `position` asks, which is something
+    /// when it is above or below them. The layout of the frame follows at once, so that the
+    /// selection is taken to the line now under the pointer. Whether they scrolled.
+    pub(super) fn blocks_drag_scroll(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (Some(area), Some(frame)) = (self.block_viewport(), self.frame()) else {
+            return false;
+        };
+        let (total, viewport) = (frame.layout.total(), frame.viewport);
+        let step = vireo_ui::drag::step(
+            position.y.as_f32(),
+            area.top().as_f32(),
+            area.bottom().as_f32(),
+            self.metrics.line_height,
+        );
+        let Some(state) = self.block_state_mut() else {
+            return false;
+        };
+        let scroll = layout::clamp_scroll(state.scroll - step, total, viewport).round();
+        if (scroll - state.scroll).abs() < f32::EPSILON {
+            return false;
+        }
+        state.scroll = scroll;
+        if let Some(frame) = state.frame.as_mut() {
+            frame.view_top = layout::view_top(total, viewport, scroll);
+        }
+        cx.notify();
         true
     }
 

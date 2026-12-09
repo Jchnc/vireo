@@ -10,8 +10,20 @@ use crate::grid::row::Row;
 use crate::grid::{Dimensions, Grid, GridCell};
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
-    /// Resize the grid's width and/or height.
+    /// Resize the grid's width and/or height, pulling lines back from the history when it grows.
     pub fn resize<D>(&mut self, reflow: bool, lines: usize, columns: usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
+        self.resize_with(reflow, true, lines, columns);
+    }
+
+    /// Resize the grid's width and/or height. When it grows, lines come back from the history
+    /// into the screen if `pull_history` is set; otherwise the screen keeps its first line where
+    /// it is and the new lines are added below, for a program that repaints the screen from the
+    /// top on every resize and so would draw over the lines that came back.
+    pub fn resize_with<D>(&mut self, reflow: bool, pull_history: bool, lines: usize, columns: usize)
     where
         T: ResetDiscriminant<D>,
         D: PartialEq,
@@ -20,7 +32,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let template = mem::take(&mut self.cursor.template);
 
         match self.lines.cmp(&lines) {
-            Ordering::Less => self.grow_lines(lines),
+            Ordering::Less => self.grow_lines(lines, pull_history),
             Ordering::Greater => self.shrink_lines(lines),
             Ordering::Equal => (),
         }
@@ -40,7 +52,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Alacritty keeps the cursor at the bottom of the terminal as long as there
     /// is scrollback available. Once scrollback is exhausted, new lines are
     /// simply added to the bottom of the screen.
-    fn grow_lines<D>(&mut self, target: usize)
+    fn grow_lines<D>(&mut self, target: usize, pull_history: bool)
     where
         T: ResetDiscriminant<D>,
         D: PartialEq,
@@ -50,6 +62,17 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Need to resize before updating buffer.
         self.raw.grow_visible_lines(target);
         self.lines = target;
+
+        if !pull_history {
+            // The lines that came into view are the newest of the history. Moving the first of
+            // the ring back makes them the blank lines at the bottom instead, which leaves
+            // everything else where it is.
+            self.raw.rotate(-(lines_added as isize));
+            for line in (target - lines_added..target).map(|line| Line(line as i32)) {
+                self.raw[line].reset(&self.cursor.template);
+            }
+            return;
+        }
 
         let history_size = self.history_size();
         let from_history = min(history_size, lines_added);
@@ -365,7 +388,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Reverse iterator and use it as the new grid storage.
         let mut reversed: Vec<Row<T>> = new_raw.drain(..).rev().collect();
-        reversed.truncate(self.max_scroll_limit + self.lines);
+        let kept = self.max_scroll_limit + self.lines;
+        self.dropped += reversed.len().saturating_sub(kept);
+        reversed.truncate(kept);
         self.raw.replace_inner(reversed);
 
         // Clamp display offset in case some lines went off.

@@ -18,13 +18,13 @@ use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font,
     FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, NoAction,
     ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, Task, TextRun,
     UnderlineStyle, Window, canvas, div, font, px, rgb,
 };
 use vireo_ui::list::{TabItem, TabShape};
-use vireo_ui::menu::ContextMenuExt as _;
+use vireo_ui::menu::{ContextMenuExt as _, MenuHandle};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::bottom_tabs;
@@ -33,6 +33,7 @@ use crate::settings::TerminalSettings;
 mod blocks;
 mod chips;
 mod clipboard;
+mod drag;
 mod find;
 mod header;
 mod links;
@@ -174,11 +175,19 @@ pub(crate) struct TerminalPanel {
     /// The settings of the window the panel is in.
     settings: TerminalSettings,
     focus_handle: FocusHandle,
+    /// What the buttons of a block open its menu with: the one of the body of the panel.
+    block_menu: MenuHandle,
     /// Where the cell grid was drawn last frame, for mouse input and sizing.
     grid_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     metrics: Metrics,
     size: (u16, u16),
     selecting: bool,
+    /// Where the pointer was last seen while text is being selected, wherever that is.
+    drag_position: Option<vireo_ui::gpui::Point<Pixels>>,
+    /// What is left of the scrolling of a selection that is held beyond the edge, less than a line.
+    drag_carry: f32,
+    /// Scrolls the view while a selection is held beyond its edge, also when the pointer rests.
+    drag_ticks: Task<()>,
     problem_count: usize,
     /// Whether the panel fills the window's body, for the header's button.
     maximized: bool,
@@ -232,10 +241,14 @@ impl TerminalPanel {
             settings,
             fresh: false,
             focus_handle: cx.focus_handle(),
+            block_menu: MenuHandle::default(),
             grid_bounds: Rc::new(Cell::new(None)),
             metrics: Metrics::measure(family, font_size, window),
             size: (0, 0),
             selecting: false,
+            drag_position: None,
+            drag_carry: 0.0,
+            drag_ticks: Task::ready(()),
             problem_count: 0,
             maximized: false,
             pointer: None,
@@ -794,51 +807,38 @@ impl TerminalPanel {
         }
         terminal.start_selection(point, kind);
         self.selecting = true;
+        self.begin_drag(event.position, cx);
         cx.notify();
     }
 
-    /// Ends a selection, copying it when the settings ask for that.
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let was_selecting = std::mem::take(&mut self.selecting);
-        if was_selecting && self.settings.copy_on_select {
-            let text = self.active_terminal().and_then(Terminal::selected_text);
-            if let Some(text) = text {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-        }
-    }
-
+    /// Follows the pointer over the panel. A selection being made is not the business of this:
+    /// it follows the pointer wherever it goes, which is `drag`'s.
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.update_hover(Some(event.position), event.modifiers.secondary(cx), cx);
-        if self.blocks_mouse_move(event, cx) {
-            return;
-        }
-        if !self.selecting || !event.dragging() {
-            self.selecting = false;
-            return;
-        }
-        if let (Some(terminal), Some(point)) =
-            (self.active_terminal(), self.cell_at(event.position))
-        {
-            terminal.update_selection(point);
-            cx.notify();
-        }
+        self.blocks_mouse_move(event, cx);
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.blocks_scroll(event, cx) {
-            return;
-        }
-        let Some(terminal) = self.active_terminal() else {
-            return;
-        };
         let lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y * 3.0,
             ScrollDelta::Pixels(delta) => delta.y.as_f32() / self.metrics.line_height,
         };
         #[expect(clippy::cast_possible_truncation, reason = "a wheel step")]
         let lines = lines.round() as i32;
-        if lines != 0 {
+        // A program that wants the wheel has it, whether blocks are drawn or not.
+        if lines != 0
+            && let (Some(terminal), Some(at)) =
+                (self.active_terminal(), self.cell_at(event.position))
+            && terminal.wheel(lines, at)
+        {
+            return;
+        }
+        if self.blocks_scroll(event, cx) {
+            return;
+        }
+        if let Some(terminal) = self.active_terminal()
+            && lines != 0
+        {
             terminal.scroll(lines);
             cx.notify();
         }
@@ -1322,6 +1322,7 @@ impl Render for TerminalPanel {
                 .into_any_element(),
         };
         let panel = cx.entity().downgrade();
+        let block_menu = self.block_menu.clone();
 
         v_flex()
             .id("terminal-panel")
@@ -1335,8 +1336,6 @@ impl Render for TerminalPanel {
                 MouseButton::Right,
                 cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
             )
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
@@ -1348,6 +1347,7 @@ impl Render for TerminalPanel {
                     this.blocks_pointer_left(cx);
                 }
             }))
+            .child(Self::follow_pointer(cx))
             .child(header::measure(self.width.clone(), cx.entity_id()))
             .child(self.render_header(window, cx))
             .child(
@@ -1375,7 +1375,8 @@ impl Render for TerminalPanel {
                             .ok()
                             .flatten();
                         Self::build_menu(&panel, selected, text && alive, block)
-                    }),
+                    })
+                    .handle(&block_menu),
             )
             .when(self.exited(), |el| {
                 el.child(
