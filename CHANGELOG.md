@@ -6,6 +6,9 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Added
+- The terminal shows each command and its output as a block: the folder and git branch above, how long it took on the right (live while it runs), `exit 101` in red with a rail along the left edge when it fails, and a small `›` for the prompt. Hover or click a block for Copy output, Run again and a menu to copy the command, the output, the whole block or Markdown, or to collapse its output; Ctrl+Up and Ctrl+Down move between blocks. Vireo adds the integration to PowerShell, bash, zsh and fish by itself, after your own startup files. Full-screen programs and shells without it look as before. `terminal.prompt` set to `shell` keeps the prompt your shell draws.
+
 ### Fixed
 - Selecting text by dragging goes on past the edge of the editor, in every direction and also outside the window: while the button is held beyond an edge the text keeps scrolling and the selection keeps growing, even when the pointer stops. Before, the selection stopped at the edge, and the same went for a column selection and for dragging a scroll bar or the minimap.
 - The card of the git blame stays open when it is clicked or its text is selected, and its message and hash can be copied. It closes on a click outside it, on Escape, or when the focus goes elsewhere. Before, a click on the card closed it at once.

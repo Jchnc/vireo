@@ -19,3 +19,13 @@
 >   under load; the end of the pipe is. `EventedPty::close_for_drain` and
 >   `output_ended` (in `src/tty/mod.rs` and `src/tty/windows/`) give the loop
 >   access to both.
+>
+> Two more are for Vireo's blocks, on every platform:
+>
+> - `src/event_loop.rs` (`Tap`, `with_tap`): the loop hands the bytes it read
+>   to a `Tap` that drives the parser itself, so Vireo can stop at the marks
+>   of the shell integration and read the cursor where each one is.
+> - `src/grid/mod.rs` (`dropped_lines`): a count of the lines the grid has
+>   dropped for good, from the history limit, a smaller history or a clear.
+>   With the size of the history it gives a row number that stays the same
+>   while the screen scrolls.

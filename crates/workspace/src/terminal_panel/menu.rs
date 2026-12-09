@@ -5,6 +5,7 @@ use vireo_ui::gpui::{Context, WeakEntity, Window};
 use vireo_ui::menu::{Menu, MenuItem};
 
 use super::TerminalPanel;
+use super::blocks::Facts;
 
 const COPY: &str = if cfg!(target_os = "macos") {
     "cmd+c"
@@ -39,14 +40,15 @@ fn then_focus(
 
 impl TerminalPanel {
     /// The items of the menu; copying needs a selection, and pasting text on the clipboard and
-    /// a shell to type it into.
+    /// a shell to type it into. `block` is the block under the pointer, which has its own items.
     pub(super) fn build_menu(
         panel: &WeakEntity<Self>,
         has_selection: bool,
         can_paste: bool,
+        block: Option<Facts>,
     ) -> Menu {
         let item = |label, icon, keys| MenuItem::new(label).icon(icon).keys(keys);
-        Menu::new()
+        let menu = Menu::new()
             .quick_actions([
                 item("Copy", Lucide::Copy, COPY)
                     .disabled(!has_selection)
@@ -64,13 +66,16 @@ impl TerminalPanel {
                 item("Find…", Lucide::Search, FIND).on_view(panel, |this, window, cx| {
                     this.open_find(window, cx);
                 }),
-            )
-            .separator()
-            .item(
-                MenuItem::new("Kill Terminal")
-                    .icon(Lucide::Trash)
-                    .danger()
-                    .on_view(panel, |this, _, cx| this.close_session(this.active, cx)),
-            )
+            );
+        let menu = match block {
+            Some(facts) => Self::block_menu(menu.separator(), panel, facts),
+            None => menu,
+        };
+        menu.separator().item(
+            MenuItem::new("Kill Terminal")
+                .icon(Lucide::Trash)
+                .danger()
+                .on_view(panel, |this, _, cx| this.close_session(this.active, cx)),
+        )
     }
 }

@@ -547,6 +547,9 @@ pub struct TerminalSettings {
     pub copy_on_select: bool,
     /// `block`, `bar` or `underline`.
     pub cursor_style: TerminalCursorStyle,
+    /// `minimal` shows each command as a block with a small prompt, `shell` keeps the prompt
+    /// the shell draws.
+    pub prompt: TerminalPrompt,
 }
 
 /// Build, test and script tasks.
@@ -1161,6 +1164,27 @@ impl TerminalCursorStyle {
     }
 }
 
+/// How the terminal draws the prompt of a command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalPrompt {
+    /// A small `›` below the folder and branch of the command.
+    #[default]
+    Minimal,
+    /// The prompt of the shell, as the shell draws it.
+    Shell,
+}
+
+impl TerminalPrompt {
+    /// The style the terminal asks the shell integration for.
+    pub fn style(self) -> vireo_terminal::PromptStyle {
+        match self {
+            Self::Minimal => vireo_terminal::PromptStyle::Minimal,
+            Self::Shell => vireo_terminal::PromptStyle::Shell,
+        }
+    }
+}
+
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
@@ -1171,6 +1195,7 @@ impl Default for TerminalSettings {
             scrollback: vireo_terminal::TerminalOptions::default().scrollback,
             copy_on_select: false,
             cursor_style: TerminalCursorStyle::Block,
+            prompt: TerminalPrompt::Minimal,
         }
     }
 }
@@ -1658,6 +1683,7 @@ mod tests {
         assert_eq!(defaults.cursor_style, TerminalCursorStyle::Block);
         assert!(defaults.shell.is_empty() && defaults.shell_args.is_empty());
         assert!(!defaults.copy_on_select);
+        assert_eq!(defaults.prompt, TerminalPrompt::Minimal);
 
         let text = r#"{ "terminal": {
             "font_size": 12.5,
@@ -1665,7 +1691,8 @@ mod tests {
             "shell_args": ["--login", "-i"],
             "scrollback": 500,
             "copy_on_select": true,
-            "cursor_style": "bar"
+            "cursor_style": "bar",
+            "prompt": "shell"
         } }"#;
         let terminal = Settings::parse(text).expect("valid").terminal;
         assert_eq!(terminal.shell, "/usr/bin/zsh");
@@ -1673,12 +1700,14 @@ mod tests {
         assert_eq!(terminal.scrollback, 500);
         assert!(terminal.copy_on_select);
         assert_eq!(terminal.cursor_style, TerminalCursorStyle::Bar);
+        assert_eq!(terminal.prompt, TerminalPrompt::Shell);
         assert!((terminal.font_size - 12.5).abs() < f32::EPSILON);
 
         let partial = Settings::parse(r#"{ "terminal": { "scrollback": 1 } }"#).expect("valid");
         assert_eq!(partial.terminal.cursor_style, TerminalCursorStyle::Block);
         assert!(rejected(r#"{ "terminal": { "cursor": "bar" } }"#));
         assert!(rejected(r#"{ "terminal": { "cursor_style": "beam" } }"#));
+        assert!(rejected(r#"{ "terminal": { "prompt": "fancy" } }"#));
     }
 
     #[test]

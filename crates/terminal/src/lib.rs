@@ -6,23 +6,29 @@
 //! input back through [`Terminal::write`], [`Terminal::paste`] and
 //! [`encode_key`].
 
+mod blocks;
 mod error;
+mod integration;
 mod keys;
 mod listener;
+mod marks;
 mod options;
 mod output;
 mod program;
+mod report;
 mod search;
 mod snapshot;
 mod terminal;
 mod text;
 
+pub use blocks::{Block, BlockState, Blocks, RowPoint};
 pub use error::TerminalError;
 pub use keys::{Key, KeyMode, Modifiers, encode_key};
 pub use listener::TerminalEvent;
-pub use options::{ShellKind, TerminalOptions, shell_kind};
+pub use options::{PromptStyle, ShellKind, TerminalOptions, shell_kind};
 pub use output::{Output, OutputReader};
 pub use program::{Feeder, Program};
+pub use report::{duration, markdown, running, strip_ansi, transcript};
 pub use search::{SearchError, SearchMatch, SearchQuery, search};
 pub use snapshot::{
     CursorShape, Run, SelectionSpan, Snapshot, SnapshotCursor, SnapshotLine, TermColor,

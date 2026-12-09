@@ -174,14 +174,30 @@ fn to_i32(value: usize) -> i32 {
 
 pub(crate) fn build<T>(term: &Term<T>) -> Snapshot {
     let grid = term.grid();
-    let columns = grid.columns();
-    let rows = grid.screen_lines();
     let display_offset = grid.display_offset();
+    let mut snapshot = window(term, -to_i32(display_offset), grid.screen_lines());
+    // The cursor is not shown while the view is back in the history.
+    if display_offset > 0 {
+        snapshot.cursor = None;
+    }
+    snapshot
+}
+
+/// `rows` lines from grid line `top` on, which is negative for those of the history.
+pub(crate) fn window<T>(term: &Term<T>, top: i32, rows: usize) -> Snapshot {
+    let grid = term.grid();
+    let columns = grid.columns();
     let colors = term.colors();
+    let last = grid.screen_lines() - 1;
+    let blank = SnapshotLine::default();
 
     let cells = (0..rows)
         .map(|row| {
-            let line = Line(to_i32(row) - to_i32(display_offset));
+            let line = Line(top + to_i32(row));
+            // A window that reaches past the end has blank lines there.
+            if line.0 > to_i32(last) || line < grid.topmost_line() {
+                return blank.clone();
+            }
             SnapshotLine {
                 runs: line_runs(&grid[line], columns, colors),
             }
@@ -192,22 +208,22 @@ pub(crate) fn build<T>(term: &Term<T>) -> Snapshot {
         .selection
         .as_ref()
         .and_then(|selection| selection.to_range(term))
-        .map(|range| selection_spans(term, range, display_offset))
+        .map(|range| selection_spans(term, range, top, rows))
         .unwrap_or_default();
 
     Snapshot {
         columns: to_u16(columns),
         rows: to_u16(rows),
-        cursor: cursor(term, display_offset),
-        display_offset,
+        cursor: cursor(term, top, rows),
+        display_offset: usize::try_from(-top).unwrap_or(0),
         history_size: grid.history_size(),
         cells,
         selection,
     }
 }
 
-fn cursor<T>(term: &Term<T>, display_offset: usize) -> Option<SnapshotCursor> {
-    if display_offset > 0 || !term.mode().contains(TermMode::SHOW_CURSOR) {
+fn cursor<T>(term: &Term<T>, top: i32, rows: usize) -> Option<SnapshotCursor> {
+    if !term.mode().contains(TermMode::SHOW_CURSOR) {
         return None;
     }
     let style = term.cursor_style();
@@ -224,9 +240,9 @@ fn cursor<T>(term: &Term<T>, display_offset: usize) -> Option<SnapshotCursor> {
     if grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) && point.column.0 > 0 {
         point.column -= 1;
     }
-    let line = usize::try_from(point.line.0)
+    let line = usize::try_from(point.line.0 - top)
         .ok()
-        .filter(|line| *line < grid.screen_lines())?;
+        .filter(|line| *line < rows)?;
     Some(SnapshotCursor {
         shape,
         line: to_u16(line),
@@ -239,13 +255,17 @@ fn cursor<T>(term: &Term<T>, display_offset: usize) -> Option<SnapshotCursor> {
 fn selection_spans<T>(
     term: &Term<T>,
     range: SelectionRange,
-    display_offset: usize,
+    top: i32,
+    rows: usize,
 ) -> Vec<SelectionSpan> {
     let grid = term.grid();
     let last_column = grid.columns() - 1;
     let mut spans = Vec::new();
-    for row in 0..grid.screen_lines() {
-        let line = Line(to_i32(row) - to_i32(display_offset));
+    for row in 0..rows {
+        let line = Line(top + to_i32(row));
+        if line.0 > to_i32(grid.screen_lines()) - 1 || line < grid.topmost_line() {
+            continue;
+        }
         if line < range.start.line || line > range.end.line {
             continue;
         }
