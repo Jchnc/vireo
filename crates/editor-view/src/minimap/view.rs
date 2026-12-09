@@ -2,9 +2,7 @@
 //! the numbers a frame draws it from.
 
 use std::rc::Rc;
-use vireo_ui::gpui::{
-    Bounds, Context, HitboxId, Hsla, MouseDownEvent, Pixels, Point, Window, point, size,
-};
+use vireo_ui::gpui::{Bounds, Context, Hsla, MouseDownEvent, Pixels, Point, point, size};
 
 use vireo_ui::{ActiveVireoTheme as _, color};
 
@@ -173,13 +171,7 @@ impl EditorView {
 
     /// A press on the minimap: off the slider it first scrolls to the row pressed, and either way
     /// it holds the slider where it was grabbed until the button is released.
-    pub(crate) fn minimap_press(
-        &mut self,
-        event: &MouseDownEvent,
-        hitbox: HitboxId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn minimap_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let Some((metrics, area)) = self.minimap_metrics() else {
             return;
         };
@@ -195,7 +187,6 @@ impl EditorView {
         self.drag = Some(Drag::Minimap {
             grab: y - metrics.slider.0,
         });
-        window.capture_pointer(hitbox);
         cx.notify();
     }
 

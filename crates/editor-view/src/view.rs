@@ -14,7 +14,7 @@ use vireo_language::{CommentSyntax, HighlightSpan, Runnable};
 use vireo_ui::gpui::component::ActiveTheme as _;
 use vireo_ui::gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, EntityId, EventEmitter, FocusHandle,
-    Focusable, Font, HitboxId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    Focusable, Font, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent,
     SharedString, Stateful, Styled as _, Subscription, Task, Window, div, font, point, px, size,
 };
@@ -46,7 +46,7 @@ use crate::features::{Diagnostic, Features};
 use crate::folding::{FoldUi, fold_keys};
 use crate::folds::Folds;
 use crate::geometry::{
-    Granularity, clamp_scroll, count_f32, drag_scroll_speed, floor_index, max_scroll_left,
+    Granularity, clamp_scroll, count_f32, drag_scroll_step, floor_index, max_scroll_left,
     max_scroll_top, scroll_for_thumb, thumb,
 };
 use crate::hover::{hover_keys, hover_pointer};
@@ -509,8 +509,12 @@ impl EditorView {
             }),
             cx.on_blur(&focus_handle, window, |this, _, cx| this.stop_blink(cx)),
             // Whatever takes the focus away, a picker or a dialog, is over the popups: they would
-            // stay over it. Focus that goes into a popup, to select its text, stays inside.
-            cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
+            // stay over it. Focus that goes into a popup, to select its text, stays inside; the
+            // card of the blame is beside the editor and not in it, so it is asked for.
+            cx.on_focus_out(&focus_handle, window, |this, _, window, cx| {
+                if this.blame_card_focused(window, cx) {
+                    return;
+                }
                 this.dismiss_popups(cx);
                 cx.emit(EditorEvent::FocusLost);
             }),
@@ -1339,7 +1343,6 @@ impl EditorView {
     pub(crate) fn mouse_down(
         &mut self,
         event: &MouseDownEvent,
-        hitbox: HitboxId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1352,12 +1355,12 @@ impl EditorView {
         }
         let Some(layout) = self.layout else { return };
         if event.button == MouseButton::Middle {
-            self.start_box_drag(event, hitbox, window, cx);
+            self.start_box_drag(event, window, cx);
             return;
         }
 
         if self.over_minimap(event.position) {
-            self.minimap_press(event, hitbox, window, cx);
+            self.minimap_press(event, cx);
             return;
         }
         if let Some(bar) = self.bar_at(event.position) {
@@ -1375,7 +1378,6 @@ impl EditorView {
                 grab,
             });
             self.dragging_bar = Some(bar.axis);
-            window.capture_pointer(hitbox);
             self.drag_thumb(bar.axis, grab, event.position, cx);
             return;
         }
@@ -1403,7 +1405,7 @@ impl EditorView {
         }
         let in_gutter = (event.position.x - layout.bounds.left()).as_f32() < layout.gutter;
         if !in_gutter && event.modifiers.alt && event.modifiers.shift {
-            self.start_box_drag(event, hitbox, window, cx);
+            self.start_box_drag(event, window, cx);
             return;
         }
         let granularity = if in_gutter {
@@ -1444,7 +1446,7 @@ impl EditorView {
             granularity,
             anchor,
         };
-        self.start_selection_drag(shape, event, hitbox, window, cx);
+        self.start_selection_drag(shape, event, window, cx);
     }
 
     /// Captures the pointer for a drag that selects `shape`, and keeps
@@ -1453,7 +1455,6 @@ impl EditorView {
         &mut self,
         shape: DragShape,
         event: &MouseDownEvent,
-        hitbox: HitboxId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1462,7 +1463,6 @@ impl EditorView {
             button: event.button,
             position: event.position,
         }));
-        window.capture_pointer(hitbox);
         self.drag_ticks = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(DRAG_TICK).await;
@@ -1594,6 +1594,11 @@ impl EditorView {
         true
     }
 
+    /// Whether a button is held for a drag of the selection, a scroll bar or the minimap.
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
         if self.drag.take().is_some() {
             self.drag_ticks = Task::ready(());
@@ -1653,26 +1658,22 @@ impl EditorView {
         let Some(layout) = self.layout else {
             return false;
         };
-        let beyond = |value: Pixels, low: Pixels, high: Pixels| {
-            if value < low {
-                (value - low).as_f32()
-            } else if value > high {
-                (value - high).as_f32()
-            } else {
-                0.0
-            }
-        };
-        let text_left = layout.bounds.left() + px(layout.gutter);
-        let dy = beyond(position.y, layout.bounds.top(), layout.bounds.bottom());
-        let dx = beyond(position.x, text_left, layout.bounds.right());
-        let step = |distance: f32| {
-            if distance == 0.0 {
-                0.0
-            } else {
-                drag_scroll_speed(distance, layout.line_height)
-            }
-        };
-        if self.set_scroll(self.scroll_top + step(dy), self.scroll_left + step(dx)) {
+        let bounds = layout.bounds;
+        let text_left = (bounds.left() + px(layout.gutter)).as_f32();
+        let line_height = layout.line_height;
+        let down = drag_scroll_step(
+            position.y.as_f32(),
+            bounds.top().as_f32(),
+            bounds.bottom().as_f32(),
+            line_height,
+        );
+        let across = drag_scroll_step(
+            position.x.as_f32(),
+            text_left,
+            bounds.right().as_f32(),
+            line_height,
+        );
+        if self.set_scroll(self.scroll_top + down, self.scroll_left + across) {
             self.drag_selection(window, cx);
             cx.notify();
         }
