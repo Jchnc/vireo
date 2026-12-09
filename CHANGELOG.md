@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-09
+
+The exit code of a program that fails in PowerShell 7 with native command errors turned on is shown in its terminal block.
+
 ### Fixed
 - A program that fails in PowerShell 7 with `$PSNativeCommandUseErrorActionPreference` turned on shows its own exit code in the terminal block, where it showed `exit 1`.
 
@@ -476,7 +480,8 @@ The extension platform, and a large set of tools built into the editor.
 
 - The workspace, tooling and a startup benchmark.
 
-[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/Jchnc/vireo/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Jchnc/vireo/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Jchnc/vireo/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Jchnc/vireo/compare/v1.1.0...v1.2.0
