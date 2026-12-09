@@ -756,6 +756,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         ]),
     },
     SettingSpec {
+        key: "terminal.prompt",
+        section: Section::Terminal,
+        scope: Scope::Folder,
+        group: "Appearance",
+        title: "Prompt",
+        description: "Minimal shows each command as a block with its folder and branch above and a small prompt below; Shell keeps the prompt your shell draws. Applies to terminals started afterwards.",
+        kind: Kind::Enum(&[("minimal", "Minimal"), ("shell", "Shell")]),
+    },
+    SettingSpec {
         key: "terminal.scrollback",
         section: Section::Terminal,
         scope: Scope::Folder,
