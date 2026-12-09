@@ -45,6 +45,17 @@ impl MenuHandle {
         };
         open_at(&slot, &build, Origin::Point(at), false, window, cx);
     }
+
+    /// Opens the menu below `trigger`, the bounds of the button that asks, as a dropdown does:
+    /// the left edges together, a small gap between them, above it where the window ends first,
+    /// and never out of the window.
+    pub fn open_below(&self, trigger: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some((slot, build)) = self.0.borrow().clone() else {
+            return;
+        };
+        slot.read(cx).bounds.set(trigger);
+        open_at(&slot, &build, Origin::Trigger, false, window, cx);
+    }
 }
 
 /// Gives an element a menu that opens at the pointer on a right click.

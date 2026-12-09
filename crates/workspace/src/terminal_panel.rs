@@ -24,7 +24,7 @@ use vireo_ui::gpui::{
     UnderlineStyle, Window, canvas, div, font, px, rgb,
 };
 use vireo_ui::list::{TabItem, TabShape};
-use vireo_ui::menu::ContextMenuExt as _;
+use vireo_ui::menu::{ContextMenuExt as _, MenuHandle};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::bottom_tabs;
@@ -174,6 +174,8 @@ pub(crate) struct TerminalPanel {
     /// The settings of the window the panel is in.
     settings: TerminalSettings,
     focus_handle: FocusHandle,
+    /// What the buttons of a block open its menu with: the one of the body of the panel.
+    block_menu: MenuHandle,
     /// Where the cell grid was drawn last frame, for mouse input and sizing.
     grid_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     metrics: Metrics,
@@ -232,6 +234,7 @@ impl TerminalPanel {
             settings,
             fresh: false,
             focus_handle: cx.focus_handle(),
+            block_menu: MenuHandle::default(),
             grid_bounds: Rc::new(Cell::new(None)),
             metrics: Metrics::measure(family, font_size, window),
             size: (0, 0),
@@ -1329,6 +1332,7 @@ impl Render for TerminalPanel {
                 .into_any_element(),
         };
         let panel = cx.entity().downgrade();
+        let block_menu = self.block_menu.clone();
 
         v_flex()
             .id("terminal-panel")
@@ -1382,7 +1386,8 @@ impl Render for TerminalPanel {
                             .ok()
                             .flatten();
                         Self::build_menu(&panel, selected, text && alive, block)
-                    }),
+                    })
+                    .handle(&block_menu),
             )
             .when(self.exited(), |el| {
                 el.child(
