@@ -16,7 +16,9 @@ use vireo_lsp::{LanguageServer, LspError, ServerConfig, ServerEvent, path_from_u
 use crate::testing::{KeyLogin, LocalShell, ServerOptions};
 use crate::{RemoteFs, RemoteLauncher};
 
-const WAIT: Duration = Duration::from_secs(20);
+/// What an event of the server may take before the test gives up on it: far more than it needs,
+/// since every wait is for the event itself and the end of the wait is the event.
+const WAIT: Duration = Duration::from_secs(60);
 
 /// A language server that answers the few messages the tests send, and
 /// writes every message it receives to `lsp.log` in its folder, so the tests
@@ -25,7 +27,10 @@ const WAIT: Duration = Duration::from_secs(20);
 /// patterns, which is enough for what the client sends. A body is read with `dd`, one byte at a
 /// time, because that takes exactly what it is asked for from a pipe: the `head -c` of macOS
 /// reads whole buffers and swallows the messages that follow the one it was asked for, which
-/// the client sends one after the other once the server has answered `initialize`.
+/// the client sends one after the other once the server has answered `initialize`. The `dd` is
+/// the only process the script starts for a message: starting one costs tens of milliseconds
+/// with the `sh` of Windows, and many times that on a busy machine, which is where the time of
+/// the tests went when the script started several for each line it read.
 const FAKE_SERVER: &str = r#"
 log=lsp.log
 
@@ -35,13 +40,14 @@ send() {
 
 field() {
   rest=${1#*\"$2\":\"}
-  printf '%s' "${rest%%\"*}"
+  value=${rest%%\"*}
 }
 
 handle() {
   body=$1
   printf '%s\n' "$body" >> "$log"
-  method=$(field "$body" method)
+  field "$body" method
+  method=$value
   id=${body#*\"id\":}
   id=${id%%[,\}]*}
   case "$method" in
@@ -58,7 +64,8 @@ handle() {
       send '{"jsonrpc":"2.0","id":'"$id"',"result":[{"uri":"file:///home/tester/proj/src/lib.rs","range":{"start":{"line":2,"character":4},"end":{"line":2,"character":9}}}]}'
       ;;
     textDocument/didOpen)
-      uri=$(field "$body" uri)
+      field "$body" uri
+      uri=$value
       send '{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"'"$uri"'","diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"message":"from the host"}]}}'
       ;;
     *)
@@ -69,9 +76,10 @@ handle() {
   esac
 }
 
+cr=$(printf '\r')
 length=0
 while IFS= read -r line; do
-  line=$(printf '%s' "$line" | tr -d '\r')
+  line=${line%"$cr"}
   case "$line" in
     Content-Length:*) length=${line#Content-Length: } ;;
     '') handle "$(dd bs=1 count="$length" 2>/dev/null)" ;;
@@ -87,8 +95,8 @@ struct Host {
 
 impl Host {
     fn new() -> Option<Self> {
-        if !LocalShell::available() || which::which("dd").is_err() || which::which("tr").is_err() {
-            eprintln!("skipped: needs sh, dd and tr");
+        if !LocalShell::available() || which::which("dd").is_err() {
+            eprintln!("skipped: needs sh and dd");
             return None;
         }
         let login = KeyLogin::with(ServerOptions {
