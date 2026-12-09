@@ -12,12 +12,14 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorStyle, Processor, Rgb, StdSyncHandler};
 
+use crate::blocks::{self, Blocks, RowPoint, Tap, Tracker};
 use crate::error::TerminalError;
+use crate::integration;
 use crate::keys::{self, Key, KeyMode, Modifiers};
-use crate::listener::{Callback, Proxy, Shared, TerminalEvent};
+use crate::listener::{Callback, Proxy, Shared, TerminalEvent, lock};
 use crate::options::{self, TerminalOptions};
 use crate::output::{self, Output, OutputReader};
-use crate::program::{self, Feeder, Program};
+use crate::program::{self, Feeder, Program, Stream};
 use crate::search::{self, SearchError, SearchMatch, SearchQuery};
 use crate::snapshot::{self, CursorShape, Snapshot};
 use crate::text::CellLine;
@@ -93,7 +95,7 @@ enum Backend {
         thread: Option<LoopThread>,
     },
     Headless {
-        parser: Arc<Mutex<Box<Processor>>>,
+        stream: Arc<Mutex<Stream>>,
     },
     /// The program runs elsewhere and is reached through `program`.
     Linked {
@@ -113,6 +115,8 @@ pub struct Terminal {
     backend: Backend,
     /// Lines of history, kept to rebuild the configuration when it changes.
     scrollback: usize,
+    /// Where the commands of the shell are, when it has integration.
+    tracker: Arc<Mutex<Tracker>>,
 }
 
 impl Terminal {
@@ -136,7 +140,8 @@ impl Terminal {
         let shared = Arc::new(Shared::new(Box::new(on_event), window_size));
         let scrollback = options.scrollback;
         let term = new_term(scrollback, options.cursor, columns, rows, &shared);
-        let (sender, thread) = start_shell(options, window_size, &term, &shared)?;
+        let tracker = Arc::<Mutex<Tracker>>::default();
+        let (sender, thread) = start_shell(options, window_size, &term, &shared, &tracker)?;
 
         Ok(Self {
             term,
@@ -146,6 +151,7 @@ impl Terminal {
                 thread: Some(thread),
             },
             scrollback,
+            tracker,
         })
     }
 
@@ -162,6 +168,7 @@ impl Terminal {
         }
         self.stop_loop();
         self.shared.reset_for_new_shell();
+        lock(&self.tracker).reset();
         {
             let mut term = self.term.lock();
             term.selection = None;
@@ -174,7 +181,13 @@ impl Terminal {
         }
         self.scroll_to_bottom();
         let window_size = self.shared.window_size();
-        let (sender, thread) = start_shell(options, window_size, &self.term, &self.shared)?;
+        let (sender, thread) = start_shell(
+            options,
+            window_size,
+            &self.term,
+            &self.shared,
+            &self.tracker,
+        )?;
         self.backend = Backend::Pty {
             sender,
             thread: Some(thread),
@@ -205,13 +218,15 @@ impl Terminal {
         let shared = Arc::new(Shared::new(callback, window_size));
         let scrollback = TerminalOptions::default().scrollback;
         let term = new_term(scrollback, CursorShape::Block, columns, rows, &shared);
+        let tracker = Arc::<Mutex<Tracker>>::default();
         Self {
             term,
             shared,
             backend: Backend::Headless {
-                parser: Arc::default(),
+                stream: Stream::new(Arc::clone(&tracker)),
             },
             scrollback,
+            tracker,
         }
     }
 
@@ -236,17 +251,18 @@ impl Terminal {
         shared.set_link(Arc::clone(&program));
         let scrollback = options.scrollback;
         let term = new_term(scrollback, options.cursor, columns, rows, &shared);
-        let parser = Arc::<Mutex<Box<Processor>>>::default();
+        let tracker = Arc::<Mutex<Tracker>>::default();
         let feeder = Feeder {
             term: Arc::clone(&term),
             shared: Arc::clone(&shared),
-            parser,
+            stream: Stream::new(Arc::clone(&tracker)),
         };
         let terminal = Self {
             term,
             shared,
             backend: Backend::Linked { program },
             scrollback,
+            tracker,
         };
         (terminal, feeder)
     }
@@ -262,8 +278,8 @@ impl Terminal {
     /// the I/O thread owns the parser, and a linked one is fed through its
     /// [`Feeder`].
     pub fn feed(&self, bytes: &[u8]) {
-        if let Backend::Headless { parser } = &self.backend {
-            program::feed(&self.term, parser, bytes);
+        if let Backend::Headless { stream } = &self.backend {
+            program::feed(&self.term, stream, bytes);
         }
     }
 
@@ -333,10 +349,29 @@ impl Terminal {
             Backend::Linked { program, .. } => program.resize(columns, rows),
             Backend::Headless { .. } => {}
         }
-        self.term.lock().resize(Size {
+        self.resize_grid(Size {
             columns: usize::from(columns),
             lines: usize::from(rows),
         });
+    }
+
+    /// Resizes the emulated screen, keeping the blocks on their lines when the columns change
+    /// and lines are joined or split.
+    fn resize_grid(&self, size: Size) {
+        let mut term = self.term.lock();
+        let mut tracker = lock(&self.tracker);
+        let reflows = tracker.is_integrated() && size.columns != term.columns();
+        if reflows && term.mode().contains(TermMode::ALT_SCREEN) {
+            // The lines of the shell are not in reach while a program has the whole screen.
+            tracker.reset();
+        }
+        let before =
+            (reflows && tracker.is_integrated()).then(|| blocks::LineStarts::of(term.grid()));
+        term.resize(size);
+        if let Some(before) = before {
+            let grid = term.grid();
+            tracker.reflow(&before, &blocks::LineStarts::of(grid), grid.dropped_lines());
+        }
     }
 
     /// Scrolls the view through the history: positive `lines` go back in time
@@ -395,6 +430,95 @@ impl Terminal {
         // snapshot is built still produces an event.
         self.shared.acknowledge_wakeup();
         snapshot::build(&*self.term.lock())
+    }
+
+    /// Whether the shell has printed the marks of the integration, which stays so while a
+    /// program of the whole screen runs and [`blocks`](Self::blocks) has nothing to show.
+    pub fn integrated(&self) -> bool {
+        lock(&self.tracker).is_integrated()
+    }
+
+    /// The commands run in the shell and their output, when the shell prints the marks that tell
+    /// where they are (see [`TerminalOptions::prompt`]) and no program has the whole screen;
+    /// `None` otherwise, and the screen is the one thing to draw.
+    pub fn blocks(&self) -> Option<Blocks> {
+        // Like a snapshot, this is how the UI reads the terminal, so output that lands from here
+        // on has to produce an event.
+        self.shared.acknowledge_wakeup();
+        let term = self.term.lock();
+        blocks::view(&mut lock(&self.tracker), &term)
+    }
+
+    /// `rows` lines of the history and the screen from line `first` on, counted from the oldest
+    /// line as in [`SearchMatch::row`], as [`snapshot`](Self::snapshot) takes the lines in view.
+    /// The selection and the cursor are those that fall in the lines.
+    pub fn window(&self, first: usize, rows: usize) -> Snapshot {
+        self.shared.acknowledge_wakeup();
+        let term = self.term.lock();
+        let history = i32::try_from(term.grid().history_size()).unwrap_or(i32::MAX);
+        let top = i32::try_from(first)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(history);
+        snapshot::window(&term, top, rows)
+    }
+
+    /// The text of line `row`, counted from the oldest, or `None` past the last.
+    pub fn row_text(&self, row: usize) -> Option<CellLine> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let total = grid.history_size() + grid.screen_lines();
+        if row >= total {
+            return None;
+        }
+        let line = Line(i32::try_from(row).ok()? - i32::try_from(grid.history_size()).ok()?);
+        Some(CellLine::from_row(&grid[line], grid.columns()))
+    }
+
+    /// The text of the lines `from` to `to` (not included), counted from the oldest, as it is
+    /// copied: without the blanks at the end of a line or the blank lines at the end.
+    pub fn text_of_rows(&self, from: usize, to: usize) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let total = grid.history_size() + grid.screen_lines();
+        let to = to.min(total);
+        if from >= to {
+            return String::new();
+        }
+        let start = row_point(
+            &term,
+            RowPoint {
+                row: from,
+                column: 0,
+            },
+        );
+        let end = row_point(
+            &term,
+            RowPoint {
+                row: to - 1,
+                column: usize::MAX,
+            },
+        );
+        let text = term.bounds_to_string(start, end);
+        text.trim_end_matches(['\n', ' ']).to_owned()
+    }
+
+    /// Starts a selection at `point`, as [`start_selection`](Self::start_selection) does for a
+    /// point of the view.
+    pub fn start_selection_at(&self, point: RowPoint, kind: SelectionKind) {
+        let mut term = self.term.lock();
+        let point = row_point(&term, point);
+        term.selection = Some(Selection::new(selection_type(kind), point, Side::Left));
+    }
+
+    /// Extends the selection to `point`, as [`update_selection`](Self::update_selection) does for
+    /// a point of the view.
+    pub fn update_selection_at(&self, point: RowPoint) {
+        let mut term = self.term.lock();
+        let point = row_point(&term, point);
+        if let Some(selection) = term.selection.as_mut() {
+            selection.update(point, Side::Right);
+            selection.include_all();
+        }
     }
 
     /// The text of every line, the history first: entry `n` is line `n` of
@@ -505,12 +629,7 @@ impl Terminal {
     pub fn start_selection(&self, point: ViewportPoint, kind: SelectionKind) {
         let mut term = self.term.lock();
         let point = to_grid_point(&term, point);
-        let kind = match kind {
-            SelectionKind::Simple => SelectionType::Simple,
-            SelectionKind::Word => SelectionType::Semantic,
-            SelectionKind::Line => SelectionType::Lines,
-        };
-        term.selection = Some(Selection::new(kind, point, Side::Left));
+        term.selection = Some(Selection::new(selection_type(kind), point, Side::Left));
     }
 
     /// Extends the selection to `point`, including the cell it is on.
@@ -553,6 +672,8 @@ impl Terminal {
         if cursor_line.0 > 0 {
             grid.reset_region(..cursor_line);
         }
+        let cursor_row = grid.dropped_lines() + usize::try_from(cursor_line.0).unwrap_or(0);
+        lock(&self.tracker).forget_above(cursor_row);
     }
 
     /// Changes the shape the cursor has until a program asks for another.
@@ -593,12 +714,17 @@ fn start_shell(
     window_size: WindowSize,
     term: &Arc<FairMutex<Term<Proxy>>>,
     shared: &Arc<Shared>,
+    tracker: &Arc<Mutex<Tracker>>,
 ) -> Result<(EventLoopSender, LoopThread), TerminalError> {
-    let (program, args) = options::shell_command(options);
+    let (program, mut args) = options::shell_command(options);
     let mut env = HashMap::from([
         ("TERM".to_owned(), "xterm-256color".to_owned()),
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
     ]);
+    if let Some(setup) = integrate(options, &args) {
+        args = setup.args;
+        env.extend(setup.env);
+    }
     env.extend(options.env.iter().cloned());
     let pty_options = tty::Options {
         shell: Some(tty::Shell::new(program, args)),
@@ -611,10 +737,24 @@ fn start_shell(
     };
     let pty = tty::new(&pty_options, window_size, 0).map_err(TerminalError::Spawn)?;
     let event_loop = EventLoop::new(term.clone(), Proxy(shared.clone()), pty, true, false)
-        .map_err(TerminalError::EventLoop)?;
+        .map_err(TerminalError::EventLoop)?
+        .with_tap(Box::new(Tap::new(Arc::clone(tracker))));
     let sender = event_loop.channel();
     shared.set_sender(sender.clone());
     Ok((sender, event_loop.spawn()))
+}
+
+/// How the shell `options` start is made to mark its commands, if it is to be.
+fn integrate(options: &TerminalOptions, args: &[String]) -> Option<integration::Setup> {
+    let prompt = options.prompt.filter(|_| options.command.is_none())?;
+    let dialect = integration::Dialect::of(&options::shell_program(options))?;
+    integration::prepare(
+        dialect,
+        args,
+        prompt,
+        &integration::home(),
+        std::env::var_os("ZDOTDIR"),
+    )
 }
 
 fn config(scrollback: usize, cursor: CursorShape) -> Config {
@@ -656,6 +796,25 @@ fn to_grid_point<T>(term: &Term<T>, point: ViewportPoint) -> Point {
     Point::new(
         Line(i32::try_from(line - offset).unwrap_or(0)),
         Column(usize::try_from(column).unwrap_or(0)),
+    )
+}
+
+fn selection_type(kind: SelectionKind) -> SelectionType {
+    match kind {
+        SelectionKind::Simple => SelectionType::Simple,
+        SelectionKind::Word => SelectionType::Semantic,
+        SelectionKind::Line => SelectionType::Lines,
+    }
+}
+
+/// The cell of the grid that `point` names, kept inside the history and the screen.
+fn row_point<T>(term: &Term<T>, point: RowPoint) -> Point {
+    let grid = term.grid();
+    let history = grid.history_size();
+    let row = point.row.min(history + grid.screen_lines() - 1);
+    Point::new(
+        Line(i32::try_from(row).unwrap_or(i32::MAX) - i32::try_from(history).unwrap_or(0)),
+        Column(point.column.min(grid.columns() - 1)),
     )
 }
 

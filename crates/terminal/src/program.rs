@@ -12,6 +12,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::vte::ansi::Processor;
 
+use crate::blocks::{Tap, Tracker};
 use crate::listener::{Proxy, Shared, TerminalEvent, lock};
 
 /// The program a linked terminal shows: where its input goes, and how it is told about its
@@ -27,18 +28,34 @@ pub trait Program: Send + Sync + 'static {
     fn close(&self);
 }
 
+/// What turns the bytes of a program that is not read by the loop of a pseudo-terminal into the
+/// screen of a terminal.
+pub(crate) struct Stream {
+    parser: Box<Processor>,
+    tap: Tap,
+}
+
+impl Stream {
+    pub(crate) fn new(tracker: Arc<Mutex<Tracker>>) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            parser: Box::default(),
+            tap: Tap::new(tracker),
+        }))
+    }
+}
+
 /// The way to give a linked terminal what its program prints. Cloning shares the terminal.
 #[derive(Clone)]
 pub struct Feeder {
     pub(crate) term: Arc<FairMutex<Term<Proxy>>>,
     pub(crate) shared: Arc<Shared>,
-    pub(crate) parser: Arc<Mutex<Box<Processor>>>,
+    pub(crate) stream: Arc<Mutex<Stream>>,
 }
 
 impl Feeder {
     /// Shows what the program printed, as the screen of a terminal does.
     pub fn feed(&self, bytes: &[u8]) {
-        feed(&self.term, &self.parser, bytes);
+        feed(&self.term, &self.stream, bytes);
     }
 
     /// Records that the program ended with `code`, when it had one, and tells the owner of the
@@ -51,8 +68,9 @@ impl Feeder {
 }
 
 /// Runs `bytes` through the parser into the screen.
-pub(crate) fn feed(term: &FairMutex<Term<Proxy>>, parser: &Mutex<Box<Processor>>, bytes: &[u8]) {
-    let mut parser = lock(parser);
+pub(crate) fn feed(term: &FairMutex<Term<Proxy>>, stream: &Mutex<Stream>, bytes: &[u8]) {
+    let mut stream = lock(stream);
+    let stream = &mut *stream;
     let mut term = term.lock();
-    parser.advance(&mut *term, bytes);
+    stream.tap.run(&mut stream.parser, &mut term, bytes);
 }

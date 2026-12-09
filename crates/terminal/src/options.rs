@@ -34,6 +34,30 @@ pub struct TerminalOptions {
     /// not apply then: the shell is told to run the line, as
     /// [`ShellKind::command_args`] says.
     pub command: Option<String>,
+    /// Starts the shell with integration, which has it mark where each command and its output
+    /// are, with this prompt; see [`blocks`](crate::Blocks). `None` starts it as it is. Only
+    /// PowerShell, bash, zsh and fish take it, and not when [`command`](Self::command) is set.
+    pub prompt: Option<PromptStyle>,
+}
+
+/// The prompt of a shell that has integration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PromptStyle {
+    /// An arrow: the folder and the branch are drawn by the terminal above it.
+    #[default]
+    Minimal,
+    /// The prompt the user set up.
+    Shell,
+}
+
+impl PromptStyle {
+    /// The word the scripts of the integration know it by.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Shell => "shell",
+        }
+    }
 }
 
 impl Default for TerminalOptions {
@@ -48,6 +72,7 @@ impl Default for TerminalOptions {
             scrollback: 10_000,
             cursor: CursorShape::Block,
             command: None,
+            prompt: None,
         }
     }
 }
@@ -128,6 +153,11 @@ pub fn shell_kind(options: &TerminalOptions) -> ShellKind {
         Some(path) => ShellKind::of(path),
         None => ShellKind::of(&default_shell().0),
     }
+}
+
+/// The program of the shell `options` start, whether it is named or the default.
+pub(crate) fn shell_program(options: &TerminalOptions) -> PathBuf {
+    options.shell.clone().unwrap_or_else(|| default_shell().0)
 }
 
 /// Program and arguments to hand to the pseudo-terminal backend.

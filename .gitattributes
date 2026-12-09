@@ -3,6 +3,9 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+# The scripts of the shell integration are embedded in the terminal crate as they are, for
+# shells that read them with line feeds.
+crates/terminal/src/integration/*.ps1 text eol=lf
 
 *.png binary
 *.jpg binary
