@@ -1,8 +1,9 @@
 //! The queries of a language, compiled against its grammar, and the errors
 //! that come of writing them.
 
-use std::{fmt, path::PathBuf};
+use std::{fmt, ops::Range, path::PathBuf};
 
+use regex::{Regex, RegexBuilder};
 use thiserror::Error;
 use tree_sitter::{Query, QueryError, QueryErrorKind};
 
@@ -94,6 +95,8 @@ pub(crate) struct HighlightQuery {
     pub query: Query,
     /// Role per capture index of `query`.
     pub roles: Vec<Option<Role>>,
+    /// Per pattern, the part of the text of a capture that it colors.
+    pub narrowings: Vec<Option<Regex>>,
 }
 
 pub(crate) struct InjectionQuery {
@@ -103,6 +106,18 @@ pub(crate) struct InjectionQuery {
     pub language: Option<u32>,
     /// Language fixed by `#set! injection.language` per pattern.
     pub fixed_language: Vec<Option<Box<str>>>,
+    /// Per pattern, the part of the text of the content that is injected.
+    pub narrowings: Vec<Option<Regex>>,
+}
+
+/// The part of `text` that `narrowing` selects: what its first group matched, if it matched and
+/// the group is not empty.
+pub(crate) fn narrowed(narrowing: &Regex, text: &str) -> Option<Range<usize>> {
+    narrowing
+        .captures(text)?
+        .get(1)
+        .map(|found| found.range())
+        .filter(|range| !range.is_empty())
 }
 
 pub(crate) struct FoldQuery {
@@ -265,6 +280,44 @@ impl<'a> Joined<'a> {
     }
 }
 
+impl Joined<'_> {
+    /// The expression each pattern of `query` gives with `#set! <key> "..."`, which narrows what
+    /// the pattern's capture stands for to the text of the expression's first group. The text is
+    /// read as a whole, so that `.` matches a line break too.
+    fn narrowings(
+        &self,
+        query: &Query,
+        key: &str,
+        language: &str,
+        kind: QueryKind,
+    ) -> Result<Vec<Option<Regex>>, QueryCompileError> {
+        let fail =
+            |message: String| QueryCompileError::new(language, kind, self.pieces[0].0, message);
+        (0..query.pattern_count())
+            .map(|pattern| {
+                let Some(expression) = query
+                    .property_settings(pattern)
+                    .iter()
+                    .find(|setting| &*setting.key == key)
+                    .and_then(|setting| setting.value.as_deref())
+                else {
+                    return Ok(None);
+                };
+                let regex = RegexBuilder::new(expression)
+                    .dot_matches_new_line(true)
+                    .build()
+                    .map_err(|error| fail(format!("`{key}` is not an expression: {error}")))?;
+                if regex.captures_len() < 2 {
+                    return Err(fail(format!(
+                        "`{key}` has no group, so it selects nothing: `{expression}`"
+                    )));
+                }
+                Ok(Some(regex))
+            })
+            .collect()
+    }
+}
+
 pub(crate) fn compile_highlights(
     grammar: &tree_sitter::Language,
     language: &str,
@@ -279,7 +332,13 @@ pub(crate) fn compile_highlights(
         .iter()
         .map(|name| role_for_capture(name))
         .collect();
-    Ok(Some(HighlightQuery { query, roles }))
+    let narrowings =
+        joined.narrowings(&query, "highlight.match", language, QueryKind::Highlights)?;
+    Ok(Some(HighlightQuery {
+        query,
+        roles,
+        narrowings,
+    }))
 }
 
 pub(crate) fn compile_injections(
@@ -304,11 +363,14 @@ pub(crate) fn compile_injections(
                 .and_then(|p| p.value.clone())
         })
         .collect();
+    let narrowings =
+        joined.narrowings(&query, "injection.match", language, QueryKind::Injections)?;
     Ok(Some(InjectionQuery {
         query,
         content,
         language: language_capture,
         fixed_language,
+        narrowings,
     }))
 }
 

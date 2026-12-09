@@ -118,3 +118,29 @@ fn the_comparisons_of_a_guard_have_a_space_on_each_side() {
         ".a > .b when (@s = \"a>b\") {\n  c: d;\n}\n"
     );
 }
+
+#[test]
+fn a_mixin_called_outside_any_rule_is_written_as_inside_one() {
+    let less = "@import \"x\";
+#ns  >  .mixin(1px;2px)!important;
+#ns.other();
+
+
+.a{#ns > .mixin();b:c}
+.plain;";
+    let once = format(less);
+    assert_eq!(
+        once,
+        "@import \"x\";
+#ns > .mixin(1px; 2px) !important;
+#ns.other();
+
+.a {
+  #ns > .mixin();
+  b: c;
+}
+.plain;
+"
+    );
+    assert_eq!(format(&once), once);
+}

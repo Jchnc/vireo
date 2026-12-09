@@ -317,6 +317,26 @@ mod tests {
     }
 
     #[test]
+    fn the_expression_that_narrows_a_capture_must_be_one_with_a_group() {
+        let narrowed = |kind, key: &str, expression: &str| {
+            let text: &'static str = Box::leak(
+                format!("((identifier) @variable (#set! {key} \"{expression}\"))").into_boxed_str(),
+            );
+            problems(kind, text)
+        };
+        assert_eq!(
+            narrowed(QueryKind::Highlights, "highlight.match", "^(a)"),
+            []
+        );
+        let found = narrowed(QueryKind::Highlights, "highlight.match", "^(a");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("highlight.match"), "{found:?}");
+        let found = narrowed(QueryKind::Highlights, "highlight.match", "^a");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("no group"), "{found:?}");
+    }
+
+    #[test]
     fn a_missing_file_is_reported() {
         let mut spec = rust_with(QueryKind::Highlights, "");
         spec.queries.highlights = vec![Source::File("no/such/highlights.scm".into())];

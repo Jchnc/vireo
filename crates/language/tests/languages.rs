@@ -585,6 +585,107 @@ fn svelte_blocks_and_tags_are_keywords_and_their_expressions_are_script() {
 }
 
 #[test]
+fn svelte_await_blocks_color_their_words_and_what_they_bind() {
+    let found = highlighted(
+        "svelte",
+        "{#await promise then value}
+  {value}
+{/await}
+{#await load(id) catch error}
+  {error}
+{/await}
+",
+    );
+    for (word, highlight) in [
+        ("then", Highlight::Keyword),
+        ("catch", Highlight::Keyword),
+        ("promise", Highlight::Variable),
+        ("value", Highlight::Variable),
+        ("load", Highlight::Function),
+        ("error", Highlight::Variable),
+    ] {
+        assert_has(&found, word, highlight);
+    }
+    assert!(
+        !found
+            .iter()
+            .any(|(text, class)| text == "then" && *class == Highlight::Variable),
+        "{found:?}"
+    );
+
+    let blocks = highlighted(
+        "svelte",
+        "{#await promise}
+  wait
+{:then value}
+  {value}
+{:catch error}
+  {error}
+{/await}
+",
+    );
+    assert_has(&blocks, "then", Highlight::Keyword);
+    assert_has(&blocks, "catch", Highlight::Keyword);
+    assert_has(&blocks, "promise", Highlight::Variable);
+    assert_has(&blocks, "value", Highlight::Variable);
+    assert_has(&blocks, "error", Highlight::Variable);
+}
+
+#[test]
+fn svelte_each_blocks_color_the_item_the_index_and_the_key() {
+    let has = |found: &[(String, Highlight)], text: &str, highlight| {
+        found.iter().any(|(t, h)| t == text && *h == highlight)
+    };
+    let indexed = highlighted(
+        "svelte",
+        "{#each items as item, i (item.id)}
+  {i}
+{/each}
+",
+    );
+    assert_has(&indexed, "as", Highlight::Keyword);
+    assert_has(&indexed, "item", Highlight::Variable);
+    assert_has(&indexed, "i", Highlight::Variable);
+    assert_has(&indexed, "id", Highlight::Property);
+    assert!(!has(&indexed, "i", Highlight::Function), "{indexed:?}");
+
+    let keyed = highlighted(
+        "svelte",
+        "{#each items as item (item.id)}
+  x
+{/each}
+",
+    );
+    assert_has(&keyed, "item", Highlight::Variable);
+    assert_has(&keyed, "id", Highlight::Property);
+    assert!(!has(&keyed, "item", Highlight::Function), "{keyed:?}");
+
+    let plain = highlighted(
+        "svelte",
+        "{#each items as item, i}
+  x
+{/each}
+",
+    );
+    assert_has(&plain, "item", Highlight::Variable);
+    assert_has(&plain, "i", Highlight::Variable);
+
+    let destructured = highlighted(
+        "svelte",
+        "{#each items as { name, size }, position (name)}
+  x
+{/each}
+",
+    );
+    assert_has(&destructured, "name", Highlight::Variable);
+    assert_has(&destructured, "position", Highlight::Variable);
+    assert!(
+        !has(&destructured, "position", Highlight::Function),
+        "{destructured:?}"
+    );
+}
+
+#[test]
 fn svelte_attributes_and_directives_hold_script() {
     let text =
         "<Item on:click={() => select(item)} bind:value={item.name} class:active={on} {label} />

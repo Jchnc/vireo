@@ -24,6 +24,7 @@ module.exports = grammar(CSS, {
     _top_level_item: ($, original) => choice(
       original,
       $.plugin_statement,
+      $.mixin_statement,
       $.mixin_definition,
       $.each_statement,
       $.detached_ruleset,

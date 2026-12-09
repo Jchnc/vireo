@@ -16,6 +16,7 @@ use vireo_ui::overlay::overlay;
 use vireo_ui::swatch;
 use vireo_ui::{OnLink, popup_scrollbar};
 
+use super::insert::preview;
 use super::layout::PanelPlace;
 use super::{Completion, CompletionDocs, CompletionKind};
 use crate::hover::{Content, Painter};
@@ -69,10 +70,10 @@ fn docs_blocks(docs: &CompletionDocs) -> Option<Vec<Block>> {
 
 /// What the panel shows as the code of `item`: its signature, or, for a
 /// snippet, the text it inserts, with its places to type holding their
-/// default text.
-fn headline(item: &Completion) -> String {
+/// default text and its tabs written as the `unit` of the file's indentation.
+fn headline(item: &Completion, unit: &str) -> String {
     if matches!(item.kind, CompletionKind::Snippet | CompletionKind::Emmet) {
-        item.insert_text.trim_end().to_owned()
+        preview(item, unit).trim_end().to_owned()
     } else {
         signature(item)
     }
@@ -94,12 +95,12 @@ fn description(item: &Completion) -> Option<Block> {
 
 /// What the panel says about `item`: its signature as code of `language`,
 /// then its documentation under a divider. A snippet has what it does,
-/// when that is said, above the text it inserts.
-pub(super) fn content(item: &Completion, language: Option<&str>) -> Content {
+/// when that is said, above the text it inserts, indented with `unit`.
+pub(super) fn content(item: &Completion, language: Option<&str>, unit: &str) -> Content {
     let mut blocks: Vec<Block> = description(item).into_iter().collect();
     blocks.push(Block::Code {
         language: language.map(str::to_owned),
-        code: headline(item),
+        code: headline(item, unit),
         line: 0,
     });
     if let Some(docs) = item.documentation.as_ref().and_then(docs_blocks) {
@@ -172,8 +173,9 @@ impl EditorView {
         let language = self
             .language()
             .map(|language| language.name().to_lowercase());
-        let content = content(item, language.as_deref());
-        let (kind, copied) = (item.kind, headline(item));
+        let unit = self.indent_unit();
+        let content = content(item, language.as_deref(), &unit);
+        let (kind, copied) = (item.kind, headline(item, &unit));
         let swatch = super::swatch_of(item);
         let scroll = menu.panel_scroll.clone();
         let muted = cx.theme().muted_foreground;
@@ -307,7 +309,7 @@ mod tests {
 
     #[test]
     fn the_signature_is_the_first_block_as_code_of_the_language() {
-        let content = content(&item("len", Some("usize"), None), Some("rust"));
+        let content = content(&item("len", Some("usize"), None), Some("rust"), "  ");
         assert_eq!(
             content.blocks,
             [Block::Code {
@@ -323,7 +325,7 @@ mod tests {
         let mut snippet = item("for", Some("Loop over items"), None);
         snippet.kind = CompletionKind::Snippet;
         snippet.insert_text = "for item in items {\n\t\n}\n".to_owned();
-        let content = content(&snippet, Some("rust"));
+        let content = content(&snippet, Some("rust"), "\t");
         assert!(matches!(
             &content.blocks[0],
             Block::Paragraph { content, .. } if content.text == "Loop over items"
@@ -337,14 +339,28 @@ mod tests {
         // label says nothing.
         for detail in [None, Some("for")] {
             snippet.detail = detail.map(str::to_owned);
-            assert_eq!(super::content(&snippet, None).blocks.len(), 1);
+            assert_eq!(super::content(&snippet, None, "\t").blocks.len(), 1);
         }
+    }
+
+    #[test]
+    fn a_snippet_is_shown_indented_the_way_it_will_be_inserted() {
+        let mut snippet = item("ul>li", None, None);
+        snippet.kind = CompletionKind::Emmet;
+        snippet.insert_text = "<ul>\n\t<li></li>\n</ul>".to_owned();
+        let shown = |unit| match &content(&snippet, Some("html"), unit).blocks[0] {
+            Block::Code { code, .. } => code.clone(),
+            other => panic!("not code: {other:?}"),
+        };
+        assert_eq!(shown("  "), "<ul>\n  <li></li>\n</ul>");
+        assert_eq!(shown("\t"), "<ul>\n\t<li></li>\n</ul>");
+        assert_eq!(headline(&snippet, "    "), "<ul>\n    <li></li>\n</ul>");
     }
 
     #[test]
     fn markdown_documentation_follows_the_signature_under_a_divider() {
         let docs = CompletionDocs::Markdown("Returns the *length*.\n\n- one\n- two".to_owned());
-        let content = content(&item("len", None, Some(docs)), None);
+        let content = content(&item("len", None, Some(docs)), None, "  ");
         assert!(matches!(content.blocks[0], Block::Code { .. }));
         assert!(matches!(content.blocks[1], Block::Rule { .. }));
         assert!(matches!(content.blocks[2], Block::Paragraph { .. }));
@@ -355,7 +371,7 @@ mod tests {
     #[test]
     fn plain_documentation_is_not_read_as_markdown() {
         let docs = CompletionDocs::Plain("a_b_c *not bold*\n\nsecond".to_owned());
-        let content = content(&item("x", None, Some(docs)), None);
+        let content = content(&item("x", None, Some(docs)), None, "  ");
         let paragraphs: Vec<&str> = content
             .blocks
             .iter()
@@ -377,7 +393,7 @@ mod tests {
             CompletionDocs::Markdown("  \n".to_owned()),
             CompletionDocs::Plain(String::new()),
         ] {
-            let content = content(&item("x", None, Some(docs)), None);
+            let content = content(&item("x", None, Some(docs)), None, "  ");
             assert_eq!(content.blocks.len(), 1);
         }
     }

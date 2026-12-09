@@ -505,9 +505,22 @@ fn less_keeps_reading_what_it_read_before() {
         "each(@list, { .sel-@{value} { a: b } });\n",
         "// line\n/* block */\n.a { // after\n  b: c; /* inline */ }\n",
         ".a { .b; }\n",
+        "#ns > .mixin();\n#ns.mixin();\n.mixin();\n.mixin;\n",
+        "#ns{.m(){c:d}}\n#ns > .m(1px; 2px) !important;\n.a { b: c }\n",
     ] {
         assert_reads("Less", text);
     }
+}
+
+#[test]
+fn less_colors_a_mixin_called_outside_any_rule() {
+    let found = colored("Less", "#ns > .mixin();\n#ns.other(1px);\n.plain;\n");
+    // The name of the mixin is one piece with its namespace.
+    assert_colored(&found, "#ns ", Highlight::Function);
+    assert_colored(&found, " .mixin", Highlight::Function);
+    assert_colored(&found, "#ns.other", Highlight::Function);
+    assert_colored(&found, ".plain", Highlight::Function);
+    assert_colored(&found, "1px", Highlight::Number);
 }
 
 #[test]

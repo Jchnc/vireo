@@ -72,6 +72,13 @@ pub(super) fn plan(item: &Completion, replaced: Range<usize>, base: &str, unit: 
     }
 }
 
+/// The text `item` puts in the document, as the panel beside the menu shows it: tabs
+/// are `unit`, the way [`plan`] makes them, and lines are as far in as they are from
+/// the first one.
+pub(super) fn preview(item: &Completion, unit: &str) -> String {
+    indent_insertion(&item.insert_text, &item.stops, "", unit).0
+}
+
 /// `text` with `base` added after each line break and tabs turned into
 /// `unit`, with `stops` (places in `text`) moved to match.
 fn indent_insertion(

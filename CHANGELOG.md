@@ -9,6 +9,9 @@ Release notes on GitHub come from the section of the version in this file.
 ### Fixed
 - Selecting text by dragging goes on past the edge of the editor, in every direction and also outside the window: while the button is held beyond an edge the text keeps scrolling and the selection keeps growing, even when the pointer stops. Before, the selection stopped at the edge, and the same went for a column selection and for dragging a scroll bar or the minimap.
 - The card of the git blame stays open when it is clicked or its text is selected, and its message and hash can be copied. It closes on a click outside it, on Escape, or when the focus goes elsewhere. Before, a click on the card closed it at once.
+- A mixin called outside any rule in a Less file, `#ns > .mixin();` or `#ns.mixin();`, is read and colored as it is inside a rule, and the formatter keeps writing it as it writes one inside a rule.
+- In a Svelte file, `then` and `catch` of `{#await promise then value}` are keywords and what they bind is a variable, and in `{#each items as item, i (item.id)}` the index is a variable like the item, where it was read as a call of the key. A language's highlight and injection queries can now narrow a pattern to part of a node's text with `highlight.match` and `injection.match`.
+- The preview of an Emmet abbreviation, and of a snippet, in the panel of the completion list is indented with the indentation of the file, as the text is when it goes in, in place of wide tabs.
 
 ## [1.3.0] - 2026-12-08
 
