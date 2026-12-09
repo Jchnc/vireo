@@ -424,6 +424,17 @@ impl EditorView {
         self.insert_item(item, start..end, window, cx);
     }
 
+    /// What one level of indentation is in this document: spaces or a tab.
+    pub(super) fn indent_unit(&self) -> String {
+        let editor = self.editor();
+        let settings = editor.settings();
+        if settings.insert_spaces {
+            " ".repeat(settings.tab_width)
+        } else {
+            "\t".to_owned()
+        }
+    }
+
     /// Replaces the text in `replaced` with the text of `item`, lined up
     /// with the line it goes into, together with the edits that come with
     /// it. A snippet is then filled in from its first stop.
@@ -435,24 +446,17 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         // Lines after the first line up with the line the text goes into.
-        let (base, unit) = {
+        let base: String = {
             let editor = self.editor();
             let buffer = editor.buffer();
             let rope = buffer.rope();
             let line_start = rope.line_to_byte(rope.byte_to_line(replaced.start));
-            let base: String = rope
-                .byte_slice(line_start..replaced.start)
+            rope.byte_slice(line_start..replaced.start)
                 .chars()
                 .take_while(|c| *c == ' ' || *c == '\t')
-                .collect();
-            let settings = editor.settings();
-            let unit = if settings.insert_spaces {
-                " ".repeat(settings.tab_width)
-            } else {
-                "\t".to_owned()
-            };
-            (base, unit)
+                .collect()
         };
+        let unit = self.indent_unit();
         let insertion = plan(item, replaced, &base, &unit);
         self.apply(window, cx, |editor| {
             // Edits that do not fit the text any more leave the item's own.

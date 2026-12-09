@@ -6,6 +6,9 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Fixed
+- The preview of an Emmet abbreviation, and of a snippet, in the panel of the completion list is indented with the indentation of the file, as the text is when it goes in, in place of wide tabs.
+
 ## [1.3.0] - 2026-12-08
 
 Emmet built in, font ligatures and pinned tabs: abbreviations that expand in markup and stylesheets, ligatures in the editor and the terminal with a caret that can sit inside them, links in the text that open with Ctrl+click, TypeScript 7 and PowerShell served by their own language servers, stylesheet completion that describes every property, `vireo <folder>` that reuses the window, and colors filled in across Vue, Svelte, Less and six more languages.

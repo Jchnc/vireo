@@ -226,15 +226,7 @@ impl EditorView {
         }
         let head = self.editor().selections().newest().head;
         let text = self.editor().buffer().rope().to_string();
-        let unit = {
-            let editor = self.editor();
-            let settings = editor.settings();
-            if settings.insert_spaces {
-                " ".repeat(settings.tab_width)
-            } else {
-                "\t".to_owned()
-            }
-        };
+        let unit = self.indent_unit();
         if let Some(replacement) = vireo_emmet::remove_tag(&text, head, &unit) {
             let edit = Edit {
                 range: replacement.range,
