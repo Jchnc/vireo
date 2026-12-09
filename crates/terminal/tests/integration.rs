@@ -18,9 +18,43 @@ fn in_path(names: &[&str]) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-fn powershell() -> Option<PathBuf> {
-    in_path(&["pwsh.exe", "pwsh", "powershell.exe"])
+/// Every PowerShell on the machine: PowerShell 7, and Windows PowerShell 5.1 where there is one,
+/// since the script has to work in both and a machine often has both.
+fn powershells() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for names in [&["pwsh.exe", "pwsh"][..], &["powershell.exe"][..]] {
+        if let Some(path) = in_path(names)
+            && !found.contains(&path)
+        {
+            found.push(path);
+        }
+    }
+    found
 }
+
+/// The shells of `powershells` to run `test` with, or none when the machine has no PowerShell.
+fn each_powershell(test: impl Fn(PathBuf)) {
+    let found = powershells();
+    if found.is_empty() {
+        eprintln!("skipped: no PowerShell on this machine");
+    }
+    for program in found {
+        eprintln!("with {}", program.display());
+        test(program);
+    }
+}
+
+/// A program that is not part of the shell and ends with the code 3.
+const EXIT_THREE: &str = if cfg!(windows) {
+    "cmd /c exit 3"
+} else {
+    "sh -c 'exit 3'"
+};
+
+/// PowerShell loads its line editor on the first line it reads, which makes a named mutex of
+/// the system. On Unix that is created in a folder shared by every process, and several shells
+/// starting together can fail to create it. The shells are so started one after the other.
+static POWERSHELL_START: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The bash of Git for Windows, since the one on the path of Windows may be a launcher for
 /// another system's.
@@ -42,6 +76,25 @@ fn bash() -> Option<PathBuf> {
             .find(|path| path.is_file())
     } else {
         in_path(&["bash"])
+    }
+}
+
+/// Whether `bash` has the integration, which needs bash 4.4 to tell when a command starts. The
+/// one macOS has is 3.2, which is left as it is.
+fn bash_is_supported(bash: &PathBuf) -> bool {
+    let Ok(output) = std::process::Command::new(bash)
+        .args(["-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"])
+        .output()
+    else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut numbers = text
+        .split_whitespace()
+        .filter_map(|n| n.parse::<u32>().ok());
+    match (numbers.next(), numbers.next()) {
+        (Some(major), Some(minor)) => (major, minor) >= (4, 4),
+        _ => false,
     }
 }
 
@@ -68,6 +121,19 @@ fn start(shell: PathBuf, args: &[&str], prompt: PromptStyle, env: &[(&str, &str)
         .push(("HOME".to_owned(), dir.path().to_string_lossy().into_owned()));
     let terminal = Terminal::spawn(&options, |_: TerminalEvent| {}).expect("a shell");
     Shell { terminal, dir }
+}
+
+/// A PowerShell without profile, at its first prompt, one at a time (see [`POWERSHELL_START`]).
+fn start_powershell(program: PathBuf, prompt: PromptStyle, size: Option<(u16, u16)>) -> Shell {
+    let _starting = POWERSHELL_START
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shell = start(program, &["-NoLogo", "-NoProfile"], prompt, &[]);
+    if let Some((columns, rows)) = size {
+        shell.terminal.resize(columns, rows, 8, 16);
+    }
+    shell.ready();
+    shell
 }
 
 impl Shell {
@@ -136,70 +202,71 @@ fn folder_name(shell: &Shell) -> String {
 
 #[test]
 fn powershell_prints_its_marks_with_the_exit_codes_and_the_folder() {
-    let Some(program) = powershell() else {
-        eprintln!("skipped: no PowerShell on this machine");
-        return;
-    };
-    let shell = start(
-        program,
-        &["-NoLogo", "-NoProfile"],
-        PromptStyle::Minimal,
-        &[],
-    );
-    shell.ready();
+    each_powershell(|program| {
+        let shell = start_powershell(program, PromptStyle::Minimal, None);
 
-    let blocks = shell.run("Write-Output hello", 0);
-    let first = &blocks.items[0];
-    assert_eq!(code_of(first), Some(0));
-    assert_eq!(first.command.as_deref(), Some("Write-Output hello"));
-    assert_eq!(shell.output(first), "hello");
-    let folder = first.cwd.as_deref().expect("the folder");
-    assert!(folder.ends_with(&folder_name(&shell)), "{folder}");
+        let blocks = shell.run("Write-Output hello", 0);
+        let first = &blocks.items[0];
+        assert_eq!(code_of(first), Some(0));
+        assert_eq!(first.command.as_deref(), Some("Write-Output hello"));
+        assert_eq!(shell.output(first), "hello");
+        let folder = first.cwd.as_deref().expect("the folder");
+        assert!(folder.ends_with(&folder_name(&shell)), "{folder}");
 
-    let blocks = shell.run("cmd /c exit 3", 1);
-    assert_eq!(code_of(&blocks.items[1]), Some(3));
-    assert_eq!(blocks.items[1].command.as_deref(), Some("cmd /c exit 3"));
+        let blocks = shell.run(EXIT_THREE, 1);
+        assert_eq!(code_of(&blocks.items[1]), Some(3));
+        assert_eq!(blocks.items[1].command.as_deref(), Some(EXIT_THREE));
 
-    // A command of the shell itself that fails has no code of a program.
-    let blocks = shell.run("Get-Item .\\missing-file-zz", 2);
-    assert_eq!(code_of(&blocks.items[2]), Some(1));
-    assert!(shell.output(&blocks.items[2]).contains("missing-file-zz"));
+        // A command of the shell itself that fails has no code of a program, and the code of the
+        // program before it is not taken for its own.
+        let blocks = shell.run("Get-Item ./missing-file-zz", 2);
+        assert_eq!(code_of(&blocks.items[2]), Some(1));
+        assert!(shell.output(&blocks.items[2]).contains("missing-file-zz"));
 
-    let blocks = shell.run("Write-Output again", 3);
-    assert_eq!(code_of(&blocks.items[3]), Some(0));
+        let blocks = shell.run("Write-Output again", 3);
+        assert_eq!(code_of(&blocks.items[3]), Some(0));
 
-    // The prompt of the minimal style is an arrow, which the terminal draws its folder above.
-    let last = blocks.items.last().expect("a prompt");
-    let row = shell.terminal.row_text(last.start).expect("the prompt row");
-    assert_eq!(row.text().trim_end(), "\u{203a}");
-    assert_eq!(last.input.map(|input| input.column), Some(2));
-    assert!(blocks.input_empty);
+        // The same program twice: a code that is the one before is still the code of this run.
+        let blocks = shell.run(EXIT_THREE, 4);
+        assert_eq!(code_of(&blocks.items[4]), Some(3));
+        let blocks = shell.run(EXIT_THREE, 5);
+        assert_eq!(code_of(&blocks.items[5]), Some(3));
+
+        // A program that is not there is a failure of the shell.
+        let blocks = shell.run("vireo-no-such-program-zz", 6);
+        assert_eq!(code_of(&blocks.items[6]), Some(1));
+
+        // A program that succeeds after one that failed.
+        let blocks = shell.run("Write-Output done", 7);
+        assert_eq!(code_of(&blocks.items[7]), Some(0));
+
+        // The prompt of the minimal style is an arrow, which the terminal draws its folder above.
+        let last = blocks.items.last().expect("a prompt");
+        let row = shell.terminal.row_text(last.start).expect("the prompt row");
+        assert_eq!(row.text().trim_end(), "\u{203a}");
+        assert_eq!(last.input.map(|input| input.column), Some(2));
+        assert!(blocks.input_empty);
+    });
 }
 
 #[test]
 fn powershell_keeps_its_own_prompt_when_asked_to() {
-    let Some(program) = powershell() else {
-        eprintln!("skipped: no PowerShell on this machine");
-        return;
-    };
-    let shell = start(program, &["-NoLogo", "-NoProfile"], PromptStyle::Shell, &[]);
-    let blocks = shell.ready();
+    each_powershell(|program| {
+        let shell = start_powershell(program, PromptStyle::Shell, None);
+        let blocks = shell.ready();
 
-    let last = blocks.items.last().expect("a prompt");
-    let row = shell.terminal.row_text(last.start).expect("the prompt row");
-    assert!(row.text().starts_with("PS "), "{:?}", row.text());
+        let last = blocks.items.last().expect("a prompt");
+        let row = shell.terminal.row_text(last.start).expect("the prompt row");
+        assert!(row.text().starts_with("PS "), "{:?}", row.text());
 
-    let blocks = shell.run("Write-Output kept", 0);
-    assert_eq!(shell.output(&blocks.items[0]), "kept");
+        let blocks = shell.run("Write-Output kept", 0);
+        assert_eq!(shell.output(&blocks.items[0]), "kept");
+    });
 }
 
-#[test]
-fn bash_prints_its_marks_with_the_exit_codes_and_the_folder() {
-    let Some(program) = bash() else {
-        eprintln!("skipped: no bash on this machine");
-        return;
-    };
-    let shell = start(program, &[], PromptStyle::Minimal, &[("LANG", "C.UTF-8")]);
+/// What a shell of the Unix family prints: the commands, their output, their codes and the
+/// empty lines that are no command.
+fn check_posix_marks(shell: &Shell) {
     shell.ready();
 
     let blocks = shell.run("echo hello", 0);
@@ -216,6 +283,39 @@ fn bash_prints_its_marks_with_the_exit_codes_and_the_folder() {
     let blocks = shell.run("echo after", 3);
     assert_eq!(blocks.items[2].state, BlockState::Empty);
     assert_eq!(shell.output(&blocks.items[3]), "after");
+}
+
+#[test]
+fn bash_prints_its_marks_with_the_exit_codes_and_the_folder() {
+    let Some(program) = bash() else {
+        eprintln!("skipped: no bash on this machine");
+        return;
+    };
+    if !bash_is_supported(&program) {
+        eprintln!(
+            "skipped: {} is older than bash 4.4, which is left without marks",
+            program.display()
+        );
+        return;
+    }
+    let shell = start(program, &[], PromptStyle::Minimal, &[("LANG", "C.UTF-8")]);
+    check_posix_marks(&shell);
+}
+
+#[test]
+fn zsh_prints_its_marks_with_the_exit_codes_and_the_folder() {
+    let Some(program) = in_path(&["zsh"]) else {
+        eprintln!("skipped: no zsh on this machine");
+        return;
+    };
+    // The mark zsh prints when a line ends without a newline is not part of what is checked.
+    let shell = start(
+        program,
+        &[],
+        PromptStyle::Minimal,
+        &[("LANG", "en_US.UTF-8"), ("PROMPT_EOL_MARK", "")],
+    );
+    check_posix_marks(&shell);
 }
 
 impl Shell {
@@ -243,21 +343,14 @@ impl Shell {
 
 #[test]
 fn powershell_blocks_stay_on_their_commands_when_the_terminal_is_resized() {
-    let Some(program) = powershell() else {
-        eprintln!("skipped: no PowerShell on this machine");
-        return;
-    };
-    let shell = start(
-        program,
-        &["-NoLogo", "-NoProfile"],
-        PromptStyle::Minimal,
-        &[],
-    );
-    shell.terminal.resize(80, 12, 8, 16);
-    shell.ready();
+    each_powershell(blocks_stay_when_resized);
+}
+
+fn blocks_stay_when_resized(program: PathBuf) {
+    let shell = start_powershell(program, PromptStyle::Minimal, Some((80, 12)));
     shell.run("Write-Output one", 0);
     shell.run("Write-Output two; Write-Output three", 1);
-    shell.run("Get-Item .\\missing-file-zz", 2);
+    shell.run("Get-Item ./missing-file-zz", 2);
     shell.terminal.write(b"Start-Sleep 30\r");
     shell.wait("the sleep to run", |blocks| {
         blocks
@@ -286,7 +379,7 @@ fn powershell_blocks_stay_on_their_commands_when_the_terminal_is_resized() {
             [
                 "Write-Output one",
                 "Write-Output two; Write-Output three",
-                "Get-Item .\\missing-file-zz",
+                "Get-Item ./missing-file-zz",
                 "Start-Sleep 30"
             ],
             "at {rows} rows"
