@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-09
+
+Commands as blocks in the terminal: each command with its output, the folder and branch it ran in, how long it took and how it ended, with actions to copy a block or its output, copy it as Markdown and run it again. Selecting by dragging past the edge of the editor or the terminal now scrolls and keeps selecting, and the git blame card stays open when clicked.
+
 ### Added
 - The terminal shows each command and its output as a block: the folder and git branch above, how long it took on the right (live while it runs), `exit 101` in red with a rail along the left edge when it fails, and a small `›` for the prompt. Hover or click a block for Copy output, Run again and a menu to copy the command, the output, the whole block or Markdown, or to collapse its output; Ctrl+Up and Ctrl+Down move between blocks. Vireo adds the integration to PowerShell, bash, zsh and fish by itself, after your own startup files. Full-screen programs and shells without it look as before. `terminal.prompt` set to `shell` keeps the prompt your shell draws.
 
@@ -469,7 +473,8 @@ The extension platform, and a large set of tools built into the editor.
 
 - The workspace, tooling and a startup benchmark.
 
-[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Jchnc/vireo/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Jchnc/vireo/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Jchnc/vireo/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Jchnc/vireo/compare/v1.0.1...v1.1.0
