@@ -6,6 +6,9 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Fixed
+- A program that fails in PowerShell 7 with `$PSNativeCommandUseErrorActionPreference` turned on shows its own exit code in the terminal block, where it showed `exit 1`.
+
 ## [1.4.0] - 2026-12-09
 
 Commands as blocks in the terminal: each command with its output, the folder and branch it ran in, how long it took and how it ended, with actions to copy a block or its output, copy it as Markdown and run it again. Selecting by dragging past the edge of the editor or the terminal now scrolls and keeps selecting, and the git blame card stays open when clicked.

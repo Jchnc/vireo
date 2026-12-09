@@ -236,10 +236,7 @@ mod tests {
     fn shells_are_told_by_their_program() {
         for (path, dialect) in [
             ("pwsh", Dialect::PowerShell),
-            (
-                r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE",
-                Dialect::PowerShell,
-            ),
+            ("PowerShell.EXE", Dialect::PowerShell),
             ("/usr/bin/bash", Dialect::Bash),
             ("/bin/zsh", Dialect::Zsh),
             ("/usr/local/bin/fish", Dialect::Fish),
@@ -249,6 +246,14 @@ mod tests {
         for path in ["cmd.exe", "/bin/sh", "/usr/bin/nu", "/bin/dash", ""] {
             assert_eq!(Dialect::of(Path::new(path)), None, "{path}");
         }
+    }
+
+    // A backslash separates the folders of a path on Windows only; on Unix it is a letter.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_tells_its_shell() {
+        let path = r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE";
+        assert_eq!(Dialect::of(Path::new(path)), Some(Dialect::PowerShell));
     }
 
     #[test]
