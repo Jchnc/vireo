@@ -135,6 +135,11 @@ pub struct Grid<T> {
 
     /// Maximum number of lines in history.
     max_scroll_limit: usize,
+
+    /// Lines that left the top of the history, because it was full or cleared, over the life of
+    /// the grid. A line's number from the oldest line kept, plus this, is the same for as long as
+    /// the line exists.
+    dropped: usize,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -142,6 +147,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         Grid {
             raw: Storage::with_capacity(lines, columns),
             max_scroll_limit,
+            dropped: 0,
             display_offset: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
@@ -150,10 +156,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    /// How many lines left the top of the history so far; see the field.
+    pub fn dropped_lines(&self) -> usize {
+        self.dropped
+    }
+
     /// Update the size of the scrollback history.
     pub fn update_history(&mut self, history_size: usize) {
         let current_history_size = self.history_size();
         if current_history_size > history_size {
+            self.dropped += current_history_size - history_size;
             self.raw.shrink_lines(current_history_size - history_size);
         }
         self.display_offset = min(self.display_offset, history_size);
@@ -173,7 +185,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     fn increase_scroll_limit(&mut self, count: usize) {
-        let count = min(count, self.max_scroll_limit - self.history_size());
+        let room = self.max_scroll_limit - self.history_size();
+        self.dropped += count.saturating_sub(room);
+        let count = min(count, room);
         if count != 0 {
             self.raw.initialize(count, self.columns);
         }
@@ -382,6 +396,7 @@ impl<T> Grid<T> {
     #[inline]
     pub fn clear_history(&mut self) {
         // Explicitly purge all lines from history.
+        self.dropped += self.history_size();
         self.raw.shrink_lines(self.history_size());
 
         // Reset display offset.

@@ -41,11 +41,19 @@ pub enum Msg {
     Resize(WindowSize),
 }
 
+/// Sees the bytes of the pseudoterminal before they reach the terminal and runs the parser on
+/// them itself, so that it can tell where in the output a sequence that the parser ignores was.
+pub trait Tap<U: EventListener>: Send {
+    /// Runs `parser` on `bytes`, of which `terminal` is the state.
+    fn advance(&mut self, parser: &mut ansi::Processor, terminal: &mut Term<U>, bytes: &[u8]);
+}
+
 /// The main event loop.
 ///
 /// Handles all the PTY I/O and runs the PTY parser which updates terminal
 /// state.
 pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
+    tap: Option<Box<dyn Tap<U>>>,
     poll: Arc<Poller>,
     pty: T,
     rx: PeekableReceiver<Msg>,
@@ -72,6 +80,7 @@ where
         let (tx, rx) = mpsc::channel();
         let poll = Poller::new()?.into();
         Ok(EventLoop {
+            tap: None,
             poll,
             pty,
             tx,
@@ -81,6 +90,12 @@ where
             drain_on_exit,
             ref_test,
         })
+    }
+
+    /// Has `tap` run the parser in place of the loop.
+    pub fn with_tap(mut self, tap: Box<dyn Tap<U>>) -> Self {
+        self.tap = Some(tap);
+        self
     }
 
     pub fn channel(&self) -> EventLoopSender {
@@ -153,7 +168,10 @@ where
             }
 
             // Parse the incoming bytes.
-            state.parser.advance(&mut **terminal, &buf[..unprocessed]);
+            match &mut self.tap {
+                Some(tap) => tap.advance(&mut state.parser, &mut **terminal, &buf[..unprocessed]),
+                None => state.parser.advance(&mut **terminal, &buf[..unprocessed]),
+            }
 
             processed += unprocessed;
             unprocessed = 0;
