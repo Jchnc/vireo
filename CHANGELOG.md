@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-08
+
+Emmet built in, font ligatures and pinned tabs: abbreviations that expand in markup and stylesheets, ligatures in the editor and the terminal with a caret that can sit inside them, links in the text that open with Ctrl+click, TypeScript 7 and PowerShell served by their own language servers, stylesheet completion that describes every property, `vireo <folder>` that reuses the window, and colors filled in across Vue, Svelte, Less and six more languages.
+
 ### Added
 - Links in the text of any file can be followed: with Ctrl (Cmd on macOS) held, web addresses, `file://` and `mailto:` addresses and file paths in comments, strings and Markdown are underlined under the pointer, with the tip Follow link (Ctrl+click), and Ctrl+click opens them the way every link opens (`workbench.open_links`). A path such as `src/main.rs:12:5`, absolute or relative to the open folders or to the document, opens the file at that line and column, and is a link only when the file exists. Ctrl+click off the text of a link still goes to the definition.
 - Tabs can be pinned: Pin Tab and Unpin Tab in the right-click menu of a tab (Pin 3 Tabs for several picked together), Tabs: Pin/Unpin Tab in the command palette and Ctrl+K Ctrl+P. A pinned tab moves to the start of its editor group, shows a pin in place of the close button, and by default is compact, only its icon, with its name in the tip; `workbench.pinned_tab_size` set to `normal` keeps the name. Close Others, Close to the Right, Close Saved and Close All leave pinned tabs open, a pinned tab can be dragged among the pinned ones only and nothing is dropped among them, pinned tabs sit outside tab groups, and pins come back with the session. It works in the strip, with wrapped rows, and in the list of tabs down the side.
@@ -455,7 +459,8 @@ The extension platform, and a large set of tools built into the editor.
 
 - The workspace, tooling and a startup benchmark.
 
-[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Jchnc/vireo/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Jchnc/vireo/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Jchnc/vireo/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Jchnc/vireo/compare/v1.0.0...v1.0.1
