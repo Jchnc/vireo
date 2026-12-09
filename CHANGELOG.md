@@ -8,6 +8,7 @@ Release notes on GitHub come from the section of the version in this file.
 
 ### Fixed
 - Selecting text by dragging goes on past the edge of the editor, in every direction and also outside the window: while the button is held beyond an edge the text keeps scrolling and the selection keeps growing, even when the pointer stops. Before, the selection stopped at the edge, and the same went for a column selection and for dragging a scroll bar or the minimap.
+- The card of the git blame stays open when it is clicked or its text is selected, and its message and hash can be copied. It closes on a click outside it, on Escape, or when the focus goes elsewhere. Before, a click on the card closed it at once.
 
 ## [1.3.0] - 2026-12-08
 

@@ -509,8 +509,12 @@ impl EditorView {
             }),
             cx.on_blur(&focus_handle, window, |this, _, cx| this.stop_blink(cx)),
             // Whatever takes the focus away, a picker or a dialog, is over the popups: they would
-            // stay over it. Focus that goes into a popup, to select its text, stays inside.
-            cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
+            // stay over it. Focus that goes into a popup, to select its text, stays inside; the
+            // card of the blame is beside the editor and not in it, so it is asked for.
+            cx.on_focus_out(&focus_handle, window, |this, _, window, cx| {
+                if this.blame_card_focused(window, cx) {
+                    return;
+                }
                 this.dismiss_popups(cx);
                 cx.emit(EditorEvent::FocusLost);
             }),

@@ -16,7 +16,7 @@ use vireo_ui::gpui::{
     Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable as _, Font,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Pixels, Point, ScrollHandle, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, anchored, canvas, div, point, px,
+    Styled as _, Subscription, Task, Window, anchored, canvas, div, point, px,
 };
 use vireo_ui::overlay::overlay;
 
@@ -139,6 +139,8 @@ pub(crate) struct InlineBlame {
     /// The cursor's rest timer.
     rest: Option<Task<()>>,
     focus: Option<FocusHandle>,
+    /// Closes the card once the focus it took leaves it.
+    focus_out: Option<Subscription>,
     /// How far the card's message is scrolled.
     scroll: ScrollHandle,
 }
@@ -377,6 +379,31 @@ impl EditorView {
         }
     }
 
+    /// Whether the focus is in the card, which is drawn beside the editor and not in it: the
+    /// focus that went there did not leave the editor for something else.
+    pub(crate) fn blame_card_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.blame
+            .focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx))
+    }
+
+    /// The card's focus handle, made with the first card. The card goes once the focus leaves
+    /// it, for what took the focus, a picker or another panel, is over it now.
+    fn card_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        if let Some(focus) = &self.blame.focus {
+            return focus.clone();
+        }
+        let focus = cx.focus_handle();
+        self.blame.focus_out = Some(cx.on_focus_out(&focus, window, |this, _, _, cx| {
+            if this.dismiss_blame_card() {
+                cx.notify();
+            }
+        }));
+        self.blame.focus = Some(focus.clone());
+        focus
+    }
+
     /// Hands the focus back to the editor once the card it was in is gone.
     fn sync_card_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.blame.card.is_none()
@@ -417,11 +444,7 @@ impl EditorView {
         )
         .absolute()
         .size_full();
-        let focus = self
-            .blame
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
+        let focus = self.card_focus(window, cx);
         let code_font = self.code_font(cx);
         let content = Self::card_content(
             &commit,
@@ -460,8 +483,11 @@ impl EditorView {
                                     cx.notify();
                                 }
                             }))
+                            // Escape cannot be left to the editor's key bindings: the card is
+                            // beside the editor, and its context is not on the way up from it.
                             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                if replaces_popup(event) && this.dismiss_blame_card() {
+                                let leaves = event.keystroke.key == "escape" || replaces_popup(event);
+                                if leaves && this.dismiss_blame_card() {
                                     cx.notify();
                                 }
                             }))
