@@ -826,19 +826,26 @@ impl TerminalPanel {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.blocks_scroll(event, cx) {
-            return;
-        }
-        let Some(terminal) = self.active_terminal() else {
-            return;
-        };
         let lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y * 3.0,
             ScrollDelta::Pixels(delta) => delta.y.as_f32() / self.metrics.line_height,
         };
         #[expect(clippy::cast_possible_truncation, reason = "a wheel step")]
         let lines = lines.round() as i32;
-        if lines != 0 {
+        // A program that wants the wheel has it, whether blocks are drawn or not.
+        if lines != 0
+            && let (Some(terminal), Some(at)) =
+                (self.active_terminal(), self.cell_at(event.position))
+            && terminal.wheel(lines, at)
+        {
+            return;
+        }
+        if self.blocks_scroll(event, cx) {
+            return;
+        }
+        if let Some(terminal) = self.active_terminal()
+            && lines != 0
+        {
             terminal.scroll(lines);
             cx.notify();
         }

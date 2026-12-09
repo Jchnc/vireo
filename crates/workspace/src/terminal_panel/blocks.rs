@@ -80,10 +80,16 @@ impl Frame {
 }
 
 impl TerminalPanel {
-    /// Whether the shown shell is drawn as blocks.
+    /// Whether the shown shell is drawn as blocks. The frame is from before a program that
+    /// takes the whole screen may have started, which the terminal says at once.
     pub(super) fn blocks_shown(&self) -> bool {
-        self.session()
-            .is_some_and(|session| session.blocks.frame.is_some())
+        self.session().is_some_and(|session| {
+            session.blocks.frame.is_some()
+                && session
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|terminal| !terminal.alternate_screen())
+        })
     }
 
     /// What a block shows of the shown shell: its sizes at the zoom now.

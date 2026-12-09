@@ -34,6 +34,8 @@ const INITIAL_CELL_HEIGHT: u16 = 16;
 const MIN_COLUMNS: u16 = 2;
 const MIN_ROWS: u16 = 1;
 const MAX_CELLS_PER_AXIS: u16 = 4096;
+/// Most steps of the wheel handed to a program at once.
+const MAX_WHEEL_STEPS: u32 = 30;
 
 /// Most lines of history a terminal keeps, whatever it was asked for.
 const MAX_SCROLLBACK: usize = 100_000;
@@ -640,6 +642,30 @@ impl Terminal {
         self.term.lock().mode().intersects(TermMode::MOUSE_MODE)
     }
 
+    /// Whether a program has the whole screen, which then has no history of its own.
+    pub fn alternate_screen(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Gives a turn of the wheel to the program when it wants it, as terminals do: `lines` steps
+    /// (positive upwards) at the cell `at` as reports of the mouse to a program that asked for
+    /// them, or as the arrow keys to one that has the whole screen and did not. Whether the
+    /// program took it; when it did not, the view is what scrolls, through the history.
+    pub fn wheel(&self, lines: i32, at: ViewportPoint) -> bool {
+        let mode = *self.term.lock().mode();
+        let bytes = if mode.intersects(TermMode::MOUSE_MODE) {
+            wheel_reports(lines, at, mode.contains(TermMode::SGR_MOUSE))
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            wheel_arrows(lines, mode.contains(TermMode::APP_CURSOR))
+        } else {
+            return false;
+        };
+        if !bytes.is_empty() {
+            self.shared.write(bytes);
+        }
+        true
+    }
+
     /// Sets the colors reported to programs that query the default foreground
     /// and background (OSC 10 and 11), which tools like `vim` use to choose a
     /// light or dark scheme.
@@ -843,6 +869,35 @@ fn row_point<T>(term: &Term<T>, point: RowPoint) -> Point {
         Line(i32::try_from(row).unwrap_or(i32::MAX) - i32::try_from(history).unwrap_or(0)),
         Column(point.column.min(grid.columns() - 1)),
     )
+}
+
+/// The reports of the mouse for `lines` turns of the wheel, upwards when positive, at `at`:
+/// buttons 64 and 65, as `xterm` has them, in the form the program asked for.
+fn wheel_reports(lines: i32, at: ViewportPoint, sgr: bool) -> Vec<u8> {
+    let button: u8 = if lines > 0 { 64 } else { 65 };
+    let column = u32::try_from(at.column.max(0)).unwrap_or(0) + 1;
+    let row = u32::try_from(at.line.max(0)).unwrap_or(0) + 1;
+    let mut bytes = Vec::new();
+    for _ in 0..lines.unsigned_abs().min(MAX_WHEEL_STEPS) {
+        if sgr {
+            bytes.extend_from_slice(format!("\x1b[<{button};{column};{row}M").as_bytes());
+        } else if let (Ok(column), Ok(row)) = (u8::try_from(column + 32), u8::try_from(row + 32)) {
+            // The plain form has one byte for each number, so it ends at the 223rd cell.
+            bytes.extend_from_slice(&[0x1b, b'[', b'M', button + 32, column, row]);
+        }
+    }
+    bytes
+}
+
+/// The arrow keys that turn the wheel into for a program that keeps the whole screen.
+fn wheel_arrows(lines: i32, application: bool) -> Vec<u8> {
+    let key: &[u8] = match (lines > 0, application) {
+        (true, false) => b"\x1b[A",
+        (true, true) => b"\x1bOA",
+        (false, false) => b"\x1b[B",
+        (false, true) => b"\x1bOB",
+    };
+    key.repeat(lines.unsigned_abs().min(MAX_WHEEL_STEPS) as usize)
 }
 
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
@@ -1139,6 +1194,57 @@ mod tests {
         assert!(!terminal.mouse_mode());
     }
 
+    #[test]
+    fn the_wheel_goes_to_a_program_that_has_the_whole_screen_as_arrow_keys() {
+        let terminal = Terminal::headless(20, 5);
+        let at = ViewportPoint::new(2, 3);
+        // The history of the shell is scrolled, not the program's.
+        assert!(!terminal.wheel(3, at));
+        assert!(!terminal.alternate_screen());
+
+        terminal.feed(b"\x1b[?1049h");
+        assert!(terminal.alternate_screen());
+        assert!(terminal.wheel(2, at));
+        assert_eq!(terminal.take_output(), b"\x1b[A\x1b[A");
+        assert!(terminal.wheel(-1, at));
+        assert_eq!(terminal.take_output(), b"\x1b[B");
+
+        // A program that uses the application keys is sent those.
+        terminal.feed(b"\x1b[?1h");
+        assert!(terminal.wheel(1, at));
+        assert_eq!(terminal.take_output(), b"\x1bOA");
+
+        // And not at all one that turned the wheel into keys off.
+        terminal.feed(b"\x1b[?1007l");
+        assert!(!terminal.wheel(1, at));
+        assert_eq!(terminal.take_output(), Vec::<u8>::new());
+
+        // A turn of many steps is not a flood.
+        terminal.feed(b"\x1b[?1007h");
+        assert!(terminal.wheel(1_000_000, at));
+        assert_eq!(terminal.take_output().len(), 30 * 3);
+    }
+
+    #[test]
+    fn the_wheel_is_reported_to_a_program_that_asked_for_the_mouse() {
+        let terminal = Terminal::headless(20, 5);
+        let at = ViewportPoint::new(2, 3);
+
+        terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+        assert!(terminal.wheel(1, at));
+        assert_eq!(terminal.take_output(), b"\x1b[<64;4;3M");
+        assert!(terminal.wheel(-2, at));
+        assert_eq!(terminal.take_output(), b"\x1b[<65;4;3M\x1b[<65;4;3M");
+
+        // Without the form of numbers, a byte each, from 32.
+        terminal.feed(b"\x1b[?1006l");
+        assert!(terminal.wheel(1, at));
+        assert_eq!(terminal.take_output(), [0x1b, b'[', b'M', 96, 36, 35]);
+
+        // The wheel is the view's again once the program lets the mouse go.
+        terminal.feed(b"\x1b[?1000l");
+        assert!(!terminal.wheel(1, at));
+    }
     #[test]
     fn simple_selection_extracts_text_and_reports_spans() {
         let terminal = Terminal::headless(20, 5);
