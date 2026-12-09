@@ -39,10 +39,16 @@ function Global:prompt {
         $Global:__VireoRunning = $false
         $code = 0
         if (-not $succeeded) {
-            # A native program that failed left its code and no error; anything else is a 1.
+            # A native program that failed left its code and no error, or in PowerShell 7 with
+            # $PSNativeCommandUseErrorActionPreference an error that only tells its code; anything
+            # else is a 1.
             $code = 1
-            if ($native -is [int] -and $native -ne 0 -and [object]::ReferenceEquals($newest, $Global:__VireoLastError)) {
-                $code = $native
+            if ($native -is [int] -and $native -ne 0) {
+                if ([object]::ReferenceEquals($newest, $Global:__VireoLastError)) {
+                    $code = $native
+                } elseif ($newest -is [System.Management.Automation.ErrorRecord] -and $newest.Exception.GetType().Name -eq 'NativeCommandExitException') {
+                    $code = $native
+                }
             }
         }
         $text += __Vireo-Mark "133;D;$code"

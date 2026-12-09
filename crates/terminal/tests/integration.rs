@@ -240,6 +240,15 @@ fn powershell_prints_its_marks_with_the_exit_codes_and_the_folder() {
         let blocks = shell.run("Write-Output done", 7);
         assert_eq!(code_of(&blocks.items[7]), Some(0));
 
+        // PowerShell 7 can make a program that fails an error of its own, which still has the
+        // code of the program.
+        let blocks = shell.run("$PSNativeCommandUseErrorActionPreference = $true", 8);
+        assert_eq!(code_of(&blocks.items[8]), Some(0));
+        let blocks = shell.run(EXIT_THREE, 9);
+        assert_eq!(code_of(&blocks.items[9]), Some(3));
+        let blocks = shell.run("Get-Item ./missing-file-zz", 10);
+        assert_eq!(code_of(&blocks.items[10]), Some(1));
+
         // The prompt of the minimal style is an arrow, which the terminal draws its folder above.
         let last = blocks.items.last().expect("a prompt");
         let row = shell.terminal.row_text(last.start).expect("the prompt row");
