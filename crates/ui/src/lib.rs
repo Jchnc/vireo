@@ -10,6 +10,7 @@ mod assets;
 pub mod bytes;
 pub mod columns;
 pub mod confirm;
+pub mod drag;
 mod editor_font;
 mod file_icon;
 pub mod focus;
