@@ -329,6 +329,20 @@ pub(crate) fn drag_scroll_speed(distance: f32, line_height: f32) -> f32 {
     distance.signum() * lines * line_height * 0.25
 }
 
+/// How far to scroll in one tick of a drag along one axis, where the pointer is at `position`
+/// and the text shows between `low` and `high`: nothing while the pointer is inside, and the
+/// farther beyond an edge it is, the more, also when it is far outside the window.
+pub(crate) fn drag_scroll_step(position: f32, low: f32, high: f32, line_height: f32) -> f32 {
+    let beyond = if position < low {
+        position - low
+    } else if position > high {
+        position - high
+    } else {
+        return 0.0;
+    };
+    drag_scroll_speed(beyond, line_height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,5 +542,26 @@ mod tests {
     fn drag_scroll_speeds_up_with_distance_and_keeps_direction() {
         assert!(drag_scroll_speed(40.0, 20.0) > drag_scroll_speed(5.0, 20.0));
         assert!(drag_scroll_speed(-40.0, 20.0) < 0.0);
+    }
+
+    #[test]
+    fn a_drag_scrolls_only_beyond_an_edge_and_toward_it() {
+        // Text between 100 and 500: still inside, on either edge.
+        assert!(drag_scroll_step(300.0, 100.0, 500.0, 20.0).abs() < f32::EPSILON);
+        assert!(drag_scroll_step(100.0, 100.0, 500.0, 20.0).abs() < f32::EPSILON);
+        assert!(drag_scroll_step(500.0, 100.0, 500.0, 20.0).abs() < f32::EPSILON);
+        // Above or left of it scrolls back, below or right of it forward.
+        assert!(drag_scroll_step(90.0, 100.0, 500.0, 20.0) < 0.0);
+        assert!(drag_scroll_step(510.0, 100.0, 500.0, 20.0) > 0.0);
+    }
+
+    #[test]
+    fn a_drag_keeps_scrolling_with_the_pointer_outside_the_window() {
+        // Far above the window, where positions are negative, it still scrolls up, and faster
+        // than just over the edge.
+        let near = drag_scroll_step(80.0, 100.0, 500.0, 20.0);
+        let far = drag_scroll_step(-300.0, 100.0, 500.0, 20.0);
+        assert!(far < near && near < 0.0);
+        assert!(drag_scroll_step(5000.0, 100.0, 500.0, 20.0) > 0.0);
     }
 }

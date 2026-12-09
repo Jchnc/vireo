@@ -1,7 +1,7 @@
 //! Selecting a box of text with the pointer: Alt+Shift+drag or the middle button.
 
 use vireo_editor_core::BoxCorner;
-use vireo_ui::gpui::{Context, HitboxId, MouseDownEvent, Pixels, Point, Window};
+use vireo_ui::gpui::{Context, MouseDownEvent, Pixels, Point, Window};
 
 use crate::geometry::nearest_column;
 use crate::view::{DragShape, EditorView};
@@ -24,7 +24,6 @@ impl EditorView {
     pub(crate) fn start_box_drag(
         &mut self,
         event: &MouseDownEvent,
-        hitbox: HitboxId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -33,7 +32,7 @@ impl EditorView {
         };
         self.dismiss_popups(cx);
         self.apply(window, cx, |editor| editor.select_box(anchor, anchor));
-        self.start_selection_drag(DragShape::Box { anchor }, event, hitbox, window, cx);
+        self.start_selection_drag(DragShape::Box { anchor }, event, window, cx);
     }
 
     /// Stretches the box from `anchor` to `position`.

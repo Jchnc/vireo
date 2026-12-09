@@ -588,27 +588,38 @@ impl EditorElement {
         let hitbox = frame.hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                view.update(cx, |view, cx| view.mouse_down(event, hitbox.id, window, cx));
+                view.update(cx, |view, cx| view.mouse_down(event, window, cx));
             }
         });
 
         let view = self.view.clone();
         let hitbox = frame.hitbox.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            // A dragged pointer stays captured, so it keeps counting as hovered.
-            if phase != DispatchPhase::Bubble {
-                return;
-            }
-            if hitbox.is_hovered(window) {
-                view.update(cx, |view, cx| view.mouse_move(event, window, cx));
-            } else {
-                view.update(cx, EditorView::pointer_left);
+            // A drag follows the pointer wherever it goes: over the tabs above, over another
+            // view, outside the window. It is the view that knows it is dragging; the hit test
+            // only sees what is under the pointer, and the pointer capture of the window does not
+            // outlast the frame it was made in, for hitboxes get new ids with every frame. The
+            // drag is handled before the views painted on top of this one get to stop the event.
+            let dragging = view.read(cx).dragging();
+            match phase {
+                DispatchPhase::Capture if dragging => {
+                    view.update(cx, |view, cx| view.mouse_move(event, window, cx));
+                }
+                DispatchPhase::Bubble if !dragging => {
+                    if hitbox.is_hovered(window) {
+                        view.update(cx, |view, cx| view.mouse_move(event, window, cx));
+                    } else {
+                        view.update(cx, EditorView::pointer_left);
+                    }
+                }
+                _ => {}
             }
         });
 
         let view = self.view.clone();
         window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-            if phase == DispatchPhase::Bubble {
+            // Whatever is under the pointer when the button is let go, the drag is over.
+            if phase == DispatchPhase::Capture {
                 view.update(cx, EditorView::end_drag);
             }
         });
