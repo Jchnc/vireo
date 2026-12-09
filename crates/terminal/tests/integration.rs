@@ -10,6 +10,8 @@ use vireo_terminal::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a typed line may take to start before it is typed again (see `Shell::type_line`).
+const RETYPE_AFTER: Duration = Duration::from_secs(5);
 
 fn in_path(names: &[&str]) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
@@ -167,7 +169,7 @@ impl Shell {
 
     /// Types `line` and waits for the command to end and the next prompt to show.
     fn run(&self, line: &str, finished: usize) -> Blocks {
-        self.terminal.write(format!("{line}\r").as_bytes());
+        self.type_line(line, finished);
         self.wait(line, |blocks| {
             blocks.items.len() > finished
                 && matches!(blocks.items[finished].state, BlockState::Finished { .. })
@@ -176,6 +178,35 @@ impl Shell {
                     .last()
                     .is_some_and(|block| block.state == BlockState::Prompt && block.input.is_some())
         })
+    }
+
+    /// Types `line` at the prompt of block `index` until the command starts. A line editor that
+    /// is still loading when the prompt shows can drop what is typed, as PowerShell's does on a
+    /// slow first start on Unix: a line that did not start is cleared and typed again, which
+    /// never runs a command twice, since it is typed again only while the prompt still waits.
+    fn type_line(&self, line: &str, index: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.terminal.write(format!("{line}\r").as_bytes());
+            let retry = Instant::now() + RETYPE_AFTER;
+            while Instant::now() < retry {
+                let started = self.terminal.blocks().is_some_and(|blocks| {
+                    blocks
+                        .items
+                        .get(index)
+                        .is_some_and(|block| block.state != BlockState::Prompt)
+                });
+                if started {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if cfg!(windows) || Instant::now() >= deadline {
+                return;
+            }
+            // Ctrl+A and Ctrl+K: to the start of the line, and everything after it away.
+            self.terminal.write(b"\x01\x0b");
+        }
     }
 
     fn output(&self, block: &Block) -> String {
