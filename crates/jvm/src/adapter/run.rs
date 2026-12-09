@@ -113,7 +113,7 @@ impl Adapter {
                 }
                 EventKind::Breakpoint { thread, .. } if self.is_resume(event.request) => {
                     // A coroutine that was stepped over goes on: the step goes into its code.
-                    if self.coroutine_resumed(*thread) {
+                    if self.coroutine_resumed(event.request, *thread) {
                         hold = true;
                     }
                 }

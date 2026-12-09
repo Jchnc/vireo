@@ -1,13 +1,21 @@
 > Vendored into Vireo from alacritty_terminal 0.26.0 (Apache-2.0). Its tests
-> and dev-dependencies are left out, and the changes are these, both for
+> and dev-dependencies are left out, and the changes are these, all for
 > Windows, where the child of a pseudoterminal is watched by the system:
 >
 > - `src/tty/windows/child.rs`: registering the watcher with the event loop
 >   wakes the loop once. A child that ended before the loop registered found
 >   no loop to wake, so the end of a short command was never noticed, and
 >   its terminal stayed "running" for good.
-> - `src/event_loop.rs`: once the child ended, the loop reads again until
->   nothing has come for 300 ms (and at most 5 s) instead of reading once.
->   ConPTY hands over the last output of a child some time after it exited,
->   later still when the machine is busy, so a single read could miss the
->   final lines of a short command.
+> - `src/tty/windows/conpty.rs`: the pseudoconsole keeps its own copies of
+>   its ends of the pipes, so the copies the parent made are closed once it
+>   has them; otherwise the output pipe never ends and the end of the output
+>   cannot be known. `ClosePseudoConsole` waits until all the output has been
+>   read, so it runs on a thread of its own (`close_in_background`) while the
+>   event loop keeps reading.
+> - `src/event_loop.rs` (`drain_to_end`): once the child ended, or the loop is
+>   shut down, the loop closes the pseudoconsole and reads until the output
+>   pipe ends (at most 10 s), which the system does once it has handed over
+>   the last of what the child printed. No wait is long enough to know that
+>   under load; the end of the pipe is. `EventedPty::close_for_drain` and
+>   `output_ended` (in `src/tty/mod.rs` and `src/tty/windows/`) give the loop
+>   access to both.

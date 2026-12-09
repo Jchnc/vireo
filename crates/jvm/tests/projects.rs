@@ -958,31 +958,74 @@ fn a_step_out_of_a_suspend_lambda_that_ends_in_the_library_stops_in_the_code_tha
     );
 }
 
+/// A Kotlin program of one file that uses coroutines, built the way the window builds a folder.
+struct Coroutines {
+    _folder: tempfile::TempDir,
+    root: PathBuf,
+    main: PathBuf,
+    ready: plan::Ready,
+    text: String,
+}
+
+impl Coroutines {
+    /// Builds the fixture `name`; `None` when a tool is missing.
+    fn build(name: &str) -> Option<Self> {
+        let (Some(jdk), Some(_), Some(library)) =
+            (jdk(), kotlin(), std::env::var_os("VIREO_TEST_COROUTINES"))
+        else {
+            eprintln!("skipped: no JDK, VIREO_TEST_KOTLIN or VIREO_TEST_COROUTINES");
+            return None;
+        };
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = long_name(folder.path());
+        copy(&fixtures(name), &root);
+        std::fs::create_dir_all(root.join("lib")).expect("lib");
+        std::fs::copy(&library, root.join("lib/coroutines.jar")).expect("the library");
+        let main = root.join("src/demo/Main.kt");
+        let (_plan, ready) = prepared(&main, &root, &jdk, &|_| None);
+        let text = std::fs::read_to_string(&main).expect("the source");
+        Some(Self {
+            _folder: folder,
+            root,
+            main,
+            ready,
+            text,
+        })
+    }
+
+    /// Starts debugging with a breakpoint on the line that has `needle`.
+    fn debug_at(&self, needle: &str) -> (Session, u64) {
+        debug(
+            &self.ready.main_class,
+            &self.ready.class_path,
+            &self.main,
+            &[line_of(&self.text, needle)],
+            &self.root,
+        )
+    }
+
+    fn line(&self, needle: &str) -> i64 {
+        i64::try_from(line_of(&self.text, needle)).expect("a line")
+    }
+
+    /// Takes the breakpoints away and lets the program run to its end.
+    fn finish(&self, session: &mut Session, thread: u64) {
+        session.request(
+            "setBreakpoints",
+            &json!({"source": {"path": self.main}, "breakpoints": []}),
+        );
+        session.request("continue", &json!({"threadId": thread}));
+        session.event("terminated");
+    }
+}
+
 #[test]
 #[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
 fn a_step_out_of_a_plain_launch_goes_back_to_the_coroutine_that_waits_for_it() {
-    let (Some(jdk), Some(_), Some(library)) =
-        (jdk(), kotlin(), std::env::var_os("VIREO_TEST_COROUTINES"))
-    else {
-        eprintln!("skipped: no JDK, VIREO_TEST_KOTLIN or VIREO_TEST_COROUTINES");
+    let Some(program) = Coroutines::build("coroutines-launch") else {
         return;
     };
-    let folder = tempfile::tempdir().expect("a folder");
-    let root = long_name(folder.path());
-    copy(&fixtures("coroutines-launch"), &root);
-    std::fs::create_dir_all(root.join("lib")).expect("lib");
-    std::fs::copy(&library, root.join("lib/coroutines.jar")).expect("the library");
-    let main = root.join("src/demo/Main.kt");
-    let (_plan, ready) = prepared(&main, &root, &jdk, &|_| None);
-    let text = std::fs::read_to_string(&main).expect("the source");
-
-    let (mut session, thread) = debug(
-        &ready.main_class,
-        &ready.class_path,
-        &main,
-        &[line_of(&text, "println(\"child says")],
-        &root,
-    );
+    let (mut session, thread) = program.debug_at("println(\"child says");
     let variables = locals(&mut session, thread);
     assert_eq!(value_of(&variables, "greeting"), "\"hello\"");
 
@@ -994,16 +1037,11 @@ fn a_step_out_of_a_plain_launch_goes_back_to_the_coroutine_that_waits_for_it() {
         (name.as_str(), at),
         (
             "MainKt.main (lambda)",
-            i64::try_from(line_of(&text, "println(\"child is done")).expect("a line")
+            program.line("println(\"child is done")
         )
     );
 
-    session.request(
-        "setBreakpoints",
-        &json!({"source": {"path": main}, "breakpoints": []}),
-    );
-    session.request("continue", &json!({"threadId": thread}));
-    session.event("terminated");
+    program.finish(&mut session, thread);
     assert!(
         session.output.contains("child says hello"),
         "{}",
@@ -1011,6 +1049,55 @@ fn a_step_out_of_a_plain_launch_goes_back_to_the_coroutine_that_waits_for_it() {
     );
     assert!(
         session.output.contains("child is done"),
+        "{}",
+        session.output
+    );
+}
+
+#[test]
+#[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
+fn a_step_out_of_a_launch_on_another_dispatcher_stops_in_the_coroutine_that_waits_for_it() {
+    let Some(program) = Coroutines::build("coroutines-launch-default") else {
+        return;
+    };
+    let (mut session, thread) = program.debug_at("println(\"child says");
+    let variables = locals(&mut session, thread);
+    assert_eq!(value_of(&variables, "greeting"), "\"hello\"");
+
+    // The thread of the work has nothing of the program to run after it, and the coroutine that
+    // waited for it goes on on another thread: the stop is there, not nowhere.
+    let (name, at, waiting) = step_on_thread(&mut session, thread, "stepOut");
+    assert_ne!(waiting, thread);
+    assert_eq!(
+        (name.as_str(), at),
+        (
+            "MainKt.main (lambda)",
+            program.line("println(\"child is done")
+        )
+    );
+
+    program.finish(&mut session, waiting);
+    assert!(
+        session.output.contains("child is done"),
+        "{}",
+        session.output
+    );
+}
+
+#[test]
+#[ignore = "needs a JDK, the Kotlin compiler and the coroutines library"]
+fn a_step_out_of_work_that_nothing_waits_for_lets_the_program_run_on() {
+    let Some(program) = Coroutines::build("coroutines-launch-alone") else {
+        return;
+    };
+    let (mut session, thread) = program.debug_at("println(\"child says");
+
+    // No code of the program goes on after the work: there is nowhere to stop, and the step does
+    // not end in the library that scheduled it.
+    session.request("stepOut", &json!({"threadId": thread}));
+    session.event("terminated");
+    assert!(
+        session.output.contains("main is done"),
         "{}",
         session.output
     );
