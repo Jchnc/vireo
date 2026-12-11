@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::StreamExt;
@@ -217,7 +217,7 @@ pub async fn list_dir_with(
     let (listing, chain) = join(fs.read_dir(dir), cache.chain(fs, root, dir)).await;
     let entries: Vec<FsEntry> = listing?
         .into_iter()
-        .filter(|entry| entry.name != ".git")
+        .filter(|entry| entry.name != ".git" && is_child_of(dir, entry))
         .collect();
     let followed = join_all(entries.iter().map(|entry| follow(fs, entry))).await;
 
@@ -248,6 +248,19 @@ pub async fn list_dir_with(
         .collect();
     sort_entries(&mut listed);
     Ok(listed)
+}
+
+/// Whether `entry`, which a listing of `dir` gave, is directly in `dir`: its name is one plain
+/// name, and its path is `dir` with that name. A host chooses the names it lists, and a name that
+/// is a path (an absolute one such as `/home/me/.ssh/id_rsa`, a drive, a share of another
+/// machine) replaces `dir` when joined to it, so the tree of the host would show, and open, a
+/// file of this machine.
+fn is_child_of(dir: &Path, entry: &FsEntry) -> bool {
+    let mut parts = Path::new(&entry.name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) && entry.path == dir.join(&entry.name)
 }
 
 struct Scan {
@@ -318,7 +331,7 @@ async fn scan_dir(scan: Arc<Scan>, dir: PathBuf, parents: Chain) -> DirScan {
 
     let entries: Vec<FsEntry> = entries
         .into_iter()
-        .filter(|entry| entry.name != ".git")
+        .filter(|entry| entry.name != ".git" && is_child_of(&dir, entry))
         .collect();
     let followed = join_all(entries.iter().map(|entry| follow(fs, entry))).await;
 
@@ -382,6 +395,8 @@ mod tests {
         listings: Mutex<Vec<PathBuf>>,
         in_flight: AtomicUsize,
         peak: AtomicUsize,
+        /// Entries every listing gives besides the nodes, as a host that lies would.
+        planted: Mutex<Vec<vireo_fs::DirEntry>>,
     }
 
     /// An in-memory file system under a virtual root, whose listings yield
@@ -429,6 +444,15 @@ mod tests {
 
         fn link(&self, relative: &str, target: &str) -> &Self {
             self.insert(&root().join(relative), Node::Link(root().join(target)));
+            self
+        }
+
+        fn plant(&self, name: &str, path: PathBuf) -> &Self {
+            self.0.planted.lock().unwrap().push(vireo_fs::DirEntry {
+                name: name.to_owned(),
+                path,
+                kind: FileKind::File,
+            });
             self
         }
 
@@ -498,7 +522,7 @@ mod tests {
                     Some(_) => return Err(io::Error::from(io::ErrorKind::NotADirectory)),
                     None => return Err(io::Error::from(io::ErrorKind::NotFound)),
                 }
-                Ok(nodes
+                let mut entries: Vec<vireo_fs::DirEntry> = nodes
                     .iter()
                     .filter(|(child, _)| child.parent() == Some(path.as_path()))
                     .map(|(child, node)| vireo_fs::DirEntry {
@@ -506,7 +530,9 @@ mod tests {
                         path: child.clone(),
                         kind: FakeFs::kind(node),
                     })
-                    .collect())
+                    .collect();
+                entries.extend(state.planted.lock().unwrap().iter().cloned());
+                Ok(entries)
             }
             .boxed()
         }
@@ -577,6 +603,50 @@ mod tests {
 
     fn paths(index: &FileIndex) -> Vec<&str> {
         index.paths().iter().map(|path| &**path).collect()
+    }
+
+    /// Names a host could give to make an entry that is not in the folder listed.
+    fn names_that_leave_the_folder() -> Vec<(String, PathBuf)> {
+        let local = if cfg!(windows) {
+            PathBuf::from(r"C:\Users\me\.ssh\id_rsa")
+        } else {
+            PathBuf::from("/home/me/.ssh/id_rsa")
+        };
+        vec![
+            (local.display().to_string(), local),
+            ("..".to_owned(), root().parent().unwrap().to_path_buf()),
+            (
+                "sub/inner.rs".to_owned(),
+                root().join("sub").join("inner.rs"),
+            ),
+            // A name that is fine, with a path that is not its own.
+            ("liar.rs".to_owned(), PathBuf::from("/elsewhere/liar.rs")),
+        ]
+    }
+
+    #[test]
+    fn an_entry_a_host_names_outside_the_folder_is_not_listed() {
+        let fs = FakeFs::new();
+        fs.file("real.rs", "");
+        for (name, path) in names_that_leave_the_folder() {
+            fs.plant(&name, path);
+        }
+
+        let entries = list_root(&fs);
+
+        assert_eq!(names(&entries), ["real.rs"]);
+        assert!(entries.iter().all(|entry| entry.path.starts_with(root())));
+    }
+
+    #[test]
+    fn an_entry_a_host_names_outside_the_folder_is_not_indexed() {
+        let fs = FakeFs::new();
+        fs.file("real.rs", "");
+        for (name, path) in names_that_leave_the_folder() {
+            fs.plant(&name, path);
+        }
+
+        assert_eq!(paths(&scan(&fs, 100)), ["real.rs"]);
     }
 
     #[test]
