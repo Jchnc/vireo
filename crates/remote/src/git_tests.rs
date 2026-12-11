@@ -344,3 +344,51 @@ fn files_with_odd_names_and_stdin_cross_the_connection_intact() {
         message
     );
 }
+
+#[test]
+fn a_folder_that_is_not_trusted_on_the_host_runs_no_program_its_repository_names() {
+    let Some(host) = Host::new() else { return };
+    let root = host.project();
+    host.on_host(
+        "/home/tester/proj",
+        "git config filter.mark.clean 'touch filter-ran && cat'",
+    );
+    host.write("/home/tester/proj/.gitattributes", "plain.rs filter=mark\n");
+    host.write("/home/tester/proj/plain.rs", "fn plain() {}\n");
+    let repo = host.open("/home/tester/proj");
+
+    let folder = host.fs.to_local("/home/tester");
+    vireo_git::restrict_where(move |asked| asked.starts_with(&folder));
+    let staged = repo.stage(&[root.join("plain.rs")]);
+    assert!(staged.is_ok(), "{staged:?}");
+    assert!(
+        !host.disk("/home/tester/proj/filter-ran").exists(),
+        "the filter ran in a folder that is not trusted"
+    );
+
+    // A filter whose name cannot be written on the command line is not taken back, so git is
+    // not run.
+    host.on_host(
+        "/home/tester/proj",
+        "git config 'filter.a=b.clean' 'touch odd-ran && cat'",
+    );
+    host.write(
+        "/home/tester/proj/.gitattributes",
+        "plain.rs filter=mark\nodd.rs filter=a=b\n",
+    );
+    host.write("/home/tester/proj/odd.rs", "fn odd() {}\n");
+    let refused = repo.stage(&[root.join("odd.rs")]);
+    assert!(
+        matches!(refused, Err(vireo_git::GitError::Untrusted(_))),
+        "{refused:?}"
+    );
+    assert!(!host.disk("/home/tester/proj/odd-ran").exists());
+
+    vireo_git::restrict_where(|_| false);
+    host.write("/home/tester/proj/plain.rs", "fn plain() { changed(); }\n");
+    repo.stage(&[root.join("plain.rs")]).unwrap();
+    assert!(
+        host.disk("/home/tester/proj/filter-ran").exists(),
+        "the filter is a working one"
+    );
+}

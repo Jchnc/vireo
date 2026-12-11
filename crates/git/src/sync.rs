@@ -3,7 +3,7 @@
 //! Every command runs without a terminal (`GIT_TERMINAL_PROMPT=0`), so credentials come from the
 //! user's credential helper or agent, and a missing one is reported instead of waiting for input.
 
-use crate::cli::{self, Output, run};
+use crate::cli::{self, Output, not_an_option, run};
 use crate::error::GitError;
 use crate::repository::Repository;
 
@@ -37,16 +37,21 @@ const AUTH_FAILURES: &[&str] = &[
 ];
 
 impl Repository {
-    /// Names of the configured remotes.
+    /// Names of the configured remotes. A name that starts with `-` is left out: git would read
+    /// it as an option, and a repository can write one in its configuration.
     #[must_use]
     pub fn remotes(&self) -> Vec<String> {
-        let Some(inner) = self.local() else {
-            return self.remote_remotes();
+        let names: Vec<String> = match self.local() {
+            Some(inner) => inner
+                .remote_names()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            None => self.remote_remotes(),
         };
-        inner
-            .remote_names()
-            .iter()
-            .map(ToString::to_string)
+        names
+            .into_iter()
+            .filter(|name| not_an_option(name).is_ok())
             .collect()
     }
 
@@ -118,7 +123,7 @@ impl Repository {
     /// [`Repository::fetch`].
     pub fn publish(&self) -> Result<String, GitError> {
         let branch = self.branch().filter(|_| !self.is_detached());
-        let branch = branch.ok_or(GitError::DetachedHead)?;
+        let branch = not_an_option(&branch.ok_or(GitError::DetachedHead)?)?.to_owned();
         let remote = self.preferred_remote().ok_or(GitError::NoRemote)?;
         self.network(&["push", "--set-upstream", &remote, &branch])?;
         Ok(remote)

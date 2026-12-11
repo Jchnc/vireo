@@ -5,18 +5,19 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use crate::cli::run_checked;
+use crate::cli::{is_object_id, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 
-/// Ends each commit in the log output, and is told apart from any text a message can hold.
-pub(crate) const RECORD: u8 = 0x1e;
+/// Ends each commit in the log output. A NUL is the one byte that git never prints from a message,
+/// where the other separators can be written into a subject to make a commit of its own.
+pub(crate) const RECORD: u8 = 0;
 const SEPARATOR: char = '\x1f';
 /// What a graph needs of a commit. Records end with [`RECORD`] so that one is known to be
 /// complete as soon as it has been read.
-pub(crate) const FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1e";
+pub(crate) const FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x00";
 /// [`FORMAT`] with the rest of the message, for a filter to look through.
-pub(crate) const FILTER_FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1f%b%x1e";
+pub(crate) const FILTER_FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1f%b%x00";
 
 /// `for-each-ref` fields: the object, what an annotated tag points at, and the reference.
 const REF_FORMAT: &str = "--format=%(objectname)%1f%(*objectname)%1f%(refname)";
@@ -199,10 +200,16 @@ pub(crate) fn parse_record(record: &str) -> Option<(GraphCommit, String)> {
         fields.next()?,
         fields.next()?,
     );
+    let parents: Vec<&str> = parents.split_whitespace().collect();
+    // The ids are given to git again, and a subject can hold anything, so what is not a full id
+    // is not a commit of the history.
+    if !is_object_id(id) || !parents.iter().all(|parent| is_object_id(parent)) {
+        return None;
+    }
     let commit = GraphCommit {
         id: id.to_owned(),
         short_id: short_id.to_owned(),
-        parents: parents.split_whitespace().map(str::to_owned).collect(),
+        parents: parents.into_iter().map(str::to_owned).collect(),
         author: author.to_owned(),
         time: time.parse().unwrap_or(0),
         subject: subject.trim_end().to_owned(),
@@ -305,6 +312,14 @@ mod tests {
         assert!(!matches_filter(&commit, "", "bbbb"));
         // An id is matched at its start only.
         assert!(!matches_filter(&commit, "", &format!("{A}a")));
+    }
+
+    #[test]
+    fn a_record_whose_id_or_parent_is_not_an_object_id_is_not_a_commit() {
+        let forged = "--output=/tmp/x\u{1f}aaaaaaa\u{1f}\u{1f}Eve\u{1f}5\u{1f}Subject";
+        assert!(parse_record(forged).is_none());
+        let parent = format!("{A}\u{1f}aaaaaaa\u{1f}--output=x\u{1f}Eve\u{1f}5\u{1f}Subject");
+        assert!(parse_record(&parent).is_none());
     }
 
     #[test]

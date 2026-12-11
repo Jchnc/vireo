@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::cli::run_checked;
+use crate::cli::{not_an_option, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 
@@ -77,7 +77,9 @@ impl Repository {
     /// run.
     pub fn blame(&self, path: &Path, contents: Option<&[u8]>) -> Result<Blame, GitError> {
         let rela = self.pathspec_of(path)?;
-        let mut args = vec!["blame", "--porcelain"];
+        // A converter the repository names would run, and the lines of the converted text are not
+        // the lines of the file the editor shows.
+        let mut args = vec!["blame", "--porcelain", "--no-textconv"];
         if contents.is_some() {
             args.extend(["--contents", "-"]);
         }
@@ -98,6 +100,7 @@ impl Repository {
     /// # Errors
     /// Fails when the commit does not exist or git cannot run.
     pub fn commit_details(&self, id: &str) -> Result<CommitDetails, GitError> {
+        not_an_option(id)?;
         let out = run_checked(
             self.target(),
             &[

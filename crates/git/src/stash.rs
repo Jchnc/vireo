@@ -4,18 +4,19 @@
 //! position changes whenever a stash is made or dropped, possibly by another program.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use crate::branch::check_branch_name;
 use crate::changes::{Change, FileChange};
-use crate::cli::{Output, command_error, run, run_checked, run_internal};
+use crate::cli::{Output, command_error, is_object_id, run, run_checked, run_internal};
 use crate::error::GitError;
 use crate::repository::Repository;
 
-/// Starts each stash in the list output, and is told apart from any text a message can hold.
-const RECORD: char = '\x1e';
+/// Starts each stash in the list output. A NUL is the one byte that git never prints from a
+/// message, where the other separators can be written into one to make a stash of its own.
+const RECORD: char = '\0';
 const SEPARATOR: char = '\x1f';
-const FORMAT: &str = "--format=%x1e%H%x1f%gs%x1f%cr";
+const FORMAT: &str = "--format=%x00%H%x1f%gs%x1f%cr";
 
 /// What `git stash` writes for the branch of a detached `HEAD`.
 const NO_BRANCH: &str = "(no branch)";
@@ -168,8 +169,12 @@ impl Repository {
     /// [`StashKind::IncludeUntracked`] holds. Sorted by path.
     ///
     /// # Errors
-    /// Fails when git cannot run or `id` is not a stash.
+    /// [`GitError::StashGone`] when `id` is not the id of an object, or git's own failure when git
+    /// cannot run or it is not a stash.
     pub fn stash_files(&self, id: &str) -> Result<Vec<Change>, GitError> {
+        if !is_object_id(id) {
+            return Err(GitError::StashGone);
+        }
         let (parent, stashed) = (format!("{id}^1"), id.to_owned());
         let out = run_checked(
             self.target(),
@@ -196,6 +201,9 @@ impl Repository {
     /// parent, when it has one.
     #[must_use]
     pub fn stash_untracked_revision(&self, id: &str) -> Option<String> {
+        if !is_object_id(id) {
+            return None;
+        }
         let rev = format!("{id}^3");
         run(
             self.target(),
@@ -222,8 +230,9 @@ impl Repository {
             .stdout
             .split(|byte| *byte == 0)
             .filter(|name| !name.is_empty())
-            .map(|name| Change {
-                path: self.workdir().join(String::from_utf8_lossy(name).as_ref()),
+            .filter_map(|name| inside(self.workdir(), &String::from_utf8_lossy(name)))
+            .map(|path| Change {
+                path,
                 kind: FileChange::Untracked,
             })
             .collect())
@@ -302,7 +311,7 @@ fn parse_stashes(text: &str) -> Vec<Stash> {
 
 fn parse_stash(index: usize, record: &str) -> Option<Stash> {
     let mut fields = record.split(SEPARATOR);
-    let id = fields.next()?;
+    let id = fields.next().filter(|id| is_object_id(id))?;
     let subject = fields.next()?;
     let date = fields.next()?;
     let (branch, message) = split_subject(subject);
@@ -340,8 +349,21 @@ fn split_subject(subject: &str) -> (Option<String>, String) {
     (branch, message.to_owned())
 }
 
+/// `name`, a path that git printed, under `workdir`; `None` when it would lead anywhere else.
+/// The names are those of a commit's tree, which its author chooses: joining one that is absolute,
+/// that holds `..` or that starts with a drive or a network share would leave the working tree,
+/// and Windows connects to the share to open it.
+pub(crate) fn inside(workdir: &Path, name: &str) -> Option<PathBuf> {
+    let relative = Path::new(name);
+    relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| workdir.join(relative))
+}
+
 /// Parses `git diff --name-status -z`: a status, then one path, or two for a rename or a copy.
-pub(crate) fn parse_name_status(workdir: &std::path::Path, bytes: &[u8]) -> Vec<Change> {
+/// An entry whose path does not lie under `workdir` is left out.
+pub(crate) fn parse_name_status(workdir: &Path, bytes: &[u8]) -> Vec<Change> {
     let mut parts = bytes
         .split(|byte| *byte == 0)
         .map(|part| String::from_utf8_lossy(part).into_owned());
@@ -357,25 +379,23 @@ pub(crate) fn parse_name_status(workdir: &std::path::Path, bytes: &[u8]) -> Vec<
             'T' => FileChange::TypeChange,
             'R' | 'C' => {
                 let Some(new) = parts.next() else { break };
-                let change = Change {
-                    path: workdir.join(&new),
-                    kind: if letter == 'R' {
-                        FileChange::Renamed {
-                            from: workdir.join(&first),
-                        }
-                    } else {
-                        FileChange::Added
-                    },
-                };
-                files.push(change);
+                if let (Some(path), Some(from)) = (inside(workdir, &new), inside(workdir, &first)) {
+                    files.push(Change {
+                        path,
+                        kind: if letter == 'R' {
+                            FileChange::Renamed { from }
+                        } else {
+                            FileChange::Added
+                        },
+                    });
+                }
                 continue;
             }
             _ => FileChange::Modified,
         };
-        files.push(Change {
-            path: workdir.join(&first),
-            kind,
-        });
+        if let Some(path) = inside(workdir, &first) {
+            files.push(Change { path, kind });
+        }
     }
     files
 }
@@ -386,10 +406,10 @@ mod tests {
 
     /// Real `git stash list` output: a message, an automatic one, a detached `HEAD`, and a stash
     /// made by `git stash store`.
-    const FIXTURE: &str = "\u{1e}1111111111111111111111111111111111111111\u{1f}On feature/x: try the new parser\u{1f}2 hours ago\n\
-\u{1e}2222222222222222222222222222222222222222\u{1f}WIP on main: 3e1f6a0 Tidy the greeting\u{1f}3 days ago\n\
-\u{1e}3333333333333333333333333333333333333333\u{1f}WIP on (no branch): 9d8c7b6 Detached\u{1f}2 weeks ago\n\
-\u{1e}4444444444444444444444444444444444444444\u{1f}saved by a script\u{1f}1 year ago\n";
+    const FIXTURE: &str = "\u{0}1111111111111111111111111111111111111111\u{1f}On feature/x: try the new parser\u{1f}2 hours ago\n\
+\u{0}2222222222222222222222222222222222222222\u{1f}WIP on main: 3e1f6a0 Tidy the greeting\u{1f}3 days ago\n\
+\u{0}3333333333333333333333333333333333333333\u{1f}WIP on (no branch): 9d8c7b6 Detached\u{1f}2 weeks ago\n\
+\u{0}4444444444444444444444444444444444444444\u{1f}saved by a script\u{1f}1 year ago\n";
 
     #[test]
     fn the_list_reads_messages_branches_and_ages() {
@@ -428,8 +448,35 @@ mod tests {
     }
 
     #[test]
+    fn a_record_whose_id_is_not_an_object_id_is_not_a_stash_but_keeps_its_place() {
+        let text = format!(
+            "\u{0}--output=/tmp/x\u{1f}On main: forged\u{1f}now\n\u{0}{}\u{1f}On main: real\u{1f}now\n",
+            "5".repeat(40)
+        );
+        let stashes = parse_stashes(&text);
+        assert_eq!(stashes.len(), 1);
+        assert_eq!(stashes[0].message, "real");
+        assert_eq!(stashes[0].index, 1);
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_working_tree_is_left_out() {
+        let root = Path::new("root");
+        let mut bytes = b"M\0ok.txt\0A\0../outside.txt\0A\0/etc/passwd\0D\0a/../../b\0".to_vec();
+        bytes.extend_from_slice(
+            b"R100\0ok.txt\0../moved.txt\0R100\0../old.txt\0new.txt\0M\0fine/too.txt\0",
+        );
+        if cfg!(windows) {
+            bytes.extend_from_slice(b"A\0\\\\host\\share\\x\0A\0C:\\x\0");
+        }
+        let files = parse_name_status(root, &bytes);
+        let paths: Vec<_> = files.iter().map(|change| change.path.clone()).collect();
+        assert_eq!(paths, [root.join("ok.txt"), root.join("fine/too.txt")]);
+    }
+
+    #[test]
     fn name_status_output_becomes_changes() {
-        let root = std::path::Path::new("root");
+        let root = Path::new("root");
         let bytes = b"M\0a.txt\0A\0dir/new.txt\0D\0gone.txt\0R096\0old.txt\0moved.txt\0T\0link\0";
         let files = parse_name_status(root, bytes);
         let summary: Vec<_> = files

@@ -2,14 +2,15 @@
 
 use std::path::Path;
 
-use crate::cli::run_checked;
+use crate::cli::{is_object_id, not_an_option, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 
-/// Starts each commit in the log output, and is told apart from any text a subject can hold.
-const RECORD: char = '\x1e';
+/// Starts each commit in the log output. A NUL is the one byte that git never prints from a
+/// message, where the other separators can be written into a subject to make a commit of its own.
+const RECORD: char = '\0';
 const SEPARATOR: char = '\x1f';
-const FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%ar%x1f%s";
+const FORMAT: &str = "--format=%x00%H%x1f%h%x1f%an%x1f%ar%x1f%s";
 
 /// A commit that changed a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +69,7 @@ impl Repository {
     /// # Errors
     /// Fails when git cannot run.
     pub fn revision_text(&self, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+        not_an_option(rev)?;
         self.object_text(format!("{rev}:{path}").into())
     }
 }
@@ -92,6 +94,10 @@ fn parse_history(text: &str, requested: &str) -> Vec<FileCommit> {
         ) else {
             continue;
         };
+        // Given to git again as part of a revision, from text a subject can imitate.
+        if !is_object_id(id) {
+            continue;
+        }
         // A merge lists no files: the path is the one the commits above it left us with.
         let (path, previous_path) = lines
             .find_map(parse_status)
@@ -128,7 +134,7 @@ mod tests {
 
     /// Real `git log --follow --name-status` output: an edit, a rename, and the creation under
     /// the old name.
-    const FIXTURE: &str = "\u{1e}3e1f6a0c9d8b7a6958473625140f3e2d1c0b9a87\u{1f}3e1f6a0\u{1f}Ada Lovelace\u{1f}2 hours ago\u{1f}Tidy the greeting\n\nM\tdocs/new name.txt\n\u{1e}9d8c7b6a5f4e3d2c1b0a99887766554433221100\u{1f}9d8c7b6\u{1f}Grace Hopper\u{1f}3 days ago\u{1f}Rename: docs | notes\n\nR096\tnotes/old.txt\tdocs/new name.txt\n\u{1e}0011223344556677889900aabbccddeeff001122\u{1f}0011223\u{1f}Ada Lovelace\u{1f}2 weeks ago\u{1f}Add the notes\n\nA\tnotes/old.txt\n";
+    const FIXTURE: &str = "\u{0}3e1f6a0c9d8b7a6958473625140f3e2d1c0b9a87\u{1f}3e1f6a0\u{1f}Ada Lovelace\u{1f}2 hours ago\u{1f}Tidy the greeting\n\nM\tdocs/new name.txt\n\u{0}9d8c7b6a5f4e3d2c1b0a99887766554433221100\u{1f}9d8c7b6\u{1f}Grace Hopper\u{1f}3 days ago\u{1f}Rename: docs | notes\n\nR096\tnotes/old.txt\tdocs/new name.txt\n\u{0}0011223344556677889900aabbccddeeff001122\u{1f}0011223\u{1f}Ada Lovelace\u{1f}2 weeks ago\u{1f}Add the notes\n\nA\tnotes/old.txt\n";
 
     #[test]
     fn renames_move_the_path_back_through_history() {
@@ -155,11 +161,17 @@ mod tests {
 
     #[test]
     fn a_merge_without_files_keeps_the_current_path() {
-        let text = "\u{1e}aa\u{1f}a\u{1f}X\u{1f}now\u{1f}Merge branch 'x'\n\n\u{1e}bb\u{1f}b\u{1f}X\u{1f}now\u{1f}Edit\n\nM\tf.txt\n";
+        let text = "\u{0}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{1f}a\u{1f}X\u{1f}now\u{1f}Merge branch 'x'\n\n\u{0}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\u{1f}b\u{1f}X\u{1f}now\u{1f}Edit\n\nM\tf.txt\n";
         let commits = parse_history(text, "f.txt");
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].path, "f.txt");
         assert_eq!(commits[1].path, "f.txt");
+    }
+
+    #[test]
+    fn a_record_whose_id_is_not_an_object_id_is_not_a_commit() {
+        let text = "\u{0}--output=/tmp/x\u{1f}x\u{1f}Eve\u{1f}now\u{1f}Edit\n\nM\tf.txt\n";
+        assert_eq!(parse_history(text, "f.txt"), []);
     }
 
     #[test]

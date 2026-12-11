@@ -155,3 +155,20 @@ fn a_new_branch_from_a_remote_branch_tracks_it() {
         .expect("mine");
     assert_eq!(mine.upstream.as_deref(), Some("origin/trunk"));
 }
+
+#[test]
+fn a_start_point_that_is_an_option_is_not_taken_for_one() {
+    let Some(sb) = Sandbox::with_remote() else {
+        return;
+    };
+    sb.commit_as(&[("a.txt", "one\n")], "First");
+    sb.write("a.txt", "local change\n");
+    let repo = sb.repo();
+    assert!(
+        repo.create_branch("topic", Some("--discard-changes"))
+            .is_err()
+    );
+    assert!(repo.switch_remote_branch("--discard-changes").is_err());
+    assert_eq!(sb.read("a.txt"), "local change\n");
+    assert_eq!(repo.branch().as_deref(), Some("trunk"));
+}

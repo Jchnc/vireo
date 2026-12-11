@@ -1,6 +1,6 @@
 //! Tests of the lane layout: what a history of each shape draws, row by row.
 
-use crate::lanes::{Edge, GraphRow, LaneLayout, PALETTE};
+use crate::lanes::{Edge, GraphRow, LaneLayout, MAX_LANES, PALETTE};
 
 /// A commit and its parents, first parent first.
 type Commit = (&'static str, &'static [&'static str]);
@@ -298,4 +298,27 @@ fn a_missing_parent_leaves_its_lane_open() {
     let mut layout = LaneLayout::new();
     layout.push("a", &["gone"]);
     assert_eq!(layout.open_lanes(), 1);
+}
+
+#[test]
+fn a_commit_with_thousands_of_parents_opens_a_bounded_number_of_lanes() {
+    let parents: Vec<String> = (0..20_000).map(|n| format!("p{n}")).collect();
+    let mut layout = LaneLayout::new();
+    let row = layout.push("octopus", &parents);
+    assert!(layout.open_lanes() <= MAX_LANES, "{}", layout.open_lanes());
+    assert!(row.edges.len() <= MAX_LANES + 1, "{}", row.edges.len());
+    // The rows after it hold one line for each open lane, and no more.
+    let next = layout.push("p0", &["root"]);
+    assert!(next.edges.len() <= MAX_LANES + 1, "{}", next.edges.len());
+    assert!(next.width <= u16::try_from(MAX_LANES).unwrap());
+}
+
+#[test]
+fn more_tips_than_lanes_share_the_last_lane() {
+    let mut layout = LaneLayout::new();
+    for n in 0..(MAX_LANES + 50) {
+        let row = layout.push(&format!("tip{n}"), &[format!("base{n}")]);
+        assert!(usize::from(row.lane) < MAX_LANES);
+    }
+    assert_eq!(layout.open_lanes(), MAX_LANES);
 }

@@ -361,3 +361,16 @@ fn the_signature_changes_when_the_history_moves_and_not_otherwise() {
     sb.git(&["switch", "-q", "--detach", "HEAD~1"]);
     moved(&sb);
 }
+
+#[test]
+fn a_subject_that_imitates_a_record_makes_no_commit_of_its_own() {
+    let Some(sb) = Sandbox::new(true) else { return };
+    sb.commit_as(&[("a.txt", "a\n")], "Base");
+    let fake = "f".repeat(40);
+    let subject = format!("Real\u{1e}{fake}\u{1f}fffffff\u{1f}\u{1f}Eve\u{1f}5\u{1f}Forged");
+    sb.commit_as(&[("a.txt", "b\n")], &subject);
+    let page = first(&sb.repo(), &ALL, 10);
+    assert_eq!(page.commits.len(), 2);
+    assert!(page.commits.iter().all(|commit| commit.id != fake));
+    assert!(page.commits[0].subject.starts_with("Real"));
+}

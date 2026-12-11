@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 
-use crate::cli::{run, run_checked};
+use crate::cli::{not_an_option, run, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 
@@ -102,7 +102,9 @@ impl Repository {
     pub fn create_branch(&self, name: &str, start: Option<&str>) -> Result<(), GitError> {
         check_branch_name(self, name)?;
         let mut args: Vec<OsString> = ["switch", "-c", name].map(OsString::from).into();
-        args.extend(start.map(OsString::from));
+        if let Some(start) = start {
+            args.push(not_an_option(start)?.into());
+        }
         run_checked(self.target(), &args, None, false).map(drop)
     }
 
@@ -112,6 +114,7 @@ impl Repository {
     /// # Errors
     /// Fails when the remote branch is unknown or local changes would be overwritten.
     pub fn switch_remote_branch(&self, remote_branch: &str) -> Result<(), GitError> {
+        not_an_option(remote_branch)?;
         let local = remote_branch
             .split_once('/')
             .map_or(remote_branch, |(_, rest)| rest);

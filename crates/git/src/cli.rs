@@ -108,7 +108,7 @@ static LOCAL: LocalRunner = LocalRunner;
 impl Runner for LocalRunner {
     fn run(&self, workdir: &Path, request: &Request<'_>) -> Result<Output, GitError> {
         let mut cmd = command(workdir, request.read_only);
-        cmd.args(guard::arguments(workdir, guard::Place::Here));
+        cmd.args(guard::arguments(workdir, request.args)?);
         if !request.literal_pathspecs {
             cmd.env_remove("GIT_LITERAL_PATHSPECS");
         }
@@ -117,7 +117,7 @@ impl Runner for LocalRunner {
 
     fn stream(&self, workdir: &Path, args: &[OsString]) -> Result<Box<dyn Streaming>, GitError> {
         let mut child = command(workdir, true)
-            .args(guard::arguments(workdir, guard::Place::Here))
+            .args(guard::arguments(workdir, args)?)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -311,6 +311,24 @@ pub(crate) fn command_error<S: AsRef<OsStr>>(args: &[S], out: &Output) -> GitErr
         args: describe(args),
         message: out.message(),
     }
+}
+
+/// Whether `text` is the full id of an object: 40 hexadecimal digits, or 64 in a repository that
+/// uses SHA-256. A list that git prints holds text the repository chose, such as a subject, so an
+/// id read from it is checked before it is given to git again.
+pub(crate) fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// `name`, unless it starts with `-`, which git would take for an option instead of for the
+/// branch, remote or revision it names.
+pub(crate) fn not_an_option(name: &str) -> Result<&str, GitError> {
+    if name.starts_with('-') {
+        return Err(GitError::Backend(format!(
+            "'{name}' is not a name git can be given"
+        )));
+    }
+    Ok(name)
 }
 
 /// The arguments up to `--`, so an error never prints thousands of paths.

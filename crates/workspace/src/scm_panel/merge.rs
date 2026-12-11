@@ -6,6 +6,7 @@
 //! as they decide.
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use vireo_editor_core::conflicts::{find_in_text, has_start_marker};
@@ -100,15 +101,11 @@ pub(super) fn count_all(files: &[Change]) -> HashMap<PathBuf, usize> {
         .collect()
 }
 
-/// The conflicts left in the saved file at `path`: none when it cannot be read.
+/// The conflicts left in the saved file at `path`: none when it cannot be read. Only a regular
+/// file is read, and never more than [`MAX_READ_BYTES`] of it: a repository can hold a link to a
+/// device or a pipe that never ends, which would hold the panel's refresh for good.
 fn count_conflicts(path: &Path) -> usize {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return 0;
-    };
-    if meta.len() > MAX_READ_BYTES {
-        return 0;
-    }
-    let Ok(bytes) = std::fs::read(path) else {
+    let Some(bytes) = read_regular_file(path) else {
         return 0;
     };
     let text = String::from_utf8_lossy(&bytes);
@@ -117,6 +114,21 @@ fn count_conflicts(path: &Path) -> usize {
     } else {
         0
     }
+}
+
+/// The bytes of the regular file at `path`, or `None` when it is a link, a directory or a
+/// device, cannot be opened, or holds more than [`MAX_READ_BYTES`].
+fn read_regular_file(path: &Path) -> Option<Vec<u8>> {
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_READ_BYTES).then_some(bytes)
 }
 
 /// What says why a file cannot be marked as resolved yet.
@@ -173,6 +185,31 @@ mod tests {
         assert_eq!(count_conflicts(&binary), 0);
         assert_eq!(count_conflicts(&dir.path().join("deleted.txt")), 0);
         assert_eq!(count_conflicts(dir.path()), 0);
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_not_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let big = dir.path().join("big.txt");
+        let mut text = CONFLICT.to_owned();
+        text.push_str(&"x".repeat(usize::try_from(MAX_READ_BYTES).expect("limit fits in memory")));
+        std::fs::write(&big, &text).expect("write");
+        assert_eq!(count_conflicts(&big), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_followed_to_what_it_names() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, CONFLICT).expect("write");
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+        let endless = dir.path().join("endless");
+        std::os::unix::fs::symlink("/dev/zero", &endless).expect("link");
+        assert_eq!(count_conflicts(&target), 1);
+        assert_eq!(count_conflicts(&link), 0);
+        assert_eq!(count_conflicts(&endless), 0);
     }
 
     #[test]

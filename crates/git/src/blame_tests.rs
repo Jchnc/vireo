@@ -93,3 +93,13 @@ fn head_has_no_id_before_the_first_commit() {
     let Some(sb) = Sandbox::new(true) else { return };
     assert_eq!(sb.repo().head_id(), None);
 }
+
+#[test]
+fn a_text_converter_the_repository_names_is_not_run() {
+    let Some(sb) = two_commits() else { return };
+    sb.git(&["config", "diff.mark.textconv", "touch textconv-ran && cat"]);
+    sb.write(".gitattributes", "*.txt diff=mark\n");
+    let blame = sb.repo().blame(&sb.at("dir/a b.txt"), None).expect("blame");
+    assert_eq!(blame.lines.len(), 3);
+    assert!(!sb.at("textconv-ran").exists(), "the converter ran");
+}
