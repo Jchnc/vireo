@@ -19,6 +19,14 @@
 /// Deepest nesting of placeholders that is read; deeper ones are text.
 const MAX_DEPTH: usize = 24;
 
+/// How many characters are looked at for each one of the source, counting those looked at again
+/// after an opening that did not close. A snippet that needs more is not one anybody wrote, and
+/// what is left of it is text, so that unclosed openings cannot make reading take for ever.
+const WORK_PER_CHAR: usize = 32;
+
+/// What is looked at at the least, so that a short snippet is never cut.
+const MIN_WORK: usize = 4096;
+
 /// One piece of a snippet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Node {
@@ -48,16 +56,16 @@ pub(super) struct RawTransform {
 
 /// Reads `source`; never fails.
 pub(super) fn parse(source: &str) -> Vec<Node> {
-    Parser {
-        chars: source.chars().collect(),
-        at: 0,
-    }
-    .nodes(0, false)
+    let chars: Vec<char> = source.chars().collect();
+    let work = chars.len().saturating_mul(WORK_PER_CHAR).max(MIN_WORK);
+    Parser { chars, at: 0, work }.nodes(0, false)
 }
 
 struct Parser {
     chars: Vec<char>,
     at: usize,
+    /// Characters that may still be looked at before the rest is taken as text.
+    work: usize,
 }
 
 impl Parser {
@@ -79,6 +87,7 @@ impl Parser {
         let mut nodes = Vec::new();
         let mut text = String::new();
         while let Some(c) = self.peek() {
+            self.work = self.work.saturating_sub(1);
             match c {
                 '}' if nested => break,
                 '\\' => {
@@ -119,7 +128,7 @@ impl Parser {
 
     /// What follows a `$`; `None` leaves the position undefined.
     fn dollar(&mut self, depth: usize) -> Option<Node> {
-        if depth > MAX_DEPTH {
+        if depth > MAX_DEPTH || self.work == 0 {
             return None;
         }
         if let Some(index) = self.number() {
@@ -222,6 +231,7 @@ impl Parser {
         loop {
             let c = self.peek()?;
             self.at += 1;
+            self.work = self.work.checked_sub(1)?;
             let option = options.last_mut()?;
             match c {
                 '|' if self.eat('}') => return Some(options),
@@ -268,6 +278,7 @@ impl Parser {
         loop {
             let c = self.peek()?;
             self.at += 1;
+            self.work = self.work.checked_sub(1)?;
             match c {
                 '/' if braces == 0 => return Some(out),
                 '\\' => {
@@ -307,6 +318,28 @@ mod tests {
             default: None,
             transform: None,
         }
+    }
+
+    #[test]
+    fn openings_that_never_close_are_read_in_a_short_time() {
+        let source = "${1:".repeat(200);
+        let nodes = parse(&source);
+        assert_eq!(nodes.len(), 1);
+        for opening in ["${1|a", "${X/a"] {
+            let source = opening.repeat(20_000);
+            assert!(parse(&source).len() < 20_000, "{opening}");
+        }
+    }
+
+    #[test]
+    fn a_snippet_that_is_written_properly_is_not_cut() {
+        let source = "${1:${2:${3:a}}} ".repeat(500);
+        let nodes = parse(&source);
+        assert!(
+            nodes
+                .iter()
+                .all(|node| !matches!(node, Node::Text(text) if text.contains('$')))
+        );
     }
 
     #[test]
