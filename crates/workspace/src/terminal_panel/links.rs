@@ -46,7 +46,7 @@ impl TerminalPanel {
         let text = self.active_terminal()?.row_text(row)?;
         let found = vireo_links::link_at(text.text(), text.byte_at(column)?)?;
         // The system would run a file that a program printed the address of.
-        if matches!(&found.target, LinkTarget::Url(url) if url.starts_with("file://")) {
+        if found.target.is_file_address() {
             return None;
         }
         let hover = HoverLink {

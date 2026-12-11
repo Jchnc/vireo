@@ -9,9 +9,11 @@ publish.workspace = true
 
 [dependencies]
 alacritty_terminal.workspace = true
+getrandom.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+vireo-platform.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

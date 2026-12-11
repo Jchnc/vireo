@@ -10,6 +10,14 @@ use super::{Expansion, TabStop};
 /// How deep defaults may refer to each other before the text is cut short.
 const MAX_DEPTH: usize = 32;
 
+/// The most text a snippet is expanded to. Defaults that mirror each other multiply, so a short
+/// snippet can ask for more text than a machine has; what is past the limit is left out.
+const MAX_OUTPUT: usize = 1 << 20;
+
+/// The most pieces of a snippet that are written, however short they are: mirrors of nothing
+/// take no text but do take a place each.
+const MAX_STEPS: usize = 100_000;
+
 /// Expands `nodes`, asking `resolve` for the value of each variable.
 pub(super) fn expand(nodes: &[Node], resolve: &dyn Fn(&str) -> Option<String>) -> Expansion {
     let mut expander = Expander {
@@ -20,6 +28,7 @@ pub(super) fn expand(nodes: &[Node], resolve: &dyn Fn(&str) -> Option<String>) -
         numbered: BTreeMap::new(),
         named: Vec::new(),
         active: Vec::new(),
+        steps: 0,
     };
     expander.collect(nodes);
     expander.emit(nodes, 0);
@@ -39,6 +48,8 @@ struct Expander<'a> {
     named: Vec<TabStop>,
     /// Stops being written, which cannot be written again inside themselves.
     active: Vec<u32>,
+    /// How many pieces were written.
+    steps: usize,
 }
 
 impl<'a> Expander<'a> {
@@ -66,6 +77,10 @@ impl<'a> Expander<'a> {
 
     fn emit(&mut self, nodes: &'a [Node], depth: usize) {
         for node in nodes {
+            if self.out.len() >= MAX_OUTPUT || self.steps >= MAX_STEPS {
+                return;
+            }
+            self.steps += 1;
             match node {
                 Node::Text(text) => self.out.push_str(text),
                 Node::Tabstop(index) | Node::Choice(index, _) => self.stop(*index, None, depth),

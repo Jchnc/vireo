@@ -27,6 +27,7 @@ tar.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 url.workspace = true
+vireo-platform.workspace = true
 ureq = { workspace = true, optional = true }
 zip.workspace = true
 

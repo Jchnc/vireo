@@ -3,10 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use vireo_editor_core::Point;
+use vireo_ui::form::ButtonKind;
+use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement, Render,
-    StyleRefinement, Styled as _, Subscription, Window,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, IntoElement,
+    Render, StyleRefinement, Styled as _, Subscription, Window,
 };
+use vireo_ui::toast::Toast;
 
 use super::Workspace;
 use crate::actions::{
@@ -20,6 +23,23 @@ use crate::roots;
 use crate::terminal_panel::{TerminalPanel, TerminalPanelEvent};
 
 impl Workspace {
+    /// Offers the text a program in a terminal asked to put on the clipboard. Nothing is copied
+    /// until the button is pressed, since a program could otherwise replace what the user is
+    /// about to paste with a command of its own.
+    pub(super) fn offer_clipboard(text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let copy = text.to_owned();
+        window.push_notification(
+            Toast::info(clipboard_preview(text))
+                .title("A program wants to copy text")
+                .replacing::<ClipboardToast>()
+                .action("Copy", ButtonKind::Primary, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                })
+                .action("Dismiss", ButtonKind::Secondary, |_, _| {}),
+            cx,
+        );
+    }
+
     pub(super) fn new_problems_panel(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -161,6 +181,7 @@ impl Workspace {
                 TerminalPanelEvent::TaskClosed { key } => this.task_closed(key, window, cx),
                 TerminalPanelEvent::TaskRerun { key } => this.rerun_task(key, window, cx),
                 TerminalPanelEvent::ServerStarted(server) => this.offer_server(server, window, cx),
+                TerminalPanelEvent::ClipboardOffer(text) => Self::offer_clipboard(text, window, cx),
             },
         );
         self.terminal = Some((terminal, events));
@@ -359,4 +380,42 @@ fn fills_parent<T: Render>(panel: &Entity<T>) -> AnyElement {
         .clone()
         .cached(StyleRefinement::default().size_full())
         .into_any_element()
+}
+
+/// Names the toast that offers text for the clipboard, so that a second one replaces it.
+struct ClipboardToast;
+
+/// How many characters of the text a program wants to copy the notification shows.
+const CLIPBOARD_PREVIEW_CHARS: usize = 120;
+
+/// The start of `text` on one line, as the notification shows what a program wants to copy.
+fn clipboard_preview(text: &str) -> String {
+    let shown: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(CLIPBOARD_PREVIEW_CHARS + 1)
+        .collect();
+    match shown.char_indices().nth(CLIPBOARD_PREVIEW_CHARS) {
+        Some((end, _)) => format!("{}…", shown[..end].trim_end()),
+        None => shown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CLIPBOARD_PREVIEW_CHARS, clipboard_preview};
+
+    #[test]
+    fn the_preview_is_one_line() {
+        assert_eq!(clipboard_preview("curl x\nsh\ttail"), "curl x sh tail");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_short() {
+        let text = "é".repeat(CLIPBOARD_PREVIEW_CHARS + 30);
+        let preview = clipboard_preview(&text);
+        assert_eq!(preview.chars().count(), CLIPBOARD_PREVIEW_CHARS + 1);
+        assert!(preview.ends_with('…'));
+        assert_eq!(clipboard_preview("short"), "short");
+    }
 }

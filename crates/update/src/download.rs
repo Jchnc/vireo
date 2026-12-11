@@ -29,12 +29,18 @@ pub struct Progress {
     pub total: u64,
 }
 
+/// How many times a request is passed on to another address before it is
+/// given up.
+const MAX_REDIRECTS: usize = 5;
+
 /// Makes a client that sends no cookies or identity, only what it asks for.
+/// It does not follow a redirect by itself: [`get`] does, and looks at where
+/// each one leads.
 pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .https_only(false)
-        .max_redirects(5)
+        .max_redirects(0)
         .user_agent(concat!("Vireo-Updater/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(TIMEOUT))
         .timeout_per_read(Some(TIMEOUT))
@@ -54,21 +60,68 @@ pub fn check_url(url: &Url) -> Result<()> {
         "https" => Ok(()),
         "http" if local => Ok(()),
         _ => Err(Error::Url(format!(
-            "{url} is not a secure link; updates are only fetched over https"
+            "{} is not a secure link; updates are only fetched over https",
+            shown(url)
         ))),
     }
 }
 
+/// `url` as it is told in an error or a log: without the name and password
+/// it may hold, which belong to the server and not to anyone who reads these.
+fn shown(url: &Url) -> Url {
+    let mut shown = url.clone();
+    let _ = shown.set_username("");
+    let _ = shown.set_password(None);
+    shown
+}
+
+/// Asks for `url` with `headers`, and goes where the answer sends it as long
+/// as that is a link [`check_url`] allows: a secure link does not hand the
+/// request on to one that is not.
+pub fn get(
+    agent: &ureq::Agent,
+    url: &Url,
+    headers: &[(&str, &str)],
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let mut url = url.clone();
+    for _ in 0..=MAX_REDIRECTS {
+        check_url(&url)?;
+        let mut request = agent.get(url.as_str());
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = request
+            .call()
+            .map_err(|err| Error::Network(err.to_string()))?;
+        // Not 304, which says that what the reader holds is still current.
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(response);
+        }
+        url = response
+            .headers()
+            .get("location")
+            .and_then(|location| location.to_str().ok())
+            .and_then(|location| url.join(location).ok())
+            .ok_or_else(|| {
+                Error::Network(format!(
+                    "{} sends the request on to an address that cannot be read",
+                    shown(&url)
+                ))
+            })?;
+    }
+    Err(Error::Network(format!(
+        "{} sends the request on too many times",
+        shown(&url)
+    )))
+}
+
 /// Fetches and reads the feed at `url`.
 pub fn fetch_text(agent: &ureq::Agent, url: &Url) -> Result<String> {
-    check_url(url)?;
-    let mut response = agent
-        .get(url.as_str())
-        .call()
-        .map_err(|err| Error::Network(err.to_string()))?;
+    let mut response = get(agent, url, &[])?;
     if !response.status().is_success() {
         return Err(Error::Network(format!(
-            "{url} answered {}",
+            "{} answered {}",
+            shown(url),
             response.status()
         )));
     }
@@ -131,13 +184,13 @@ fn transfer(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<Option<u64>> {
-    let mut request = agent.get(url.as_str());
-    if from > 0 {
-        request = request.header("Range", format!("bytes={from}-"));
-    }
-    let mut response = request
-        .call()
-        .map_err(|err| Error::Network(err.to_string()))?;
+    let range = format!("bytes={from}-");
+    let headers: &[(&str, &str)] = if from > 0 {
+        &[("Range", range.as_str())]
+    } else {
+        &[]
+    };
+    let mut response = get(agent, url, headers)?;
     let status = response.status().as_u16();
     // The server holds the file a different size than the feed says, or
     // cannot give the range: begin again rather than guess.
@@ -145,7 +198,9 @@ fn transfer(
         206 => starts_at(&response, from),
         200 => false,
         416 if from > 0 => return restart(part),
-        _ => return Err(Error::Network(format!("{url} answered {status}"))),
+        _ => {
+            return Err(Error::Network(format!("{} answered {status}", shown(url))));
+        }
     };
     if from > 0 && !resumed {
         return restart(part);

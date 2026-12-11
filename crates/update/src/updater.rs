@@ -30,6 +30,9 @@ const INSTALLER_ARGS: [&str; 3] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTA
 /// the place of the old one.
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The largest file an update may have, which the feed says and does not sign.
+const MAX_DOWNLOAD_BYTES: u64 = 1 << 30;
+
 /// What an update needs to know about the copy that asks for it.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -78,6 +81,17 @@ pub struct Downloaded {
     pub kind: AssetKind,
     /// Where it is.
     pub path: PathBuf,
+    /// What the file was checked against, to check it once more before it is
+    /// used: it waited, maybe for a long time, since it was.
+    proof: Proof,
+}
+
+/// The digest and the signature a downloaded file is trusted by, and the key
+/// they were checked with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Proof {
+    asset: Asset,
+    key: PublicKey,
 }
 
 /// When an update is put in place.
@@ -173,12 +187,30 @@ impl Updater {
         };
         let url = Url::parse(&asset.url)
             .map_err(|err| Error::Url(format!("the link of the update is not valid: {err}")))?;
+        // The feed is not signed, so its word on the size is not trusted to
+        // fill the disk with.
+        if asset.size > MAX_DOWNLOAD_BYTES {
+            return Err(Error::Feed(format!(
+                "the file of the update is {} bytes, more than the {MAX_DOWNLOAD_BYTES} an update may have",
+                asset.size
+            )));
+        }
         let folder = dir.join(update.release.version.to_string());
         let file = folder.join(file_name(&url));
+        // What is downloaded is run later; it is kept where only this user
+        // can put a file.
+        vireo_platform::private::make_private_dir(dir)
+            .context(|| format!("could not use {}", dir.display()))?;
+        vireo_platform::private::make_private_dir(&folder)
+            .context(|| format!("could not use {}", folder.display()))?;
         let downloaded = Downloaded {
             version: update.release.version.clone(),
             kind: asset.kind,
             path: file.clone(),
+            proof: Proof {
+                asset: asset.clone(),
+                key: key.clone(),
+            },
         };
         // A file that is there and sound was fetched before.
         if file.is_file() && verify(&file, asset, &update.release.version, key).is_ok() {
@@ -253,6 +285,13 @@ impl Downloaded {
     ///
     /// Whatever fails leaves the copy as it was.
     pub fn apply(&self, install: &Install) -> Result<()> {
+        // Days may have passed since the download was checked.
+        verify(
+            &self.path,
+            &self.proof.asset,
+            &self.version,
+            &self.proof.key,
+        )?;
         let mut plan = self.plan(install)?;
         plan.restart = install.mode == Mode::AfterQuit;
         let now = install.mode == Mode::Now && cfg!(unix);

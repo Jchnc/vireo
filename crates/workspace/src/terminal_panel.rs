@@ -28,7 +28,7 @@ use vireo_ui::menu::{ContextMenuExt as _, MenuHandle};
 use vireo_ui::{ActiveVireoTheme as _, color};
 
 use crate::bottom_tabs;
-use crate::settings::TerminalSettings;
+use crate::settings::{TerminalClipboardWrite, TerminalSettings};
 
 mod blocks;
 mod chips;
@@ -110,6 +110,8 @@ pub(crate) enum TerminalPanelEvent {
     TaskClosed { key: String },
     /// The task `key` was asked to run again from its terminal.
     TaskRerun { key: String },
+    /// A program asked to put the text on the clipboard, which the settings say to offer first.
+    ClipboardOffer(String),
 }
 
 /// Where a shell on a host was started.
@@ -573,7 +575,15 @@ impl TerminalPanel {
                         TerminalEvent::Title(title) => session.title = Some(title),
                         TerminalEvent::ResetTitle => session.title = None,
                         TerminalEvent::ClipboardStore(text) => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            match this.settings.clipboard_write {
+                                TerminalClipboardWrite::Always => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                }
+                                TerminalClipboardWrite::Ask => {
+                                    cx.emit(TerminalPanelEvent::ClipboardOffer(text));
+                                }
+                                TerminalClipboardWrite::Never => {}
+                            }
                         }
                         TerminalEvent::Exited(code) => {
                             session.exited = true;

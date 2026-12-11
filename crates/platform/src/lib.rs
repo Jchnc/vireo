@@ -12,7 +12,10 @@ pub mod frame;
 pub mod instance;
 pub mod launch;
 pub mod open;
+#[cfg(windows)]
+mod pipe_peer;
 pub mod priority;
+pub mod private;
 pub mod process;
 pub mod shell_command;
 pub mod usage;

@@ -148,7 +148,7 @@ fn waiting_for_debugger(mut task: Task, port: u16, jdk: &Jdk, dir: &Path) -> Res
     let gradle = vireo_jvm::build::Tool::in_files(|name| dir.join(name).is_file())
         == Some(vireo_jvm::build::Tool::Gradle);
     if gradle {
-        let folder = crate::jvm_cache_dir();
+        let folder = crate::jvm_cache_dir().map_err(|error| error.to_string())?;
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
         let script = folder.join(format!("debug-{port}.gradle"));
         std::fs::write(&script, classpath::gradle_debug_script(port))
@@ -241,12 +241,14 @@ impl Workspace {
                 cx.spawn_in(window, async move |this, cx| {
                     let prepared = cx
                         .background_spawn(async move {
+                            let cache = crate::jvm_cache_dir()
+                                .map_err(|error| Problem::Other(error.to_string()))?;
                             plan::prepare(&Request {
                                 file: &file,
                                 root: &root,
                                 class: class.as_deref(),
                                 java_home: java_home.as_deref(),
-                                cache: &crate::jvm_cache_dir(),
+                                cache: &cache,
                             })
                         })
                         .await;

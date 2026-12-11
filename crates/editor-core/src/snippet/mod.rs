@@ -181,6 +181,26 @@ mod tests {
     }
 
     #[test]
+    fn mirrors_of_mirrors_stop_growing_at_a_limit() {
+        let mut source = String::from("${1:aaaaaaaaaa}");
+        for stop in 2..=14 {
+            let previous = stop - 1;
+            let mirrors = format!("${previous}").repeat(10);
+            source = format!("{source}${{{stop}:{mirrors}}}");
+        }
+        let expansion = expand(&source);
+        assert!(expansion.text.len() < 2 << 20);
+        assert!(
+            expansion
+                .stops
+                .iter()
+                .map(|stop| stop.ranges.len())
+                .sum::<usize>()
+                <= 100_001
+        );
+    }
+
+    #[test]
     fn a_stop_inside_itself_is_written_once() {
         let expansion = expand("${1:x$1y}");
         assert_eq!(expansion.text, "xy");

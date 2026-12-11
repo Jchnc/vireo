@@ -96,8 +96,24 @@ pub(super) fn read(request: &Request) -> Found {
     Found { root, branch }
 }
 
+/// Whether `folder` is on this computer. A share on another machine (`\\host\share`) or a device
+/// name is not: Windows connects to the host to find out whether anything is there, and offers it
+/// the user's credentials, and the folder is only what a program printed.
+fn is_local(folder: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    folder.is_absolute()
+        && !matches!(
+            folder.components().next(),
+            Some(Component::Prefix(prefix))
+                if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+}
+
 /// The folder above `folder`, or it, that has a `.git`.
 fn repository_of(folder: &Path) -> Option<PathBuf> {
+    if !is_local(folder) {
+        return None;
+    }
     folder
         .ancestors()
         .find(|dir| dir.join(".git").exists())
@@ -141,6 +157,28 @@ mod tests {
         });
         assert_eq!(found.branch.as_deref(), Some("feature/blocks"));
         assert_eq!(found.root.as_deref(), Some(dir.path()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_on_another_machine_is_not_looked_at() {
+        for folder in [
+            r"\\host\share\work",
+            r"//host/share/work",
+            r"\\?\UNC\host\share\work",
+            r"\\.\pipe\work",
+        ] {
+            assert!(!is_local(Path::new(folder)), "{folder}");
+            assert_eq!(repository_of(Path::new(folder)), None, "{folder}");
+        }
+        assert!(is_local(Path::new(r"C:\work")));
+        assert!(is_local(Path::new(r"\\?\C:\work")));
+    }
+
+    #[test]
+    fn a_folder_that_is_not_absolute_is_not_looked_at() {
+        assert!(!is_local(Path::new("work/src")));
+        assert_eq!(repository_of(Path::new("work/src")), None);
     }
 
     #[test]

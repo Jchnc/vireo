@@ -51,6 +51,15 @@ struct Body {
     scroll: ScrollHandle,
 }
 
+/// Whether `url` is the address of a web page. The release notes come from the update feed, which
+/// is not signed, so anything else, such as a file or a program's own scheme, is not opened.
+fn is_web_address(url: &str) -> bool {
+    ["https://", "http://"].into_iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    })
+}
+
 impl Body {
     fn new(release: &Release) -> Self {
         let notes = if release.notes.trim().is_empty() {
@@ -62,7 +71,11 @@ impl Body {
             version: format!("Vireo {}", release.version).into(),
             date: release.date.clone().map(Into::into),
             document: Arc::new(vireo_markdown::parse(notes)),
-            link: release.notes_url.clone().map(Into::into),
+            link: release
+                .notes_url
+                .clone()
+                .filter(|url| is_web_address(url))
+                .map(Into::into),
             scroll: ScrollHandle::new(),
         }
     }
@@ -131,7 +144,7 @@ impl Body {
             cx,
             None,
             Rc::new(|url, _, cx| {
-                if url.starts_with("https://") || url.starts_with("http://") {
+                if is_web_address(url) {
                     vireo_ui::link::open(url, cx);
                 }
             }),
@@ -202,5 +215,26 @@ impl Render for Body {
             .child(self.header(cx))
             .child(self.notes(cx))
             .child(self.footer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_web_address;
+
+    #[test]
+    fn only_web_pages_are_opened() {
+        assert!(is_web_address("https://example.org/releases/1.0"));
+        assert!(is_web_address("HTTP://example.org"));
+        for url in [
+            "file:///C:/tools/setup.exe",
+            "//host/share/setup.exe",
+            "ms-msdt:/id",
+            "mailto:me@example.org",
+            "",
+            "https",
+        ] {
+            assert!(!is_web_address(url), "{url}");
+        }
     }
 }

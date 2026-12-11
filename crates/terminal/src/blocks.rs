@@ -318,9 +318,12 @@ pub(crate) struct Tap {
 }
 
 impl Tap {
-    pub(crate) fn new(tracker: std::sync::Arc<std::sync::Mutex<Tracker>>) -> Self {
+    pub(crate) fn new(
+        tracker: std::sync::Arc<std::sync::Mutex<Tracker>>,
+        nonce: Option<String>,
+    ) -> Self {
         Self {
-            scanner: Scanner::default(),
+            scanner: Scanner::new(nonce),
             tracker,
         }
     }
