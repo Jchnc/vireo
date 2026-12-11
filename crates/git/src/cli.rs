@@ -108,7 +108,7 @@ static LOCAL: LocalRunner = LocalRunner;
 impl Runner for LocalRunner {
     fn run(&self, workdir: &Path, request: &Request<'_>) -> Result<Output, GitError> {
         let mut cmd = command(workdir, request.read_only);
-        cmd.args(guard::arguments(workdir, guard::Place::Here));
+        cmd.args(guard::arguments(workdir, request.args)?);
         if !request.literal_pathspecs {
             cmd.env_remove("GIT_LITERAL_PATHSPECS");
         }
@@ -117,7 +117,7 @@ impl Runner for LocalRunner {
 
     fn stream(&self, workdir: &Path, args: &[OsString]) -> Result<Box<dyn Streaming>, GitError> {
         let mut child = command(workdir, true)
-            .args(guard::arguments(workdir, guard::Place::Here))
+            .args(guard::arguments(workdir, args)?)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

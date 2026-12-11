@@ -67,7 +67,8 @@ pub use error::GitError;
 pub use graph::{GraphCommit, GraphPage, GraphQuery, GraphRef, GraphScope, RefKind};
 pub use graph_walk::GraphWalk;
 pub use guard::{
-    Place, arguments as guard_arguments, is_restricted, keep_empty_hooks_in, restrict_where,
+    HOST_LISTING as HOST_GUARD_LISTING, host_arguments as host_guard_arguments, is_restricted,
+    keep_empty_hooks_in, restrict_where,
 };
 pub use head::{current_branch, remote_url};
 pub use history::FileCommit;

@@ -77,7 +77,9 @@ impl Repository {
     /// run.
     pub fn blame(&self, path: &Path, contents: Option<&[u8]>) -> Result<Blame, GitError> {
         let rela = self.pathspec_of(path)?;
-        let mut args = vec!["blame", "--porcelain"];
+        // A converter the repository names would run, and the lines of the converted text are not
+        // the lines of the file the editor shows.
+        let mut args = vec!["blame", "--porcelain", "--no-textconv"];
         if contents.is_some() {
             args.extend(["--contents", "-"]);
         }

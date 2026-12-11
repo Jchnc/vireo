@@ -59,6 +59,9 @@ pub enum GitError {
     /// A path that is not inside the working tree.
     #[error("path is outside the repository: {}", .0.display())]
     OutsideRepository(PathBuf),
+    /// A command that would let a folder that is not trusted run a program was not started.
+    #[error("{0}")]
+    Untrusted(String),
     /// A file could not be removed or otherwise accessed on disk.
     #[error("io: {0}")]
     Io(String),

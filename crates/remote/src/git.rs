@@ -52,6 +52,23 @@ impl RemoteGit {
         read_only: bool,
         literal_pathspecs: bool,
     ) -> Result<String, GitError> {
+        // The guard of a folder that is not trusted comes before the command.
+        let guard = self.guard(workdir, args)?;
+        self.line(
+            workdir,
+            guard.iter().chain(args),
+            read_only,
+            literal_pathspecs,
+        )
+    }
+
+    fn line<'a>(
+        &self,
+        workdir: &Path,
+        args: impl Iterator<Item = &'a OsString>,
+        read_only: bool,
+        literal_pathspecs: bool,
+    ) -> Result<String, GitError> {
         let directory = paths::to_remote(&self.root, workdir)
             .ok_or_else(|| GitError::OutsideRepository(workdir.to_path_buf()))?;
         // The same environment a local git is given: no prompts, which nobody could answer, and
@@ -63,19 +80,33 @@ impl RemoteGit {
         if read_only {
             variables.push("GIT_OPTIONAL_LOCKS=0");
         }
-        // The guard of a folder that is not trusted comes before the command.
-        let guard = vireo_git::guard_arguments(workdir, vireo_git::Place::Host);
-        let args: Vec<String> = guard
-            .iter()
-            .chain(args)
-            .map(|arg| quote(&arg.to_string_lossy()))
-            .collect();
+        let args: Vec<String> = args.map(|arg| quote(&arg.to_string_lossy())).collect();
         Ok(posix(&with_usual_places(&format!(
             "cd {} && exec env {} git --no-pager {}",
             quote(&directory),
             variables.join(" "),
             args.join(" ")
         ))))
+    }
+
+    /// The options that keep git from running what the repository of `workdir` names, none when
+    /// the folder is trusted. The settings of the repository are listed on the host first, since
+    /// only there are they to be read.
+    fn guard(&self, workdir: &Path, args: &[OsString]) -> Result<Vec<OsString>, GitError> {
+        if !vireo_git::is_restricted(workdir) {
+            return Ok(Vec::new());
+        }
+        let listing = vireo_git::HOST_GUARD_LISTING.map(OsString::from);
+        let line = self.line(workdir, listing.iter(), true, false)?;
+        let collected = self
+            .start(&line)
+            .run(&[])
+            .map_err(|error| GitError::Io(error.to_string()))?;
+        match collected.status {
+            Some(0) => vireo_git::host_guard_arguments(&collected.stdout, args),
+            Some(NOT_FOUND) => Err(GitError::GitNotFound),
+            _ => Err(GitError::Io(collected.stderr_text())),
+        }
     }
 
     fn start(&self, command: &str) -> Process {

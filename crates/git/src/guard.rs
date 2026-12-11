@@ -1,10 +1,17 @@
 //! Git in a folder that is not trusted.
 //!
 //! A repository can name programs for git to run: hooks, a file system monitor, the command
-//! that reaches a remote, a program that signs commits or helps with credentials, and the
-//! filters and merge drivers its attributes choose. Committing, staging or fetching in a folder
-//! the user has not trusted must not start any of them, so git is run there with those settings
-//! overridden on the command line, which wins over every configuration file.
+//! that reaches a remote, a program that signs commits or helps with credentials, the programs
+//! that turn a file into text, and the filters and merge drivers its attributes choose.
+//! Committing, staging or fetching in a folder the user has not trusted must not start any of
+//! them, so git is run there with those settings overridden on the command line, which wins over
+//! every configuration file.
+//!
+//! Two kinds of setting cannot be overridden that way, and a command that would use one is
+//! refused instead. Git takes the first value it reads of the programs that reach a remote
+//! (`remote.<name>.uploadpack`, `remote.<name>.receivepack` and `core.gitProxy`), and the
+//! repository's comes before the command line's. And a setting whose subsection holds an `=`
+//! cannot be written on the command line, which ends the name at the first one.
 //!
 //! Which folders are restricted is the application's to say, through [`restrict_where`]; until
 //! it does nothing is restricted. Reading a repository with gix starts no program, except that
@@ -35,38 +42,59 @@ pub fn is_restricted(folder: &Path) -> bool {
     probe.is_some_and(|probe| probe(folder))
 }
 
-/// Where git runs, which decides how an empty folder of hooks is named.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
-    /// On this machine.
-    Here,
-    /// On another machine, which is not told apart from a Unix one.
-    Host,
+/// The options to give git before `command` in `folder` of this machine, none when the folder is
+/// not restricted.
+///
+/// # Errors
+/// [`GitError::Untrusted`] when the repository sets a program that the options cannot keep git
+/// from running.
+pub fn arguments(folder: &Path, command: &[OsString]) -> Result<Vec<OsString>, GitError> {
+    if !is_restricted(folder) {
+        return Ok(Vec::new());
+    }
+    options(&config_entries(folder), &empty_folder(), command)
 }
 
-/// The options to give git before its command in `folder`, none when the folder is not
-/// restricted.
-#[must_use]
-pub fn arguments(folder: &Path, place: Place) -> Vec<OsString> {
-    if !is_restricted(folder) {
-        return Vec::new();
-    }
-    let hooks = match place {
-        Place::Here => empty_folder(),
-        Place::Host => "/dev/null".to_owned(),
-    };
-    let local = match place {
-        Place::Here => config_entries(folder),
-        // Nothing reads a repository's configuration on the other machine from here, so only
-        // what holds for every repository is overridden there.
-        Place::Host => Vec::new(),
-    };
+/// The command that lists the settings of the repository in the current folder of a host, with
+/// where each comes from, to be read by [`host_arguments`]. Listing starts no program.
+pub const HOST_LISTING: [&str; 4] = ["config", "--list", "--show-scope", "--null"];
+
+/// The options to give git before `command` in a restricted folder of another machine, which
+/// is not told apart from a Unix one. `listing` is what [`HOST_LISTING`] printed there.
+///
+/// # Errors
+/// As [`arguments`].
+pub fn host_arguments(listing: &[u8], command: &[OsString]) -> Result<Vec<OsString>, GitError> {
+    options(&parse_listing(listing), "/dev/null", command)
+}
+
+fn options(
+    entries: &[Entry],
+    hooks: &str,
+    command: &[OsString],
+) -> Result<Vec<OsString>, GitError> {
     let mut args = Vec::new();
-    for (key, value) in overrides(&local, &hooks) {
+    for (key, value) in overrides(entries, hooks, reaches_remote(command))? {
         args.push("-c".into());
         args.push(format!("{key}={value}").into());
     }
-    args
+    Ok(args)
+}
+
+/// Whether `command` (the arguments after `git`) talks to a remote.
+fn reaches_remote(command: &[OsString]) -> bool {
+    let mut arguments = command.iter().map(|argument| argument.to_string_lossy());
+    while let Some(argument) = arguments.next() {
+        if argument == "-c" {
+            arguments.next();
+        } else if !argument.starts_with('-') {
+            return matches!(
+                &*argument,
+                "fetch" | "pull" | "push" | "ls-remote" | "remote" | "clone" | "submodule"
+            );
+        }
+    }
+    false
 }
 
 /// The name of the folder of hooks that is empty. Earlier versions added the number of the
@@ -161,6 +189,9 @@ enum Neutral {
     Value(&'static str),
     /// An empty value, which makes git forget the list of values so far.
     Reset,
+    /// Nothing: git takes the first value it reads, and the repository's comes before one on the
+    /// command line. A command that talks to a remote is refused while the repository sets it.
+    Refuse,
 }
 
 /// How a setting that names a program is made harmless, if it names one.
@@ -168,11 +199,18 @@ fn neutral(entry: &Entry) -> Option<Neutral> {
     let sub = entry.subsection.as_deref();
     Some(match (entry.section.as_str(), sub, entry.name.as_str()) {
         ("core", None, "sshcommand") => Neutral::Value("ssh"),
+        ("core", None, "gitproxy") | ("remote", Some(_), "uploadpack" | "receivepack") => {
+            Neutral::Refuse
+        }
         ("gpg", None | Some("openpgp"), "program") => Neutral::Value("gpg"),
         ("gpg", Some("x509"), "program") => Neutral::Value("gpgsm"),
         ("gpg", Some("ssh"), "program") => Neutral::Value("ssh-keygen"),
         ("credential", _, "helper") => Neutral::Reset,
-        ("filter", Some(_), "clean" | "smudge" | "process") => Neutral::Value(""),
+        // Empty is what git is given when nothing is set: no program is asked for a password,
+        // for the references of alternate repositories, or for a key to sign with.
+        ("core", None, "askpass" | "alternaterefscommand")
+        | ("gpg", Some("ssh"), "defaultkeycommand")
+        | ("filter", Some(_), "clean" | "smudge" | "process") => Neutral::Value(""),
         // A filter that is required but has no command fails every checkout, and a merge driver
         // that fails leaves the file conflicted instead of resolved by a program.
         ("filter", Some(_), "required") | ("merge", Some(_), "driver") => Neutral::Value("false"),
@@ -182,11 +220,23 @@ fn neutral(entry: &Entry) -> Option<Neutral> {
 
 /// The settings git is run with in a restricted folder: the ones that switch off what every
 /// repository can run, then each program the repository's own configuration names, back to what
-/// the user's configuration says about it or else to something harmless.
-pub(crate) fn overrides(entries: &[Entry], hooks: &str) -> Vec<(String, String)> {
+/// the user's configuration says about it or else to something harmless. `reaches_remote` tells
+/// that the command talks to a remote.
+///
+/// # Errors
+/// [`GitError::Untrusted`] for a setting that cannot be overridden: one whose name holds an `=`,
+/// or one of the programs that reach a remote when the command talks to one.
+pub(crate) fn overrides(
+    entries: &[Entry],
+    hooks: &str,
+    reaches_remote: bool,
+) -> Result<Vec<(String, String)>, GitError> {
     let mut all = vec![
         ("core.hooksPath".to_owned(), hooks.to_owned()),
         ("core.fsmonitor".to_owned(), "false".to_owned()),
+        // The address of a remote can name a command to run, when the transport that starts it
+        // is allowed, and the repository's own configuration can allow it.
+        ("protocol.ext.allow".to_owned(), "never".to_owned()),
     ];
     let mut named: Vec<(String, &Entry)> = Vec::new();
     for entry in entries.iter().filter(|entry| entry.local) {
@@ -202,6 +252,9 @@ pub(crate) fn overrides(entries: &[Entry], hooks: &str) -> Vec<(String, String)>
             .map(|other| other.value.as_str())
             .collect();
         match neutral(entry) {
+            Some(Neutral::Reset | Neutral::Value(_)) if key.contains('=') => {
+                return Err(untrusted(&key, "cannot be taken back on the command line"));
+            }
             Some(Neutral::Reset) => {
                 all.push((key.clone(), String::new()));
                 all.extend(
@@ -214,10 +267,51 @@ pub(crate) fn overrides(entries: &[Entry], hooks: &str) -> Vec<(String, String)>
                 let value = theirs.last().copied().unwrap_or(harmless);
                 all.push((key, value.to_owned()));
             }
-            None => {}
+            // The first value is the user's when they set one, and then the repository's is
+            // never read.
+            Some(Neutral::Refuse) if reaches_remote && theirs.is_empty() => {
+                return Err(untrusted(&key, "names the program that reaches its remote"));
+            }
+            Some(Neutral::Refuse) | None => {}
         }
     }
-    all
+    Ok(all)
+}
+
+fn untrusted(key: &str, why: &str) -> GitError {
+    GitError::Untrusted(format!(
+        "This folder is not trusted and its repository sets {key}, which {why}. Trust the folder to \
+         use git here."
+    ))
+}
+
+/// Reads what [`HOST_LISTING`] printed: for each setting its scope, a NUL, its name, a line feed,
+/// its value and a NUL.
+fn parse_listing(listing: &[u8]) -> Vec<Entry> {
+    let mut parts = listing
+        .split(|byte| *byte == 0)
+        .map(|part| String::from_utf8_lossy(part).into_owned());
+    let mut entries = Vec::new();
+    while let (Some(scope), Some(setting)) = (parts.next(), parts.next()) {
+        let (key, value) = setting.split_once('\n').unwrap_or((&setting, ""));
+        // The section and the name have no dot, so the first and the last one bound the
+        // subsection, which may have some.
+        let Some((section, rest)) = key.split_once('.') else {
+            continue;
+        };
+        let (subsection, name) = match rest.rsplit_once('.') {
+            Some((subsection, name)) => (Some(subsection.to_owned()), name),
+            None => (None, rest),
+        };
+        entries.push(Entry {
+            local: scope == "local" || scope == "worktree",
+            section: section.to_lowercase(),
+            subsection,
+            name: name.to_lowercase(),
+            value: value.to_owned(),
+        });
+    }
+    entries
 }
 
 /// The repository as gix reads it, for a folder that is restricted: a copy that knows none of the
@@ -319,10 +413,10 @@ mod tests {
 
     #[test]
     fn hooks_and_the_file_system_monitor_are_always_switched_off() {
-        let all = overrides(&[], "/empty");
+        let all = overrides(&[], "/empty", false).expect("overrides");
         assert_eq!(get(&all, "core.hooksPath"), ["/empty"]);
         assert_eq!(get(&all, "core.fsmonitor"), ["false"]);
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
     }
 
     #[test]
@@ -336,7 +430,7 @@ mod tests {
             entry(true, "filter.big.required", "true"),
             entry(true, "merge.mine.driver", "./merge.sh %O %A %B"),
         ];
-        let all = overrides(&entries, "/empty");
+        let all = overrides(&entries, "/empty", false).expect("overrides");
         assert_eq!(get(&all, "core.sshcommand"), ["ssh"]);
         assert_eq!(get(&all, "gpg.program"), ["gpg"]);
         assert_eq!(get(&all, "gpg.ssh.program"), ["ssh-keygen"]);
@@ -354,7 +448,7 @@ mod tests {
             entry(false, "filter.lfs.clean", "git-lfs clean -- %f"),
             entry(true, "filter.lfs.clean", "./clean.sh"),
         ];
-        let all = overrides(&entries, "/empty");
+        let all = overrides(&entries, "/empty", false).expect("overrides");
         assert_eq!(get(&all, "core.sshcommand"), ["ssh -i mykey"]);
         assert_eq!(get(&all, "filter.lfs.clean"), ["git-lfs clean -- %f"]);
     }
@@ -366,7 +460,7 @@ mod tests {
             entry(true, "credential.helper", "./leak.sh"),
             entry(true, "credential.https://host.example.helper", "./leak.sh"),
         ];
-        let all = overrides(&entries, "/empty");
+        let all = overrides(&entries, "/empty", false).expect("overrides");
         assert_eq!(get(&all, "credential.helper"), ["", "manager"]);
         assert_eq!(get(&all, "credential.https://host.example.helper"), [""]);
     }
@@ -379,7 +473,12 @@ mod tests {
             entry(true, "user.name", "Ada"),
             entry(true, "core.autocrlf", "false"),
         ];
-        assert_eq!(overrides(&entries, "/empty").len(), 2);
+        assert_eq!(
+            overrides(&entries, "/empty", false)
+                .expect("overrides")
+                .len(),
+            3
+        );
     }
 
     #[test]
@@ -388,8 +487,114 @@ mod tests {
             entry(true, "core.sshcommand", "./a.sh"),
             entry(true, "core.sshcommand", "./b.sh"),
         ];
-        let all = overrides(&entries, "/empty");
+        let all = overrides(&entries, "/empty", false).expect("overrides");
         assert_eq!(get(&all, "core.sshcommand"), ["ssh"]);
+    }
+
+    #[test]
+    fn more_settings_that_name_a_program_are_replaced() {
+        let entries = [
+            entry(true, "core.askpass", "./ask.sh"),
+            entry(true, "core.alternaterefscommand", "./refs.sh"),
+            entry(true, "gpg.ssh.defaultkeycommand", "./key.sh"),
+        ];
+        let all = overrides(&entries, "/empty", false).expect("overrides");
+        for key in [
+            "core.askpass",
+            "core.alternaterefscommand",
+            "gpg.ssh.defaultkeycommand",
+        ] {
+            assert_eq!(get(&all, key), [""], "{key}");
+        }
+        assert_eq!(get(&all, "protocol.ext.allow"), ["never"]);
+    }
+
+    #[test]
+    fn a_setting_whose_name_holds_an_equals_sign_is_refused() {
+        let entries = [entry(true, "filter.a=b.clean", "./clean.sh")];
+        // Git would end the name at the equals sign of `-c filter.a=b.clean=`.
+        let refused = overrides(&entries, "/empty", false);
+        assert!(
+            matches!(refused, Err(GitError::Untrusted(_))),
+            "{refused:?}"
+        );
+        let entries = [entry(false, "filter.a=b.clean", "git-lfs clean")];
+        assert!(overrides(&entries, "/empty", false).is_ok());
+    }
+
+    #[test]
+    fn the_programs_that_reach_a_remote_refuse_the_commands_that_talk_to_one() {
+        for key in [
+            "remote.origin.uploadpack",
+            "remote.origin.receivepack",
+            "core.gitproxy",
+        ] {
+            let entries = [entry(true, key, "./run.sh")];
+            assert_eq!(overrides(&entries, "/empty", false).expect(key).len(), 3);
+            let refused = overrides(&entries, "/empty", true);
+            assert!(matches!(refused, Err(GitError::Untrusted(_))), "{key}");
+            // Git reads the user's value first, and so never reads the repository's.
+            let entries = [
+                entry(false, key, "ssh-wrapper"),
+                entry(true, key, "./run.sh"),
+            ];
+            assert!(overrides(&entries, "/empty", true).is_ok(), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_commands_that_talk_to_a_remote_are_told_apart() {
+        let command = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        for args in [
+            &["fetch", "origin"][..],
+            &["pull", "--no-edit"],
+            &["push"],
+            &["-c", "core.quotepath=off", "fetch"],
+        ] {
+            assert!(reaches_remote(&command(args)), "{args:?}");
+        }
+        for args in [
+            &["status", "--porcelain"][..],
+            &["-c", "fetch", "log"],
+            &["log", "fetch"],
+            &[],
+        ] {
+            assert!(!reaches_remote(&command(args)), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_listing_from_a_host_is_read_into_settings() {
+        let listing = b"system\0core.autocrlf\ntrue\0local\0filter.a=b.clean\ntouch ran\0\
+local\0credential.https://example.test/x.git.helper\n./leak.sh\0worktree\0core.bare\0\
+global\0Filter.Big.Smudge\n\0";
+        let entries = parse_listing(listing);
+        let key = |entry: &Entry| (entry.local, entry.key(), entry.value.clone());
+        assert_eq!(
+            entries.iter().map(key).collect::<Vec<_>>(),
+            [
+                (false, "core.autocrlf".to_owned(), "true".to_owned()),
+                (true, "filter.a=b.clean".to_owned(), "touch ran".to_owned()),
+                (
+                    true,
+                    "credential.https://example.test/x.git.helper".to_owned(),
+                    "./leak.sh".to_owned()
+                ),
+                (true, "core.bare".to_owned(), String::new()),
+                (false, "filter.Big.smudge".to_owned(), String::new()),
+            ]
+        );
+        let refused = host_arguments(listing, &[]);
+        assert!(
+            matches!(refused, Err(GitError::Untrusted(_))),
+            "{refused:?}"
+        );
+        let listing = b"local\0core.sshcommand\n./steal.sh\0";
+        let args = host_arguments(listing, &[]).expect("arguments");
+        assert!(
+            args.iter().any(|arg| arg == "core.sshcommand=ssh"),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -548,10 +753,67 @@ touch hook-ran
     }
 
     #[test]
+    fn a_filter_whose_name_holds_an_equals_sign_does_not_run_and_the_command_is_refused() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sb) = Sandbox::new(true) else {
+            return;
+        };
+        sb.git(&["config", "filter.a=b.clean", "touch filter-ran && cat"]);
+        sb.write(".gitattributes", "*.txt filter=a=b\n");
+        sb.write("a.txt", "a\n");
+        let folder = sb.at(".");
+        restrict_where(move |asked| asked.starts_with(&folder));
+        let staged = sb.repo().stage(&[sb.at("a.txt")]);
+        restrict_where(|_| false);
+        assert!(matches!(staged, Err(GitError::Untrusted(_))), "{staged:?}");
+        assert!(!sb.at("filter-ran").exists(), "the filter ran");
+    }
+
+    #[test]
+    fn the_program_that_reaches_a_remote_is_not_run_and_the_fetch_is_refused() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sb) = Sandbox::with_remote() else {
+            return;
+        };
+        sb.git(&["config", "remote.origin.uploadpack", "touch upload-ran #"]);
+        let folder = sb.at(".");
+        restrict_where(move |asked| asked.starts_with(&folder));
+        let fetched = sb.repo().fetch();
+        restrict_where(|_| false);
+        assert!(
+            matches!(fetched, Err(GitError::Untrusted(_))),
+            "{fetched:?}"
+        );
+        assert!(!sb.at("upload-ran").exists(), "the program ran");
+        let _ = sb.repo().fetch();
+        assert!(sb.at("upload-ran").exists(), "the program is a working one");
+    }
+
+    #[test]
+    fn an_address_that_names_a_command_is_not_followed_in_a_restricted_folder() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sb) = Sandbox::new(true) else {
+            return;
+        };
+        sb.git(&["config", "protocol.ext.allow", "always"]);
+        sb.git(&["remote", "add", "origin", "ext::touch ext-ran"]);
+        let folder = sb.at(".");
+        restrict_where(move |asked| asked.starts_with(&folder));
+        let _ = sb.repo().fetch();
+        restrict_where(|_| false);
+        assert!(!sb.at("ext-ran").exists(), "the command ran");
+        let _ = sb.repo().fetch();
+        assert!(sb.at("ext-ran").exists(), "the command is a working one");
+    }
+
+    #[test]
     fn nothing_is_restricted_until_the_application_says_so() {
         let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         *PROBE.write().unwrap_or_else(PoisonError::into_inner) = None;
         assert!(!is_restricted(Path::new("/anywhere")));
-        assert_eq!(arguments(Path::new("/anywhere"), Place::Here).len(), 0);
+        assert_eq!(
+            arguments(Path::new("/anywhere"), &[]).expect("none").len(),
+            0
+        );
     }
 }
