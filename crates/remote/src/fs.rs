@@ -214,7 +214,7 @@ impl Fs for RemoteFs {
                         .map(|entry| {
                             let name = entry.file_name();
                             DirEntry {
-                                path: directory.join(&name),
+                                path: directory.join(&*paths::local_segment(&name)),
                                 kind: kind_of(entry.file_type()),
                                 name,
                             }
