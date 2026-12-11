@@ -23,6 +23,9 @@ fn markup_start(head: &str) -> Option<usize> {
     let mut open: Vec<char> = Vec::new();
     let mut parentheses = 0_usize;
     for (at, c) in head.char_indices().rev() {
+        if head.len() - at > crate::LONGEST_ABBREVIATION {
+            return None;
+        }
         if let Some(opening) = open.last() {
             if c == *opening {
                 open.pop();
@@ -53,22 +56,27 @@ fn markup_start(head: &str) -> Option<usize> {
 }
 
 /// Whether the `>` at `at` closes a tag: what stands between it and the `<` before it is the
-/// inside of one, with no `>` of its own.
+/// inside of one, with no `>` of its own. The nearest of the two before it is looked for, so
+/// that a line of many `>` is read in a time that grows with its length and not with its square.
 fn ends_tag(head: &str, at: usize) -> bool {
-    let Some(from) = head[..at].rfind('<') else {
+    let Some(from) = head[..at].rfind(['<', '>']) else {
         return false;
     };
+    if head.as_bytes()[from] != b'<' {
+        return false;
+    }
     let inside = &head[from + 1..at];
-    !inside.contains('>')
-        && (inside.is_empty()
-            || inside
-                .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')))
+    inside.is_empty()
+        || inside.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
 }
 
 fn stylesheet_start(head: &str) -> Option<usize> {
     let mut start = head.len();
     let mut parentheses = 0_usize;
     for (at, c) in head.char_indices().rev() {
+        if head.len() - at > crate::LONGEST_ABBREVIATION {
+            return None;
+        }
         if parentheses > 0 {
             match c {
                 ')' => parentheses += 1,
@@ -157,6 +165,24 @@ mod tests {
         assert_eq!(css("  m10!"), Some("m10!"));
         assert_eq!(css("  "), None);
         assert_eq!(css("margin: 10px"), Some("10px"));
+    }
+
+    #[test]
+    fn a_run_too_long_to_be_an_abbreviation_is_not_read() {
+        let longest = crate::LONGEST_ABBREVIATION;
+        assert_eq!(html(&"a>".repeat(longest)), None);
+        assert_eq!(extract(Syntax::Css, &"a".repeat(longest + 1)), None);
+        let fits = "a>".repeat(longest / 2);
+        assert_eq!(html(&fits), Some(fits.as_str()));
+    }
+
+    #[test]
+    fn a_line_of_greater_thans_is_read_in_proportion_to_its_length() {
+        let line = format!("{}>", "a>".repeat(crate::LONGEST_ABBREVIATION / 2 - 1));
+        assert_eq!(html(&line), Some(line.as_str()));
+        // The `>` after the end of a tag is not the end of another.
+        assert_eq!(html("<b>x</b>>a"), Some(">a"));
+        assert_eq!(html("x<>>a"), Some(">a"));
     }
 
     #[test]

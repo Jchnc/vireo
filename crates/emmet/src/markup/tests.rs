@@ -354,3 +354,23 @@ fn an_expansion_that_is_far_too_large_is_refused() {
         Err(Error::TooLarge)
     );
 }
+#[test]
+fn an_abbreviation_that_nests_too_deep_is_refused() {
+    let groups = |depth: usize| format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
+    let chain = |depth: usize| "a>".repeat(depth) + "a";
+    for abbreviation in [groups(200), chain(200)] {
+        assert_eq!(
+            expand(Syntax::Html, &abbreviation, None),
+            Err(Error::TooLarge)
+        );
+    }
+    for abbreviation in [groups(40), chain(40)] {
+        assert!(expand(Syntax::Html, &abbreviation, None).is_ok());
+    }
+}
+
+#[test]
+fn an_abbreviation_longer_than_any_person_writes_is_refused() {
+    let long = format!("a.{}", "$".repeat(crate::LONGEST_ABBREVIATION));
+    assert_eq!(expand(Syntax::Html, &long, None), Err(Error::TooLarge));
+}

@@ -63,6 +63,9 @@ pub(crate) fn expand(
     abbreviation: &str,
     wrapped: Option<&str>,
 ) -> Result<Output, Error> {
+    if abbreviation.len() > crate::LONGEST_ABBREVIATION {
+        return Err(Error::TooLarge);
+    }
     if wrapped.is_none()
         && syntax == Syntax::Html
         && let Some(page) = document::page(abbreviation)
