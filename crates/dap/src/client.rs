@@ -127,6 +127,9 @@ struct Shared {
     custom_events: AtomicBool,
     /// Whether the adapter is being ended already.
     closing: AtomicBool,
+    /// Whether the adapter runs on another computer, which Vireo did not start and which no one
+    /// on this computer vouches for.
+    elsewhere: bool,
 }
 
 /// The adapters that were started, for [`end_adapters`] to find the ones that still run.
@@ -178,7 +181,15 @@ impl Client {
         let client = match port {
             None => {
                 forward_output(&name, stderr, log.clone(), &tail, None)?;
-                Self::connect_with(&name, stdout, stdin, log, Some((child, tail)), sender)?
+                Self::connect_with(
+                    &name,
+                    stdout,
+                    stdin,
+                    log,
+                    Some((child, tail)),
+                    sender,
+                    false,
+                )?
             }
             Some(port) => {
                 // The program may share the adapter's streams, and what they carry is then its
@@ -205,7 +216,15 @@ impl Client {
                 let writer = stream
                     .try_clone()
                     .map_err(|error| DapError::Spawn(error.to_string()))?;
-                Self::connect_with(&name, stream, writer, log, Some((child, tail)), sender)?
+                Self::connect_with(
+                    &name,
+                    stream,
+                    writer,
+                    log,
+                    Some((child, tail)),
+                    sender,
+                    false,
+                )?
             }
         };
         let log = client.shared.log.clone();
@@ -245,9 +264,12 @@ impl Client {
                 "the connection cannot be shared".to_owned(),
             ));
         };
-        let (client, events) = Self::connect(&format!("{host}-{port}"), stream, writer, log)?;
+        let (events, receiver) = events_channel::unbounded();
+        let name = format!("{host}-{port}");
+        let elsewhere = !is_loopback(host);
+        let client = Self::connect_with(&name, stream, writer, log, None, events, elsewhere)?;
         *lock(&client.shared.stream) = Some(kept);
-        Ok((client, events))
+        Ok((client, receiver))
     }
 
     /// Ends the connection to a debug server that has no process to end, which has nothing
@@ -270,7 +292,7 @@ impl Client {
         W: Write + Send + 'static,
     {
         let (events, receiver) = events_channel::unbounded();
-        let client = Self::connect_with(name, reader, writer, log, None, events)?;
+        let client = Self::connect_with(name, reader, writer, log, None, events, false)?;
         Ok((client, receiver))
     }
 
@@ -281,6 +303,7 @@ impl Client {
         log: Option<LogSink>,
         process: Option<(Child, Tail)>,
         events: events_channel::UnboundedSender<Event>,
+        elsewhere: bool,
     ) -> Result<Self, DapError>
     where
         R: Read + Send + 'static,
@@ -307,6 +330,7 @@ impl Client {
                 attached: AtomicBool::new(false),
                 custom_events: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
+                elsewhere,
             }),
         };
         if lock(&client.shared.child).is_some() {
@@ -348,6 +372,12 @@ impl Client {
                 "this adapter cannot take another session".to_owned(),
             )),
         }
+    }
+
+    /// Whether the adapter runs on another computer: a server that was reached by an address
+    /// that is not this computer's. What it asks to have run here is not what the user chose.
+    pub fn is_elsewhere(&self) -> bool {
+        self.shared.elsewhere
     }
 
     /// What the adapter said it can do; nothing is known before `initialize` is answered.
@@ -922,6 +952,15 @@ pub(crate) fn free_port() -> Result<u16, DapError> {
         .map_err(|error| DapError::Spawn(error.to_string()))
 }
 
+/// Whether `host` is this computer.
+fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
 /// Connects to the adapter on `port` once it listens, which takes it a moment to start doing.
 fn connect_when_ready(port: u16, child: &mut Child) -> Result<TcpStream, DapError> {
     let started = Instant::now();
@@ -1143,6 +1182,29 @@ mod tests {
         assert_eq!(text, "Name: caf\u{e9}\nbye\n");
         let lines: Vec<String> = lock(&tail).iter().cloned().collect();
         assert_eq!(lines, ["Name: caf\u{e9}", "bye"]);
+    }
+
+    #[test]
+    fn only_this_computers_own_addresses_are_loopback() {
+        for host in ["localhost", "LocalHost", "127.0.0.1", "::1", "[::1]"] {
+            assert!(is_loopback(host), "{host}");
+        }
+        for host in [
+            "10.0.0.5",
+            "example.org",
+            "0.0.0.0",
+            "127.0.0.1.example.org",
+        ] {
+            assert!(!is_loopback(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn an_adapter_reached_by_a_loopback_address_is_not_elsewhere() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let (client, _events) = Client::connect_tcp("127.0.0.1", port, None).expect("a connection");
+        assert!(!client.is_elsewhere());
     }
 
     #[test]

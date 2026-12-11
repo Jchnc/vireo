@@ -296,18 +296,18 @@ impl LaunchConfig {
                 set("stopOnEntry", json!(self.stop_on_entry));
                 if mode != "exec" {
                     // Delve builds from where it runs, and puts the program there unless it is
-                    // told where: the package's own folder is where the module is found, and the
-                    // temporary folder is where the build belongs.
+                    // told where: the package's own folder is where the module is found, and a
+                    // folder of the person's own is where the build belongs.
                     let program = Path::new(program);
                     let is_file = program
                         .extension()
                         .is_some_and(|extension| extension.eq_ignore_ascii_case("go"));
                     let dir = program.parent().filter(|_| is_file).unwrap_or(program);
-                    for (key, value) in [
-                        ("dlvCwd", json!(dir)),
-                        ("output", json!(go_build_output(&self.name))),
-                    ] {
-                        if !self.extra.contains_key(key) {
+                    let built = go_build_output(&self.name).map(|output| json!(output));
+                    for (key, value) in [("dlvCwd", Some(json!(dir))), ("output", built)] {
+                        if let Some(value) = value
+                            && !self.extra.contains_key(key)
+                        {
                             set(key, value);
                         }
                     }
@@ -486,18 +486,19 @@ impl LaunchConfig {
     }
 }
 
-/// Where Delve puts the program it builds for the configuration `name`: a file of the temporary
-/// folder that belongs to this process, so that nothing is left in the project and two windows
-/// do not write the same file.
-fn go_build_output(name: &str) -> PathBuf {
+/// Where Delve puts the program it builds for the configuration `name`: a file of a folder that
+/// is the person's own, so that nothing is left in the project, two windows do not write the same
+/// file and no one else can swap the program for theirs between its build and its start. There
+/// is none when no such folder can be had, and Delve builds where it runs then.
+fn go_build_output(name: &str) -> Option<PathBuf> {
     let name: String = name
         .chars()
         .map(|ch| if ch.is_alphanumeric() { ch } else { '-' })
         .collect();
     let extension = if cfg!(windows) { ".exe" } else { "" };
-    std::env::temp_dir()
-        .join("vireo-delve")
-        .join(format!("{name}-{}{extension}", std::process::id()))
+    let dir = vireo_platform::private::user_dir("delve");
+    vireo_platform::private::make_private_dir(&dir).ok()?;
+    Some(dir.join(format!("{name}-{}{extension}", std::process::id())))
 }
 
 /// The environment as `NAME=value` texts, which `lldb-dap` reads.
@@ -822,7 +823,8 @@ mod tests {
         assert_eq!(arguments["stopOnEntry"], true);
         assert_eq!(arguments["buildFlags"], "-race");
         let output = arguments["output"].as_str().expect("an output");
-        assert!(output.contains("vireo-delve"), "{output}");
+        assert!(output.contains("delve"), "{output}");
+        assert!(Path::new(output).parent().is_some_and(Path::is_dir));
         // A file is built from the folder it is in, and the entry may say where the program goes.
         let file = config(
             r#"{"name": "A", "adapter": "delve", "program": "/work/main.go", "output": "/o/app"}"#,

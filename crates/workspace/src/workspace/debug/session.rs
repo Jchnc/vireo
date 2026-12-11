@@ -148,6 +148,11 @@ impl Drop for Session {
 }
 
 impl Session {
+    /// The id of the extension whose debugger the session is of, when it is one.
+    pub(super) fn owner(&self) -> Option<&str> {
+        self.extension.as_deref()
+    }
+
     /// How far the target looked at has come.
     pub(in crate::workspace) fn phase(&self) -> Phase {
         self.focused()
@@ -715,7 +720,7 @@ impl Workspace {
             Event::Terminated | Event::AdapterExited { .. } => self.remove_target(at, window, cx),
             Event::Capabilities(_) => self.sync_exception_rows(cx),
             Event::StartDebugging(request) => self.debug_start_child(at, request, window, cx),
-            Event::RunInTerminal(request) => self.debug_run_in_terminal(&request, window, cx),
+            Event::RunInTerminal(request) => self.debug_run_in_terminal(at, request, window, cx),
             Event::Initialized | Event::Thread(_) => {}
         }
     }
