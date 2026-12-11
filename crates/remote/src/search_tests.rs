@@ -720,3 +720,52 @@ fn a_connection_for_files_searches_by_reading_them_when_it_has_the_files() {
     assert_eq!(*found.lock().unwrap(), ["src/a.rs"]);
     assert_eq!(summary.matches, 1);
 }
+
+#[test]
+fn a_file_name_with_a_newline_does_not_forge_a_hit_for_another_file() {
+    // A folder named "q\nsub" holding f, and one named "q\n..": the program prints the names
+    // as they are, and the newline cuts each into two lines.
+    let runner = Canned::output(
+        "./q\nsub/f\x003:forged\n./q\n../X/f\x004:forged\nreal.rs\x001:forged\n",
+        0,
+    );
+    let (result, files) = run(
+        &searcher(runner, Tool::Ripgrep),
+        &query("forged"),
+        &SearchOptions::default(),
+    );
+    let names: Vec<_> = files.iter().map(|file| file.relative.as_str()).collect();
+    assert_eq!(names, ["real.rs"]);
+    assert_eq!(result.unwrap().matches, 1);
+}
+
+#[test]
+fn a_hit_that_climbs_out_of_the_folder_or_is_not_a_name_here_is_left_out() {
+    let runner = Canned::output(
+        "../x\x001:hit\n/etc/hosts\x001:hit\na/../b\x001:hit\nok/c.rs\x001:hit\n",
+        0,
+    );
+    let (_, files) = run(
+        &searcher(runner, Tool::Ripgrep),
+        &query("hit"),
+        &SearchOptions::default(),
+    );
+    let names: Vec<_> = files.iter().map(|file| file.relative.as_str()).collect();
+    assert_eq!(names, ["ok/c.rs"]);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_hit_in_a_file_named_like_a_drive_or_a_share_is_left_out_on_windows() {
+    let runner = Canned::output(
+        "C:\\Users\\me\\notes.txt\x001:hit\n\\\\attacker\\share\\x\x001:hit\nok.rs\x001:hit\n",
+        0,
+    );
+    let (_, files) = run(
+        &searcher(runner, Tool::Ripgrep),
+        &query("hit"),
+        &SearchOptions::default(),
+    );
+    assert_eq!(files.len(), 1);
+    assert!(files[0].path.starts_with(root()));
+}

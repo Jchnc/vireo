@@ -279,6 +279,8 @@ fn inotify_events_arrive_as_one_batch_with_mapped_paths() {
     host.send("DELETE|/srv/app/old.rs");
     host.send("CREATE|/srv/elsewhere/x.rs");
     host.send("CREATE|/srv/app-two/y.rs");
+    // A path that climbs out of the folder is not a change of it.
+    host.send("CREATE|/srv/app/../other/z.rs");
 
     let changes = wait_for(&seen, 3);
     let root = paths::root_for("box");

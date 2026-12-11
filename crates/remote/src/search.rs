@@ -172,6 +172,7 @@ impl TextSearch for RemoteSearch {
             max: options.max_results,
             on_file,
             current: None,
+            torn: false,
             summary: SearchSummary::default(),
         };
         let mut lines = LineSplitter::default();
@@ -468,6 +469,9 @@ struct Results<'a> {
     max: usize,
     on_file: &'a (dyn Fn(FileMatches) + Sync),
     current: Option<Current>,
+    /// Whether the line before had no NUL, so it is the start of a file name that has a newline
+    /// in it, whose end is the next line.
+    torn: bool,
     summary: SearchSummary,
 }
 
@@ -475,9 +479,18 @@ impl Results<'_> {
     /// Takes one output line. Returns `false` once more matches exist than
     /// the limit allows.
     fn take(&mut self, line: &[u8]) -> bool {
+        // A name with a newline in it is cut in two by the lines, and its second half would be
+        // taken for the path of another file. Such a file is left out.
+        let torn = std::mem::replace(&mut self.torn, !line.contains(&0));
+        if torn {
+            return true;
+        }
         let Some(hit) = parse_hit(line) else {
             return true;
         };
+        if !paths::is_relative_path(&hit.path) {
+            return true;
+        }
         if self
             .current
             .as_ref()

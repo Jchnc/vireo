@@ -112,21 +112,43 @@ pub(crate) fn to_remote(root: &Path, local: &Path) -> Option<String> {
     Some(remote)
 }
 
+/// Whether `name` is one name of an entry in a folder here, which is what it is on the host: a
+/// single ordinary path component. On Windows a name such as `C:x`, `\\server\share` or `a\b` is
+/// a valid file name on the host but is not one here; joined to a folder it would go elsewhere.
+pub(crate) fn is_local_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(only)), None) if only == std::ffi::OsStr::new(name)
+    )
+}
+
+/// Whether `path`, written as a search or a watcher prints it, is a path below the folder it was
+/// found in: every name of it is [`is_local_name`], so there is no `.`, `..` or empty one.
+pub(crate) fn is_relative_path(path: &str) -> bool {
+    path.split('/').all(is_local_name)
+}
+
 /// Converts a remote POSIX path to its place under `root`. `.` and `..`
 /// segments are resolved lexically and cannot climb above the remote `/`.
 pub(crate) fn to_local(root: &Path, remote: &str) -> PathBuf {
-    let mut segments: Vec<&str> = Vec::new();
+    let mut segments: Vec<std::borrow::Cow<'_, str>> = Vec::new();
     for segment in remote.split('/') {
         match segment {
             "" | "." => {}
             ".." => {
                 segments.pop();
             }
-            other => segments.push(other),
+            other if is_local_name(other) => segments.push(other.into()),
+            // A name that would go elsewhere is made a plain one, so the path stays under
+            // the root. The file of that name is not reachable by it.
+            other => segments.push(other.replace(['\\', ':'], "_").into()),
         }
     }
     let mut local = root.to_path_buf();
-    local.extend(segments);
+    for segment in &segments {
+        local.push(&**segment);
+    }
     local
 }
 
@@ -211,6 +233,40 @@ mod tests {
             to_local(&root, "relative/dir"),
             root.join("relative").join("dir")
         );
+    }
+
+    #[test]
+    fn a_host_cannot_name_a_file_so_that_its_path_leaves_the_root() {
+        // Legal names on a POSIX host that, on Windows, are a drive, a share or two names.
+        let odd = [
+            r"C:\Users\me\notes.txt",
+            r"\\attacker\share\x",
+            r"\home\me\.bashrc",
+            "C:x",
+        ];
+        let root = root();
+        for name in odd {
+            let local = to_local(&root, &format!("/srv/{name}"));
+            assert!(local.starts_with(&root), "{name}: {}", local.display());
+            assert!(is_remote_path(&local), "{name}");
+            if cfg!(windows) {
+                assert!(!is_local_name(name), "{name}");
+                assert!(!is_relative_path(&format!("dir/{name}")), "{name}");
+            }
+        }
+        for name in ["a.rs", "my file", "a:b.txt", ".hidden", "ünï"] {
+            assert!(
+                is_local_name(name) || cfg!(windows) && name.contains(':'),
+                "{name}"
+            );
+        }
+        for name in ["", ".", "..", "a/b"] {
+            assert!(!is_local_name(name), "{name:?}");
+        }
+        for path in ["", "/a", "a//b", "a/./b", "../a", "a/../b"] {
+            assert!(!is_relative_path(path), "{path:?}");
+        }
+        assert!(is_relative_path("src/lib/a.rs"));
     }
 
     #[test]

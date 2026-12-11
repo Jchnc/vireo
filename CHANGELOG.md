@@ -24,6 +24,7 @@ Release notes on GitHub come from the section of the version in this file.
 - The user, host and jump hosts of a connection may hold letters, digits, spaces and `_ - . : @ + \` only. A file or a form that brings a name with a shell character or a leading dash, such as `$(…)`, `;`, `|` or `-o…`, is refused, a `ProxyCommand` is not run for such a name, and the SSH command that Copy command puts on the clipboard quotes every word and is not offered for one.
 - Connections imported from a file are checked like the form: a key file on a network share (`\\server\share`), a folder that is not a path on the host, and a user with an `@` or a colon are left out, with the reason, instead of being saved.
 - A search on a host in a folder you have not trusted runs `git grep` with the repository's hooks and file system monitor turned off, as the other git commands there are.
+- On Windows, a file on a host named like a drive or a share (`C:\…`, `\\server\…`) or holding a backslash no longer opens a local file or a network share from a folder listing, a search result or the watcher; and a file name with a newline in it can no longer forge a search hit for another file.
 
 ## [1.4.1] - 2026-12-09
 

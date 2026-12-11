@@ -186,6 +186,9 @@ impl Fs for RemoteFs {
                 async move {
                     let entries = sftp.read_dir(remote).await?;
                     Ok(entries
+                        // A name that is not one here (on Windows `C:x`, `\\server\share`) would
+                        // make the path of its entry lead elsewhere than into this folder.
+                        .filter(|entry| paths::is_local_name(&entry.file_name()))
                         .map(|entry| {
                             let name = entry.file_name();
                             DirEntry {

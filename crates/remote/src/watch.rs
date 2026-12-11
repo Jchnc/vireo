@@ -279,10 +279,11 @@ impl Watcher {
     /// The virtual path of a path reported by the host, when it is inside
     /// the watched folder.
     fn local_path(&self, remote: &str) -> Option<PathBuf> {
+        let below = remote
+            .strip_prefix(self.config.root.trim_end_matches('/'))
+            .and_then(|rest| rest.strip_prefix('/'));
         let inside = remote == self.config.root
-            || remote
-                .strip_prefix(self.config.root.trim_end_matches('/'))
-                .is_some_and(|rest| rest.starts_with('/'));
+            || below.is_some_and(|rest| paths::is_relative_path(rest.trim_end_matches('/')));
         inside.then(|| paths::to_local(&self.config.fs_root, remote))
     }
 
