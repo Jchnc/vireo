@@ -15,7 +15,7 @@ use crate::Error;
 /// How long a tool may take before it is given up on.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// How far up from a file to look for `node_modules`.
+/// How far up from a file to look for the tools of its project.
 const MAX_LEVELS: usize = 24;
 
 /// What separates what `rubocop` and `standardrb` say about a file from the file, when they write
@@ -233,50 +233,77 @@ pub struct Installed {
     pub project: PathBuf,
 }
 
-/// The `tool` installed for `file`: in the project, or, for the tools that are not Node's, on the
-/// `PATH`.
-pub fn find(tool: Tool, file: &Path) -> Option<Installed> {
-    if tool.is_node_tool() {
-        find_in_node_modules(tool, file)
-    } else {
-        find_in_project_or_path(tool, file)
+/// Where the tools of a project are looked for.
+#[derive(Debug, Clone, Copy)]
+pub struct Scope<'a> {
+    /// The folder of the project the file is in.
+    pub root: &'a Path,
+    /// Whether the folder is one whose tools may run: what a project keeps in `node_modules`,
+    /// `vendor/bin` or a virtual environment is its code, and runs in a trusted folder only.
+    pub trusted: bool,
+}
+
+impl Scope<'_> {
+    /// The folders a tool kept in the project may be in, from the folder of `file` up: the ones up
+    /// to the folder of the project, and on to the root of the repository when the project is
+    /// inside one, as the packages of a monorepo are. Never above, where a folder is one that the
+    /// user neither made nor chose, and other users of the machine may have made it: a tool put
+    /// in `C:\node_modules` would run for every project on the machine.
+    fn folders<'f>(&self, file: &'f Path) -> Vec<&'f Path> {
+        let mut folders: Vec<&Path> = file.ancestors().skip(1).take(MAX_LEVELS).collect();
+        let in_project = folders
+            .iter()
+            .take_while(|folder| folder.starts_with(self.root))
+            .count()
+            .saturating_sub(1);
+        let in_repository = folders
+            .iter()
+            .position(|folder| folder.join(".git").exists());
+        folders.truncate(in_repository.map_or(in_project, |at| at.max(in_project)) + 1);
+        folders
     }
 }
 
-/// The first tool of `language` that is installed for `file`, where `trusted` says whether the
-/// folder of the file is one whose tools may run: a tool that runs code of the project does not
-/// when it is not.
-pub fn find_for_language(language: &str, file: &Path, trusted: bool) -> Option<Installed> {
+/// The `tool` installed for `file`: in the project, or, for the tools that are not Node's, on the
+/// `PATH`. A tool of the project is looked for only when its folder is trusted.
+pub fn find(tool: Tool, file: &Path, scope: Scope<'_>) -> Option<Installed> {
+    if tool.is_node_tool() {
+        find_in_node_modules(tool, file, scope)
+    } else {
+        find_in_project_or_path(tool, file, scope)
+    }
+}
+
+/// The first tool of `language` that is installed for `file`: a tool that runs code of the
+/// project is not looked for when the folder is not trusted.
+pub fn find_for_language(language: &str, file: &Path, scope: Scope<'_>) -> Option<Installed> {
     tools_for(language, file)
         .into_iter()
-        .filter(|tool| trusted || !tool.runs_project_code())
-        .find_map(|tool| find(tool, file))
+        .filter(|tool| scope.trusted || !tool.runs_project_code())
+        .find_map(|tool| find(tool, file, scope))
 }
 
 /// Where a tool that is not Node's is: in the folders of the project it may be kept in, from the
 /// file up, and then on the `PATH`.
-fn find_in_project_or_path(tool: Tool, file: &Path) -> Option<Installed> {
+fn find_in_project_or_path(tool: Tool, file: &Path, scope: Scope<'_>) -> Option<Installed> {
     let folder = file.parent()?.to_path_buf();
-    let mut dir = Some(folder.as_path());
-    for _ in 0..MAX_LEVELS {
-        let Some(current) = dir else {
-            break;
-        };
-        for bin in tool.project_bins() {
-            for extension in executable_extensions() {
-                let program = current
-                    .join(bin)
-                    .join(format!("{}{extension}", tool.name()));
-                if program.is_file() {
-                    return Some(Installed {
-                        tool,
-                        program,
-                        project: folder,
-                    });
+    if scope.trusted {
+        for current in scope.folders(file) {
+            for bin in tool.project_bins() {
+                for extension in executable_extensions() {
+                    let program = current
+                        .join(bin)
+                        .join(format!("{}{extension}", tool.name()));
+                    if program.is_file() {
+                        return Some(Installed {
+                            tool,
+                            program,
+                            project: folder,
+                        });
+                    }
                 }
             }
         }
-        dir = current.parent();
     }
     let program = which::which(tool.name()).ok()?;
     Some(Installed {
@@ -295,9 +322,11 @@ fn executable_extensions() -> &'static [&'static str] {
     }
 }
 
-fn find_in_node_modules(tool: Tool, file: &Path) -> Option<Installed> {
-    let mut dir = file.parent()?;
-    for _ in 0..MAX_LEVELS {
+fn find_in_node_modules(tool: Tool, file: &Path, scope: Scope<'_>) -> Option<Installed> {
+    if !scope.trusted {
+        return None;
+    }
+    for dir in scope.folders(file) {
         let bin = dir.join("node_modules").join(".bin");
         let names: &[&str] = if cfg!(windows) {
             &[".cmd", ".exe", ""]
@@ -314,7 +343,6 @@ fn find_in_node_modules(tool: Tool, file: &Path) -> Option<Installed> {
                 });
             }
         }
-        dir = dir.parent()?;
     }
     None
 }
@@ -417,12 +445,93 @@ mod tests {
         };
         std::fs::write(bin.join(name), "").expect("file");
         let file = dir.path().join("src").join("deep").join("a.ts");
-        let installed = find(Tool::Prettier, &file).expect("found");
+        let installed = find(Tool::Prettier, &file, trusted(dir.path())).expect("found");
         assert_eq!(installed.project, dir.path());
         assert_eq!(installed.program, bin.join(name));
-        assert!(find(Tool::Biome, &file).is_none());
+        assert!(find(Tool::Biome, &file, trusted(dir.path())).is_none());
     }
 
+    /// A trusted folder `root`.
+    fn trusted(root: &Path) -> Scope<'_> {
+        Scope {
+            root,
+            trusted: true,
+        }
+    }
+
+    /// Puts a program called `tool` in the folder `bin` and returns where it is.
+    fn install(bin: &Path, tool: &str) -> PathBuf {
+        std::fs::create_dir_all(bin).expect("folders");
+        let name = if cfg!(windows) {
+            format!("{tool}.cmd")
+        } else {
+            tool.to_owned()
+        };
+        let program = bin.join(name);
+        std::fs::write(&program, "").expect("file");
+        program
+    }
+
+    #[test]
+    fn a_tool_kept_in_a_project_that_is_not_trusted_is_not_run() {
+        let dir = tempfile::tempdir().expect("folder");
+        let ruff = install(
+            &dir.path()
+                .join(".venv")
+                .join(if cfg!(windows) { "Scripts" } else { "bin" }),
+            "ruff",
+        );
+        let mago = install(&dir.path().join("vendor").join("bin"), "mago");
+        let file = dir.path().join("src").join("a.py");
+        let restricted = Scope {
+            root: dir.path(),
+            trusted: false,
+        };
+        for (tool, program) in [(Tool::Ruff, &ruff), (Tool::Mago, &mago)] {
+            let found = find(tool, &file, restricted);
+            assert!(
+                found.is_none_or(|installed| &installed.program != program),
+                "{tool:?}"
+            );
+            let found = find(tool, &file, trusted(dir.path())).expect("kept in the project");
+            assert_eq!(&found.program, program, "{tool:?}");
+        }
+        // The tools of Node are the project's own, and only a trusted folder has them.
+        install(&dir.path().join("node_modules").join(".bin"), "prettier");
+        assert!(find(Tool::Prettier, &file, restricted).is_none());
+        assert!(find(Tool::Prettier, &file, trusted(dir.path())).is_some());
+    }
+
+    #[test]
+    fn the_folders_above_the_project_are_not_looked_in() {
+        let dir = tempfile::tempdir().expect("folder");
+        install(&dir.path().join("node_modules").join(".bin"), "prettier");
+        let project = dir.path().join("work").join("app");
+        let file = project.join("src").join("a.ts");
+        assert!(find(Tool::Prettier, &file, trusted(&project)).is_none());
+        // Within the project they are, from the file up.
+        install(&project.join("node_modules").join(".bin"), "biome");
+        let found = find(Tool::Biome, &file, trusted(&project)).expect("found");
+        assert_eq!(found.project, project);
+    }
+
+    #[test]
+    fn the_packages_of_a_repository_use_the_tools_of_its_root() {
+        let dir = tempfile::tempdir().expect("folder");
+        std::fs::create_dir(dir.path().join(".git")).expect("repository");
+        install(&dir.path().join("node_modules").join(".bin"), "prettier");
+        let package = dir.path().join("packages").join("app");
+        let file = package.join("src").join("a.ts");
+        let found = find(Tool::Prettier, &file, trusted(&package)).expect("found");
+        assert_eq!(found.project, dir.path());
+        // The folders above the repository are not looked in.
+        let outer = tempfile::tempdir().expect("folder");
+        install(&outer.path().join("node_modules").join(".bin"), "biome");
+        let inner = outer.path().join("repository");
+        std::fs::create_dir_all(inner.join(".git")).expect("repository");
+        let file = inner.join("a.ts");
+        assert!(find(Tool::Biome, &file, trusted(&inner)).is_none());
+    }
     #[test]
     fn the_tools_of_the_languages_are_named_by_the_language() {
         let file = Path::new("a.rb");
@@ -461,7 +570,7 @@ mod tests {
         };
         std::fs::write(bin.join(name), "").expect("file");
         let file = dir.path().join("src").join("a.php");
-        let installed = find(Tool::PhpCsFixer, &file).expect("found");
+        let installed = find(Tool::PhpCsFixer, &file, trusted(dir.path())).expect("found");
         assert_eq!(installed.program, bin.join(name));
         assert_eq!(installed.project, dir.path().join("src"));
     }
@@ -478,7 +587,13 @@ mod tests {
         };
         std::fs::write(bin.join(name), "").expect("file");
         let file = dir.path().join("a.rb");
-        let found = |trusted| find_for_language("Ruby", &file, trusted).map(|i| i.tool);
+        let found = |trusted| {
+            let scope = Scope {
+                root: dir.path(),
+                trusted,
+            };
+            find_for_language("Ruby", &file, scope).map(|i| i.tool)
+        };
         assert_eq!(found(true), Some(Tool::Rubocop));
         // Standard may be on this machine's PATH, but it runs project code as well.
         assert_ne!(found(false), Some(Tool::Rubocop));
@@ -577,7 +692,8 @@ b
     fn stylua_formats_lua_from_the_standard_input() {
         let dir = tempfile::tempdir().expect("folder");
         let file = dir.path().join("a.lua");
-        let installed = find(Tool::Stylua, &file).expect("stylua is installed");
+        let installed =
+            find(Tool::Stylua, &file, trusted(dir.path())).expect("stylua is installed");
         let text = run(
             &installed,
             &file,
