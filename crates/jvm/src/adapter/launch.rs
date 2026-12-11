@@ -128,9 +128,12 @@ impl Settings {
             .ok_or_else(|| "No Java was found. Install a JDK, or set JAVA_HOME to one.".to_owned())
     }
 
-    /// The agent option that makes the machine wait for the debugger at `address`.
+    /// The agent option that makes the machine connect to the debugger, which listens at
+    /// `address`, and wait there for it. The machine is the one that connects: a port it
+    /// listened on instead could be taken by another program, and the debugger would
+    /// command that.
     pub fn agent(address: &str) -> String {
-        format!("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address={address}")
+        format!("-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address={address}")
     }
 
     /// The command line of the program with `agent`, as words; the class path goes to a file
@@ -181,28 +184,36 @@ pub struct Process {
     child: Child,
 }
 
-/// What the program printed before the debug agent said where it listens, if it did.
-pub struct Started {
-    /// The program.
-    pub process: Process,
-    /// The port the debug agent listens on.
-    pub port: u16,
-}
-
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// How long the program gets to say where the debug agent listens.
-const LISTEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the program gets to connect to the debugger.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the program gets to connect when the editor starts it in a terminal, where the
+/// person may be asked something first.
+pub const TERMINAL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Writes `text`, the options of the program that are too long for its command line, to a
+/// new file of its own that only this user can read; the file is removed with its handle.
+pub fn write_argfile(text: &str) -> Option<tempfile::TempPath> {
+    let mut file = tempfile::Builder::new()
+        .prefix("vireo-java-")
+        .suffix(".args")
+        .tempfile()
+        .ok()?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).ok()?;
+    Some(file.into_temp_path())
+}
 
 /// Starts `java` with the words of `settings`, in its folder; the lines it prints go to `tx`
-/// as output, except the one that says where it listens, whose port is returned.
+/// as output.
 pub fn start(
     jdk: &Jdk,
     settings: &Settings,
     words: &[String],
     tx: &Sender<Msg>,
-) -> Result<Started, String> {
+) -> Result<Process, String> {
     let mut command = Command::new(jdk.java());
     command
         .args(words)
@@ -224,30 +235,24 @@ pub fn start(
             jdk.java().display()
         )
     })?;
-    let (port_tx, port_rx) = std::sync::mpsc::channel();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    if let Some(stdout) = stdout {
-        pump(stdout, "stdout", Some(port_tx), tx.clone());
+    if let Some(stdout) = child.stdout.take() {
+        pump(stdout, "stdout", tx.clone());
     }
-    if let Some(stderr) = stderr {
-        pump(stderr, "stderr", None, tx.clone());
+    if let Some(stderr) = child.stderr.take() {
+        pump(stderr, "stderr", tx.clone());
     }
-    if let Ok(port) = port_rx.recv_timeout(LISTEN_TIMEOUT) {
-        return Ok(Started {
-            process: Process { child },
-            port,
-        });
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    Err("The Java virtual machine did not start. Its output says why.".to_owned())
+    Ok(Process { child })
 }
 
 impl Process {
     /// Ends the program, if it is still running.
     pub fn kill(&mut self) {
         let _ = self.child.kill();
+    }
+
+    /// Whether the program has ended already.
+    pub fn has_ended(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
     }
 
     /// The exit code, once the program has ended: waits a moment for it to.
@@ -263,51 +268,17 @@ impl Process {
     }
 }
 
-/// The port in the line the debug agent prints: `Listening for transport dt_socket at
-/// address: 51234`.
-pub fn listening_port(line: &str) -> Option<u16> {
-    line.trim()
-        .strip_prefix("Listening for transport dt_socket at address:")?
-        .trim()
-        .rsplit(':')
-        .next()?
-        .parse()
-        .ok()
-}
-
-/// Reads what the program prints, until it ends, and passes it on as output. The first line
-/// of the standard output may be the agent's, which says the port.
-fn pump(
-    mut stream: impl Read + Send + 'static,
-    category: &'static str,
-    mut port: Option<Sender<u16>>,
-    tx: Sender<Msg>,
-) {
+/// Reads what the program prints, until it ends, and passes it on as output.
+fn pump(mut stream: impl Read + Send + 'static, category: &'static str, tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let mut buffer = [0; 4096];
         let mut pending = Vec::new();
-        let mut first = port.is_some();
         loop {
             let read = match stream.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(read) => read,
             };
             pending.extend_from_slice(&buffer[..read]);
-            if first {
-                // The agent's line comes first and whole; the rest of the program's output
-                // may follow in the same read.
-                let Some(end) = pending.iter().position(|byte| *byte == b'\n') else {
-                    continue;
-                };
-                let line = String::from_utf8_lossy(&pending[..end]).into_owned();
-                first = false;
-                if let Some(found) = listening_port(&line) {
-                    pending.drain(..=end);
-                    if let Some(port) = port.take() {
-                        let _ = port.send(found);
-                    }
-                }
-            }
             let text = take_text(&mut pending);
             if !text.is_empty() && tx.send(Msg::Output(category, text)).is_err() {
                 return;
@@ -374,7 +345,7 @@ mod tests {
             ..Settings::default()
         };
         let words = settings.command_line(&Settings::agent("127.0.0.1:0"), None);
-        assert!(words[0].starts_with("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y"));
+        assert!(words[0].starts_with("-agentlib:jdwp=transport=dt_socket,server=n,suspend=y"));
         let tail: Vec<&str> = words.iter().skip(4).map(String::as_str).collect();
         assert_eq!(tail, ["-Xmx1g", "-cp", "out", "Main", "go"]);
         let with_file = settings.command_line("-agentlib:x", Some(Path::new("cp.args")));
@@ -384,16 +355,26 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_says_its_port_on_the_first_line() {
+    fn the_file_of_the_class_path_is_new_each_time_and_removed_with_its_handle() {
+        let first = write_argfile("-cp \"a\"\n").expect("a file");
+        let second = write_argfile("-cp \"b\"\n").expect("a file");
+        assert_ne!(first.to_path_buf(), second.to_path_buf());
         assert_eq!(
-            listening_port("Listening for transport dt_socket at address: 51234\r\n"),
-            Some(51234)
+            std::fs::read_to_string(&first).expect("its text"),
+            "-cp \"a\"\n"
         );
-        assert_eq!(
-            listening_port("Listening for transport dt_socket at address: 127.0.0.1:5005"),
-            Some(5005)
-        );
-        assert_eq!(listening_port("hello"), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&first)
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "only its owner reads it");
+        }
+        let path = first.to_path_buf();
+        drop(first);
+        assert!(!path.exists());
     }
 
     #[test]

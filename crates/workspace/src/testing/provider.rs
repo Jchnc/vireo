@@ -12,6 +12,7 @@ use std::time::Duration;
 use vireo_extensions::{TestItem, TestOutcome, TestStatus};
 
 use super::model::{Event, Failure, Group, GroupKind, Location, Place, Status, TestCase};
+use crate::roots::lexical;
 
 /// What the Testing view knows of a provider.
 #[derive(Debug, Clone, Copy)]
@@ -88,8 +89,48 @@ pub(crate) fn label_of(runner: &str) -> Option<&'static str> {
     lookup(runner).map(|known| known.label)
 }
 
-/// The case for `item` of the provider `runner`, whose files are taken from `root`.
-pub(crate) fn case_of(runner: &'static str, item: &TestItem, root: &Path) -> TestCase {
+/// Which files the tests of a provider may point at: a click on a test opens its file, so a
+/// provider that does not hold `files:outside-project` names only files inside the open folders,
+/// and none that is a share of another machine, which Windows connects to when it only looks at
+/// the path.
+pub(crate) struct Reach {
+    /// The open folders.
+    pub roots: Vec<PathBuf>,
+    /// Whether the extension holds `files:outside-project`.
+    pub anywhere: bool,
+}
+
+impl Reach {
+    /// The file `file` of a test, taken from `root` when it is relative, with its `.` and `..`
+    /// worked out; `None` when the provider may not name it.
+    fn file(&self, root: &Path, file: &str) -> Option<PathBuf> {
+        let path = lexical(&root.join(file));
+        let inside = self
+            .roots
+            .iter()
+            .any(|folder| path.starts_with(lexical(folder)));
+        (inside || (self.anywhere && !is_network(&path))).then_some(path)
+    }
+}
+
+/// Whether `path` names a share on another machine (`\\host\share`).
+fn is_network(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
+}
+
+/// The case for `item` of the provider `runner`, whose files are taken from `root` and may be
+/// those `reach` allows.
+pub(crate) fn case_of(
+    runner: &'static str,
+    item: &TestItem,
+    root: &Path,
+    reach: &Reach,
+) -> TestCase {
     let mut groups = vec![Group::new(
         GroupKind::Tool(runner),
         label_of(runner).unwrap_or(runner),
@@ -107,11 +148,15 @@ pub(crate) fn case_of(runner: &'static str, item: &TestItem, root: &Path) -> Tes
         unit: runner.to_owned(),
         scope: None,
         filter: item.id.clone(),
-        location: item.file.as_ref().map(|file| Location {
-            file: root.join(file),
-            line: item.line.map_or(0, |line| line.saturating_sub(1) as usize),
-            key: None,
-        }),
+        location: item
+            .file
+            .as_deref()
+            .and_then(|file| reach.file(root, file))
+            .map(|file| Location {
+                file,
+                line: item.line.map_or(0, |line| line.saturating_sub(1) as usize),
+                key: None,
+            }),
     }
 }
 
@@ -127,7 +172,7 @@ pub(crate) fn folder_of(item: &TestItem, roots: &[PathBuf]) -> usize {
 }
 
 /// What a result says, as events of the run.
-pub(crate) fn events_of(outcome: &TestOutcome, root: &Path) -> Vec<Event> {
+pub(crate) fn events_of(outcome: &TestOutcome, root: &Path, reach: &Reach) -> Vec<Event> {
     let status = match outcome.status {
         TestStatus::Running => Status::Running,
         TestStatus::Passed => Status::Passed,
@@ -139,11 +184,15 @@ pub(crate) fn events_of(outcome: &TestOutcome, root: &Path) -> Vec<Event> {
             .message
             .clone()
             .unwrap_or_else(|| "The test failed.".to_owned()),
-        place: outcome.file.as_ref().map(|file| Place {
-            path: place_of(file, root),
-            line: outcome.line.unwrap_or(1).max(1),
-            column: 1,
-        }),
+        place: outcome
+            .file
+            .as_deref()
+            .and_then(|file| reach.file(root, file))
+            .map(|path| Place {
+                path: path.display().to_string(),
+                line: outcome.line.unwrap_or(1).max(1),
+                column: 1,
+            }),
     });
     Event::ended(
         outcome.id.clone(),
@@ -151,15 +200,6 @@ pub(crate) fn events_of(outcome: &TestOutcome, root: &Path) -> Vec<Event> {
         outcome.took_ms.map(Duration::from_millis),
         failure,
     )
-}
-
-fn place_of(file: &str, root: &Path) -> String {
-    let path = PathBuf::from(file);
-    if path.is_absolute() {
-        file.to_owned()
-    } else {
-        root.join(path).display().to_string()
-    }
 }
 
 #[cfg(test)]
@@ -200,6 +240,13 @@ mod tests {
         );
     }
 
+    fn reach(anywhere: bool) -> Reach {
+        Reach {
+            roots: vec![PathBuf::from("/work")],
+            anywhere,
+        }
+    }
+
     #[test]
     fn a_provider_is_known_by_its_id_until_the_list_changes() {
         let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -220,7 +267,7 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         sync(&[("acme.t.case".to_owned(), "Checks".to_owned(), false)]);
         let runner = runner_of("acme.t.case").expect("known");
-        let case = case_of(runner, &item(), Path::new("/work"));
+        let case = case_of(runner, &item(), Path::new("/work"), &reach(false));
         assert_eq!(case.filter, "math.add");
         assert_eq!(case.groups[0].label, "Checks");
         assert_eq!(case.groups[0].kind, GroupKind::Tool(runner));
@@ -232,8 +279,8 @@ mod tests {
         );
         // The same item makes the same case, so that results find it.
         assert_eq!(
-            case_of(runner, &item(), Path::new("/work")).id(),
-            case_of(runner, &item(), Path::new("/work")).id()
+            case_of(runner, &item(), Path::new("/work"), &reach(false)).id(),
+            case_of(runner, &item(), Path::new("/work"), &reach(false)).id()
         );
     }
 
@@ -247,7 +294,7 @@ mod tests {
             file: Some("tests/math.lua".to_owned()),
             line: Some(5),
         };
-        let events = events_of(&outcome, Path::new("/work"));
+        let events = events_of(&outcome, Path::new("/work"), &reach(false));
         assert!(events.iter().all(|event| event.name == "math.add"));
         assert!(events
             .iter()
@@ -261,11 +308,73 @@ mod tests {
                 ..outcome
             },
             Path::new("/work"),
+            &reach(false),
         );
         assert!(
             !passed
                 .iter()
                 .any(|event| matches!(event.what, What::Failure(_)))
         );
+    }
+
+    #[test]
+    fn a_test_points_only_at_files_the_provider_may_name() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        sync(&[("acme.t.reach".to_owned(), "Checks".to_owned(), false)]);
+        let runner = runner_of("acme.t.reach").expect("known");
+        let at = |file: &str, anywhere: bool| {
+            let mut test = item();
+            test.file = Some(file.to_owned());
+            case_of(runner, &test, Path::new("/work"), &reach(anywhere))
+                .location
+                .map(|location| location.file)
+        };
+
+        assert_eq!(
+            at("/work/src/x.lua", false),
+            Some(PathBuf::from("/work/src/x.lua"))
+        );
+        assert_eq!(
+            at("tests/../lib/x.lua", false),
+            Some(PathBuf::from("/work/lib/x.lua"))
+        );
+        assert_eq!(at("/elsewhere/x.lua", false), None);
+        assert_eq!(at("../elsewhere/x.lua", false), None);
+        assert_eq!(at("/work/../elsewhere/x.lua", false), None);
+        // With the permission a file outside the folders is named.
+        assert_eq!(
+            at("/elsewhere/x.lua", true),
+            Some(PathBuf::from("/elsewhere/x.lua"))
+        );
+        // Never a share of another machine, which a click would open.
+        #[cfg(windows)]
+        assert_eq!(at(r"\\host\share\x.lua", true), None);
+    }
+
+    #[test]
+    fn a_failure_is_put_at_a_file_the_provider_may_name_only() {
+        let outcome = |file: &str| TestOutcome {
+            id: "math.add".to_owned(),
+            status: TestStatus::Failed,
+            took_ms: None,
+            message: None,
+            file: Some(file.to_owned()),
+            line: Some(2),
+        };
+        let place = |file: &str| {
+            events_of(&outcome(file), Path::new("/work"), &reach(false))
+                .into_iter()
+                .find_map(|event| match event.what {
+                    What::Failure(failure) => failure.place.map(|place| place.path),
+                    _ => None,
+                })
+        };
+
+        assert_eq!(
+            place("t/a.lua").map(PathBuf::from),
+            Some(PathBuf::from("/work/t/a.lua"))
+        );
+        assert_eq!(place("/etc/passwd"), None);
+        assert_eq!(place("../../etc/passwd"), None);
     }
 }

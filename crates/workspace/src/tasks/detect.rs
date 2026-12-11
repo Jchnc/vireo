@@ -52,7 +52,7 @@ impl Folder for Local<'_> {
     }
 
     fn read(&self, name: &str) -> Option<String> {
-        std::fs::read_to_string(self.0.join(name)).ok()
+        read_manifest(&self.0.join(name))
     }
 
     fn is_file(&self, name: &str) -> bool {
@@ -62,6 +62,27 @@ impl Folder for Local<'_> {
     fn cargo_metadata(&self) -> Option<String> {
         cargo::read_metadata(self.0)
     }
+}
+
+/// The longest file of a project that tasks are read from, far above any manifest or tasks file.
+const LONGEST_FILE: u64 = 4 * 1024 * 1024;
+
+/// The text of `path`, a file a project holds, when it is a plain file of a length tasks can be
+/// read from. A project can make the name a link to a device that never ends or to a pipe that
+/// never answers, which reading as a whole would wait on or fill the memory with.
+fn read_manifest(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    // Looked at before it is opened, as opening a pipe waits for whoever writes to it.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LONGEST_FILE + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= LONGEST_FILE).then_some(text)
 }
 
 /// A folder that may not ask cargo: what it says of itself is read, but `cargo metadata` can run
@@ -342,6 +363,32 @@ mod tests {
         fn cargo_metadata(&self) -> Option<String> {
             self.metadata.map(str::to_owned)
         }
+    }
+
+    #[test]
+    fn a_file_that_is_too_long_to_be_a_manifest_is_not_read() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let long = "x".repeat(usize::try_from(LONGEST_FILE).expect("fits") + 1);
+        write(dir.path(), "Makefile", "build:\n\tmake all\n");
+        write(dir.path(), "justfile", &long);
+
+        let found = detect(dir.path(), true);
+
+        assert_eq!(names(&found), ["make: build"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_that_is_a_link_to_a_device_or_a_pipe_is_not_read() {
+        let dir = tempfile::tempdir().expect("a directory");
+        std::os::unix::fs::symlink("/dev/zero", dir.path().join("Makefile")).expect("linked");
+        std::fs::create_dir(dir.path().join(".vireo")).expect("made");
+        std::os::unix::fs::symlink("/dev/zero", dir.path().join(".vireo/tasks.json"))
+            .expect("linked");
+
+        let found = detect(dir.path(), true);
+
+        assert_eq!(found, Detected::default());
     }
 
     #[test]

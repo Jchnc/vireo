@@ -4,19 +4,43 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use super::model::Event;
 use super::runner::OutputParser;
 
+/// The most a report may hold, far above what a run of tests writes.
+const LONGEST_REPORT: u64 = 256 * 1024 * 1024;
+
+/// The folder the reports are kept in, outside the projects so they stay clean. It is the user's
+/// own, in the cache of the configuration folder, where no one else can put a link or a file
+/// for a tool to write through. Without a configuration folder it is a new folder with a name
+/// of its own in the temporary folder, made for this run of the program.
+fn reports() -> PathBuf {
+    static OTHERWISE: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(config) = vireo_platform::config_dir() {
+        return config.join("cache").join("test-reports");
+    }
+    OTHERWISE
+        .get_or_init(|| {
+            tempfile::Builder::new()
+                .prefix("vireo-tests-")
+                .tempdir()
+                .map_or_else(
+                    |_| std::env::temp_dir().join(format!("vireo-tests-{}", std::process::id())),
+                    tempfile::TempDir::keep,
+                )
+        })
+        .clone()
+}
+
 /// The file called `name` that the tool `runner` writes for the project in
-/// `dir`. It is in the temporary folder, so projects stay clean, and
-/// belongs to the project, so that windows on other projects do not read
-/// each other's results.
+/// `dir`. It belongs to the project, so that windows on other projects do
+/// not read each other's results.
 pub(crate) fn path(dir: &Path, runner: &str, name: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     dir.hash(&mut hasher);
-    std::env::temp_dir()
-        .join("vireo-tests")
+    reports()
         .join(format!("{:016x}", hasher.finish()))
         .join(format!("{runner}-{name}"))
 }
@@ -27,14 +51,36 @@ pub(crate) fn fresh(dir: &Path, runner: &str, name: &str) -> PathBuf {
     let file = path(dir, runner, name);
     let _ = std::fs::remove_file(&file);
     if let Some(parent) = file.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        private_folder(parent);
     }
     file
 }
 
-/// The text of the file, without a byte order mark, when it is there.
+/// Makes the folder `dir` and those above it, for the user alone where the system has modes.
+fn private_folder(dir: &Path) {
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        folder.mode(0o700);
+    }
+    let _ = folder.create(dir);
+}
+
+/// The text of the file, without a byte order mark, when it is there and is a file of a size a
+/// report can have.
 pub(crate) fn read(file: &Path) -> Option<String> {
-    let bytes = std::fs::read(file).ok()?;
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .ok()?
+        .take(LONGEST_REPORT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > LONGEST_REPORT {
+        return None;
+    }
     let text = String::from_utf8_lossy(&bytes);
     Some(text.trim_start_matches('\u{feff}').to_owned())
 }
@@ -125,5 +171,24 @@ mod tests {
         std::fs::write(&file, "\u{feff}<a/>").expect("written");
 
         assert_eq!(read(&file).as_deref(), Some("<a/>"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_of_a_report_is_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = fresh(Path::new("/vireo-private-test"), "x", "report.json");
+        let folder = file.parent().expect("a folder");
+        let mode = std::fs::metadata(folder)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+
+    #[test]
+    fn a_report_that_is_not_a_file_is_not_read() {
+        let dir = tempfile::tempdir().expect("a folder");
+        assert_eq!(read(dir.path()), None);
     }
 }

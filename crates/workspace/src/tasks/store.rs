@@ -81,19 +81,14 @@ impl Store {
 /// under `cwd`, with `.` and `..` folded away. A tool that ran on a host
 /// prints the host's paths, which are mapped to where this machine knows them.
 fn resolve(cwd: &Path, printed: &str) -> PathBuf {
-    let on_host = vireo_remote::alias_of(cwd).map(vireo_remote::root_for);
-    let joined = match on_host {
-        Some(root) if printed.replace('\\', "/").starts_with('/') => {
-            root.join(printed.replace('\\', "/").trim_start_matches('/'))
-        }
-        _ => {
-            let path = Path::new(printed);
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                cwd.join(path)
-            }
-        }
+    if let Some(root) = vireo_remote::alias_of(cwd).map(vireo_remote::root_for) {
+        return on_host(&root, cwd, printed);
+    }
+    let path = Path::new(printed);
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
     };
     let mut out = PathBuf::new();
     for component in joined.components() {
@@ -106,6 +101,45 @@ fn resolve(cwd: &Path, printed: &str) -> PathBuf {
             }
             other => out.push(other.as_os_str()),
         }
+    }
+    out
+}
+
+/// The place in the folder of the host `root` that `printed` names, a path of the host which is
+/// absolute or from `cwd`. Whatever the tool printed stays on the host: `..` stops at the host's
+/// `/`, as there, and a drive or a backslash is a part of a name, not a way to a file of this
+/// machine.
+fn on_host(root: &Path, cwd: &Path, printed: &str) -> PathBuf {
+    let printed = printed.replace('\\', "/");
+    let mut parts: Vec<String> = if printed.starts_with('/') {
+        Vec::new()
+    } else {
+        cwd.strip_prefix(root)
+            .map(|inside| {
+                inside
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for part in printed.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            name => parts.push(name.to_owned()),
+        }
+    }
+    let mut out = root.to_path_buf();
+    for part in parts {
+        // A `:` in a part would make Windows read it as a drive and leave the host's folder.
+        out.push(if cfg!(windows) {
+            part.replace(':', "_")
+        } else {
+            part
+        });
     }
     out
 }
@@ -171,6 +205,36 @@ mod tests {
                     .join("d.rs"),
             ]
         );
+    }
+
+    #[test]
+    fn a_path_a_host_printed_does_not_leave_the_folder_of_the_host() {
+        let host = vireo_remote::root_for("box");
+        let cwd = host.join("home").join("me").join("proj");
+        let mut store = Store::default();
+
+        store.add(
+            "make:build",
+            &cwd,
+            [
+                finding("/../../etc/passwd", 1, "above the root"),
+                finding("../../../../../../../x.rs", 1, "climbing"),
+                finding("C:/Users/me/x.rs", 1, "a drive"),
+                finding("\\\\share\\folder\\x.rs", 1, "a share"),
+            ],
+        );
+
+        let paths: Vec<PathBuf> = store
+            .all()
+            .map(|(_, reported)| reported.path.clone())
+            .collect();
+        assert_eq!(paths.len(), 4);
+        for path in &paths {
+            assert!(path.starts_with(&host), "{}", path.display());
+        }
+        assert_eq!(paths[0], host.join("etc").join("passwd"));
+        assert_eq!(paths[1], host.join("x.rs"));
+        assert_eq!(paths[3], host.join("share").join("folder").join("x.rs"));
     }
 
     #[test]

@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use vireo_extensions::{TestItem, TestJob, TestOutcome, TestRequest, TestRunRequest};
+use vireo_extensions::{Permission, TestItem, TestJob, TestOutcome, TestRequest, TestRunRequest};
 use vireo_terminal::Feeder;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{Context, Window};
@@ -18,7 +18,7 @@ use vireo_ui::toast::Toast;
 use super::super::Workspace;
 use super::ProviderRun;
 use crate::bottom_tabs::Tab;
-use crate::extensions::system;
+use crate::extensions::{self, system};
 use crate::terminal_panel::printable;
 use crate::testing::model::TestCase;
 use crate::testing::provider;
@@ -146,6 +146,24 @@ impl Workspace {
         });
     }
 
+    /// The files the tests of the provider `provider` may point at.
+    fn provider_reach(&self, provider: &str, cx: &Context<Self>) -> provider::Reach {
+        let anywhere = system::test_providers(cx)
+            .iter()
+            .find(|decl| decl.id == provider)
+            .is_some_and(|decl| {
+                extensions::has_permission(&decl.extension, Permission::FilesOutsideProject, cx)
+            });
+        provider::Reach {
+            roots: self
+                .projects
+                .iter()
+                .map(|project| project.root.clone())
+                .collect(),
+            anywhere,
+        }
+    }
+
     /// A provider listed its tests.
     pub(in crate::workspace) fn provider_listed(
         &mut self,
@@ -161,12 +179,13 @@ impl Workspace {
             .iter()
             .map(|project| project.root.clone())
             .collect();
+        let reach = self.provider_reach(id, cx);
         // Each test goes to the folder that holds its file; a relative path is the first
         // folder's, as it always was.
         let mut by_folder: Vec<Vec<TestCase>> = vec![Vec::new(); roots.len()];
         for item in tests {
             let at = provider::folder_of(item, &roots);
-            by_folder[at].push(provider::case_of(runner, item, &first));
+            by_folder[at].push(provider::case_of(runner, item, &first, &reach));
         }
         for (root, cases) in roots.iter().zip(by_folder) {
             if let Some(panel) = self.test_panel_of(root) {
@@ -190,9 +209,10 @@ impl Workspace {
         if current.provider != id || current.run != run {
             return;
         }
+        let reach = self.provider_reach(id, cx);
         let events: Vec<_> = results
             .iter()
-            .flat_map(|outcome| provider::events_of(outcome, &root))
+            .flat_map(|outcome| provider::events_of(outcome, &root, &reach))
             .collect();
         self.test_output(&events, cx);
     }

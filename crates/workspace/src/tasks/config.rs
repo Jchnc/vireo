@@ -20,13 +20,15 @@
 //! ```
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use super::{Group, MatcherKind, Source, Task};
 use crate::config_problems::{Located, Problem, entries_in, read_entry};
 use crate::json_tree::Node;
+use crate::roots::lexical;
 use crate::suggest;
 
 /// The folder in the project that holds Vireo's own files.
@@ -43,7 +45,8 @@ pub(crate) const TEMPLATE: &str = "\
 //   name             what the list shows; required, and different for each task
 //   command          the program, or a whole command line for the shell; required
 //   args             words added after the command, quoted for the shell
-//   cwd              the folder to run in, from the project's; the project's by default
+//   cwd              the folder to run in, from the project's and inside it; the project's by
+//                    default
 //   env              environment variables, as { \"NAME\": \"value\" }
 //   group            \"build\" or \"test\"
 //   default          true to make it the task its group runs without asking:
@@ -71,7 +74,9 @@ pub(crate) fn create_starter(path: &Path) -> std::io::Result<()> {
     create_with(path, TEMPLATE)
 }
 
-/// Writes `text` to `path`, with its folder, unless the file is there already.
+/// Writes `text` to `path`, with its folder, unless the file is there already. A link that leads
+/// nowhere is not followed: a project could name any place that way, and the file is made only
+/// where nothing is yet.
 pub(crate) fn create_with(path: &Path, text: &str) -> std::io::Result<()> {
     if path.exists() {
         return Ok(());
@@ -79,7 +84,18 @@ pub(crate) fn create_with(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    std::fs::write(path, text)
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => {
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    file.write_all(text.as_bytes())
 }
 
 /// Like [`create_starter`] for a file of another machine, which `fs` reaches.
@@ -187,15 +203,21 @@ fn entry(clean: &str, node: &Node, root: &Path) -> Result<Task, Located> {
     };
     let folder = root.to_string_lossy();
     let expand = |text: &str| text.replace("${workspaceFolder}", &folder);
+    let cwd = match raw.cwd.as_deref().filter(|cwd| !cwd.trim().is_empty()) {
+        Some(cwd) => Some(inside(root, &expand(cwd)).ok_or_else(|| {
+            wrong(
+                "cwd",
+                format!("the folder \"{cwd}\" is not inside the project"),
+            )
+        })?),
+        None => None,
+    };
     Ok(Task {
         source: Source::Project,
         name: raw.name.trim().to_owned(),
         command: expand(&raw.command),
         args: raw.args.iter().map(|arg| expand(arg)).collect(),
-        cwd: raw
-            .cwd
-            .filter(|cwd| !cwd.trim().is_empty())
-            .map(|cwd| root.join(expand(&cwd))),
+        cwd,
         env: raw
             .env
             .into_iter()
@@ -206,6 +228,16 @@ fn entry(clean: &str, node: &Node, root: &Path) -> Result<Task, Located> {
         matcher,
         scope: None,
     })
+}
+
+/// The folder `folder` names, taken from `root` when it is relative and written without its `.`
+/// and `..` parts; `None` when it is not inside `root`. A task runs in this folder, and which
+/// folder it is, what that is trusted for and which machine it is on all follow from where it
+/// is, so a file of the project cannot send a task outside the project.
+pub(crate) fn inside(root: &Path, folder: &str) -> Option<PathBuf> {
+    let root = lexical(root);
+    let folder = lexical(&root.join(folder));
+    folder.starts_with(&root).then_some(folder)
 }
 
 #[cfg(test)]
@@ -482,5 +514,81 @@ mod tests {
             Parsed::default()
         );
         assert_eq!(parse("", &root()).tasks.len(), 0);
+    }
+
+    #[test]
+    fn a_task_runs_in_a_folder_inside_the_project_only() {
+        let text = r#"{ "tasks": [
+            { "name": "docs", "command": "x", "cwd": "docs/../docs/./site" },
+            { "name": "whole", "command": "x", "cwd": "${workspaceFolder}/build" },
+            { "name": "up", "command": "x", "cwd": ".." },
+            { "name": "sibling", "command": "x", "cwd": "../other" },
+            { "name": "deep", "command": "x", "cwd": "a/../../other" },
+            { "name": "away", "command": "x", "cwd": "ELSEWHERE" }
+        ] }"#;
+        let away = std::env::temp_dir().join("elsewhere");
+        let written = serde_json::to_string(&away.to_string_lossy()).expect("a string");
+        let text = text.replace("\"ELSEWHERE\"", &written);
+
+        let parsed = parse(&text, &root());
+
+        let kept: Vec<_> = parsed
+            .tasks
+            .iter()
+            .map(|task| (task.name.as_str(), task.cwd.clone()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("docs", Some(root().join("docs").join("site"))),
+                ("whole", Some(root().join("build"))),
+            ]
+        );
+        let told: Vec<_> = parsed
+            .problems
+            .iter()
+            .map(|problem| problem.message.as_str())
+            .collect();
+        assert_eq!(told.len(), 4);
+        assert!(
+            told.iter()
+                .all(|message| message.ends_with("is not inside the project"))
+        );
+    }
+
+    #[test]
+    fn the_starter_file_is_not_written_through_a_link_to_a_file_that_is_not_there() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = dir.path().join("outside.json");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join(DIR)).expect("mkdir");
+        let path = project.join(DIR).join(FILE);
+        if !link(&outside, &path) {
+            return;
+        }
+
+        assert!(create_starter(&path).is_err());
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn the_starter_file_is_not_made_in_a_folder_that_is_a_link_to_nowhere() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).expect("mkdir");
+        if !link(&dir.path().join("nowhere"), &project.join(DIR)) {
+            return;
+        }
+
+        assert!(create_starter(&project.join(DIR).join(FILE)).is_err());
+        assert!(!dir.path().join("nowhere").exists());
+    }
+
+    /// Makes `at` a link to `target`; `false` where a link cannot be made.
+    fn link(target: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, at).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target, at).is_ok();
     }
 }

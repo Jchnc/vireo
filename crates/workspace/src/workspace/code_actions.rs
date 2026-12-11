@@ -21,6 +21,7 @@ use super::ext_language::{Answer as Reply, GRACE, Round, offset_at, position_at}
 use super::extension_edits::EditRequest;
 use super::extension_requests::command_context;
 use crate::extensions;
+use crate::roots::lexical;
 
 /// How long the cursor rests before the lightbulb asks what can be done where it is, so that
 /// moving or typing does not ask at every step.
@@ -484,6 +485,8 @@ fn action_files(
         {
             path = root.join(path);
         }
+        // A `..` would let a path that starts in a folder end up outside it.
+        let path = lexical(&path);
         if Some(path.as_path()) == current {
             skipped.push((
                 path,
@@ -660,6 +663,9 @@ bé c
                 file("src/lib.rs"),
                 file("/work/app/src/main.rs"),
                 file("/elsewhere/x.rs"),
+                file("../../elsewhere/x.rs"),
+                file("src/../../../.bashrc"),
+                file("/work/app/src/../lib/ok.rs"),
                 file("/work/app/src/current.rs"),
             ],
             Some(Path::new("/work/app/src/current.rs")),
@@ -670,12 +676,17 @@ bé c
             kept,
             [
                 Path::new("/work/app/src/lib.rs"),
-                Path::new("/work/app/src/main.rs")
+                Path::new("/work/app/src/main.rs"),
+                Path::new("/work/app/lib/ok.rs"),
             ]
         );
-        assert_eq!(skipped.len(), 2);
+        // A `..` is taken out before the folder is looked at: those that climb out are left out.
+        assert_eq!(skipped.len(), 4);
         assert!(skipped[0].1.contains("outside"), "{skipped:?}");
-        assert!(skipped[1].1.contains("`edits`"), "{skipped:?}");
+        assert_eq!(skipped[0].0, Path::new("/elsewhere/x.rs"));
+        assert_eq!(skipped[1].0, Path::new("/elsewhere/x.rs"));
+        assert_eq!(skipped[2].0, Path::new("/.bashrc"));
+        assert!(skipped[3].1.contains("`edits`"), "{skipped:?}");
     }
 
     #[test]

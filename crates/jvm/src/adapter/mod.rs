@@ -18,7 +18,7 @@ mod target;
 mod vm;
 
 use std::io::{BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -64,6 +64,8 @@ pub(crate) struct Adapter {
     terminal: bool,
     settings: Option<Settings>,
     process: Option<Process>,
+    /// The file with the class path of the program, which is removed with the session.
+    argfile: Option<tempfile::TempPath>,
     vm: Option<Vm>,
     sources: Sources,
     breakpoints: Breakpoints,
@@ -126,6 +128,7 @@ impl Adapter {
             terminal: false,
             settings: None,
             process: None,
+            argfile: None,
             vm: None,
             sources: Sources::default(),
             breakpoints: Breakpoints::default(),
@@ -287,6 +290,36 @@ impl Adapter {
             }
         }
         let connection = connection.ok_or(last)?;
+        self.adopt(&connection, events_rx)
+    }
+
+    /// Waits for the machine to connect to `listener` and gets ready to debug it; the
+    /// program that was started for it, if it ends first, is not waited for any longer.
+    fn accept(&mut self, listener: &TcpListener, wait: Duration) -> Result<(), String> {
+        let (events_tx, events_rx) = mpsc::channel();
+        let process = &mut self.process;
+        let connection = Connection::accept(
+            listener,
+            wait,
+            || process.as_mut().is_some_and(Process::has_ended),
+            &events_tx,
+        )
+        .map_err(|error| {
+            if let Some(process) = process.as_mut() {
+                process.kill();
+            }
+            error.to_string()
+        })?;
+        self.adopt(&connection, events_rx)
+    }
+
+    /// Gets ready to debug the machine `connection` leads to, whose events come on
+    /// `events_rx`.
+    fn adopt(
+        &mut self,
+        connection: &Arc<Connection>,
+        events_rx: Receiver<Incoming>,
+    ) -> Result<(), String> {
         connection
             .learn_sizes()
             .map_err(|error| error.to_string())?;
@@ -298,7 +331,7 @@ impl Adapter {
                 }
             }
         });
-        self.vm = Some(Vm::new(connection));
+        self.vm = Some(Vm::new(Arc::clone(connection)));
         Ok(())
     }
 
@@ -306,23 +339,26 @@ impl Adapter {
         let settings = Settings::read(arguments)?;
         let jdk = settings.jdk()?;
         self.sources = Sources::new(source_roots(&settings));
-        let argfile = settings.needs_argfile().then(|| {
-            let path = std::env::temp_dir().join(format!("vireo-java-{}.args", std::process::id()));
-            std::fs::write(&path, settings.class_path_file())
-                .ok()
-                .map(|()| path)
-        });
-        let argfile = argfile.flatten();
+        // The file stays for as long as the session: the program reads it as it starts, and
+        // in a terminal that may be late.
+        self.argfile = settings
+            .needs_argfile()
+            .then(|| launch::write_argfile(&settings.class_path_file()))
+            .flatten();
+        let argfile = self.argfile.as_ref().map(|file| file.to_path_buf());
         self.launched = true;
+        let listener =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|error| error.to_string())?;
+        let address = listener.local_addr().map_err(|error| error.to_string())?;
+        let agent = Settings::agent(&address.to_string());
         if settings.console != "internalConsole" && self.terminal {
-            self.launch_in_terminal(&settings, &jdk, argfile.as_deref())?;
+            self.launch_in_terminal(&settings, &jdk, &agent, argfile.as_deref());
+            self.accept(&listener, launch::TERMINAL_TIMEOUT)?;
         } else {
-            let words = settings.command_line(&Settings::agent("127.0.0.1:0"), argfile.as_deref());
-            let started = launch::start(&jdk, &settings, &words, &self.tx)?;
+            let words = settings.command_line(&agent, argfile.as_deref());
+            self.process = Some(launch::start(&jdk, &settings, &words, &self.tx)?);
             self.pumps = 2;
-            self.process = Some(started.process);
-            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, started.port));
-            self.connect(address, 20)?;
+            self.accept(&listener, launch::CONNECT_TIMEOUT)?;
         }
         if settings.stop_on_entry {
             self.stop_on_entry(&settings.main_class)?;
@@ -332,22 +368,16 @@ impl Adapter {
         Ok(Value::Null)
     }
 
-    /// Asks the editor to run the program in a terminal, where it can be typed to, and
-    /// connects to the agent it starts.
+    /// Asks the editor to run the program, with the debug agent `agent`, in a terminal where
+    /// it can be typed to.
     fn launch_in_terminal(
-        &mut self,
+        &self,
         settings: &Settings,
         jdk: &crate::jdk::Jdk,
+        agent: &str,
         argfile: Option<&std::path::Path>,
-    ) -> Result<(), String> {
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .map_err(|error| error.to_string())?;
-        let port = listener
-            .local_addr()
-            .map_err(|error| error.to_string())?
-            .port();
-        drop(listener);
-        let words = settings.command_line(&Settings::agent(&format!("127.0.0.1:{port}")), argfile);
+    ) {
+        let words = settings.command_line(agent, argfile);
         let mut args = vec![jdk.java().display().to_string()];
         args.extend(words);
         self.out.ask(
@@ -360,7 +390,6 @@ impl Adapter {
                 "env": settings.env,
             }),
         );
-        self.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), 240)
     }
 
     fn attach(&mut self, arguments: &Value) -> Result<Value, String> {
@@ -401,7 +430,13 @@ impl Adapter {
             ..Settings::default()
         };
         self.sources = Sources::new(source_roots(&settings));
-        self.connect(address, u32::try_from(timeout / 250).unwrap_or(120))?;
+        if arguments.get("listen").and_then(Value::as_bool) == Some(true) {
+            // The machine was started to connect to the debugger, which waits at `address`.
+            let listener = TcpListener::bind(address).map_err(|error| error.to_string())?;
+            self.accept(&listener, Duration::from_millis(timeout))?;
+        } else {
+            self.connect(address, u32::try_from(timeout / 250).unwrap_or(120))?;
+        }
         Ok(Value::Null)
     }
 

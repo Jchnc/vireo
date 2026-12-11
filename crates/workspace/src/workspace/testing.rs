@@ -612,6 +612,11 @@ impl Workspace {
         let Some(root) = self.root_for(path).map(Path::to_path_buf) else {
             return;
         };
+        // Saving is not asking for a run: a restricted folder, whose tests are not run, is not
+        // told so at every save.
+        if restricted::restriction(&root, Limit::Tests, cx).is_some() {
+            return;
+        }
         let Some(panel) = self.test_panel_of(&root) else {
             return;
         };

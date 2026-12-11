@@ -11,11 +11,10 @@
 
 use std::borrow::Cow;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read as _, Seek as _, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
 
@@ -52,6 +51,14 @@ pub(crate) fn json_task(task: &Task, exe: &Path, sidecar: &Path) -> Option<Task>
         matcher: MatcherKind::RustcPanics,
         ..task.clone()
     })
+}
+
+/// [`json_task`] with the file its messages go to, which is made only for a task that has some.
+pub(crate) fn json_run(task: &Task, exe: &Path) -> Option<(Task, Sidecar)> {
+    json_arguments(task)?;
+    let file = Sidecar::new()?;
+    let launched = json_task(task, exe, file.path())?;
+    Some((launched, file))
 }
 
 /// The task as it runs on a host, where there is no helper to run it under: cargo prints JSON,
@@ -236,26 +243,31 @@ pub(crate) fn show(line: &[u8], kept: Option<&mut File>, out: &mut impl Write) -
 
 /// The messages a helper keeps, read while it is still writing them.
 pub(crate) struct Sidecar {
-    path: PathBuf,
+    /// Removed when the sidecar is dropped.
+    path: tempfile::TempPath,
     /// How much of the file was read.
     offset: u64,
     /// The start of a line whose end is not written yet.
     partial: Vec<u8>,
 }
 
-/// Numbers the files of one run of the program apart.
-static RUNS: AtomicU64 = AtomicU64::new(0);
-
 impl Sidecar {
-    /// A file of its own in the temporary folder; the helper creates it.
-    pub fn new() -> Self {
-        let run = RUNS.fetch_add(1, Ordering::Relaxed);
-        Self {
-            path: std::env::temp_dir()
-                .join(format!("vireo-cargo-{}-{run}.jsonl", std::process::id())),
+    /// A new, empty file in the temporary folder, which the helper adds to. It is made here, with a
+    /// name that is not known beforehand and for its owner alone, and not by the helper under a
+    /// name that other users of the machine could guess and make a link of. `None` when there is
+    /// no place for it, which leaves the task without its messages.
+    pub fn new() -> Option<Self> {
+        let path = tempfile::Builder::new()
+            .prefix("vireo-cargo-")
+            .suffix(".jsonl")
+            .tempfile()
+            .ok()?
+            .into_temp_path();
+        Some(Self {
+            path,
             offset: 0,
             partial: Vec::new(),
-        }
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -286,14 +298,10 @@ impl Sidecar {
     }
 }
 
-impl Drop for Sidecar {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::tasks::Source;
 
@@ -421,8 +429,9 @@ mod tests {
     #[test]
     fn the_sidecar_gives_the_lines_that_are_complete() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut sidecar = Sidecar::new();
-        sidecar.path = dir.path().join("messages.jsonl");
+        let mut sidecar = Sidecar::new().expect("a file");
+        sidecar.path =
+            tempfile::TempPath::try_from_path(dir.path().join("messages.jsonl")).expect("a path");
         assert_eq!(sidecar.lines(), Vec::<String>::new());
 
         fs::write(sidecar.path(), "one\ntwo\nthr").expect("write");
@@ -437,6 +446,28 @@ mod tests {
         assert_eq!(sidecar.lines(), ["three", "four"]);
         drop(sidecar);
         assert!(!dir.path().join("messages.jsonl").exists());
+    }
+
+    #[test]
+    fn a_sidecar_is_a_new_file_of_its_own_that_is_removed_with_it() {
+        let first = Sidecar::new().expect("a file");
+        let second = Sidecar::new().expect("a file");
+        let (one, two) = (first.path().to_path_buf(), second.path().to_path_buf());
+
+        assert_ne!(one, two);
+        assert_eq!(fs::metadata(&one).expect("made").len(), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&one).expect("made").permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+        }
+        // The helper adds to it as it does to a file it made itself.
+        let mut kept = OpenOptions::new().append(true).open(&one).expect("open");
+        kept.write_all(b"a\n").expect("write");
+        drop(first);
+        assert!(!one.exists());
+        assert!(two.exists());
     }
 
     /// Runs a failing `cargo check` under the helper's code and reads what

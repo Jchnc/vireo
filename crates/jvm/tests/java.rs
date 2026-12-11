@@ -395,6 +395,59 @@ fn a_program_that_waits_for_a_debugger_is_attached_to() {
 
 #[test]
 #[ignore = "needs a JDK"]
+fn a_program_that_connects_to_the_debugger_is_debugged_where_the_debugger_listens() {
+    use std::process::Command;
+
+    let Some(jdk) = jdk() else {
+        eprintln!("skipped: no JDK with a compiler");
+        return;
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let source = folder.path().join("Demo.java");
+    std::fs::write(&source, DEMO).expect("the source");
+    let classes = compile(&jdk, &source, &folder.path().join("out"));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a port")
+        .local_addr()
+        .expect("an address")
+        .port();
+    // The program is started a moment after the debugger waits for it, as a build tool does.
+    let java = jdk.java();
+    let starter = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        Command::new(java)
+            .arg(format!(
+                "-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=127.0.0.1:{port}"
+            ))
+            .arg("-cp")
+            .arg(&classes)
+            .arg("Demo")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("java runs")
+    });
+    let mut session = Session::start();
+    session.request("initialize", &json!({"adapterID": "java"}));
+    session.request(
+        "attach",
+        &json!({"hostName": "127.0.0.1", "port": port, "listen": true, "projectRoot": folder.path()}),
+    );
+    session.event("initialized");
+    session.request(
+        "setBreakpoints",
+        &json!({"source": {"path": source}, "breakpoints": [{"line": line_of("int result")}]}),
+    );
+    session.request("configurationDone", &json!({}));
+    let stopped = session.event("stopped");
+    assert_eq!(stopped["reason"], "breakpoint");
+    session.request("disconnect", &json!({"terminateDebuggee": true}));
+    let mut program = starter.join().expect("started");
+    let _ = program.wait();
+}
+
+#[test]
+#[ignore = "needs a JDK"]
 fn the_program_stops_at_its_first_line_when_asked_to() {
     let Some(jdk) = jdk() else {
         eprintln!("skipped: no JDK with a compiler");
