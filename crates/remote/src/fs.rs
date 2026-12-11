@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use vireo_fs::{DirEntry, FileKind, Fs, Metadata, PathChange};
 
 use crate::error::RemoteError;
@@ -33,6 +33,10 @@ pub(crate) const TEMPORARY_MARKER: &str = ".vireo-tmp-";
 /// Mode for files that did not exist before; the server's umask trims it.
 const NEW_FILE_MODE: u32 = 0o644;
 
+/// Largest file [`Fs::read`] returns whole. The host decides what a file holds, and one that
+/// never ends, such as a link to a device, would otherwise be read until memory runs out.
+pub const LARGEST_READ: u64 = 64 << 20;
+
 /// A remote host's files, presented as local-looking paths.
 ///
 /// Paths live under [`RemoteFs::root`], a virtual directory per host (see
@@ -50,6 +54,32 @@ pub struct RemoteFs {
 }
 
 impl RemoteFs {
+    /// The bytes of the file at `path`, unless it holds more than `limit`.
+    pub(crate) fn read_within(
+        &self,
+        path: &Path,
+        limit: u64,
+    ) -> BoxFuture<'static, io::Result<Vec<u8>>> {
+        self.start_at(path, |session, remote| {
+            with_sftp(session, true, move |sftp| {
+                let remote = remote.clone();
+                async move {
+                    let file = sftp.open(remote).await?;
+                    let mut bytes = Vec::new();
+                    file.take(limit + 1).read_to_end(&mut bytes).await?;
+                    if bytes.len() as u64 > limit {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "the file is too large to be read",
+                        )
+                        .into());
+                    }
+                    Ok(bytes)
+                }
+            })
+        })
+    }
+
     /// Files of the host `session` is connected to.
     pub fn new(session: Session) -> Self {
         let root = paths::root_for(&session.host().alias);
@@ -158,12 +188,7 @@ impl RemoteFs {
 
 impl Fs for RemoteFs {
     fn read(&self, path: &Path) -> BoxFuture<'static, io::Result<Vec<u8>>> {
-        self.start_at(path, |session, remote| {
-            with_sftp(session, true, move |sftp| {
-                let remote = remote.clone();
-                async move { Ok(sftp.read(remote).await?) }
-            })
-        })
+        self.read_within(path, LARGEST_READ)
     }
 
     fn write(&self, path: &Path, contents: Vec<u8>) -> BoxFuture<'static, io::Result<()>> {
