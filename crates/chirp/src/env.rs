@@ -29,6 +29,9 @@ pub const PRIVATE_FILE: &str = "http-client.private.env.json";
 /// The set whose variables every environment has.
 pub const SHARED: &str = "$shared";
 
+/// The most an environments file may hold: more is not a file of variables.
+pub const FILE_LIMIT: u64 = 4 << 20;
+
 /// The words that make a variable a secret, in lower case.
 const SECRET_WORDS: [&str; 10] = [
     "token",
@@ -179,11 +182,24 @@ impl Environments {
 
     /// Looks for the two files in `directory`, then in each folder above it up to `root`, and
     /// returns what the first that has either holds.
+    ///
+    /// Only a file that is a regular file is read, not a link: a project can commit a link under
+    /// either name to a file of the person's that is not the project's. The search climbs only
+    /// inside the folder `root`: a file that is outside it, or with no folder open, has its own
+    /// folder alone, because what is above is shared, such as `/tmp`, and other users write there.
     pub fn find_files(directory: &Path, root: Option<&Path>) -> Option<Files> {
+        let ceiling = root.filter(|root| directory.starts_with(root));
         let mut at = Some(directory);
         while let Some(folder) = at {
-            let read = |file: &str| std::fs::read_to_string(folder.join(file)).ok();
-            let (public, private) = (read(PUBLIC_FILE), read(PRIVATE_FILE));
+            let read =
+                |file: &str| vireo_fs::read_plain_string(&folder.join(file), FILE_LIMIT).ok();
+            // A folder of the project that is a link to another place is not the project's.
+            let ours = ceiling.is_none_or(|root| vireo_fs::is_inside(folder, root));
+            let (public, private) = if ours {
+                (read(PUBLIC_FILE), read(PRIVATE_FILE))
+            } else {
+                (None, None)
+            };
             if public.is_some() || private.is_some() {
                 return Some(Files {
                     folder: folder.to_path_buf(),
@@ -191,10 +207,9 @@ impl Environments {
                     private,
                 });
             }
-            at = if root.is_some_and(|root| root == folder) {
-                None
-            } else {
-                folder.parent()
+            at = match ceiling {
+                Some(ceiling) if ceiling != folder => folder.parent(),
+                _ => None,
             };
         }
         None
@@ -380,6 +395,48 @@ mod tests {
         // A root below the files stops the search.
         let none = Environments::find(&nested, Some(&dir.path().join("api")));
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_file_outside_the_folder_has_its_own_folder_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, nested) = (
+            dir.path().join("project"),
+            dir.path().join("project").join("a"),
+        );
+        std::fs::create_dir_all(&nested).unwrap();
+        // What is shared above a folder, as `/tmp` is, is not looked in.
+        std::fs::write(dir.path().join(PUBLIC_FILE), PUBLIC).unwrap();
+        assert!(Environments::find(&nested, Some(&project)).is_empty());
+        assert!(Environments::find(&nested, None).is_empty());
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(Environments::find(&outside, Some(&project)).is_empty());
+        std::fs::write(outside.join(PUBLIC_FILE), PUBLIC).unwrap();
+        assert_eq!(
+            Environments::find(&outside, Some(&project)).folder(),
+            Some(outside.as_path())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_is_a_link_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let elsewhere = dir.path().join("settings.json");
+        std::fs::write(&elsewhere, r#"{ "dev": { "token": "abc" } }"#).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, project.join(PUBLIC_FILE)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, project.join(PRIVATE_FILE)).unwrap();
+        assert!(Environments::find_files(&project, Some(&project)).is_none());
+
+        // A folder of the project that is a link to another folder is not the project's.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join(PUBLIC_FILE), PUBLIC).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("linked")).unwrap();
+        assert!(Environments::find_files(&project.join("linked"), Some(&project)).is_none());
     }
 
     #[test]

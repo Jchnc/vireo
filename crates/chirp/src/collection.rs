@@ -131,7 +131,7 @@ pub fn list(root: &Path) -> Vec<Collection> {
         if !is_http(&path) || !path.is_file() {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = read_text(&path) else {
             continue;
         };
         found.push(Collection::read(root, path, &text, Source::Saved));
@@ -173,6 +173,7 @@ pub fn path_of(root: &Path, collection: &str) -> PathBuf {
 /// When there is one of that name already, or the file cannot be written.
 pub fn create(root: &Path, name: &str) -> io::Result<PathBuf> {
     let path = path_of(root, name);
+    check_place(&path)?;
     std::fs::create_dir_all(root.join(FOLDER))?;
     std::fs::OpenOptions::new()
         .write(true)
@@ -212,16 +213,70 @@ pub fn save(root: &Path, collection: &str, title: &str, request: &Request) -> io
 /// When the file cannot be read or written.
 pub fn save_in(path: &Path, title: &str, request: &Request) -> io::Result<()> {
     if let Some(folder) = path.parent() {
+        check_place(path)?;
         std::fs::create_dir_all(folder)?;
     }
     let existing = read_or_empty(path)?;
     let block = request_text(Some(title), request);
-    std::fs::write(path, edit::replace_or_append(&existing, title, &block))
+    write_text(path, edit::replace_or_append(&existing, title, &block))
+}
+
+/// The most a file of requests that is read or written may hold.
+const FILE_LIMIT: u64 = 8 << 20;
+
+fn refused(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("The file {what}, so it is not read or changed"),
+    )
+}
+
+/// Fails when `path` is in the folder of the tool's own collections and that folder, or the one
+/// it is in, is a link to another place: a project can commit it so, and what is written there
+/// would leave the project.
+fn check_place(path: &Path) -> io::Result<()> {
+    let Some(folder) = path.parent().filter(|folder| folder.ends_with(FOLDER)) else {
+        return Ok(());
+    };
+    let is_odd = |folder: Option<&Path>| {
+        folder.is_some_and(|folder| {
+            std::fs::symlink_metadata(folder).is_ok() && !vireo_fs::is_plain_dir(folder)
+        })
+    };
+    if is_odd(Some(folder)) || is_odd(folder.parent()) {
+        return Err(refused("is in a folder that is a link"));
+    }
+    Ok(())
+}
+
+/// The text of the file of requests at `path`. A link is not followed to the file it names, which
+/// may be outside the project.
+fn read_text(path: &Path) -> io::Result<String> {
+    check_place(path)?;
+    // A file that is not there is told as such, which is not the same as one that is no file.
+    std::fs::symlink_metadata(path)?;
+    vireo_fs::read_plain_string(path, FILE_LIMIT).map_err(|error| match error.kind() {
+        io::ErrorKind::InvalidInput => refused("is a link or not a regular file"),
+        _ => error,
+    })
+}
+
+/// Writes `text` to the file of requests at `path`, which is made when it is not there. It is
+/// not written when it is a link: that would change the file it names, which may be outside the
+/// project.
+fn write_text(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
+    check_place(path)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err(refused("is a link or not a regular file")),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    std::fs::write(path, text)
 }
 
 /// The text of the file at `path`; none when it is not there.
 fn read_or_empty(path: &Path) -> io::Result<String> {
-    match std::fs::read_to_string(path) {
+    match read_text(path) {
         Ok(text) => Ok(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(error),
@@ -331,6 +386,66 @@ mod tests {
         assert_eq!(file_name("My API: v2/test"), "My API- v2-test");
         assert_eq!(file_name("  ..  "), "requests");
         assert_eq!(file_name("ok"), "ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_collection_that_is_a_link_is_not_listed_read_or_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let folder = root.join(FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.path().join("profile");
+        std::fs::write(&outside, "export A=1\n").unwrap();
+        let link = folder.join("Mine.http");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        assert_eq!(list(&root), []);
+        assert!(save(&root, "Mine", "ping", &request("http://x/ping")).is_err());
+        assert!(save_in(&link, "ping", &request("http://x/ping")).is_err());
+        let one = At::title("ping");
+        assert!(remove(&link, one).is_err());
+        assert!(rename(&link, one, "pong").is_err());
+        assert!(duplicate(&link, one).is_err());
+        assert!(replace(&link, one, None, &request("http://x")).is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "export A=1\n");
+
+        // Nor is a request moved into it.
+        let plain = save(&root, "Plain", "ping", &request("http://x/ping")).unwrap();
+        assert!(move_to(&plain, one, &link).is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "export A=1\n");
+        assert_eq!(urls_of(&plain), ["http://x/ping"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_of_the_collections_that_is_a_link_is_not_written_into() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join(".vireo")).unwrap();
+
+        assert!(save(&root, "A", "ping", &request("http://x/ping")).is_err());
+        assert!(create(&root, "A").is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+
+        // A folder that holds the requests and is a link itself is no better.
+        std::fs::remove_file(root.join(".vireo")).unwrap();
+        std::fs::create_dir_all(root.join(".vireo")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join(FOLDER)).unwrap();
+        assert!(save(&root, "A", "ping", &request("http://x/ping")).is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    fn urls_of(path: &Path) -> Vec<String> {
+        parse(&std::fs::read_to_string(path).unwrap())
+            .entries
+            .iter()
+            .map(|entry| entry.request.url.clone())
+            .collect()
     }
 
     #[test]
