@@ -26,6 +26,7 @@ Release notes on GitHub come from the section of the version in this file.
 - The website and source links an extension’s page in the gallery shows are kept only when they are web addresses (`http` or `https`). A registry could list any address, which a click handed to whatever program the system has for its kind.
 - An extension can no longer make Vireo hold or do without bound. A table that holds the same table many times over is counted once for each place that holds it when it becomes JSON, with a limit of 500 000 values; one extension may have 8 requests in flight, of the 16 for all; calls to other extensions that wait to run stop at 1 000 or 16 MiB of arguments; a chart has up to 32 series; diagnostics stop at 2 000 files, 50 000 items and 64 collections; a long container name in a result is cut short; a closed page gives its widget numbers back for the next ones; and the text of a view that closes many inline marks is read in linear time. Each limit is listed with the others in the extension reference.
 - Uninstalling an extension deletes what it stored with `vireo.storage` as well as its folder, and the confirmation says so. What it kept stayed behind, where an extension installed later under the same id could read it.
+- A tab of an extension’s page closes when the extension is switched off or removed, and a web page that had the network closes when the extension no longer asks for it. The tab stayed open with its web page running, with what had been taken away.
 
 ## [1.4.1] - 2026-12-09
 

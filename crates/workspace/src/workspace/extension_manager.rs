@@ -161,7 +161,7 @@ impl Workspace {
         self.refresh_providers(cx);
         // Scripts that start now read which folders are open without waiting for an event.
         self.publish_to_extensions(cx);
-        self.extension_views_changed(changes, cx);
+        self.extension_views_changed(changes, window, cx);
         self.drop_stale_extension_state(cx);
         self.push_extension_settings(cx);
         if changes.settings {

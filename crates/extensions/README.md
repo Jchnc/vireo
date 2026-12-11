@@ -449,7 +449,7 @@ The extension starts when a session of its debugger begins (`onDebug:<type>`). I
 | `files:outside-project` | `vireo.workspace` reading, and with `files:write` changing, files outside the open folders |
 | `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]`; `[[language_servers]]`; `[[debuggers]]` that start an adapter |
 | `files:write` | `vireo.workspace.write_file`, `create_dir`, `rename`, `delete` and `apply_edit`: changing files in the open folders |
-| `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed |
+| `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed. A tab of a page closes when its extension is switched off or removed, and so does a web page that had the network when the extension no longer lists `network` after it was changed |
 
 `Manifest::permissions` and `Permission::describe` give the list and a sentence for each, for the screen that asks before an extension is installed.
 
