@@ -199,12 +199,14 @@ impl UriMap {
     /// Rewrites the URIs in a message that is about to be sent to the
     /// server.
     pub fn to_remote(&self, message: &mut Value) {
-        rewrite(message, &self.local, &self.remote);
+        rewrite(message, &self.local, &self.remote, false);
     }
 
-    /// Rewrites the URIs in a message the server sent.
+    /// Rewrites the URIs in a message the server sent. A file URI of it that does not end up
+    /// under this machine's view of the server's files, whatever way it is spelled, is made one
+    /// that names no file: the server may not name a file of this machine.
     pub fn to_local(&self, message: &mut Value) {
-        rewrite(message, &self.remote, &self.local);
+        rewrite(message, &self.remote, &self.local, true);
     }
 }
 
@@ -228,28 +230,73 @@ fn replace_prefix(uri: &str, from: &str, to: &str) -> Option<String> {
     (uri == folder(from)).then(|| folder(to).to_owned())
 }
 
-fn rewrite(value: &mut Value, from: &str, to: &str) {
+/// What stands in place of the URI of a file that the server may not name.
+const UNMAPPED: &str = "vireo-unmapped:";
+
+/// The URI `uri` of a message from the server, as it is to be passed on: `None` for what is no
+/// file URI, which is left as it is, else the one under `to` that it names, or one that names
+/// nothing.
+///
+/// A file URI has many spellings of one file: the scheme in any case, no `//`, `localhost` for
+/// the host. All of them are read as the file of the machine the server runs on, and so are
+/// mapped; a URI that names a host is a share of another machine, and is not mapped.
+fn confined(uri: &str, from: &str, to: &str) -> Option<String> {
+    let scheme = uri
+        .get(..5)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("file:"))?;
+    let rest = &uri[scheme.len()..];
+    let path = match rest.strip_prefix("//") {
+        Some(after) => {
+            let (authority, path) = after.split_at(after.find('/').unwrap_or(after.len()));
+            (authority.is_empty() || authority.eq_ignore_ascii_case("localhost")).then_some(path)
+        }
+        None => Some(rest),
+    };
+    let mapped = path
+        .filter(|path| path.starts_with('/'))
+        .and_then(|path| replace_prefix(&format!("file://{path}"), from, to));
+    Some(mapped.unwrap_or_else(|| unmapped(uri)))
+}
+
+/// The URI that stands for the file URI `uri` that is not to be followed, which is as it was
+/// written, in a form that is a URI whatever that was.
+fn unmapped(uri: &str) -> String {
+    let mut out = String::from(UNMAPPED);
+    push_encoded(&mut out, uri);
+    out
+}
+
+/// `uri` as it is to be passed on, when that is not as it is.
+fn pass_on(uri: &str, from: &str, to: &str, confine: bool) -> Option<String> {
+    if confine {
+        confined(uri, from, to)
+    } else {
+        replace_prefix(uri, from, to)
+    }
+}
+
+fn rewrite(value: &mut Value, from: &str, to: &str, confine: bool) {
     match value {
         Value::Array(items) => {
             for item in items {
-                rewrite(item, from, to);
+                rewrite(item, from, to, confine);
             }
         }
         Value::Object(fields) => {
             for (name, field) in fields.iter_mut() {
                 match field {
                     Value::String(text) if URI_FIELDS.contains(&name.as_str()) => {
-                        if let Some(replaced) = replace_prefix(text, from, to) {
+                        if let Some(replaced) = pass_on(text, from, to, confine) {
                             *text = replaced;
                         }
                     }
                     Value::Object(files) if name == EDIT_CHANGES => {
-                        rewrite_keys(files, from, to);
+                        rewrite_keys(files, from, to, confine);
                         for edits in files.values_mut() {
-                            rewrite(edits, from, to);
+                            rewrite(edits, from, to, confine);
                         }
                     }
-                    other => rewrite(other, from, to),
+                    other => rewrite(other, from, to, confine),
                 }
             }
         }
@@ -259,10 +306,10 @@ fn rewrite(value: &mut Value, from: &str, to: &str) {
 
 /// Renames the entries of a workspace edit's `changes`, which are keyed by
 /// the URI of the file.
-fn rewrite_keys(files: &mut Map<String, Value>, from: &str, to: &str) {
+fn rewrite_keys(files: &mut Map<String, Value>, from: &str, to: &str, confine: bool) {
     let renamed: Vec<(String, String)> = files
         .keys()
-        .filter_map(|key| Some((key.clone(), replace_prefix(key, from, to)?)))
+        .filter_map(|key| Some((key.clone(), pass_on(key, from, to, confine)?)))
         .collect();
     for (old, new) in renamed {
         if let Some(edits) = files.remove(&old) {
@@ -356,6 +403,81 @@ mod tests {
     }
 
     #[test]
+    fn every_spelling_of_a_file_of_the_server_is_a_file_under_the_folder() {
+        for spelled in [
+            "file:///x.rs",
+            "FILE:///x.rs",
+            "File:///x.rs",
+            "file:/x.rs",
+            "file://localhost/x.rs",
+            "file://LOCALHOST/x.rs",
+        ] {
+            let mut message = json!({"result": [{"uri": spelled, "range": {}}]});
+            map().to_local(&mut message);
+            assert_eq!(
+                message["result"][0]["uri"], "file://vireo-ssh/box/x.rs",
+                "{spelled}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_the_server_names_outside_its_own_machine_names_nothing() {
+        for spelled in [
+            "file://evil/share/x.rs",
+            "FILE://evil/share/x.rs",
+            "file://[::1]/x.rs",
+            "file:x.rs",
+            "file://",
+            "file:",
+        ] {
+            let mut message = json!({"result": [{"targetUri": spelled}]});
+            map().to_local(&mut message);
+            let uri = message["result"][0]["targetUri"].as_str().expect("text");
+            assert!(uri.starts_with(UNMAPPED), "{spelled}: {uri}");
+            let parsed = Uri::from_str(uri).expect("still a uri");
+            assert_eq!(path_from_uri(&parsed), None, "{spelled}");
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_workspace_edit_cannot_lead_off_the_machine_of_the_server() {
+        let mut message = json!({"params": {"edit": {
+            "changes": {
+                "FILE:///x.rs": [{"newText": "a"}],
+                "file://evil/share/y.rs": [{"newText": "b"}],
+            },
+            "documentChanges": [{"textDocument": {"uri": "file://evil/share/z.rs"}}],
+        }}});
+        map().to_local(&mut message);
+        let edit = &message["params"]["edit"];
+        let keys: Vec<&String> = edit["changes"].as_object().expect("files").keys().collect();
+        assert_eq!(keys.len(), 2);
+        assert!(edit["changes"].get("file://vireo-ssh/box/x.rs").is_some());
+        assert!(keys.iter().any(|key| key.starts_with(UNMAPPED)));
+        assert!(
+            edit["documentChanges"][0]["textDocument"]["uri"]
+                .as_str()
+                .is_some_and(|uri| uri.starts_with(UNMAPPED))
+        );
+    }
+
+    #[test]
+    fn what_is_not_a_file_is_left_as_it_is() {
+        let mut message = json!({"result": [
+            {"target": "https://example.com/FILE:///x"},
+            {"uri": "untitled:Untitled-1"},
+            {"uri": "vscode-notebook-cell:/x"},
+        ]});
+        map().to_local(&mut message);
+        assert_eq!(
+            message["result"][0]["target"],
+            "https://example.com/FILE:///x"
+        );
+        assert_eq!(message["result"][1]["uri"], "untitled:Untitled-1");
+        assert_eq!(message["result"][2]["uri"], "vscode-notebook-cell:/x");
+    }
+    #[test]
     fn text_is_never_rewritten() {
         let text = "let url = \"file:///home/me/a.rs\";";
         let mut message = json!({"params": {
@@ -379,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn a_map_of_a_folder_leaves_files_outside_it_alone() {
+    fn a_map_of_a_folder_lets_no_file_outside_it_through() {
         let map = UriMap::from_prefixes("file://vireo-ssh/box/work", "file:///home/me/proj");
         let mut message = json!([
             {"uri": "file:///home/me/proj/a.rs"},
@@ -389,7 +511,12 @@ mod tests {
         map.to_local(&mut message);
         assert_eq!(message[0]["uri"], "file://vireo-ssh/box/work/a.rs");
         assert_eq!(message[1]["uri"], "file://vireo-ssh/box/work");
-        assert_eq!(message[2]["uri"], "file:///home/me/proj2/b.rs");
+        // A file of the machine that is not under the folder is not a file of this one.
+        assert!(
+            message[2]["uri"]
+                .as_str()
+                .is_some_and(|uri| uri.starts_with(UNMAPPED))
+        );
     }
 
     #[test]
