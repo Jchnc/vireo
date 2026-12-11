@@ -21,6 +21,7 @@ Release notes on GitHub come from the section of the version in this file.
 - Formatting a crafted file no longer holds a formatter thread for minutes or grows to gigabytes: a Less statement with hundreds of thousands of parentheses, a JSON list with a very large `printWidth`, and Less nested a hundred deep are handled in proportion to their size, and a result far longer than its text is refused.
 - A task of `.vireo/tasks.json` can no longer run in a folder outside the project: a `cwd` that leaves the project (`..`, an absolute path, or a path of another machine) leaves the task out with a notification, so a folder that was trusted does not lend its trust to the rest of the disk.
 - The starter `tasks.json` is no longer written through a link that leads to a file that is not there yet, and a manifest that is a link to a device or a pipe, or is far longer than any manifest, is no longer read to find tasks.
+- The paths a program on a remote host prints in its output (a compiler's messages, for example) stay under that host's folder when they are made into links, however many `..` they hold.
 
 ## [1.4.1] - 2026-12-09
 
