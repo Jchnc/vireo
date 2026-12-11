@@ -78,8 +78,14 @@ impl CookieJar {
             match key.to_ascii_lowercase().as_str() {
                 "domain" if !text.is_empty() => {
                     let domain = text.trim_start_matches('.').to_ascii_lowercase();
-                    // A server can only set cookies for itself and for the domains above it.
-                    if domain_matches(&host, &domain) {
+                    // A server can only set cookies for itself and for the domains above it,
+                    // and not for a domain that is shared by many sites, or for part of an
+                    // address: such a cookie would go to every host below it.
+                    if is_shared_domain(&domain) || is_address(&host) {
+                        if domain != host {
+                            return;
+                        }
+                    } else if domain_matches(&host, &domain) {
                         cookie.domain = domain;
                         cookie.host_only = false;
                     } else {
@@ -95,6 +101,22 @@ impl CookieJar {
         }
         if let Some(seconds) = max_age {
             cookie.expires = Some(now.saturating_add(seconds));
+        }
+        let secure_origin = url.scheme() == "https" || is_loopback(&host);
+        // What is said over a connection that anyone can change does not make a cookie that is
+        // for secure connections only, and does not replace or shadow one that is.
+        if !secure_origin
+            && (cookie.secure
+                || self.cookies.iter().any(|held| {
+                    held.secure
+                        && held.name == cookie.name
+                        && (domain_matches(&cookie.domain, &held.domain)
+                            || domain_matches(&held.domain, &cookie.domain))
+                        && (path_matches(&cookie.path, &held.path)
+                            || path_matches(&held.path, &cookie.path))
+                }))
+        {
+            return;
         }
         self.cookies.retain(|held| {
             !(held.name == cookie.name && held.domain == cookie.domain && held.path == cookie.path)
@@ -162,6 +184,56 @@ fn domain_matches(host: &str, domain: &str) -> bool {
         || host
             .strip_suffix(domain)
             .is_some_and(|before| before.ends_with('.'))
+}
+
+/// Domains below which unrelated sites live, that no site may set a cookie for. Every domain of
+/// one label is one (`com`, `uk`); of the longer ones those that are most used are named. A full
+/// list of public suffixes is not bundled, so a site that is not named here can still set a
+/// cookie for such a domain.
+const SHARED_DOMAINS: [&str; 24] = [
+    "co.uk",
+    "org.uk",
+    "ac.uk",
+    "gov.uk",
+    "com.au",
+    "net.au",
+    "org.au",
+    "co.jp",
+    "ne.jp",
+    "or.jp",
+    "co.nz",
+    "co.in",
+    "co.za",
+    "com.br",
+    "com.cn",
+    "com.mx",
+    "com.tr",
+    "com.ar",
+    "github.io",
+    "gitlab.io",
+    "herokuapp.com",
+    "vercel.app",
+    "netlify.app",
+    "pages.dev",
+];
+
+/// Whether `domain` is one that unrelated sites share, see [`SHARED_DOMAINS`].
+fn is_shared_domain(domain: &str) -> bool {
+    !domain.contains('.') || SHARED_DOMAINS.contains(&domain)
+}
+
+/// Whether `host` is an IP address, which has no domain above it.
+fn is_address(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>().is_ok() || host.trim_matches(['[', ']']).contains(':')
+}
+
+/// Whether `host` is this machine, which counts as secure whatever the scheme says.
+fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 fn path_matches(request: &str, cookie: &str) -> bool {
@@ -279,6 +351,61 @@ mod tests {
             Some("s=1")
         );
         assert_eq!(jar.header_at(&url("http://a.test/"), 1), None);
+    }
+
+    #[test]
+    fn a_site_cannot_set_a_cookie_for_a_domain_that_many_sites_share() {
+        let mut jar = CookieJar::default();
+        for (from, header) in [
+            ("http://attacker.com/", "sid=x; Domain=com; Path=/api"),
+            ("http://attacker.co.uk/", "sid=x; Domain=co.uk"),
+            ("http://me.github.io/", "sid=x; Domain=github.io"),
+            ("http://10.0.0.7/", "sid=x; Domain=0.0.7"),
+            ("http://127.0.0.1/", "sid=x; Domain=0.0.1"),
+            ("http://[::1]/", "sid=x; Domain=1"),
+        ] {
+            jar.store_at(&url(from), header, 0);
+        }
+        assert_eq!(jar.cookies(), []);
+        assert_eq!(jar.header_at(&url("http://victim.com/api/x"), 1), None);
+
+        // A site still sets cookies for itself and for the domain above it, and an address
+        // for itself.
+        jar.store_at(&url("http://www.a.test/"), "a=1; Domain=a.test", 0);
+        assert_eq!(
+            jar.header_at(&url("http://b.a.test/"), 1).as_deref(),
+            Some("a=1")
+        );
+        jar.store_at(&url("http://10.0.0.7/"), "ip=1; Domain=10.0.0.7", 0);
+        assert_eq!(
+            jar.header_at(&url("http://10.0.0.7/"), 1).as_deref(),
+            Some("ip=1")
+        );
+    }
+
+    #[test]
+    fn a_plain_http_response_leaves_the_secure_cookies_alone() {
+        let mut jar = CookieJar::default();
+        jar.store_at(&url("https://a.test/"), "sid=real; Secure", 0);
+        // It does not replace it, nor sit beside it under a longer path, nor claim to be secure.
+        jar.store_at(&url("http://a.test/"), "sid=fixed", 0);
+        jar.store_at(&url("http://a.test/"), "sid=fixed; Path=/app", 0);
+        jar.store_at(&url("http://a.test/"), "other=1; Secure", 0);
+        assert_eq!(
+            jar.header_at(&url("https://a.test/app/x"), 1).as_deref(),
+            Some("sid=real")
+        );
+        assert_eq!(jar.cookies().len(), 1);
+        // The same answer over https replaces it, and a plain cookie is set over http as it was.
+        jar.store_at(&url("https://a.test/"), "sid=new; Secure", 0);
+        jar.store_at(&url("http://a.test/"), "plain=1", 0);
+        assert_eq!(
+            jar.header_at(&url("https://a.test/"), 1).as_deref(),
+            Some("sid=new; plain=1")
+        );
+        // This machine counts as secure whatever the scheme says.
+        jar.store_at(&url("http://localhost:3000/"), "dev=1; Secure", 0);
+        assert!(jar.cookies().iter().any(|cookie| cookie.name == "dev"));
     }
 
     #[test]
