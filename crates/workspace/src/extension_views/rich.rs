@@ -5,7 +5,7 @@
 //! when the tree arrives. A pane is drawn by the same code as the lines of the view's own list,
 //! so a row, a button or a section means the same inside a split as outside one.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use vireo_extensions::{
 };
 use vireo_markdown::Document;
 use vireo_ui::gpui::assets::IconName;
-use vireo_ui::gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use vireo_ui::gpui::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use vireo_ui::gpui::prelude::FluentBuilder as _;
 use vireo_ui::gpui::{
     AnyElement, App, Context, Div, FontWeight, ImageFormat, InteractiveElement as _, IntoElement,
@@ -23,14 +23,15 @@ use vireo_ui::gpui::{
     div, img, px, relative,
 };
 use vireo_ui::list::{TabItem, TabShape};
+use vireo_ui::toast::Toast;
 use vireo_ui::zoom::{self, zoomed};
 use vireo_ui::{Edge, Press, ResizeHandle, Shortcut, follow_pointer, scrolled};
 
 use super::draw::{pill, tone_color};
 use super::lines::pane_key;
 use super::view::ExtensionView;
-use crate::extensions::{self, OpenExtensionFile, RunExtensionCommand};
-use crate::markdown_preview::{Ctx, render_block, render_code};
+use crate::extensions::{self, OpenExtensionFile, RunExtensionCommand, Runnable};
+use crate::markdown_preview::{Ctx, contained_file, render_block, render_code};
 
 /// How far the contents of a form are held to, at a zoom of one.
 const FORM_WIDTH: f32 = 520.0;
@@ -651,7 +652,7 @@ impl ExtensionView {
         });
         let on_hover: vireo_ui::OnLinkHover = Rc::new(|_, _, _| {});
         let base = self.base_dir();
-        let ctx = Ctx::new(cx, base, on_link, on_hover);
+        let ctx = Ctx::new(cx, base, on_link, on_hover).confined();
         render_document(&document, &ctx, &markdown.id, cx)
     }
 
@@ -684,11 +685,11 @@ impl ExtensionView {
         let source = match &image.source {
             ImageSource::Extension(file) => self
                 .extension_dir(cx)
-                .and_then(|dir| inside(&dir, file))
+                .and_then(|dir| contained_file(&dir, file))
                 .map(vireo_ui::gpui::ImageSource::from),
             ImageSource::Project(file) => self
                 .base_dir()
-                .and_then(|dir| inside(&dir, file))
+                .and_then(|dir| contained_file(&dir, file))
                 .map(vireo_ui::gpui::ImageSource::from),
             ImageSource::Svg(text) => Some(
                 self.picture(&image.id, ImageFormat::Svg, text.as_bytes())
@@ -763,8 +764,10 @@ impl ExtensionView {
         self.project.clone()
     }
 
-    /// Follows a link of a text: a command runs, a web address opens in the browser, and a path
-    /// opens in a tab; the script's own function hears anything else.
+    /// Follows a link of a text. The script's own function hears it when the text has one, since
+    /// the text can come from anyone and the function is how the script decides. Without one, a
+    /// command runs if it is the extension's own, or one of Vireo's that its permissions allow, a
+    /// web address opens in the browser, and a path opens in a tab.
     pub(super) fn follow_link(
         &mut self,
         url: &str,
@@ -772,22 +775,18 @@ impl ExtensionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(command) = url.strip_prefix("command:") {
-            let run = RunExtensionCommand {
-                id: command.to_owned(),
-                path: None,
-            };
-            window.dispatch_action(Box::new(run), cx);
+        if let Some(handler) = handler {
+            self.run(handler, ViewValue::Text(url.to_owned()), cx);
+        } else if let Some(command) = url.strip_prefix("command:") {
+            self.follow_command_link(command, window, cx);
         } else if url.starts_with("http://")
             || url.starts_with("https://")
             || url.starts_with("mailto:")
         {
             vireo_ui::link::open(url, cx);
-        } else if let Some(handler) = handler {
-            self.run(handler, ViewValue::Text(url.to_owned()), cx);
         } else if let Some(path) = self
             .base_dir()
-            .and_then(|dir| inside(&dir, url.split('#').next().unwrap_or(url)))
+            .and_then(|dir| contained_file(&dir, url.split('#').next().unwrap_or(url)))
         {
             let open = OpenExtensionFile {
                 path: path.display().to_string(),
@@ -795,14 +794,29 @@ impl ExtensionView {
             window.dispatch_action(Box::new(open), cx);
         }
     }
-}
 
-/// The file `relative` names in `dir`, if it is a file that stays inside it once links are
-/// followed.
-fn inside(dir: &Path, relative: &str) -> Option<PathBuf> {
-    let root = std::fs::canonicalize(dir).ok()?;
-    let path = std::fs::canonicalize(dir.join(relative)).ok()?;
-    (path.starts_with(&root) && path.is_file()).then_some(path)
+    /// Runs the command of a `command:` link, which only the extension of the view can name.
+    fn follow_command_link(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self
+            .extension
+            .clone()
+            .or_else(|| extensions::view_decl(self.id, cx).map(|decl| decl.extension.clone()));
+        let runnable = match owner {
+            Some(owner) => extensions::runnable(&owner, command, true, cx),
+            None => Err("This view does not belong to an extension.".to_owned()),
+        };
+        match runnable {
+            Ok(runnable) => {
+                let id = match runnable {
+                    Runnable::Extension(id) => id,
+                    Runnable::Builtin(builtin) => builtin.id.to_owned(),
+                };
+                let run = RunExtensionCommand { id, path: None };
+                window.dispatch_action(Box::new(run), cx);
+            }
+            Err(message) => window.push_notification(Toast::error(message), cx),
+        }
+    }
 }
 
 /// A document of markdown drawn as the preview draws it.
@@ -869,19 +883,6 @@ impl Fills for Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_file_inside_its_folder_is_found() {
-        let outer = tempfile::tempdir().expect("folder");
-        let dir = outer.path().join("ext");
-        std::fs::create_dir_all(dir.join("assets")).expect("assets");
-        std::fs::write(dir.join("assets/logo.png"), b"x").expect("file");
-        std::fs::write(outer.path().join("secret.txt"), b"x").expect("file");
-        assert!(inside(&dir, "assets/logo.png").is_some());
-        assert!(inside(&dir, "assets").is_none(), "a folder is no image");
-        assert!(inside(&dir, "missing.png").is_none());
-        assert!(inside(&dir, "../secret.txt").is_none());
-    }
 
     #[test]
     fn the_lines_of_each_pane_are_numbered_apart() {

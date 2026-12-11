@@ -13,6 +13,8 @@ Release notes on GitHub come from the section of the version in this file.
 - `vireo.workspace.open` of an extension opens only files inside the open folders, as `read_file` reads only there, unless the extension lists `files:outside-project`. Before, any path opened, and the extension could read its text through `vireo.editor.text`.
 - The file functions of extensions refuse the device forms that Windows hands to its network redirector, `\\.\UNC\host\share` and `\\?\GLOBALROOT\Device\Mup\host\share`, as they refuse `\\host\share`: before anything looks at the path, so before Windows connects to the host.
 - An extension runs the commands of Vireo only by their id or their title in the list of commands of the extension reference, not by any palette entry, and a command that starts programs (tasks, tests, Git, terminals, debugging) or saves files needs `process` or `files:write`, as the same work does through the API. Before, any palette command could be run by name, including ones that change what Vireo trusts.
+- The markdown of an extension's views and pages, and the README an extension shows in the gallery, show images and open files only from the extension's own folder. A path that is absolute, climbs out with `..` or names a network share is ignored, where it could open any file or make Windows connect to the host it names; a README of an extension that is not installed has no folder, so none of its paths open.
+- A view that sets `on_link` hears every link of its markdown, with no `command:` or web link followed first, so it can vet what it renders. Without one, a `command:` link runs only a command of the extension that owns the view, or a command of Vireo that extensions may run.
 
 ## [1.4.1] - 2026-12-09
 

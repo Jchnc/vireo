@@ -1813,7 +1813,7 @@ ui.markdown{ content = "# Notes\n\nSee [the guide](docs/guide.md) or [run it](co
 ui.markdown("A paragraph with a [link](https://example.com).")
 ```
 
-Markdown as the markdown preview draws it: headings, lists, tables, task lists, quotes and alerts, code blocks with their colors, images that are files of the project. A link to a web address opens in the browser, `command:<id>` runs a command of the extension or of Vireo, and a path opens that file of the project in a tab. Any other link, or all of them when you would rather decide, goes to `on_link = function(url) end`.
+Markdown as the markdown preview draws it: headings, lists, tables, task lists, quotes and alerts, code blocks with their colors, images that are files of the project. A link to a web address opens in the browser, `command:<id>` runs a command of the extension or of Vireo, and a path opens that file of the project in a tab. With `on_link = function(url) end` set, every link goes to that function and Vireo follows none itself; without it, any link that Vireo does not follow is ignored. A `command:` link can run only a command of the extension that owns the view, or a command of Vireo that the extension may run.
 
 #### ui.code
 

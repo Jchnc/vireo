@@ -320,7 +320,7 @@ type TableProps = {
 type MarkdownProps = {
 	key: (string | number)?,
 	content: string,
-	--- Hears the links that Vireo does not follow itself.
+	--- Hears every link; when set, Vireo follows none itself.
 	on_link: ((url: string) -> ())?,
 }
 

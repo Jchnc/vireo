@@ -13,7 +13,7 @@ pub(crate) mod toggle;
 
 use std::cell::Cell;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -422,6 +422,37 @@ fn local_image(base: &Path, url: &str) -> Option<PathBuf> {
     (!target.is_empty()).then(|| base.join(percent_decode(target)))
 }
 
+/// The file `relative` names in `dir`, if it is a file that stays inside it once links are
+/// followed. `relative` is judged by its spelling first: one that is rooted, names a drive or a
+/// share, or climbs out with `..` is refused before the disk is asked, because asking about a
+/// share on another machine connects to it. An empty `dir` holds nothing.
+pub(crate) fn contained_file(dir: &Path, relative: &str) -> Option<PathBuf> {
+    let stays = Path::new(relative)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    if !stays || dir.as_os_str().is_empty() {
+        return None;
+    }
+    let root = std::fs::canonicalize(dir).ok()?;
+    let path = std::fs::canonicalize(root.join(relative)).ok()?;
+    (path.starts_with(&root) && path.is_file()).then_some(path)
+}
+
+/// The file the image `url` names in a document an extension wrote: a path of `dir` that stays
+/// inside it, with its escapes undone. Unlike a document of the project, it names no file by an
+/// absolute path or a `file:` address, since the extension does not hold the right to read there.
+fn confined_image(dir: &Path, url: &str) -> Option<PathBuf> {
+    let url = url.split(['#', '?']).next().unwrap_or(url);
+    if url.starts_with("file:")
+        || url.starts_with("//")
+        || url.contains("://")
+        || url.starts_with("data:")
+    {
+        return None;
+    }
+    contained_file(dir, &percent_decode(url))
+}
+
 /// Everything rendering needs, gathered once per frame.
 pub(crate) struct Ctx {
     pub(crate) theme: Theme,
@@ -431,6 +462,8 @@ pub(crate) struct Ctx {
     pub(crate) link: Hsla,
     selection: Hsla,
     base_dir: Option<PathBuf>,
+    /// Whether the document is an extension's, whose images may only be files of `base_dir`.
+    confined: bool,
     alert_colors: [(&'static str, Hsla); 5],
     /// Reading order of the next piece of text, for selection.
     order: Cell<u64>,
@@ -457,6 +490,7 @@ impl Ctx {
             link: to_hsla(colors.accent),
             selection: to_hsla(colors.selection),
             base_dir,
+            confined: false,
             alert_colors: [
                 ("note", to_hsla(colors.info)),
                 ("tip", to_hsla(colors.success)),
@@ -469,6 +503,12 @@ impl Ctx {
             on_link,
             on_hover,
         }
+    }
+
+    /// The document is an extension's: its images are files of `base_dir` and no others.
+    pub(crate) fn confined(mut self) -> Self {
+        self.confined = true;
+        self
     }
 
     fn next_order(&self) -> u64 {
@@ -801,11 +841,14 @@ pub(crate) fn render_block(block: &Block, ctx: &Ctx, id: &str, cx: &App) -> AnyE
                         .into_any_element()
                 }
             };
-            match ctx
-                .base_dir
-                .as_deref()
-                .and_then(|dir| local_image(dir, url))
-            {
+            let image = ctx.base_dir.as_deref().and_then(|dir| {
+                if ctx.confined {
+                    confined_image(dir, url)
+                } else {
+                    local_image(dir, url)
+                }
+            });
+            match image {
                 // A file that is gone, or not an image, shows its description.
                 Some(path) => img(path)
                     .max_w_full()
@@ -1232,6 +1275,51 @@ mod tests {
     fn link_targets_are_decoded() {
         assert_eq!(percent_decode("my%20notes.md"), "my notes.md");
         assert_eq!(percent_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn only_a_file_inside_its_folder_is_found() {
+        let outer = tempfile::tempdir().expect("folder");
+        let dir = outer.path().join("ext");
+        std::fs::create_dir_all(dir.join("assets")).expect("assets");
+        std::fs::write(dir.join("assets/logo.png"), b"x").expect("file");
+        std::fs::write(outer.path().join("secret.txt"), b"x").expect("file");
+        assert!(contained_file(&dir, "assets/logo.png").is_some());
+        assert!(contained_file(&dir, "./assets/logo.png").is_some());
+        assert!(
+            contained_file(&dir, "assets").is_none(),
+            "a folder is no file"
+        );
+        assert!(contained_file(&dir, "missing.png").is_none());
+        assert!(contained_file(&dir, "../secret.txt").is_none());
+        let secret = outer.path().join("secret.txt");
+        assert!(contained_file(&dir, &secret.to_string_lossy()).is_none());
+        assert!(contained_file(Path::new(""), "assets/logo.png").is_none());
+    }
+
+    #[test]
+    fn a_share_is_never_asked_about() {
+        let dir = tempfile::tempdir().expect("folder");
+        assert!(contained_file(dir.path(), "//host/share/logo.png").is_none());
+        assert!(contained_file(dir.path(), r"\\host\share\logo.png").is_none());
+    }
+
+    #[test]
+    fn an_image_of_an_extension_stays_in_its_folder() {
+        let outer = tempfile::tempdir().expect("folder");
+        let dir = outer.path().join("ext");
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::fs::write(dir.join("my logo.png"), b"x").expect("file");
+        std::fs::write(outer.path().join("secret.png"), b"x").expect("file");
+        assert!(confined_image(&dir, "my%20logo.png?raw=1#top").is_some());
+        assert!(confined_image(&dir, "../secret.png").is_none());
+        assert!(confined_image(&dir, "%2e%2e/secret.png").is_none());
+        assert!(confined_image(&dir, "file:///secret.png").is_none());
+        assert!(confined_image(&dir, "//host/share/a.png").is_none());
+        assert!(confined_image(&dir, "https://example.com/a.png").is_none());
+        assert!(confined_image(&dir, "data:image/png;base64,AAAA").is_none());
+        let secret = outer.path().join("secret.png");
+        assert!(confined_image(&dir, &secret.to_string_lossy()).is_none());
     }
 
     #[test]
