@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::settings::document::Document;
-use crate::settings::layers::folder_settings_path;
+use crate::settings::layers::{LINKED, folder_settings_path, is_linked, read_folder_file};
 use crate::settings::settings_path;
 
 /// Which of the two settings files a view edits: the user's, or the open
@@ -38,7 +38,11 @@ impl Target {
 
     /// The file's text, when there is a file.
     pub(super) fn read(self, folder: Option<&Path>) -> Option<String> {
-        std::fs::read_to_string(self.path(folder)?).ok()
+        let path = self.path(folder)?;
+        match self {
+            Self::User => std::fs::read_to_string(path).ok(),
+            Self::Folder => read_folder_file(&path),
+        }
     }
 }
 
@@ -132,10 +136,14 @@ impl FileState {
         if unchanged {
             return None;
         }
-        let result = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, &text));
+        let result = if target == Target::Folder && is_linked(path) {
+            Err(LINKED.to_owned())
+        } else {
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(path, &text))
+                .map_err(|err| err.to_string())
+        };
         match result {
             Ok(()) => {
                 self.write_failure = None;
@@ -143,7 +151,7 @@ impl FileState {
                 Some(text)
             }
             Err(err) => {
-                self.write_failure = Some(err.to_string());
+                self.write_failure = Some(err);
                 None
             }
         }

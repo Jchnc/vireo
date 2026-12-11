@@ -301,13 +301,11 @@ pub(crate) fn folder_seed(root: &Path) -> String {
 /// The accent the folder `root` has: what its own settings file says, else `fallback`, which is
 /// what the user's settings say. For lists of folders that are not open, such as the recent ones.
 pub(crate) fn of_folder(root: &Path, fallback: &str) -> Option<Accent> {
-    let own = std::fs::read_to_string(layers::folder_settings_path(root))
-        .ok()
-        .and_then(|text| {
-            let analysis = layers::analyze(&text, Origin::Folder);
-            let value = analysis.layer.get(SETTING)?;
-            value.as_str().map(str::to_owned)
-        });
+    let own = layers::read_folder_file(&layers::folder_settings_path(root)).and_then(|text| {
+        let analysis = layers::analyze(&text, Origin::Folder);
+        let value = analysis.layer.get(SETTING)?;
+        value.as_str().map(str::to_owned)
+    });
     Setting::parse(own.as_deref().unwrap_or(fallback)).resolve(|| Some(folder_seed(root)))
 }
 
