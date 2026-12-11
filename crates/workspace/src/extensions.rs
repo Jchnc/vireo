@@ -390,7 +390,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
 /// is registered and what runs at startup is started. `reread` reads the files of themes again.
 fn apply(reread: bool, cx: &mut App) {
     let mut contributed = std::mem::take(&mut cx.global_mut::<Extensions>().contributed);
-    let (list, servers_before, debuggers_before) = {
+    let (list, refused, servers_before, debuggers_before) = {
         let state = cx.global_mut::<Extensions>();
         let list: Vec<Extension> = state
             .entries
@@ -398,8 +398,15 @@ fn apply(reread: bool, cx: &mut App) {
             .filter(|entry| entry.enabled)
             .filter_map(|entry| entry.extension().cloned())
             .collect();
+        // What an extension declares under another one's name is not registered anywhere.
+        let (list, refused) = vireo_extensions::settle_claims(&list);
         let debuggers_before = debuggers_of(&state.list);
-        (list, std::mem::take(&mut state.servers), debuggers_before)
+        (
+            list,
+            refused,
+            std::mem::take(&mut state.servers),
+            debuggers_before,
+        )
     };
     let applied = contribute(&list, &mut contributed, reread, cx);
     // What extensions add to windows goes with them: key bindings, the settings page, status bar
@@ -475,6 +482,10 @@ fn apply(reread: bool, cx: &mut App) {
     state.list = list;
     state.contributed = contributed;
     announce(changes, cx);
+    for claim in refused {
+        tracing::warn!(extension = claim.extension, "{}", claim.message);
+        record_failure(&claim.extension, &claim.message, cx);
+    }
 }
 
 /// The debuggers the extensions of `list` declare.
@@ -1424,6 +1435,19 @@ fn editor_decls(list: &[Extension]) -> Vec<EditorDecl> {
             })
         })
         .collect()
+}
+
+/// The extension that a page or a view `id` belongs to: the one that is switched on and whose
+/// id, followed by a dot, is the longest that `id` starts with.
+pub(crate) fn owner_of_id<'a>(id: &str, cx: &'a App) -> Option<&'a str> {
+    let extensions = cx.try_global::<Extensions>()?;
+    vireo_extensions::owner_of_id(
+        extensions
+            .list
+            .iter()
+            .map(|extension| extension.manifest.id.as_str()),
+        id,
+    )
 }
 
 /// The page `id`, if an extension that is switched on declares it.

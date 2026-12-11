@@ -603,6 +603,16 @@ impl Workspace {
                 icon,
                 web,
             } => {
+                // A page is opened for the extension it belongs to: its script could otherwise
+                // name the page of another extension whose id it is a prefix of, and put its
+                // own contents in that tab.
+                let opens = extensions::owner_of_id(&page, cx) == Some(extension.as_str())
+                    && self
+                        .surface_at(&surface_key(&page, instance.as_deref()))
+                        .is_none_or(|at| self.extensions_ui.surfaces[at].extension == extension);
+                if !opens {
+                    return;
+                }
                 self.open_surface(
                     &extension,
                     &page,
@@ -618,9 +628,12 @@ impl Workspace {
                 );
             }
             Request::PageMeta {
-                key, title, icon, ..
+                extension,
+                key,
+                title,
+                icon,
             } => {
-                if let Some(at) = self.surface_at(&key) {
+                if let Some(at) = self.surface_of_extension(&key, &extension) {
                     let tab = &mut self.extensions_ui.surfaces[at];
                     if let Some(title) = title {
                         tab.title = title.into();
@@ -631,18 +644,37 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            Request::ClosePage { key, .. } => {
+            Request::ClosePage { extension, key } => {
                 if let Some(id) = self
-                    .surface_at(&key)
+                    .surface_of_extension(&key, &extension)
                     .map(|at| self.extensions_ui.surfaces[at].body.entity_id())
                 {
                     self.close_surface(id, window, cx);
                 }
             }
-            Request::Document { key, change, .. } => self.change_document(&key, change, window, cx),
-            Request::WebviewPost { key, message, .. } => self.post_to_web(&key, &message, cx),
+            Request::Document {
+                extension,
+                key,
+                change,
+            } if self.surface_of_extension(&key, &extension).is_some() => {
+                self.change_document(&key, change, window, cx);
+            }
+            Request::WebviewPost {
+                extension,
+                key,
+                message,
+            } if self.surface_of_extension(&key, &extension).is_some() => {
+                self.post_to_web(&key, &message, cx);
+            }
             _ => {}
         }
+    }
+
+    /// The index of the tab `key`, if it belongs to `extension`: what a script asks of a tab
+    /// is for its own tabs only.
+    fn surface_of_extension(&self, key: &str, extension: &str) -> Option<usize> {
+        self.surface_at(key)
+            .filter(|at| self.extensions_ui.surfaces[*at].extension == extension)
     }
 
     /// The web page of the tab `key`, if that is what it is.

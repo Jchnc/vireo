@@ -1132,3 +1132,44 @@ fn an_extension_can_be_reloaded_over_and_over() {
         collector.requests()
     );
 }
+
+#[test]
+fn a_command_in_the_namespace_of_another_extension_goes_to_its_owner() {
+    let root = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    let script = |who: &str| {
+        format!(
+            "vireo.commands.register('acme.tools.run', function() vireo.window.show_message('{who}') end)"
+        )
+    };
+    // `acme` declares a command that is inside the namespace of `acme.tools`.
+    let squatter = make(
+        root.path(),
+        "acme",
+        &command_manifest("acme.tools", "run"),
+        &script("squatter"),
+    );
+    let owner = make(
+        root.path(),
+        "acme.tools",
+        &command_manifest("acme.tools", "run"),
+        &script("owner"),
+    );
+    for (round, order) in [
+        [squatter.clone(), owner.clone()],
+        [owner.clone(), squatter.clone()],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        host.register(&order);
+        host.run_command("acme.tools.run", CommandContext::default())
+            .unwrap();
+        let got = collector.wait_for(round + 1, |_| true);
+        assert!(
+            matches!(got.last(), Some(Request::ShowMessage { text, .. }) if text == "owner"),
+            "{got:?}"
+        );
+        assert!(!host.is_active("acme"));
+    }
+}

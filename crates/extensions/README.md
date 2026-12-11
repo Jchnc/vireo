@@ -114,6 +114,8 @@ args = ["--stdio"]
 
 `permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs), `files:write` (change files in the open folders) and `webview` (show web pages of its own in a tab). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
 
+The ids of commands, views, pages and the like belong to the extension whose id they start with. When one extension’s id is the start of another’s (`acme` and `acme.tools`), an id that starts with the longer one is the longer one’s, and the shorter extension’s claim to it is refused and shown with the extension. Two extensions that declare a debugger of the same type both lose it.
+
 Unknown keys are errors. Errors name the file and, when it can be found, the line. Paths use `/`, are relative and may not leave the extension folder (symlinks included).
 
 **`api`** is the major version of this reference. Vireo refuses an extension that names another one (`the extension needs api 2, but this Vireo supports api 1; update Vireo`). A minor part (`"1.2"`) is accepted and ignored; new functions are added to a version without breaking it.
