@@ -672,8 +672,10 @@ fn push_symbol(
         Some(Value::Object(range)) => span(range, &format!("{what}: `name_range`"))?,
         Some(_) => return Err(format!("{what}: `name_range` must be a range")),
     };
+    // Every child keeps a copy of its container's name, so it is the clipped one that they get.
+    let shown = short(&name);
     out.push(DocumentSymbol {
-        name: short(&name),
+        name: shown.clone(),
         kind,
         container: container.map(str::to_owned),
         name_span,
@@ -686,7 +688,7 @@ fn push_symbol(
             if out.len() >= MAX_ENTRIES {
                 break;
             }
-            push_symbol(child, Some(&name), depth + 1, out)?;
+            push_symbol(child, Some(&shown), depth + 1, out)?;
         }
     }
     Ok(())
@@ -1014,6 +1016,22 @@ mod tests {
             error.contains("location 1") && error.contains("from 1"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_long_container_name_is_clipped_in_its_children() {
+        let at = |line: u32| json!({ "line": line, "col": 1 });
+        let long = "n".repeat(MAX_LABEL_CHARS * 4);
+        let answer = json!([{
+            "name": long, "kind": "class", "from": at(1), "to": at(9),
+            "children": [{ "name": "a", "kind": "method", "from": at(2), "to": at(3) }]
+        }]);
+        let Provided::Symbols(found) = parse(ProviderKind::Symbols, &answer).unwrap() else {
+            panic!("not symbols");
+        };
+        let container = found[1].container.as_deref().unwrap();
+        assert_eq!(container.chars().count(), MAX_LABEL_CHARS);
+        assert_eq!(container, found[0].name);
     }
 
     #[test]

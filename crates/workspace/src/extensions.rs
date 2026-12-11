@@ -25,11 +25,11 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use serde_json::Value;
 use vireo_extensions::{
-    Activity, CommandContext, DebugEvent, DebuggerContribution, EditorSnapshot, Event, Extension,
-    Folder, FunctionCost, Host, MenuPlace, PREFERENCES_FILE, Preferences, Profile, ProviderInfo,
-    ProviderKind, ProviderRequest, Provision, Request, ServerContribution, Severity, Snippet,
-    SwitchedOff, Token, ToolAction, ViewEvent, ViewLocation, ViewState, ViewTool, ViewUpdate, When,
-    builtin_command, check, script_site,
+    Activity, BUILTIN_COMMANDS, BuiltinCommand, CommandContext, DebugEvent, DebuggerContribution,
+    EditorSnapshot, Event, Extension, Folder, FunctionCost, Host, MenuPlace, PREFERENCES_FILE,
+    Preferences, Profile, ProviderInfo, ProviderKind, ProviderRequest, Provision, Request,
+    ServerContribution, Severity, Snippet, SwitchedOff, Token, ToolAction, ViewEvent, ViewLocation,
+    ViewState, ViewTool, ViewUpdate, When, builtin_command, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
 use vireo_language::Contribution;
@@ -390,7 +390,7 @@ fn start(preferences: Preferences, entries: Vec<Entry>, cx: &mut App) {
 /// is registered and what runs at startup is started. `reread` reads the files of themes again.
 fn apply(reread: bool, cx: &mut App) {
     let mut contributed = std::mem::take(&mut cx.global_mut::<Extensions>().contributed);
-    let (list, servers_before, debuggers_before) = {
+    let (list, refused, servers_before, debuggers_before) = {
         let state = cx.global_mut::<Extensions>();
         let list: Vec<Extension> = state
             .entries
@@ -398,8 +398,15 @@ fn apply(reread: bool, cx: &mut App) {
             .filter(|entry| entry.enabled)
             .filter_map(|entry| entry.extension().cloned())
             .collect();
+        // What an extension declares under another one's name is not registered anywhere.
+        let (list, refused) = vireo_extensions::settle_claims(&list);
         let debuggers_before = debuggers_of(&state.list);
-        (list, std::mem::take(&mut state.servers), debuggers_before)
+        (
+            list,
+            refused,
+            std::mem::take(&mut state.servers),
+            debuggers_before,
+        )
     };
     let applied = contribute(&list, &mut contributed, reread, cx);
     // What extensions add to windows goes with them: key bindings, the settings page, status bar
@@ -475,6 +482,10 @@ fn apply(reread: bool, cx: &mut App) {
     state.list = list;
     state.contributed = contributed;
     announce(changes, cx);
+    for claim in refused {
+        tracing::warn!(extension = claim.extension, "{}", claim.message);
+        record_failure(&claim.extension, &claim.message, cx);
+    }
 }
 
 /// The debuggers the extensions of `list` declare.
@@ -959,6 +970,14 @@ pub(crate) fn remove(key: &str, cx: &mut App) {
     apply(false, cx);
 }
 
+/// Deletes what the extension `id` stored with `vireo.storage`, which goes with it when it is
+/// uninstalled.
+pub(crate) fn forget_data(id: &str, cx: &App) {
+    if let Some(state) = cx.try_global::<Extensions>() {
+        state.host.forget_storage(id);
+    }
+}
+
 /// Starts or stops developing a folder; whether the list of folders changed.
 pub(crate) fn set_develop_folder(folder: &Path, develop: bool, cx: &mut App) -> bool {
     let Some(state) = state_mut(cx) else {
@@ -1214,6 +1233,21 @@ pub(crate) fn end_develop(key: &str, cx: &mut App) -> Task<()> {
     reload(cx)
 }
 
+/// The keys of the folders under development that lie inside `root`.
+pub(crate) fn developed_inside(root: &Path, cx: &App) -> Vec<String> {
+    cx.try_global::<Extensions>()
+        .map(|state| develop_keys_inside(&state.entries, root))
+        .unwrap_or_default()
+}
+
+fn develop_keys_inside(entries: &[Entry], root: &Path) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| entry.origin == Origin::Develop && entry.dir.starts_with(root))
+        .map(key_of)
+        .collect()
+}
+
 /// Reloads the extension loaded from `folder`, as when one of its files is saved.
 fn reload_by_folder(folder: &Path, cx: &mut App) -> Task<()> {
     reload_extension(&folder.display().to_string(), cx)
@@ -1282,6 +1316,99 @@ pub(crate) fn run_command(id: &str, context: CommandContext, cx: &App) -> Result
         .host
         .run_command(id, context)
         .map_err(|err| err.to_string())
+}
+
+/// What a script, or a link in the text of one of its views, may run.
+pub(crate) enum Runnable {
+    /// A command, page or view of an extension, by its id.
+    Extension(String),
+    /// A command of Vireo's.
+    Builtin(&'static BuiltinCommand),
+}
+
+/// What `name` runs when the script of the extension `extension` names it
+/// (`vireo.commands.run`), or, when `own_only` is set, a link in the text of one of its views
+/// (`command:<id>`). A script may run any extension's command, which is how extensions work
+/// together, and a link only the extension's own, since the text of a link can come from anyone.
+/// Both may run the commands of Vireo that extensions are given, by id or by title, but one that
+/// runs programs or writes files only when the extension asked for what that takes; nothing else
+/// of the palette, such as trusting a folder, is theirs to run.
+pub(crate) fn runnable(
+    extension: &str,
+    name: &str,
+    own_only: bool,
+    cx: &App,
+) -> Result<Runnable, String> {
+    let (list, palette) = cx
+        .try_global::<Extensions>()
+        .map_or((&[][..], &[][..]), |state| {
+            (state.list.as_slice(), state.commands.as_slice())
+        });
+    runnable_among(list, palette, (extension, name), own_only)
+}
+
+/// [`runnable`] over the extensions that are switched on and the commands they put in the
+/// palette, as `(title, id)`.
+fn runnable_among(
+    list: &[Extension],
+    palette: &[(String, String)],
+    (extension, name): (&str, &str),
+    own_only: bool,
+) -> Result<Runnable, String> {
+    let requester = list.iter().find(|loaded| loaded.manifest.id == extension);
+    let declared = if own_only {
+        requester.is_some_and(|loaded| {
+            let manifest = &loaded.manifest;
+            manifest.commands.iter().any(|command| command.id == name)
+                || manifest.pages.iter().any(|page| page.id == name)
+                || manifest.views.iter().any(|view| view.id == name)
+        })
+    } else {
+        palette.iter().any(|(_, id)| id == name)
+    };
+    if declared {
+        return Ok(Runnable::Extension(name.to_owned()));
+    }
+    let Some(builtin) = BUILTIN_COMMANDS
+        .iter()
+        .find(|command| command.id == name || command.title == name)
+    else {
+        return Err(format!(
+            "There is no command called \u{201c}{name}\u{201d}."
+        ));
+    };
+    match builtin.permission() {
+        Some(permission)
+            if !requester.is_some_and(|loaded| loaded.manifest.has_permission(permission)) =>
+        {
+            Err(format!(
+                "\u{201c}{}\u{201d} needs the `{}` permission, which {} did not ask for.",
+                builtin.title,
+                permission.name(),
+                requester.map_or(extension, |loaded| loaded.manifest.name.as_str()),
+            ))
+        }
+        _ => Ok(Runnable::Builtin(builtin)),
+    }
+}
+
+/// Runs `command` for a lens or a row that `extension` drew. The arguments are the extension's
+/// own, so the command has to be one of its own: another extension would take them for what its
+/// own lenses sent.
+pub(crate) fn run_own_command(
+    extension: &str,
+    command: &str,
+    args: Option<Value>,
+    context: CommandContext,
+    cx: &App,
+) -> Result<(), String> {
+    match runnable(extension, command, true, cx)? {
+        Runnable::Extension(id) => run_command_with(&id, args, context, cx),
+        Runnable::Builtin(_) => Err(format!(
+            "“{command}” is not a command of {}.",
+            extension_name_of(extension, cx)
+        )),
+    }
 }
 
 /// The tasks the extensions that are switched on declare, for the project at `root`.
@@ -1367,6 +1494,19 @@ fn editor_decls(list: &[Extension]) -> Vec<EditorDecl> {
             })
         })
         .collect()
+}
+
+/// The extension that a page or a view `id` belongs to: the one that is switched on and whose
+/// id, followed by a dot, is the longest that `id` starts with.
+pub(crate) fn owner_of_id<'a>(id: &str, cx: &'a App) -> Option<&'a str> {
+    let extensions = cx.try_global::<Extensions>()?;
+    vireo_extensions::owner_of_id(
+        extensions
+            .list
+            .iter()
+            .map(|extension| extension.manifest.id.as_str()),
+        id,
+    )
 }
 
 /// The page `id`, if an extension that is switched on declares it.
@@ -1927,6 +2067,99 @@ mod tests {
         // Only what an extension is written in is checked.
         assert_eq!(found("README.md"), None);
         assert_eq!(extension_folder_of(&root.path().join("other.toml")), None);
+    }
+
+    fn loaded(id: &str, permissions: &str) -> Extension {
+        let source = format!(
+            "id = \"{id}\"
+name = \"Test\"
+version = \"1.0.0\"
+{permissions}
+             [[commands]]
+id = \"{id}.go\"
+title = \"Go\"
+"
+        );
+        Extension {
+            manifest: vireo_extensions::Manifest::parse(&source, Path::new("extension.toml"))
+                .expect("manifest"),
+            dir: PathBuf::new(),
+            snippets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_folders_under_development_inside_the_root_are_found() {
+        let entry = |dir: &str, origin| Entry {
+            dir: PathBuf::from(dir),
+            origin,
+            loaded: Err(String::new()),
+            enabled: true,
+        };
+        let entries = [
+            entry("/work/repo/ext", Origin::Develop),
+            entry("/work/repo", Origin::Develop),
+            entry("/work/repo/installed", Origin::Installed),
+            entry("/work/repository/ext", Origin::Develop),
+            entry("/other/ext", Origin::Develop),
+        ];
+        assert_eq!(
+            develop_keys_inside(&entries, Path::new("/work/repo")),
+            [
+                PathBuf::from("/work/repo/ext").display().to_string(),
+                PathBuf::from("/work/repo").display().to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_script_runs_only_what_it_is_given() {
+        let list = [
+            loaded("acme.bare", ""),
+            loaded("acme.busy", "permissions = [\"process\", \"files:write\"]"),
+        ];
+        let palette: Vec<(String, String)> = list
+            .iter()
+            .map(|e| (e.manifest.name.clone(), format!("{}.go", e.manifest.id)))
+            .collect();
+        let run = |who: &str, name: &str, own_only: bool| {
+            runnable_among(&list, &palette, (who, name), own_only)
+        };
+        let message = |who: &str, name: &str| run(who, name, false).err().unwrap_or_default();
+
+        assert!(matches!(
+            run("acme.bare", "acme.busy.go", false),
+            Ok(Runnable::Extension(id)) if id == "acme.busy.go"
+        ));
+        assert!(matches!(
+            run("acme.bare", "vireo.view.toggle-sidebar", false),
+            Ok(Runnable::Builtin(_))
+        ));
+        assert!(matches!(
+            run("acme.bare", "View: Toggle Sidebar", false),
+            Ok(Runnable::Builtin(_))
+        ));
+        // What starts programs or writes files needs the permission to.
+        for id in ["vireo.tasks.run", "vireo.git.push", "vireo.file.save-all"] {
+            assert!(message("acme.bare", id).contains("permission"), "{id}");
+            assert!(matches!(
+                run("acme.busy", id, false),
+                Ok(Runnable::Builtin(_))
+            ));
+        }
+        // The rest of the palette is not theirs, whatever it is called.
+        for name in ["Workspace: Trust This Folder", "workspace.trust", ""] {
+            assert!(
+                message("acme.busy", name).contains("no command called"),
+                "{name}"
+            );
+        }
+        // The text of a link or a lens is not written by the extension that owns the command.
+        assert!(run("acme.bare", "acme.busy.go", true).is_err());
+        assert!(matches!(
+            run("acme.bare", "acme.bare.go", true),
+            Ok(Runnable::Extension(_))
+        ));
     }
 
     fn update(view: &str, handled: u64) -> Request {

@@ -14,8 +14,18 @@ use super::Workspace;
 /// that holds the document, from the other folders that are open, and from the document's own.
 fn candidates(link: &PathLink, roots: &[PathBuf], document: Option<&Path>) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
+    let home = document.and_then(Path::parent);
     let mut push = |path: PathBuf| {
-        if !found.contains(&path) {
+        // Asking whether a file of another machine is there connects to it, and offers Windows
+        // credentials to whoever wrote its name in the text. Only the folders that are open, and
+        // the one the document is in, are allowed to be on one.
+        let abroad = vireo_fs::is_network_path(&path)
+            && !roots
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(home)
+                .any(|root| path.starts_with(root));
+        if !abroad && !found.contains(&path) {
             found.push(path);
         }
     };
@@ -140,6 +150,22 @@ mod tests {
         let tried = candidates(&link(absolute), &roots(), Some(Path::new("/work/a/m.rs")));
         assert_eq!(tried.len(), 1);
         assert!(tried[0].ends_with("y.rs"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_on_another_machine_is_not_looked_for_unless_the_folder_is_there() {
+        for share in [
+            r"\\host\share\x.rs",
+            r"//host/share/x.rs",
+            r"\\.\UNC\host\share\x.rs",
+        ] {
+            let tried = candidates(&link(share), &roots(), Some(Path::new("C:/work/a/m.rs")));
+            assert!(tried.is_empty(), "{share}: {tried:?}");
+        }
+        let roots = [PathBuf::from(r"\\host\share\proj")];
+        let tried = candidates(&link("x.rs"), &roots, None);
+        assert_eq!(tried, [PathBuf::from(r"\\host\share\proj\x.rs")]);
     }
 
     #[test]

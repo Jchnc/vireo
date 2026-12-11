@@ -12,7 +12,7 @@ Everything in the first group is declared in the manifest and needs no script.
 | --- | --- | --- |
 | a color theme, an icon theme | `[[themes]]`, `[[icon_themes]]` | none |
 | a language: file types, comments, brackets, colors, folds, outline | `[[languages]]` with a WebAssembly grammar and queries | none |
-| snippets, a language server, a task | `[[snippets]]`, `[[language_servers]]`, `[[tasks]]` | none |
+| snippets, a language server, a task | `[[snippets]]`, `[[language_servers]]`, `[[tasks]]` | none; `process` for the server and the task |
 | commands, key bindings, menu items, status bar items, settings | `[[commands]]`, `[[keybindings]]`, `[[menus]]`, `[[status_items]]`, `[[settings]]` | to run them |
 | a view in the sidebar or the panel | `[[views]]` | to describe it |
 | a page in an editor tab, or the editor of a file type | `[[pages]]`, `[[editors]]` | to describe it |

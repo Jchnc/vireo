@@ -636,4 +636,4 @@ vireo.commands.register("acme.dart-debug.vm-info", function()
 end)
 ```
 
-To debug another language, change the program, the arguments and the attributes. A debugger that runs a program needs `process`; one that reaches an adapter that runs already (`address = "127.0.0.1:4711"`) needs none. See [Debuggers](../../crates/extensions/README.md#debuggers) and [Debugging](../../crates/extensions/README.md#debugging).
+To debug another language, change the program, the arguments and the attributes. A debugger that runs a program needs `process`; one that reaches an adapter that runs already (`address = "127.0.0.1:4711"`) needs none, unless the adapter is on another computer, which needs `network`. See [Debuggers](../../crates/extensions/README.md#debuggers) and [Debugging](../../crates/extensions/README.md#debugging).

@@ -12,6 +12,7 @@ mod build_grammar;
 mod builtin;
 mod builtin_extensions;
 mod check;
+mod claims;
 pub mod cli;
 mod contributions;
 mod debuggers;
@@ -43,6 +44,7 @@ pub use builtin_extensions::{
     BUILTIN_EXTENSIONS, BuiltinExtension, SwitchedOff, builtin_extension, builtin_of_language,
 };
 pub use check::{Finding, README_FILE, Report, Severity, check};
+pub use claims::{Refused, owner_of_id, settle_claims};
 pub use contributions::{
     API_VERSION, Condition, KeybindingContribution, MenuContribution, MenuPlace, Permission,
     SettingContribution, SettingKind, StatusItemContribution, When,

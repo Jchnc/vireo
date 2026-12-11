@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use futures::executor::block_on;
 use vireo_fs::Fs;
 
 use super::Env;
@@ -60,9 +61,10 @@ impl Access {
             if has_parent_dir(&full) {
                 return Err(format!("{path} leaves the folder it starts in"));
             }
+            Self::keep_in_remote_folder(path, folder, &full)?;
             return Ok((Arc::clone(&folder.fs), full));
         }
-        if is_network(&full) && !self.lexically_inside_local(&full) {
+        if vireo_fs::is_network_path(&full) && !self.lexically_inside_local(&full) {
             return Err(format!(
                 "{path} is a network path outside the open folders; extensions cannot reach it"
             ));
@@ -78,9 +80,10 @@ impl Access {
         let full = normalized(&self.absolute(path)?)
             .ok_or_else(|| format!("{path} goes above the root of its drive"))?;
         if let Some(folder) = self.remote_folder(&full) {
+            Self::keep_in_remote_folder(path, folder, &full)?;
             return Ok((Arc::clone(&folder.fs), full));
         }
-        if is_network(&full) && !self.lexically_inside_local(&full) {
+        if vireo_fs::is_network_path(&full) && !self.lexically_inside_local(&full) {
             return Err(format!(
                 "{path} is a network path outside the open folders; extensions cannot reach it"
             ));
@@ -102,6 +105,29 @@ impl Access {
             .rev()
             .fold(base, |path, name| path.join(name));
         self.admit(path, resolved)
+    }
+
+    /// Refuses a path of a folder on another machine that a link in it leads out of the folder
+    /// by, whatever the extension may reach on this computer, since a folder of another machine
+    /// is reached only inside it. The machine resolves the links, as there is no disk here to
+    /// look at: the closest part of the path that exists is resolved there and has to lie in the
+    /// folder, which is resolved the same way. A file system that cannot say where a path leads
+    /// gets no path past this.
+    fn keep_in_remote_folder(path: &str, folder: &Folder, full: &Path) -> Result<(), String> {
+        let outside = || format!("{path} leaves the folder it starts in");
+        let unchecked = |error: std::io::Error| format!("{path} could not be checked: {error}");
+        let root = block_on(folder.fs.canonicalize(&folder.root)).map_err(unchecked)?;
+        let mut existing = full;
+        loop {
+            match block_on(folder.fs.canonicalize(existing)) {
+                Ok(resolved) if resolved.starts_with(&root) => return Ok(()),
+                Ok(_) => return Err(outside()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    existing = existing.parent().ok_or_else(outside)?;
+                }
+                Err(error) => return Err(unchecked(error)),
+            }
+        }
     }
 
     /// Whether the open folders, or the permission, allow the local path `full`.
@@ -177,30 +203,9 @@ fn normalized(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Whether `path` names a share on another machine (`\\host\share`). Such a path is refused
-/// before anything looks at it: on Windows even resolving one connects to the host and offers
-/// it the user's credentials.
-pub(super) fn is_network(path: &Path) -> bool {
-    use std::path::Prefix;
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn a_share_on_another_machine_is_a_network_path() {
-        assert!(is_network(Path::new(r"\\host\share\file.txt")));
-        assert!(is_network(Path::new(r"\\?\UNC\host\share\file.txt")));
-        assert!(!is_network(Path::new(r"C:\project\file.txt")));
-        assert!(!is_network(Path::new(r"\\?\C:\project\file.txt")));
-    }
 
     #[cfg(windows)]
     #[test]
@@ -209,10 +214,16 @@ mod tests {
             folders: Vec::new(),
             anywhere: true,
         };
-        let refused = access.resolve(r"\\vireo-qa-unreachable\share\secret.txt");
-        assert!(refused.is_err_and(|error| error.contains("network path")));
-        let refused = access.resolve_new(r"\\vireo-qa-unreachable\share\new.txt");
-        assert!(refused.is_err_and(|error| error.contains("network path")));
+        for path in [
+            r"\\vireo-qa-unreachable\share\secret.txt",
+            r"\\.\UNC\vireo-qa-unreachable\share\secret.txt",
+            r"\\?\GLOBALROOT\Device\Mup\vireo-qa-unreachable\share\secret.txt",
+        ] {
+            let refused = access.resolve(path);
+            assert!(refused.is_err_and(|error| error.contains("network path")));
+            let refused = access.resolve_new(path);
+            assert!(refused.is_err_and(|error| error.contains("network path")));
+        }
     }
 
     #[cfg(windows)]

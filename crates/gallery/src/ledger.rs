@@ -144,6 +144,9 @@ pub struct Record {
     /// The version kept in the store that an update replaced, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
+    /// How that version was vouched for, which a rollback puts back with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_vouched: Option<Vouched>,
 }
 
 /// The records of the installed extensions, by id.
@@ -222,6 +225,7 @@ mod tests {
             registry: "https://example.org/index.json".to_owned(),
             vouched,
             previous: None,
+            previous_vouched: None,
         }
     }
 

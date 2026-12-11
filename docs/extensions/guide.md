@@ -164,7 +164,7 @@ permissions = ["network"]
 | Permission | Allows |
 | --- | --- |
 | `network` | `vireo.http`; web pages may load web addresses |
-| `process` | `vireo.process`, `vireo.terminals`, `vireo.tasks`, `[[tasks]]` and `[[debuggers]]` that start a program |
+| `process` | `vireo.process`, `vireo.terminals`, `vireo.tasks`, `[[tasks]]`, `[[language_servers]]` and `[[debuggers]]` that start a program |
 | `files:write` | changing files in the open folders: `write_file`, `create_dir`, `rename`, `delete`, `apply_edit` |
 | `files:outside-project` | reading, and with `files:write` changing, files outside the open folders |
 | `webview` | web pages of the extension's own |
@@ -196,7 +196,7 @@ The numbers are in [Limits](../../crates/extensions/README.md#limits) and [The p
 ## The development loop
 
 1. Run **Extensions: New Extension…** (or `vireo ext new acme.hello --template command`) to start from a template, or **Extensions: Develop Extension from Folder…** to load a folder you have. The extension runs from where it is, appears under *In development* in the Extensions view and is remembered until you choose *Stop Developing*.
-2. Save any of its files. Vireo waits a moment for the saves to settle and reloads the extension: scripts start over, themes, languages and file associations are read again. A folder in development runs as soon as it loads, so a mistake in the main chunk shows without running a command.
+2. Save any of its files. Vireo waits a moment for the saves to settle and reloads the extension: scripts start over, themes, languages and file associations are read again. A folder in development runs as soon as it loads, so a mistake in the main chunk shows without running a command. A folder in development inside a project stops when Vireo no longer trusts the project, and stays stopped until you add it as a folder in development again.
 3. A mistake is reported with its file and line in a notification (with a *Go to Line* button), in the Problems panel and as an underline in the open file. Fix it, save, and they go away.
 4. A web page of the extension has developer tools for an extension in development: *Extensions: Open Developer Tools of the Web Page*.
 
@@ -265,4 +265,4 @@ Extension ids that are those of a built-in extension are refused, since the choi
 
 ## How people manage extensions
 
-Each extension in the Extensions view has buttons to disable, reload and open its folder, and a menu with *Uninstall…*. Everything applies at once and is remembered, with no restart: the key bindings, menu items, status bar items, settings, marks and decorations of an extension that is switched off go with it. Clicking a row opens the extension's page: its README, what it contributes, its permissions and what it has cost so far. A name that is easy to find and a README that says what the extension does in its first lines are the best documentation you can ship.
+Each extension in the Extensions view has buttons to disable, reload and open its folder, and a menu with *Uninstall…*, which deletes the extension's folder and what it stored. Everything applies at once and is remembered, with no restart: the key bindings, menu items, status bar items, settings, marks and decorations of an extension that is switched off go with it. Clicking a row opens the extension's page: its README, what it contributes, its permissions and what it has cost so far. A name that is easy to find and a README that says what the extension does in its first lines are the best documentation you can ship.

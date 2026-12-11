@@ -22,6 +22,10 @@ pub(super) struct EditRequest {
     pub title: Option<String>,
     pub preview: bool,
     pub files: Vec<FileEdits>,
+    /// The extension that asked. A file on this computer is changed only while it is, with its
+    /// links followed, inside an open folder, unless the extension may reach outside them; an
+    /// edit nobody asked for by name, such as an action of a language server, stays inside.
+    pub extension: Option<String>,
     /// Files already left out, with the reason, which the person is told of with the rest.
     pub skipped: Vec<(PathBuf, String)>,
     /// Who hears how it went; none when nobody waits for it.
@@ -46,6 +50,24 @@ struct Change {
 }
 
 impl Workspace {
+    /// The open folders that the files of an edit by `extension` have to stay in; none when it
+    /// may reach outside them.
+    fn edit_bounds(&self, extension: Option<&str>, cx: &Context<Self>) -> Option<Vec<PathBuf>> {
+        let outside = extension.is_some_and(|extension| {
+            extensions::permits(
+                extension,
+                vireo_extensions::Permission::FilesOutsideProject,
+                cx,
+            )
+        });
+        (!outside).then(|| {
+            self.projects
+                .iter()
+                .map(|project| project.root.clone())
+                .collect()
+        })
+    }
+
     /// Plans the edit, asks the person when it was asked to, and applies it.
     pub(super) fn apply_extension_edits(
         &mut self,
@@ -57,10 +79,12 @@ impl Workspace {
             title,
             preview,
             files,
+            extension,
             skipped,
             token,
         } = request;
         let mut skipped = skipped;
+        let roots = self.edit_bounds(extension.as_deref(), cx);
         let mut open: Vec<(
             PathBuf,
             Vec<vireo_extensions::TextEdit>,
@@ -80,6 +104,16 @@ impl Workspace {
                 }
                 None => {
                     let fs = self.remote_fs(&path).unwrap_or_else(vireo_fs::local);
+                    // The path was checked when the extension asked, and a link may have been
+                    // put in its way since: it is read only where it leads inside a folder.
+                    if let Some(reason) = roots
+                        .as_deref()
+                        .filter(|_| fs.is_local())
+                        .and_then(|roots| outside_of(&path, roots))
+                    {
+                        skipped.push((path, reason));
+                        continue;
+                    }
                     closed.push((path, file.edits, fs));
                 }
             }
@@ -124,29 +158,29 @@ impl Workspace {
                     }
                 }
                 changes.sort_by(|a, b| a.path.cmp(&b.path));
-                this.confirm_and_apply(changes, skipped, preview, title, token, window, cx);
+                this.confirm_and_apply(
+                    changes,
+                    (skipped, roots),
+                    (preview, title, token),
+                    window,
+                    cx,
+                );
             });
         })
         .detach();
     }
 
     /// Shows the preview when it was asked for, then applies the changes.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the planned edit and the way to answer it"
-    )]
     fn confirm_and_apply(
         &mut self,
         changes: Vec<Change>,
-        skipped: Vec<(PathBuf, String)>,
-        preview: bool,
-        title: Option<String>,
-        token: Option<Token>,
+        (skipped, confine): (Vec<(PathBuf, String)>, Option<Vec<PathBuf>>),
+        (preview, title, token): (bool, Option<String>, Option<Token>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if changes.is_empty() || !preview {
-            Self::write_changes(changes, skipped, token, window, cx);
+            Self::write_changes(changes, skipped, confine.as_deref(), token, window, cx);
             return;
         }
         let roots: Vec<PathBuf> = self
@@ -179,7 +213,7 @@ impl Workspace {
             let accepted = asked.await;
             let _ = this.update_in(cx, |_, window, cx| {
                 if accepted {
-                    Self::write_changes(changes, skipped, token, window, cx);
+                    Self::write_changes(changes, skipped, confine.as_deref(), token, window, cx);
                 } else if let Some(token) = token {
                     extensions::answer(&token, Ok(Value::Null), cx);
                 }
@@ -193,6 +227,7 @@ impl Workspace {
     fn write_changes(
         changes: Vec<Change>,
         mut skipped: Vec<(PathBuf, String)>,
+        confine: Option<&[PathBuf]>,
         token: Option<Token>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -211,6 +246,14 @@ impl Workspace {
                     }
                 }
                 Target::Closed(fs) => {
+                    // The person may have taken a while to answer: look again.
+                    if let Some(reason) = confine
+                        .filter(|_| fs.is_local())
+                        .and_then(|roots| outside_of(&change.path, roots))
+                    {
+                        skipped.push((change.path, reason));
+                        continue;
+                    }
                     let text =
                         edit_plan::apply(&change.text.unwrap_or_default(), &change.plan.edits);
                     writes.push((change.path, fs, text));
@@ -239,6 +282,19 @@ impl Workspace {
 }
 
 /// What the script is told: how many files changed, and which were left out and why.
+/// Why the file `path` on this computer may not be changed, when it does not lie inside one of
+/// `roots` once every link in it is followed.
+fn outside_of(path: &Path, roots: &[PathBuf]) -> Option<String> {
+    let Ok(found) = std::fs::canonicalize(path) else {
+        return Some("it could not be looked at".to_owned());
+    };
+    let inside = roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|root| found.starts_with(root));
+    (!inside).then(|| "it is outside the open folders".to_owned())
+}
+
 fn outcome(applied: usize, skipped: &[(PathBuf, String)]) -> Value {
     json!({
         "applied": applied,
@@ -283,6 +339,32 @@ mod tests {
             names_of(Path::new("/elsewhere/x.txt"), &roots).1,
             Path::new("/elsewhere").display().to_string()
         );
+    }
+
+    #[test]
+    fn a_file_is_changed_only_where_it_lies_in_an_open_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let (inside, outside) = (folder.path().join("a.txt"), other.path().join("b.txt"));
+        std::fs::write(&inside, "a").unwrap();
+        std::fs::write(&outside, "b").unwrap();
+        let roots = [folder.path().to_owned()];
+        assert_eq!(outside_of(&inside, &roots), None);
+        assert!(outside_of(&outside, &roots).is_some());
+        assert!(outside_of(&folder.path().join("missing.txt"), &roots).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_an_open_folder_does_not_lead_out_of_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let target = other.path().join("profile");
+        std::fs::write(&target, "x").unwrap();
+        let link = folder.path().join("profile");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let roots = [folder.path().to_owned()];
+        assert!(outside_of(&link, &roots).is_some());
     }
 
     #[test]

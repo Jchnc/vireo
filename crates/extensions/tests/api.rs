@@ -89,7 +89,7 @@ fn await_turns_callbacks_into_straight_line_code() {
             end)
             "#,
         ),
-        "",
+        "permissions = [\"clipboard:read\"]\n",
     );
     run(&host);
 
@@ -119,6 +119,26 @@ fn await_turns_callbacks_into_straight_line_code() {
 }
 
 #[test]
+fn the_clipboard_can_be_read_only_with_its_permission() {
+    let probe = command(
+        "
+        vireo.window.show_message(`{vireo.clipboard.read ~= nil}|{vireo.clipboard.write ~= nil}`)
+        ",
+    );
+    let (host, collector, _root) = start(&probe, "");
+    run(&host);
+    assert_eq!(collector.wait_messages(1), ["false|true"]);
+
+    let (host, collector, _root) = start(
+        &probe,
+        "permissions = [\"clipboard:read\"]
+",
+    );
+    run(&host);
+    assert_eq!(collector.wait_messages(1), ["true|true"]);
+}
+
+#[test]
 fn a_dismissed_question_gives_nil_and_a_failure_gives_an_error() {
     let (host, collector, _root) = start(
         &command(
@@ -127,7 +147,7 @@ fn a_dismissed_question_gives_nil_and_a_failure_gives_an_error() {
             vireo.clipboard.read(function(text, err) vireo.window.show_message(`{text}/{err}`) end)
             "#,
         ),
-        "",
+        "permissions = [\"clipboard:read\"]\n",
     );
     run(&host);
     let questions = collector.wait_for(2, is_question);
@@ -673,6 +693,42 @@ fn files_are_read_inside_the_project_unless_the_extension_may_leave_it() {
         assert!(got.contains(&expected.to_owned()), "{got:?}");
         assert!(got.contains(&"found 2".to_owned()), "{got:?}");
         assert!(got.contains(&"folders 1".to_owned()), "{got:?}");
+    }
+}
+
+#[test]
+fn opening_a_file_reaches_only_what_reading_reaches() {
+    let project = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    fs::write(project.path().join("notes.txt"), "inside").unwrap();
+    fs::write(outside.path().join("secret.txt"), "outside").unwrap();
+    let secret = outside.path().join("secret.txt").display().to_string();
+    let script = command(&format!(
+        r#"
+        vireo.workspace.open("notes.txt")
+        for _, path in {{ [==[{secret}]==], "../secret.txt" }} do
+            local ok = pcall(vireo.workspace.open, path)
+            vireo.window.show_message(`opened {{ok}}`)
+        end
+        "#
+    ));
+    for (permissions, expected) in [
+        ("", "opened false"),
+        ("permissions = [\"files:outside-project\"]\n", "opened true"),
+    ] {
+        let (host, collector, _root) = start(&script, permissions);
+        host.set_folders(vec![Folder::local(project.path())]);
+        run(&host);
+        let messages = collector.wait_messages(2);
+        assert_eq!(messages[0], expected, "{permissions}");
+        let opened = collector.wait_for(1, |request| matches!(request, Request::OpenFile(_)));
+        assert!(matches!(&opened[0], Request::OpenFile(path) if path.ends_with("notes.txt")));
+        let reached = collector
+            .requests()
+            .iter()
+            .filter(|request| matches!(request, Request::OpenFile(path) if path.ends_with("secret.txt")))
+            .count();
+        assert_eq!(reached > 0, expected == "opened true", "{permissions}");
     }
 }
 

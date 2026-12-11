@@ -198,7 +198,7 @@
       "description": "A debug adapter the extension adds. Configurations name it by its `type`, as the `adapter`\nof an entry of launch.json.",
       "properties": {
         "address": {
-          "description": "Where an adapter that runs already listens, as `host:port`. Nothing is started.",
+          "description": "Where an adapter that runs already listens, as `host:port`. Nothing is started. An adapter on\nanother computer than this one needs the `network` permission.",
           "type": "string"
         },
         "args": {
@@ -588,7 +588,7 @@
         },
         {
           "const": "process",
-          "description": "`process`: Run programs on this computer: in terminals, in tasks and as debug adapters."
+          "description": "`process`: Run programs on this computer: in terminals, in tasks, as language servers and as debug adapters."
         },
         {
           "const": "files:write",
@@ -597,6 +597,10 @@
         {
           "const": "webview",
           "description": "`webview`: Show web pages of its own in a tab."
+        },
+        {
+          "const": "clipboard:read",
+          "description": "`clipboard:read`: Read what you have copied to the clipboard."
         }
       ]
     },
@@ -629,7 +633,7 @@
     },
     "ServerContribution": {
       "additionalProperties": false,
-      "description": "A language server the extension asks Vireo to run.",
+      "description": "A language server the extension asks Vireo to run. It starts a program, so the extension needs\nthe `process` permission.",
       "properties": {
         "args": {
           "default": [],

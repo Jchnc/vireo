@@ -246,8 +246,15 @@ impl Gallery {
                     .as_ref()
                     .map(|r| r.registry.clone())
                     .unwrap_or_default(),
-                vouched: record.map_or(Vouched::Unsigned, |record| record.vouched),
+                // The version that comes back is vouched for as it was when it was installed.
+                vouched: record.as_ref().map_or(Vouched::Unsigned, |record| {
+                    record
+                        .previous_vouched
+                        .clone()
+                        .unwrap_or_else(|| record.vouched.clone())
+                }),
                 previous: Some(extension.manifest.version.clone()),
+                previous_vouched: record.map(|record| record.vouched),
             },
         );
         self.store.save(&ledger)?;
@@ -346,6 +353,10 @@ impl Candidate {
             prepared.commit()?
         };
         let mut ledger = store.ledger();
+        let previous_vouched = ledger
+            .get(&id)
+            .filter(|record| Some(&record.version) == before.as_ref())
+            .map(|record| record.vouched.clone());
         ledger.set(
             &id,
             Record {
@@ -353,6 +364,7 @@ impl Candidate {
                 registry,
                 vouched: Vouched::from(&trust),
                 previous: before,
+                previous_vouched,
             },
         );
         if let Err(error) = store.save(&ledger) {
@@ -631,6 +643,43 @@ pub(crate) mod tests {
 
         let forward = fixture.gallery.rollback(&rolled).expect("rolls forward");
         assert_eq!(forward.manifest.version, "1.1.0");
+    }
+
+    #[test]
+    fn a_rollback_puts_back_how_the_old_version_was_vouched_for() {
+        let fixture = Fixture::new();
+        fixture.publish("1.0.0", "", false);
+        fixture
+            .prepare("1.0.0")
+            .expect("prepares")
+            .commit()
+            .expect("commits");
+        fixture.publish("1.1.0", "", true);
+        let updated = fixture
+            .prepare("1.1.0")
+            .expect("prepares")
+            .commit()
+            .expect("commits");
+        let vouched = || {
+            let record = fixture.gallery.store.ledger().get("acme.words").cloned();
+            let record = record.expect("recorded");
+            (record.vouched, record.previous_vouched)
+        };
+        assert!(matches!(
+            vouched(),
+            (Vouched::Verified { .. }, Some(Vouched::Unsigned))
+        ));
+
+        let rolled = fixture.gallery.rollback(&updated).expect("rolls back");
+        assert!(matches!(
+            vouched(),
+            (Vouched::Unsigned, Some(Vouched::Verified { .. }))
+        ));
+        fixture.gallery.rollback(&rolled).expect("rolls forward");
+        assert!(matches!(
+            vouched(),
+            (Vouched::Verified { .. }, Some(Vouched::Unsigned))
+        ));
     }
 
     #[test]

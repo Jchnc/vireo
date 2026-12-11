@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use vireo_fs::PathChange;
 
 use crate::api::{ConfigJob, ProvideJob, Resolution};
+use crate::claims::{owner_of_id, settle_claims};
 use crate::debuggers::DebugEvent;
 use crate::decoration::Decoration;
 use crate::error::ExtensionError;
@@ -787,14 +788,16 @@ impl Host {
     /// Extensions that are already running keep running. When two extensions
     /// declare the same command id the first one keeps it.
     pub fn register(&self, extensions: &[Extension]) {
+        // An id goes to the extension it belongs to, whatever order they come in.
+        let (extensions, _) = settle_claims(extensions);
         let mut state = self.lock();
-        state.registered = extensions.to_vec();
+        state.registered.clone_from(&extensions);
         state.commands.clear();
         state.views.clear();
         state.pages.clear();
         state.providers.clear();
         state.debuggers.clear();
-        for extension in extensions {
+        for extension in &extensions {
             for debugger in &extension.manifest.debuggers {
                 state
                     .debuggers
@@ -1035,12 +1038,15 @@ impl Host {
             .or_else(|| state.pages.get(base))
             .cloned()
             .or_else(|| {
-                state
-                    .workers
-                    .keys()
-                    .filter(|id| base.starts_with(&format!("{id}.")))
-                    .max_by_key(|id| id.len())
-                    .cloned()
+                owner_of_id(
+                    state
+                        .registered
+                        .iter()
+                        .map(|extension| extension.manifest.id.as_str()),
+                    base,
+                )
+                .filter(|owner| state.workers.contains_key(*owner))
+                .map(str::to_owned)
             })
     }
 
@@ -1224,6 +1230,12 @@ impl Host {
     /// it nothing is kept between runs.
     pub fn set_storage_dir(&self, dir: PathBuf) {
         self.shared.storage.set_dir(dir);
+    }
+
+    /// Deletes what the extension `id` stored. Called when it is uninstalled, so that nothing it
+    /// kept is read by an extension that takes its id later.
+    pub fn forget_storage(&self, id: &str) {
+        self.shared.storage.forget(id);
     }
 
     /// Gives an extension the values people set for its settings, by key. The

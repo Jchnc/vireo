@@ -320,7 +320,7 @@ type TableProps = {
 type MarkdownProps = {
 	key: (string | number)?,
 	content: string,
-	--- Hears the links that Vireo does not follow itself.
+	--- Hears every link; when set, Vireo follows none itself.
 	on_link: ((url: string) -> ())?,
 }
 
@@ -950,8 +950,9 @@ declare vireo: {
 		--- Implements a command declared in extension.toml. Registering an
 		--- undeclared id, or the same id twice, raises an error.
 		register: (id: string, handler: (ctx: CommandContext) -> ()) -> (),
-		--- Runs a command: the id of one of Vireo's (`vireo.go.to-line`), its palette label, or the id
-		--- of an extension's.
+		--- Runs a command: the id of one of Vireo's (`vireo.go.to-line`), its title in the list of
+		--- commands, or the id of an extension's. Commands that start programs need `process` and
+		--- commands that save files need `files:write`.
 		run: (id: string) -> (),
 	},
 	--- Subscribes to an event. Handlers read the state with `vireo.editor`.
@@ -1085,7 +1086,8 @@ declare vireo: {
 		get: (id: string) -> { [string]: (...any) -> () }?,
 	},
 	clipboard: {
-		--- The callback gets the text, or nil when the clipboard holds none.
+		--- The callback gets the text, or nil when the clipboard holds none. Needs the
+		--- `clipboard:read` permission: without it this is nil.
 		read: (callback: (text: string?) -> ()) -> (),
 		write: (text: string) -> (),
 	},

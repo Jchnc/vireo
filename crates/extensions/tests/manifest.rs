@@ -15,6 +15,7 @@ description = "Counts words"
 authors = ["Ada"]
 main = "init.luau"
 activation = ["onStartup", "onCommand:acme.word-count.count", "onLanguage:Rust", "onSave"]
+permissions = ["process"]
 
 [[themes]]
 path = "themes/dusk.toml"
@@ -627,4 +628,44 @@ fn an_extension_cannot_take_the_id_of_one_that_comes_with_vireo() {
     assert!(error.contains("comes with Vireo"), "{error}");
     // Other ids in the namespace are free: examples and the extensions of Vireo's own use them.
     assert!(parse("id = \"vireo.my-tool\"\nname = \"Mine\"\nversion = \"0.1.0\"\n").is_ok());
+}
+
+#[test]
+fn a_language_server_needs_the_process_permission() {
+    let server =
+        "[[language_servers]]\nlanguage = \"Python\"\nname = \"ruff\"\ncommand = \"ruff\"\n";
+    let text = error_text(&format!("{MINIMAL}{server}"));
+    assert!(text.contains("`process` permission"), "{text}");
+    let granted = MINIMAL.replace(
+        "version = \"0.1.0\"\n",
+        "version = \"0.1.0\"\npermissions = [\"process\"]\n",
+    );
+    assert!(parse(&format!("{granted}{server}")).is_ok());
+}
+
+#[test]
+fn an_adapter_on_another_computer_needs_the_network_permission() {
+    let adapter = |address: &str, permissions: &str| {
+        format!(
+            "id = \"acme.dbg\"\nname = \"Dbg\"\nversion = \"1.0.0\"\n{permissions}\n[[debuggers]]\ntype = \"dbg\"\nlabel = \"Dbg\"\naddress = \"{address}\"\n"
+        )
+    };
+    for address in [
+        "localhost:4711",
+        "127.0.0.1:4711",
+        "127.9.0.2:4711",
+        "[::1]:4711",
+    ] {
+        assert!(parse(&adapter(address, "")).is_ok(), "{address}");
+    }
+    for address in [
+        "adapter.example:4711",
+        "192.0.2.7:4711",
+        "[2001:db8::1]:4711",
+    ] {
+        let text = error_text(&adapter(address, ""));
+        assert!(text.contains("`network` permission"), "{address}: {text}");
+        let granted = adapter(address, "permissions = [\"network\"]");
+        assert!(parse(&granted).is_ok(), "{address}");
+    }
 }

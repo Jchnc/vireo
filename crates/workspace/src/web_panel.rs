@@ -67,6 +67,9 @@ pub(crate) struct WebPanel {
     #[cfg(target_os = "linux")]
     surface: Rc<browser::surface::Surface>,
     status: Status,
+    /// Whether the page was started with the network, which a later change of the permission
+    /// does not reach.
+    network: bool,
     focus: FocusHandle,
     /// The CSS the page was last given, to send it again only when the theme changed.
     theme: String,
@@ -233,12 +236,18 @@ impl WebPanel {
             surface,
             webview,
             status: Status::Starting,
+            network,
             focus,
             theme,
             outbox: Outbox::default(),
             _events: events,
             _watch: occlusion::watch(cx),
         }
+    }
+
+    /// Whether the page was started with the network.
+    pub(crate) fn network(&self) -> bool {
+        self.network
     }
 
     /// The web view, which the window hides while the tab is behind another.

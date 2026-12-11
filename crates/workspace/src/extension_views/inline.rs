@@ -25,9 +25,13 @@ pub(super) fn parse(source: &str) -> Spans {
     let chars: Vec<char> = source.chars().collect();
     let mut spans = Spans::default();
     let mut at = 0;
+    // Where the search for the closer of each style found none: there is none after it either,
+    // so an opener past that point is plain text without looking again. Otherwise a text of
+    // openers and no closers, which the person who writes it chooses, is read in quadratic time.
+    let mut none_from: [Option<usize>; 3] = [None; 3];
     while at < chars.len() {
         if let Some((style, width)) = marker_at(&chars, at)
-            && let Some(close) = closing(&chars, at + width, style, width)
+            && let Some(close) = closing_after(&chars, at + width, style, width, &mut none_from)
             && close > at + width
         {
             let start = spans.text.len();
@@ -55,6 +59,25 @@ fn marker_at(chars: &[char], at: usize) -> Option<(Style, usize)> {
 /// Whether an underscore at `at` starts a word, so one inside a name is left alone.
 fn opens_word(chars: &[char], at: usize) -> bool {
     at == 0 || !chars[at - 1].is_alphanumeric()
+}
+
+/// [`closing`], remembering in `none_from` that a style has no closer from some place on.
+fn closing_after(
+    chars: &[char],
+    from: usize,
+    style: Style,
+    width: usize,
+    none_from: &mut [Option<usize>; 3],
+) -> Option<usize> {
+    let slot = &mut none_from[style as usize];
+    if slot.is_some_and(|gone| from >= gone) {
+        return None;
+    }
+    let found = closing(chars, from, style, width);
+    if found.is_none() {
+        *slot = Some(from);
+    }
+    found
 }
 
 /// Where the marker that closes a stretch opened by `style` is, from `from`.
@@ -96,6 +119,22 @@ mod tests {
             assert_eq!(spans.text, text);
             assert!(spans.styled.is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_text_of_openers_without_closers_is_read_in_linear_time() {
+        // Each underscore opens a word, and none can close one: it is followed by a letter.
+        let text = "_a ".repeat(100_000);
+        let started = std::time::Instant::now();
+        let spans = parse(&text);
+        assert_eq!(spans.text, text);
+        assert_eq!(spans.styled.len(), 0);
+        // The scan from every opener to the end took more than a minute; the bound is generous.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

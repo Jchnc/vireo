@@ -28,8 +28,14 @@ use super::extension_requests::command_context;
 use crate::extension_views::{ExtensionView, ViewId};
 use crate::extensions;
 
-/// What a click on a lens does: the command of an extension and what it gets as `ctx.args`.
-type Click = (String, Option<Value>);
+/// What a click on a lens or a row does: the command of the extension that drew it, and what it
+/// gets as `ctx.args`. Only that extension's own commands run, since the arguments are its own.
+#[derive(Debug, Clone, PartialEq)]
+struct Click {
+    extension: String,
+    command: String,
+    args: Option<Value>,
+}
 
 /// What the window keeps of the suggestions and lenses.
 #[derive(Default)]
@@ -97,6 +103,7 @@ struct Seat {
 /// The block rows among `marks`, and what each clickable piece of each block does. `widget`
 /// gives the seat of a widget, by its id and the rows its script asked for.
 fn rows_of(
+    owner: &str,
     marks: &[Decoration],
     mut widget: impl FnMut(&str, usize) -> Option<Seat>,
 ) -> (Vec<Block>, Vec<Vec<Click>>) {
@@ -138,7 +145,11 @@ fn rows_of(
                 };
                 segments.push(match &piece.command {
                     Some(command) => {
-                        mine.push((command.clone(), piece.args.clone()));
+                        mine.push(Click {
+                            extension: owner.to_owned(),
+                            command: command.clone(),
+                            args: piece.args.clone(),
+                        });
                         BlockSegment {
                             action: Some(mine.len() - 1),
                             ..BlockSegment::text(piece.text.clone(), tone)
@@ -175,9 +186,14 @@ fn lens_entries(answers: Vec<Answer>) -> (Vec<CodeLens>, Vec<Vec<Option<Click>>>
     let mut lines: std::collections::BTreeMap<u32, Vec<(String, Option<Click>)>> =
         std::collections::BTreeMap::new();
     for answer in answers {
+        let extension = answer.extension;
         if let Provided::Lenses(lenses) = answer.provided {
             for lens in lenses {
-                let click = lens.command.map(|command| (command, lens.args));
+                let click = lens.command.map(|command| Click {
+                    extension: extension.clone(),
+                    command,
+                    args: lens.args,
+                });
                 lines
                     .entry(lens.line)
                     .or_default()
@@ -419,12 +435,17 @@ impl Workspace {
     /// Runs the command a click on a lens or a row asks for.
     fn run_click(
         editor: &Entity<EditorView>,
-        (command, args): Click,
+        click: Click,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let context = command_context(editor, cx);
-        if let Err(message) = extensions::run_command_with(&command, args, context, cx) {
+        let Click {
+            extension,
+            command,
+            args,
+        } = click;
+        if let Err(message) = extensions::run_own_command(&extension, &command, args, context, cx) {
             window.push_notification(Toast::error(message), cx);
         }
     }
@@ -473,13 +494,13 @@ impl Workspace {
             *document != id || !view.starts_with(&prefix) || wanted.contains(view.as_str())
         });
         if wanted.is_empty() {
-            return rows_of(marks, |_, _| None);
+            return rows_of(owner, marks, |_, _| None);
         }
         let home = editor.read(cx).focus_handle(cx);
         let project = self.active_project(cx).map(|project| project.root.clone());
         let owner = owner.to_owned();
         let (widgets, drawn) = (&mut self.ext_inline.widgets, &self.ext_inline.drawn);
-        rows_of(marks, |view, hint| {
+        rows_of(&owner, marks, |view, hint| {
             let entry = widgets.entry((id, view.to_owned())).or_insert_with(|| {
                 let made = cx.new(|cx| {
                     ExtensionView::new_widget(
@@ -638,9 +659,22 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(clicks[0][0].as_ref().map(|c| c.0.as_str()), Some("a.run"));
+        assert_eq!(
+            clicks[0][0].as_ref().map(|c| c.command.as_str()),
+            Some("a.run")
+        );
         assert_eq!(clicks[1][0], None);
-        assert_eq!(clicks[1][1].as_ref().map(|c| c.0.as_str()), Some("a.docs"));
+        assert_eq!(
+            clicks[1][1].as_ref().map(|c| c.command.as_str()),
+            Some("a.docs")
+        );
+        assert!(
+            clicks
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|c| c.extension == "a.b")
+        );
     }
 
     #[test]

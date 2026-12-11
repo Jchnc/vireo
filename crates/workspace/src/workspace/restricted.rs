@@ -22,6 +22,7 @@ use vireo_ui::zoom::zoomed;
 
 use super::Workspace;
 use crate::actions::{KeepRestricted, ManageTrust, ShowRestrictions, TrustFolder};
+use crate::extensions;
 use crate::quick_input::{QuickInputOptions, QuickItem};
 use crate::settings::layers;
 use crate::trust::{self, Limit};
@@ -300,6 +301,13 @@ impl Workspace {
     /// Takes in a change of what is trusted: what was held back for want of trust is done, and
     /// a folder that is trusted no longer has an answer to remember.
     pub(super) fn sync_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An extension under development in a folder that is no longer trusted is that folder's
+        // own code, so it stops with the trust. Developing it again is the person's choice.
+        for root in self.restricted_folders(cx) {
+            for key in extensions::developed_inside(&root, cx) {
+                extensions::end_develop(&key, cx).detach();
+            }
+        }
         // What a folder's settings file may set depends on whether the folder is trusted; the
         // reload comes back here with the layers up to date.
         if self.settings_folders.iter().any(|root| {

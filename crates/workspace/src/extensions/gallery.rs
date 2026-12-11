@@ -428,9 +428,12 @@ pub(crate) fn installed_page(id: &str, version: &str, cx: &App) -> Option<Galler
     );
     page.installed = Some(version.to_owned());
     page.previous = previous;
-    // How it was vouched for when it was installed counts, not what the registry says now.
-    if let Some(record) =
-        store_root().and_then(|root| vireo_gallery::Store::new(root).ledger().get(id).cloned())
+    // How it was vouched for when it was installed counts, not what the registry says now, but
+    // only for the version that was installed then: a record of another version says nothing
+    // of the one that is here.
+    if let Some(record) = store_root()
+        .and_then(|root| vireo_gallery::Store::new(root).ledger().get(id).cloned())
+        .filter(|record| record.version == version)
     {
         page.trust = Some(Trust::from(record.vouched));
     }
@@ -438,16 +441,25 @@ pub(crate) fn installed_page(id: &str, version: &str, cx: &App) -> Option<Galler
     Some(page)
 }
 
+/// Whether `link` is an `http` or `https` address with a host.
+fn is_web_link(link: &str) -> bool {
+    url::Url::parse(link)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+}
+
 fn page_of(entry: &Entry, cx: &App) -> GalleryPage {
     let listing = &entry.listing;
     let installed = entry.installed.clone();
-    let mut links = Vec::new();
-    if let Some(homepage) = &listing.homepage {
-        links.push(("Website", homepage.clone()));
-    }
-    if let Some(repository) = &listing.repository {
-        links.push(("Source", repository.clone()));
-    }
+    // The registry is not trusted with where a click leads: only a web address is kept, since
+    // anything else would be handed to whatever program the system has for its scheme.
+    let links = [
+        ("Website", &listing.homepage),
+        ("Source", &listing.repository),
+    ]
+    .into_iter()
+    .filter_map(|(label, link)| Some((label, link.as_ref().filter(|link| is_web_link(link))?)))
+    .map(|(label, link)| (label, link.clone()))
+    .collect();
     GalleryPage {
         id: listing.id.clone(),
         update: entry.update.then(|| entry.release.version.clone()),
@@ -528,6 +540,24 @@ pub(crate) fn page_data(id: &str, cx: &App) -> Option<PageData> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_web_address_is_kept_as_a_link() {
+        assert!(is_web_link("https://example.com/vireo"));
+        assert!(is_web_link("http://localhost:8080"));
+        for link in [
+            "file:///etc/passwd",
+            "ms-msdt:/id PCWDiagnostic",
+            "mailto:me@example.com",
+            "javascript:alert(1)",
+            "https:",
+            "https://",
+            "example.com",
+            "",
+        ] {
+            assert!(!is_web_link(link), "{link}");
+        }
+    }
 
     #[test]
     fn a_withdrawn_release_says_why() {

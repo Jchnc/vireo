@@ -32,16 +32,31 @@ pub(crate) fn json_to_lua(lua: &Lua, value: &Json) -> Result<Value> {
 /// The deepest table `lua_to_json` follows, which also stops a table that holds itself.
 const MAX_JSON_DEPTH: usize = 32;
 
+/// The most values `lua_to_json` converts. A table that several others hold is converted once for
+/// each way to reach it, so a small web of tables, which fits the memory of the script, could
+/// otherwise become far more JSON than the host can hold.
+const MAX_JSON_NODES: usize = 500_000;
+
 /// A Luau value as JSON, for what a script stores: nil, booleans, finite numbers, strings
 /// and tables. A table of the keys 1 to n is an array, any other with string keys an object.
 pub(crate) fn lua_to_json(value: &Value) -> std::result::Result<Json, String> {
-    lua_to_json_at(value, 0)
+    lua_to_json_at(value, 0, &mut 0)
 }
 
-fn lua_to_json_at(value: &Value, depth: usize) -> std::result::Result<Json, String> {
+fn lua_to_json_at(
+    value: &Value,
+    depth: usize,
+    nodes: &mut usize,
+) -> std::result::Result<Json, String> {
     if depth > MAX_JSON_DEPTH {
         return Err(format!(
             "a stored value is nested more than {MAX_JSON_DEPTH} deep, or holds itself"
+        ));
+    }
+    *nodes += 1;
+    if *nodes > MAX_JSON_NODES {
+        return Err(format!(
+            "a stored value holds more than {MAX_JSON_NODES} values, counting a table once for              each place it is held"
         ));
     }
     Ok(match value {
@@ -65,7 +80,7 @@ fn lua_to_json_at(value: &Value, depth: usize) -> std::result::Result<Json, Stri
                     .map(|index| {
                         let item: Value =
                             table.raw_get(index).map_err(|error| error.to_string())?;
-                        lua_to_json_at(&item, depth + 1)
+                        lua_to_json_at(&item, depth + 1, nodes)
                     })
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 Json::Array(items)
@@ -83,7 +98,7 @@ fn lua_to_json_at(value: &Value, depth: usize) -> std::result::Result<Json, Stri
                 pairs.sort_by(|a, b| a.0.cmp(&b.0));
                 let mut entries = serde_json::Map::new();
                 for (key, item) in pairs {
-                    entries.insert(key, lua_to_json_at(&item, depth + 1)?);
+                    entries.insert(key, lua_to_json_at(&item, depth + 1, nodes)?);
                 }
                 Json::Object(entries)
             }
@@ -135,5 +150,43 @@ pub(super) fn options_and_callback(
     match (options, callback) {
         (Value::Function(function), None) => (Value::Nil, Some(function)),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval(source: &str) -> std::result::Result<Json, String> {
+        let lua = Lua::new();
+        let value: Value = lua.load(source).eval().map_err(|error| error.to_string())?;
+        lua_to_json(&value)
+    }
+
+    #[test]
+    fn a_web_of_shared_tables_is_refused_before_it_is_expanded() {
+        // Thirty tables of two links each reach the last one over 2^30 ways.
+        let error = eval("local t = { 1 } for _ = 1, 30 do t = { t, t } end return t")
+            .expect_err("too many values");
+        assert!(error.contains("values"), "{error}");
+    }
+
+    #[test]
+    fn ordinary_values_convert() {
+        let json = eval("return { name = 'a', list = { 1, 2, { x = true } }, none = nil }")
+            .expect("converts");
+        assert_eq!(
+            json,
+            serde_json::json!({ "name": "a", "list": [1, 2, { "x": true }] })
+        );
+        let wide =
+            eval("local t = {} for i = 1, 100000 do t[i] = i end return t").expect("converts");
+        assert_eq!(wide.as_array().map(Vec::len), Some(100_000));
+    }
+
+    #[test]
+    fn a_table_that_holds_itself_is_refused() {
+        let error = eval("local t = {} t.me = t return t").expect_err("loops");
+        assert!(error.contains("holds itself"), "{error}");
     }
 }

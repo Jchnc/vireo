@@ -187,6 +187,34 @@ impl Storage {
         self.writer.flush();
     }
 
+    /// Deletes everything `extension` stored, in every scope, so that an extension that later
+    /// has the same id does not read it.
+    pub(crate) fn forget(&self, extension: &str) {
+        let mut name = Path::new(extension).components();
+        if !matches!(
+            (name.next(), name.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) {
+            return;
+        }
+        // What is waiting to be written would bring the folder back.
+        self.writer.flush();
+        let Some(dir) = self
+            .dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return;
+        };
+        let folder = dir.join(extension);
+        self.stores
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|path, _| !path.starts_with(&folder));
+        let _ = fs::remove_dir_all(folder);
+    }
+
     /// Where the store of `extension` in `scope` is, for `workspace` when it is a workspace's.
     fn path(
         &self,
@@ -313,6 +341,39 @@ mod tests {
 
     fn key(folder: &str) -> Option<WorkspaceKey> {
         WorkspaceKey::of_folders(&[PathBuf::from(folder)])
+    }
+
+    #[test]
+    fn what_an_extension_stored_is_gone_when_it_is_forgotten() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let storage = storage(dir.path());
+        let workspace = key("/work");
+        let set = |extension: &str, scope: Scope, workspace: Option<WorkspaceKey>| {
+            storage
+                .set(extension, scope, workspace, "token", Some(&json!("secret")))
+                .expect("stores");
+        };
+        set("acme.old", Scope::Global, None);
+        set("acme.old", Scope::Workspace, workspace);
+        set("acme.other", Scope::Global, None);
+        storage.flush();
+        assert!(dir.path().join("acme.old").is_dir());
+
+        storage.forget("acme.old");
+        assert!(!dir.path().join("acme.old").exists());
+        assert_eq!(storage.get("acme.old", Scope::Global, None, "token"), None);
+        assert_eq!(
+            storage.get("acme.old", Scope::Workspace, workspace, "token"),
+            None
+        );
+        // Another extension keeps its own, and a name that is not one folder deletes nothing.
+        storage.forget("..");
+        storage.forget("acme.other/..");
+        assert_eq!(
+            storage.get("acme.other", Scope::Global, None, "token"),
+            Some(json!("secret"))
+        );
+        assert!(dir.path().join("acme.other").is_dir());
     }
 
     #[test]

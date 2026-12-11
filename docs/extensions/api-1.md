@@ -16,7 +16,7 @@ The types in `vireo.d.luau` and the reference list the same functions, and a tes
 | --- | --- | --- |
 | `id`, `name`, `version`, `api`, `description`, `authors`, `categories`, `keywords`, `homepage`, `repository` | identity and the registry listing | [Manifest](../../crates/extensions/README.md#manifest) |
 | `main`, `activation`, `dependencies` | the script, what starts it, the extensions it calls | [Manifest](../../crates/extensions/README.md#manifest) |
-| `permissions` | `network`, `process`, `files:write`, `files:outside-project`, `webview` | [Permissions](../../crates/extensions/README.md#permissions) |
+| `permissions` | `network`, `process`, `files:write`, `files:outside-project`, `webview`, `clipboard:read` | [Permissions](../../crates/extensions/README.md#permissions) |
 | `[[commands]]` | palette commands | [Manifest](../../crates/extensions/README.md#manifest) |
 | `[[keybindings]]`, `[[menus]]`, `[[status_items]]`, `[[settings]]` | keys, context menu items, status bar items, typed settings | [Key bindings](../../crates/extensions/README.md#key-bindings), [Menu items](../../crates/extensions/README.md#menu-items), [Status bar items](../../crates/extensions/README.md#status-bar-items), [Settings](../../crates/extensions/README.md#settings) |
 | `[[views]]`, `[[pages]]`, `[[editors]]` | sidebar and panel views, editor tabs, editors of file types | [Views](../../crates/extensions/README.md#views), [Pages](../../crates/extensions/README.md#pages), [Custom editors](../../crates/extensions/README.md#custom-editors) |
@@ -35,7 +35,8 @@ Commands of Vireo itself, such as `vireo.file.save-all`, can be named by key bin
 | `vireo.editor` | read the active editor (`path`, `language`, `text`, `line`, `cursor`, `selection`), change it (`insert`, `replace_selection`, `edit`), `select` | none |
 | `vireo.decorations` | marks in the editor: tints, text, gutter icons, underlines, rows and widgets between lines | none |
 | `vireo.window` | notifications, status bar items, `pick`, `input`, `progress` | none |
-| `vireo.clipboard` | `read`, `write` | none |
+| `vireo.clipboard` | `write` | none |
+| `vireo.clipboard` (reading) | `read` | `clipboard:read` |
 | `vireo.settings`, `vireo.storage` | the extension's settings; values kept between runs | none |
 | `vireo.json` | `decode`, `encode` | none |
 | `vireo.workspace` | `folders`, `open`, `read_file`, `find_files`, `watch` | none, or `files:outside-project` beyond the open folders |

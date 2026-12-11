@@ -28,8 +28,17 @@ fn root() -> PathBuf {
     }
 }
 
-/// A machine whose files are all in memory.
-struct Machine(BTreeMap<PathBuf, Vec<u8>>);
+/// Where files of the machine that are not in the folder are, which a link can lead to.
+fn elsewhere() -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(r"\vireo-sshother\")
+    } else {
+        PathBuf::from("/vireo-ssh/other")
+    }
+}
+
+/// A machine whose files are all in memory, and the links in it, as (link, where it leads).
+struct Machine(BTreeMap<PathBuf, Vec<u8>>, Vec<(PathBuf, PathBuf)>);
 
 impl Machine {
     fn new(files: &[(&str, &str)]) -> Self {
@@ -38,7 +47,21 @@ impl Machine {
                 .iter()
                 .map(|(path, text)| (root().join(path), text.as_bytes().to_vec()))
                 .collect(),
+            Vec::new(),
         )
+    }
+
+    /// A file outside the folder.
+    fn with_file_elsewhere(mut self, name: &str, text: &str) -> Self {
+        self.0
+            .insert(elsewhere().join(name), text.as_bytes().to_vec());
+        self
+    }
+
+    /// A link in the folder that leads to the place outside it.
+    fn with_link_out(mut self, name: &str) -> Self {
+        self.1.push((root().join(name), elsewhere()));
+        self
     }
 }
 
@@ -114,6 +137,19 @@ impl Fs for Machine {
         missing()
     }
 
+    fn canonicalize(&self, path: &Path) -> BoxFuture<'static, io::Result<PathBuf>> {
+        let resolved = self
+            .1
+            .iter()
+            .find_map(|(link, target)| Some(target.join(path.strip_prefix(link).ok()?)))
+            .unwrap_or_else(|| path.to_owned());
+        if self.0.keys().any(|file| file.starts_with(&resolved)) {
+            ready(Ok(resolved)).boxed()
+        } else {
+            missing()
+        }
+    }
+
     fn is_local(&self) -> bool {
         false
     }
@@ -165,6 +201,73 @@ fn files_are_read_from_the_machine_by_a_relative_or_an_absolute_path() {
         "{shown:?}"
     );
     assert!(shown.contains(&"missing true".to_owned()), "{shown:?}");
+}
+
+#[test]
+fn a_link_in_the_folder_cannot_lead_out_of_it() {
+    let machine = Machine::new(&[("src/main.rs", "x")])
+        .with_file_elsewhere("secret.txt", "s")
+        .with_link_out("link");
+    let shown = run(
+        machine,
+        "vireo.workspace.read_file('link/secret.txt', function(text, err) vireo.window.show_message(tostring(text) .. '|' .. tostring(err)) end)
+         vireo.workspace.read_file('src/main.rs', function(text) vireo.window.show_message('inside ' .. tostring(text)) end)",
+        2,
+    );
+    assert!(shown.contains(&"inside x".to_owned()), "{shown:?}");
+    let refused = shown.iter().find(|line| line.starts_with("nil|")).unwrap();
+    assert!(refused.contains("leaves the folder"), "{refused}");
+}
+
+#[test]
+fn a_machine_that_cannot_resolve_links_gets_no_path_past_the_check() {
+    struct Blind(Machine);
+    impl Fs for Blind {
+        fn read(&self, path: &Path) -> BoxFuture<'static, io::Result<Vec<u8>>> {
+            self.0.read(path)
+        }
+        fn write(&self, path: &Path, contents: Vec<u8>) -> BoxFuture<'static, io::Result<()>> {
+            self.0.write(path, contents)
+        }
+        fn read_dir(&self, path: &Path) -> BoxFuture<'static, io::Result<Vec<DirEntry>>> {
+            self.0.read_dir(path)
+        }
+        fn metadata(&self, path: &Path) -> BoxFuture<'static, io::Result<Metadata>> {
+            self.0.metadata(path)
+        }
+        fn create_dir(&self, path: &Path) -> BoxFuture<'static, io::Result<()>> {
+            self.0.create_dir(path)
+        }
+        fn remove(&self, path: &Path) -> BoxFuture<'static, io::Result<()>> {
+            self.0.remove(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> BoxFuture<'static, io::Result<()>> {
+            self.0.rename(from, to)
+        }
+        fn is_local(&self) -> bool {
+            false
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let (host, collector) = host(Limits::default());
+    host.set_folders(vec![Folder {
+        root: root(),
+        fs: Arc::new(Blind(Machine::new(&[("a.txt", "a")]))),
+    }]);
+    let extension = make(
+        dir.path(),
+        ID,
+        &command_manifest(ID, "run"),
+        "vireo.commands.register('acme.remote.run', function() vireo.workspace.read_file('a.txt', function(text, err) vireo.window.show_message(tostring(text) .. '|' .. tostring(err)) end) end)",
+    );
+    host.register(std::slice::from_ref(&extension));
+    host.run_command("acme.remote.run", CommandContext::default())
+        .unwrap();
+    let shown = collector.wait_messages(1);
+    assert!(
+        shown[0].starts_with("nil|") && shown[0].contains("could not be checked"),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -245,6 +348,10 @@ impl Fs for Watched {
 
     fn rename(&self, from: &Path, to: &Path) -> BoxFuture<'static, io::Result<()>> {
         self.machine.rename(from, to)
+    }
+
+    fn canonicalize(&self, path: &Path) -> BoxFuture<'static, io::Result<PathBuf>> {
+        self.machine.canonicalize(path)
     }
 
     fn is_local(&self) -> bool {

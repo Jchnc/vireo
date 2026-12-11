@@ -228,11 +228,8 @@ impl ExtensionPage {
             return;
         }
         let relative = url.split('#').next().unwrap_or(url);
-        let path = self
-            .data
-            .dir
-            .join(crate::markdown_preview::percent_decode(relative));
-        if path.starts_with(&self.data.dir) && path.is_file() {
+        let relative = crate::markdown_preview::percent_decode(relative);
+        if let Some(path) = crate::markdown_preview::contained_file(&self.data.dir, &relative) {
             cx.emit(PageEvent::OpenFile(path));
         }
     }
@@ -674,7 +671,8 @@ impl Render for ExtensionPage {
                 let _ = this.update(cx, |this, cx| this.open_link(url, cx));
             }),
             Rc::new(|_, _, _| {}),
-        );
+        )
+        .confined();
         let header = self.render_header(cx);
         let readme = self.render_readme(&ctx, cx);
         let aside = self.render_aside(cx);

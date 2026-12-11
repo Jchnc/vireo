@@ -12,7 +12,8 @@ use vireo_extensions::{
 use vireo_ui::form::ButtonKind;
 use vireo_ui::gpui::component::WindowExt as _;
 use vireo_ui::gpui::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _, Window, div,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, EntityId, IntoElement as _,
+    Window, div,
 };
 use vireo_ui::toast::Toast;
 
@@ -118,11 +119,9 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             Request::RunCommand { extension, id } => {
-                if !self.run_command_named(&id, window, cx) {
+                if let Err(message) = self.run_requested_command(&extension, &id, window, cx) {
                     let name = extension_name(&extension, cx);
-                    let note =
-                        Toast::error(format!("There is no command called \u{201c}{id}\u{201d}."));
-                    window.push_notification(note.title(name), cx);
+                    window.push_notification(Toast::error(message).title(name), cx);
                 }
             }
             Request::ScriptError { extension, message } => {
@@ -140,16 +139,17 @@ impl Workspace {
     fn system_request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         match request {
             Request::ApplyEdits {
+                extension,
                 title,
                 preview,
                 files,
                 token,
-                ..
             } => self.apply_extension_edits(
                 super::extension_edits::EditRequest {
                     title,
                     preview,
                     files,
+                    extension: Some(extension),
                     skipped: Vec::new(),
                     token: Some(token),
                 },
@@ -291,6 +291,7 @@ impl Workspace {
     pub(crate) fn extension_views_changed(
         &mut self,
         changes: &extensions::Changes,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let offered = extensions::sidebar_views(cx);
@@ -320,6 +321,33 @@ impl Workspace {
             && !changes.fresh
         {
             self.sidebar.view = SidebarView::Explorer;
+        }
+        // A page of an extension that is gone, or whose web page has the network it was
+        // refused since, does not stay: it would go on running with what was taken away.
+        let closing: Vec<EntityId> = self
+            .extensions_ui
+            .surfaces
+            .iter()
+            .filter(|tab| {
+                let web = match &tab.body {
+                    super::pages::Body::Web(panel) => Some(panel.read(cx).network()),
+                    super::pages::Body::Tree(_) => None,
+                };
+                !changes.fresh
+                    && page_must_close(
+                        extensions::extension_dir(&tab.extension, cx).is_some(),
+                        web,
+                        extensions::permits(
+                            &tab.extension,
+                            vireo_extensions::Permission::Network,
+                            cx,
+                        ),
+                    )
+            })
+            .map(|tab| tab.body.entity_id())
+            .collect();
+        for id in closing {
+            self.close_surface(id, window, cx);
         }
         // The pages of extensions that started over are drawn by their new scripts.
         for tab in &self.extensions_ui.surfaces {
@@ -620,6 +648,12 @@ pub(super) fn extension_name(id: &str, cx: &Context<Workspace>) -> String {
         .unwrap_or_else(|| id.to_owned())
 }
 
+/// Whether the tab of a page is closed after the extensions changed: its extension is gone, or
+/// its web page started with the network (`web` says so) and the extension may not use it now.
+fn page_must_close(present: bool, web: Option<bool>, network_now: bool) -> bool {
+    !present || web.is_some_and(|had_network| had_network && !network_now)
+}
+
 fn display_path(path: &Path) -> String {
     path.display().to_string()
 }
@@ -637,5 +671,24 @@ pub(super) fn command_context(
         selection: buffer.slice(selection).to_string(),
         text: (buffer.len() <= MAX_TEXT_BYTES).then(|| buffer.rope().to_string()),
         args: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_must_close;
+
+    #[test]
+    fn a_page_of_an_extension_that_is_gone_closes() {
+        assert!(page_must_close(false, None, false));
+        assert!(page_must_close(false, Some(true), true));
+    }
+
+    #[test]
+    fn a_web_page_keeps_the_network_only_while_the_extension_may() {
+        assert!(page_must_close(true, Some(true), false));
+        assert!(!page_must_close(true, Some(true), true));
+        assert!(!page_must_close(true, Some(false), false));
+        assert!(!page_must_close(true, None, false));
     }
 }

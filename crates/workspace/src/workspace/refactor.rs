@@ -35,6 +35,16 @@ pub(super) fn byte_edits(rope: &Rope, edits: &[TextEdit], encoding: PositionEnco
         .collect()
 }
 
+/// Whether a provider may send the user to `path`: not to a share on another machine, not
+/// through `..`, and not outside the open folders unless `reaches_outside` says it may.
+fn may_point_at(path: &Path, reaches_outside: bool) -> bool {
+    reaches_outside
+        && !vireo_fs::is_network_path(path)
+        && !path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+}
+
 impl Workspace {
     /// The view of the open file at `path`, the one in the focused group if
     /// it has one there.
@@ -242,11 +252,26 @@ impl Workspace {
         answers
             .into_iter()
             .filter_map(|answer| match answer.provided {
-                Provided::Locations(locations) => Some(locations),
+                Provided::Locations(locations) => Some((answer.extension, locations)),
                 _ => None,
             })
-            .flatten()
-            .map(|location| place_of(&location, (current, rope), root))
+            .flat_map(|(extension, locations)| {
+                let outside = crate::extensions::has_permission(
+                    &extension,
+                    vireo_extensions::Permission::FilesOutsideProject,
+                    cx,
+                );
+                locations
+                    .into_iter()
+                    .map(|location| place_of(&location, (current, rope), root))
+                    .filter(move |(path, _)| {
+                        // Showing a place reads its line, and opening it reads the file: an
+                        // extension may send the user only where it could read itself.
+                        path == current
+                            || may_point_at(path, self.project_for(path).is_some() || outside)
+                    })
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
@@ -578,6 +603,25 @@ mod tests {
         };
         let (label, active) = signature_parts(help);
         assert_eq!(&label[active.expect("found")], "b: u32");
+    }
+
+    #[test]
+    fn a_provider_points_only_where_it_may_read() {
+        assert!(may_point_at(Path::new("src/main.rs"), true));
+        assert!(!may_point_at(Path::new("src/main.rs"), false));
+        assert!(!may_point_at(Path::new("src/../../secret"), true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_provider_never_points_at_a_share() {
+        for path in [
+            r"\\host\share\file.rs",
+            r"\\.\UNC\host\share\file.rs",
+            r"\\?\GLOBALROOT\Device\Mup\host\share\file.rs",
+        ] {
+            assert!(!may_point_at(Path::new(path), true), "{path}");
+        }
     }
 
     #[test]

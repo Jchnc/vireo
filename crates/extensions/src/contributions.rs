@@ -25,16 +25,19 @@ pub enum Permission {
     FilesWrite,
     /// `vireo.webview`: showing web content of the extension's own in a tab.
     Webview,
+    /// `vireo.clipboard.read`: what is on the clipboard, which can be a password.
+    ClipboardRead,
 }
 
 impl Permission {
     /// Every permission, in the order they are listed to people.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Network,
         Self::FilesOutsideProject,
         Self::Process,
         Self::FilesWrite,
         Self::Webview,
+        Self::ClipboardRead,
     ];
 
     /// The name used in `extension.toml`.
@@ -45,6 +48,7 @@ impl Permission {
             Self::Process => "process",
             Self::FilesWrite => "files:write",
             Self::Webview => "webview",
+            Self::ClipboardRead => "clipboard:read",
         }
     }
 
@@ -54,12 +58,13 @@ impl Permission {
             Self::Network => "Send and receive data over the network.",
             Self::FilesOutsideProject => "Read and change files outside the folders you have open.",
             Self::Process => {
-                "Run programs on this computer: in terminals, in tasks and as debug adapters."
+                "Run programs on this computer: in terminals, in tasks, as language servers and as debug adapters."
             }
             Self::FilesWrite => {
                 "Create, change, move and delete files in the folders you have open."
             }
             Self::Webview => "Show web pages of its own in a tab.",
+            Self::ClipboardRead => "Read what you have copied to the clipboard.",
         }
     }
 }

@@ -161,7 +161,7 @@ impl Workspace {
         self.refresh_providers(cx);
         // Scripts that start now read which folders are open without waiting for an event.
         self.publish_to_extensions(cx);
-        self.extension_views_changed(changes, cx);
+        self.extension_views_changed(changes, window, cx);
         self.drop_stale_extension_state(cx);
         self.push_extension_settings(cx);
         if changes.settings {
@@ -658,6 +658,9 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match committed {
                 Ok(extension) => {
                     let key = extension.dir.display().to_string();
+                    // What came from a file is not what a registry vouched for, whatever was
+                    // installed under this id before.
+                    extensions::gallery::forget(&extension.manifest.id, cx);
                     extensions::add(extension, Origin::Installed, cx);
                     let text = match before {
                         Some(before) if before != version => {
@@ -698,7 +701,7 @@ impl Workspace {
             window,
             cx,
             Prompt::new(format!("Uninstall {}?", item.name))
-                .message("Its folder is deleted from the extensions folder. This cannot be undone.")
+                .message("Its folder and what it stored are deleted. This cannot be undone.")
                 .destructive()
                 .primary("Uninstall"),
         );
@@ -717,6 +720,7 @@ impl Workspace {
             let _ = this.update_in(cx, |_, window, cx| match removed {
                 Ok(()) => {
                     extensions::remove(&key, cx);
+                    extensions::forget_data(&item.id, cx);
                     extensions::gallery::forget(&item.id, cx);
                     window.push_notification(
                         Toast::info(format!("Uninstalled {}.", item.name)).fading(),

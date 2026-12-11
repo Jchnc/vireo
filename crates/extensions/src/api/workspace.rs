@@ -34,24 +34,40 @@ const FIND_BUDGET: Duration = Duration::from_secs(5);
 /// piling up threads.
 const MAX_IN_FLIGHT: usize = 16;
 
+/// Requests in flight for one extension, which is half of what all of them share: one that
+/// issues slow calls without end cannot leave the others with none.
+const MAX_IN_FLIGHT_PER_EXTENSION: usize = 8;
+
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
-struct Slot;
+/// One of the places for a request that runs on a thread of its own, given back on drop.
+struct Slot {
+    own: Arc<AtomicUsize>,
+}
 
 impl Slot {
-    fn take() -> Option<Self> {
-        (IN_FLIGHT.fetch_add(1, Ordering::AcqRel) < MAX_IN_FLIGHT)
-            .then_some(Self)
-            .or_else(|| {
-                IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
-                None
-            })
+    /// A place for a request of the extension that `own` counts, or none when it has its share
+    /// or all extensions together have the most that run.
+    fn take(own: &Arc<AtomicUsize>) -> Option<Self> {
+        if own.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT_PER_EXTENSION {
+            own.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        if IN_FLIGHT.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
+            IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+            own.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self {
+            own: Arc::clone(own),
+        })
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+        self.own.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -65,7 +81,7 @@ pub(super) fn run_blocking(
     name: &'static str,
     work: impl FnOnce() -> std::result::Result<Json, String> + Send + 'static,
 ) -> Result<()> {
-    let slot = Slot::take()
+    let slot = Slot::take(&env.context.in_flight)
         .ok_or_else(|| Error::runtime("too many requests are running; wait for one to finish"))?;
     let token = env.ask(lua, callback, false)?;
     let answer = env.answerer(&token);
@@ -89,7 +105,12 @@ pub(super) fn workspace_table(
     let open = {
         let env = env.clone();
         lua.create_function(move |_, path: String| {
-            env.context.send(Request::OpenFile(path));
+            // Opening a file hands its text to every extension, so it reaches only what reading does.
+            let (_, path) = Access::of(&env)
+                .resolve_new(&path)
+                .map_err(Error::runtime)?;
+            env.context
+                .send(Request::OpenFile(path.display().to_string()));
             Ok(())
         })?
     };
@@ -313,4 +334,27 @@ fn is_ignored(ignores: &[(PathBuf, Gitignore)], path: &Path, is_directory: bool)
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_extension_cannot_take_every_place() {
+        let greedy = Arc::new(AtomicUsize::new(0));
+        let other = Arc::new(AtomicUsize::new(0));
+        let held: Vec<Slot> = (0..MAX_IN_FLIGHT_PER_EXTENSION)
+            .map(|_| Slot::take(&greedy).expect("its share"))
+            .collect();
+        assert!(Slot::take(&greedy).is_none(), "more than its share");
+        assert_eq!(greedy.load(Ordering::Acquire), MAX_IN_FLIGHT_PER_EXTENSION);
+        assert!(
+            Slot::take(&other).is_some(),
+            "another extension still gets one"
+        );
+        drop(held);
+        assert_eq!(greedy.load(Ordering::Acquire), 0);
+        assert!(Slot::take(&greedy).is_some(), "places come back");
+    }
 }

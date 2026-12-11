@@ -5,6 +5,8 @@
 //! status bar item or a view tool, and runs one with `vireo.commands.run`. The list is short
 //! on purpose: the commands people reach for with a key.
 
+use crate::contributions::Permission;
+
 /// A command of Vireo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinCommand {
@@ -12,6 +14,36 @@ pub struct BuiltinCommand {
     pub id: &'static str,
     /// What it is called in the command palette.
     pub title: &'static str,
+}
+
+impl BuiltinCommand {
+    /// The permission an extension needs before it may run this command, if it needs one.
+    ///
+    /// Commands that start programs or write files do so without asking again, so the
+    /// extension that asks for them has to have declared the matching permission, just as it
+    /// would for the same thing through its own API.
+    pub fn permission(&self) -> Option<Permission> {
+        const PROCESS: &[&str] = &[
+            "vireo.tasks.",
+            "vireo.testing.",
+            "vireo.git.",
+            "vireo.terminal.",
+            "vireo.debug.start",
+        ];
+        const WRITE: &[&str] = &[
+            "vireo.file.save",
+            "vireo.file.save-as",
+            "vireo.file.save-all",
+            "vireo.file.toggle-auto-save",
+        ];
+        if PROCESS.iter().any(|prefix| self.id.starts_with(prefix)) {
+            Some(Permission::Process)
+        } else if WRITE.contains(&self.id) {
+            Some(Permission::FilesWrite)
+        } else {
+            None
+        }
+    }
 }
 
 const fn command(id: &'static str, title: &'static str) -> BuiltinCommand {
@@ -171,6 +203,38 @@ mod tests {
                 "{}",
                 command.id
             );
+        }
+    }
+
+    #[test]
+    fn commands_that_run_programs_or_write_files_need_a_permission() {
+        let needs = |id: &str| builtin_command(id).and_then(BuiltinCommand::permission);
+        for id in [
+            "vireo.tasks.run",
+            "vireo.tasks.run-build",
+            "vireo.testing.run-all",
+            "vireo.git.push",
+            "vireo.git.checkout",
+            "vireo.terminal.new",
+            "vireo.debug.start",
+        ] {
+            assert_eq!(needs(id), Some(Permission::Process), "{id}");
+        }
+        for id in [
+            "vireo.file.save",
+            "vireo.file.save-as",
+            "vireo.file.save-all",
+            "vireo.file.toggle-auto-save",
+        ] {
+            assert_eq!(needs(id), Some(Permission::FilesWrite), "{id}");
+        }
+        for id in [
+            "vireo.file.open",
+            "vireo.debug.stop",
+            "vireo.editor.format-document",
+            "vireo.view.toggle-terminal",
+        ] {
+            assert_eq!(needs(id), None, "{id}");
         }
     }
 

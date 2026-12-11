@@ -251,15 +251,9 @@ fn input(lua: &Lua, env: &Env) -> Result<Function> {
     })
 }
 
-pub(super) fn clipboard_table(lua: &Lua, env: &Env) -> Result<Table> {
-    let read = {
-        let env = env.clone();
-        lua.create_function(move |lua, callback: Function| {
-            let token = env.ask(lua, callback, false)?;
-            env.context.send(Request::ReadClipboard { token });
-            Ok(())
-        })?
-    };
+/// `vireo.clipboard`. Reading is there only for an extension that may (`clipboard:read`): what
+/// is on the clipboard is often a password or a token that was copied from somewhere else.
+pub(super) fn clipboard_table(lua: &Lua, env: &Env, may_read: bool) -> Result<Table> {
     let write = {
         let env = env.clone();
         lua.create_function(move |_, text: String| {
@@ -268,7 +262,17 @@ pub(super) fn clipboard_table(lua: &Lua, env: &Env) -> Result<Table> {
         })?
     };
     let table = lua.create_table()?;
-    table.set("read", read)?;
+    if may_read {
+        let env = env.clone();
+        table.set(
+            "read",
+            lua.create_function(move |lua, callback: Function| {
+                let token = env.ask(lua, callback, false)?;
+                env.context.send(Request::ReadClipboard { token });
+                Ok(())
+            })?,
+        )?;
+    }
     table.set("write", write)?;
     table.set_readonly(true);
     Ok(table)

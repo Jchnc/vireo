@@ -146,7 +146,7 @@ fn a_provider_may_answer_through_the_callback_it_is_given() {
             end)
         end)
         "#,
-        "",
+        "permissions = [\"clipboard:read\"]\n",
     );
     let hover = provider(&host, ProviderKind::Hover);
     let provision = host.provide(&hover, request("x", at(0, 0)));
@@ -170,7 +170,7 @@ fn a_provider_may_wait_with_await_and_answer_by_returning() {
             return "awaited " .. text
         end)
         "#,
-        "",
+        "permissions = [\"clipboard:read\"]\n",
     );
     let hover = provider(&host, ProviderKind::Hover);
     let provision = host.provide(&hover, request("x", at(0, 0)));

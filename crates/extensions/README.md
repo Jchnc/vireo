@@ -57,7 +57,7 @@ line_comment = "// "           # also: aliases, interpreters, first_line, block_
 language = "Markdown"
 path = "snippets/markdown.toml"  # relative, must exist, .toml
 
-[[language_servers]]
+[[language_servers]]              # starts a program, so it needs the `process` permission
 language = "Python"
 name = "ruff"
 command = "ruff"
@@ -112,7 +112,7 @@ program = "adapter/wordy-dap"  # started from the extension folder, or found on 
 args = ["--stdio"]
 ```
 
-`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs), `files:write` (change files in the open folders) and `webview` (show web pages of its own in a tab). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
+`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs), `files:write` (change files in the open folders) and `webview` (show web pages of its own in a tab) and `clipboard:read` (read the clipboard). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
 
 Unknown keys are errors. Errors name the file and, when it can be found, the line. Paths use `/`, are relative and may not leave the extension folder (symlinks included).
 
@@ -146,7 +146,7 @@ when = "editor && language:Rust"   # optional
 
 ### Commands of Vireo
 
-A key binding, a status bar item and a view tool may name a command of Vireo itself where they name one of the extension's, and `vireo.commands.run` runs one. These ids do not change, whatever the command is called in the palette. A binding to one is that command's own binding, so people can remove or replace it in their `keybindings.json` like any other, and an extension cannot declare a command with one of these ids. A menu item may name one too and is titled as the command is in the palette; one of these runs on the active editor, whatever file the menu is about.
+A key binding, a status bar item and a view tool may name a command of Vireo itself where they name one of the extension's, and `vireo.commands.run` runs one. These ids do not change, whatever the command is called in the palette. A binding to one is that command's own binding, so people can remove or replace it in their `keybindings.json` like any other, and an extension cannot declare a command with one of these ids. The commands that run tasks, tests, Git operations, a terminal or a debug session (`vireo.tasks.*`, `vireo.testing.*`, `vireo.git.*`, `vireo.terminal.*`, `vireo.debug.start`) need the `process` permission, and the ones that save files (`vireo.file.save`, `vireo.file.save-as`, `vireo.file.save-all`, `vireo.file.toggle-auto-save`) need `files:write`; an extension without it is refused when it runs one. A menu item may name one too and is titled as the command is in the palette; one of these runs on the active editor, whatever file the menu is about.
 
 ```toml
 [[keybindings]]
@@ -316,6 +316,8 @@ A view with `location = "sidebar"` is drawn in the sidebar, with a button on the
 A `[[languages]]` entry adds a language or adds to one that exists. Everything in it is optional except the `name`, and a language needs no script: it is there before the extension ever runs.
 
 ```toml
+permissions = ["process"]      # needed by the language server at the end, which starts a program
+
 [[languages]]
 name = "KDL"                   # the name; one that exists (or its alias) is extended, any other is new
 aliases = ["kdl2"]             # other names, such as the word after a Markdown code fence
@@ -427,7 +429,7 @@ name = "Debug Dart program"
 program = "${workspaceFolder}/bin/main.dart"
 ```
 
-A debugger that starts a program needs the `process` permission, or the manifest is refused. `address` reaches an adapter that runs already and needs no permission. With `connection = "stdio"` the adapter is spoken to over its standard input and output; with `"tcp"` Vireo picks a free port, writes it where `{port}` stands in the arguments and connects once the adapter listens, and what the process prints is taken for what the program prints; `"server"` is `"tcp"` for an adapter that reports the program's output itself, so what the process prints is its own and goes to the log.
+A debugger that starts a program needs the `process` permission, or the manifest is refused. `address` reaches an adapter that runs already: on this computer (`localhost`, `127.0.0.1`, `[::1]`) it needs no permission, and on another it needs `network`, since the launch configuration and the debuggee's data are sent there. With `connection = "stdio"` the adapter is spoken to over its standard input and output; with `"tcp"` Vireo picks a free port, writes it where `{port}` stands in the arguments and connects once the adapter listens, and what the process prints is taken for what the program prints; `"server"` is `"tcp"` for an adapter that reports the program's output itself, so what the process prints is its own and goes to the log.
 
 launch.json is completed and checked by a JSON Schema that Vireo writes from `attributes` and `configurations` of every extension that is switched on, so a new `type` is offered under `adapter` with its label, its attributes are completed with their descriptions and defaults, and a missing `required` one is reported (with the JSON language server installed). The entries of `configurations` are listed by `Debug: Add Launch Configuration` after the ones of Vireo's own. What the entry holds that is not a key of Vireo's own (`program`, `args`, `cwd`, `env`, `stopOnEntry`, `port`, `host`, `pid`) is handed to the adapter in its `launch` or `attach` request as it is written, with `${workspaceFolder}` replaced.
 
@@ -443,13 +445,14 @@ The extension starts when a session of its debugger begins (`onDebug:<type>`). I
 | --- | --- |
 | `network` | `vireo.http`: requests to servers on the network |
 | `files:outside-project` | `vireo.workspace` reading, and with `files:write` changing, files outside the open folders |
-| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]`; `[[debuggers]]` that start an adapter |
+| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]`; `[[language_servers]]`; `[[debuggers]]` that start an adapter |
 | `files:write` | `vireo.workspace.write_file`, `create_dir`, `rename`, `delete` and `apply_edit`: changing files in the open folders |
-| `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed |
+| `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed. A tab of a page closes when its extension is switched off or removed, and so does a web page that had the network when the extension no longer lists `network` after it was changed |
+| `clipboard:read` | `vireo.clipboard.read`: what is on the clipboard, which is often a password; writing to it needs no permission |
 
 `Manifest::permissions` and `Permission::describe` give the list and a sentence for each, for the screen that asks before an extension is installed.
 
-A script that uses what a permission it did not declare fails, as any script that calls `nil` does, but its error also says which permission it needs and that it goes in `permissions` of `extension.toml`. An extension written before `process`, `files:write` or `webview` existed meets this the first time it runs on a Vireo that has them: update its manifest and reload it, and Vireo asks the person again, listing what the update asks for, when it is installed over the old one.
+A script that uses what a permission it did not declare fails, as any script that calls `nil` does, but its error also says which permission it needs and that it goes in `permissions` of `extension.toml`. An extension written before `process`, `files:write`, `webview` or `clipboard:read` existed meets this the first time it runs on a Vireo that has them: update its manifest and reload it, and Vireo asks the person again, listing what the update asks for, when it is installed over the old one.
 
 ## Command line
 
@@ -497,7 +500,7 @@ end)
 ```luau signature
 vireo.commands.run(id)
 ```
-Runs any command: the id of a command of Vireo ([Commands of Vireo](#commands-of-vireo)), its palette label, or the id of an extension's.
+Runs a command: the id of a command of Vireo ([Commands of Vireo](#commands-of-vireo)), its title as that list gives it, or the id of an extension's. Other palette entries cannot be run this way. A command of Vireo that starts programs needs the `process` permission and one that saves files needs `files:write`, as the same work does through the API; the others need none.
 
 ```luau
 vireo.commands.run("vireo.go.to-line")
@@ -715,20 +718,22 @@ vireo.clipboard.read(callback)   -- callback(text): nil when the clipboard holds
 vireo.clipboard.write(text)
 ```
 
+`read` exists only for an extension that lists the `clipboard:read` permission, since what was copied is often a password or a token. `write` needs none.
+
 ### Workspace
 
 ```luau signature
 vireo.workspace.folders()        -- { "C:\\work\\app", ... }: the open folders, the project first
-vireo.workspace.open(path)       -- open a file; a relative path is relative to the project
+vireo.workspace.open(path)       -- open a file; a relative path is relative to the project; only inside the open folders without `files:outside-project`
 ```
 
 ```luau signature
 vireo.workspace.read_file(path, callback)   -- callback(text, err)
 vireo.workspace.find_files(glob, callback)  -- callback(paths, err)
 ```
-`read_file` reads a UTF-8 text file of up to 8 MiB; a relative path is relative to the first folder. It only reads inside the open folders unless the extension has the `files:outside-project` permission. `find_files` matches a glob such as `src/**/*.rs` against paths relative to each folder, skipping hidden files and what `.gitignore` excludes, and returns at most 5 000 absolute paths. Both run off the extension's thread.
+`read_file` reads a UTF-8 text file of up to 8 MiB; a relative path is relative to the first folder. It only reads inside the open folders unless the extension has the `files:outside-project` permission. `open` follows the same rule, since the text of the file it opens is what `vireo.editor.text` answers, and it raises an error for a path it may not reach. `find_files` matches a glob such as `src/**/*.rs` against paths relative to each folder, skipping hidden files and what `.gitignore` excludes, and returns at most 5 000 absolute paths. Both run off the extension's thread.
 
-**Folders on another machine** (an SSH or SFTP project) work the same way: `folders()` lists them with the paths Vireo uses for them, which `read_file`, `find_files`, `open` and the `file` of the events understand and no other program does. Their files are read through the folder's own connection, so a read waits for the network and may fail with its error. A path in such a folder can only be read inside it (`..` is refused), and `files:outside-project` does not reach other machines. On a remote folder `find_files` skips hidden files and what the `.gitignore` files exclude, each applying below the folder it is in and the nearest winning, as on a local one. It lists every folder of a level at once, and every `.gitignore` those listings show, so a tree costs a few round trips for each level of depth; a big one still takes longer than a local one and stops, like any search, after 5 seconds or 5 000 files. `vireo.process` always runs on this computer, in the first folder that is on it.
+**Folders on another machine** (an SSH or SFTP project) work the same way: `folders()` lists them with the paths Vireo uses for them, which `read_file`, `find_files`, `open` and the `file` of the events understand and no other program does. Their files are read through the folder's own connection, so a read waits for the network and may fail with its error. A path in such a folder can only be read inside it (`..` is refused, and so is a path that a link on the machine leads out of the folder by, which the machine is asked to resolve), and `files:outside-project` does not reach other machines. On a remote folder `find_files` skips hidden files and what the `.gitignore` files exclude, each applying below the folder it is in and the nearest winning, as on a local one. It lists every folder of a level at once, and every `.gitignore` those listings show, so a tree costs a few round trips for each level of depth; a big one still takes longer than a local one and stops, like any search, after 5 seconds or 5 000 files. `vireo.process` always runs on this computer, in the first folder that is on it.
 
 ```luau
 vireo.workspace.read_file("Cargo.toml", function(text, err)
@@ -781,7 +786,7 @@ vireo.storage.set("pinned", pins, "workspace")
 
 A workspace is the file it is saved in, when it is saved to one: its folders can come and go and the values stay. Otherwise it is its folder, or, with several folders, the set of them in any order, so adding a folder to an unsaved workspace starts a store of its own, and so does saving the workspace to a file. A window with nothing open has no workspace.
 
-The files are in `extension-data/<extension id>/` in Vireo's configuration folder.
+The files are in `extension-data/<extension id>/` in Vireo's configuration folder. Uninstalling an extension deletes that folder with it, so an extension that is installed later under the same id starts with nothing.
 
 ### JSON
 
@@ -869,7 +874,7 @@ vireo.workspace.create_dir(path, callback)
 vireo.workspace.rename(from, to, callback)
 vireo.workspace.delete(path, callback)
 ```
-These exist only for an extension that lists `files:write`. Paths are as for `read_file`: relative ones start at the first folder, and files outside the open folders also need `files:outside-project`. A path on a network share (`\\host\share`) is refused before anything looks at it. Changes go through the file system of the folder that holds the path, so a folder on another machine is changed over its own connection. `write_file` writes the text as it is, with the folders above the file made as needed, replacing what is there; the file is written whole or not at all. `rename` refuses to replace a file and `delete` takes a folder with everything in it for good; neither touches an open folder or one that holds an open folder. An open editor that has no unsaved changes follows what is written to its file, as with any other program.
+These exist only for an extension that lists `files:write`. Paths are as for `read_file`: relative ones start at the first folder, and files outside the open folders also need `files:outside-project`. A path on a network share (`\\host\share`, or any other way Windows can name one, such as `\\.\UNC\host\share`) is refused before anything looks at it. Changes go through the file system of the folder that holds the path, so a folder on another machine is changed over its own connection. `write_file` writes the text as it is, with the folders above the file made as needed, replacing what is there; the file is written whole or not at all. `rename` refuses to replace a file and `delete` takes a folder with everything in it for good; neither touches an open folder or one that holds an open folder. An open editor that has no unsaved changes follows what is written to its file, as with any other program.
 
 ```luau
 vireo.async(function()
@@ -881,7 +886,7 @@ end)
 ```luau signature
 vireo.workspace.apply_edit(edit, callback)   -- callback(result, err)
 ```
-Changes several files as one edit. `edit` is `{ title = "...", preview = true, files = { { path = "Cargo.toml", edits = { ... } } } }`, each edit as for `vireo.editor.edit` (`from`, `to` and `text`, positions counted from 1) but in the positions of the file as it is on disk. A file that is open in an editor changes there, as **one undo step** of that editor, and stays unsaved; one that is not open is written through its folder's file system. With `preview = true` the person sees every change first, file by file and line by line, and may decline. The callback gets `{ applied = <files changed>, skipped = { { path, reason } } }`, or nil when the person declined. A file is skipped, and the rest still changed, when it has unsaved changes (the positions would not mean what the script read), is not text, or the edits do not fit it (a position outside the file, or edits that overlap). An edit holds at most 1 000 files and 50 000 changes.
+Changes several files as one edit. `edit` is `{ title = "...", preview = true, files = { { path = "Cargo.toml", edits = { ... } } } }`, each edit as for `vireo.editor.edit` (`from`, `to` and `text`, positions counted from 1) but in the positions of the file as it is on disk. A file that is open in an editor changes there, as **one undo step** of that editor, and stays unsaved; one that is not open is written through its folder's file system. With `preview = true` the person sees every change first, file by file and line by line, and may decline. The callback gets `{ applied = <files changed>, skipped = { { path, reason } } }`, or nil when the person declined. A file is skipped, and the rest still changed, when it has unsaved changes (the positions would not mean what the script read), is not text, or the edits do not fit it (a position outside the file, or edits that overlap), or, for an extension without `files:outside-project`, when it does not lie inside an open folder once links are followed: this is looked at again just before the file is read and just before it is written. An edit holds at most 1 000 files and 50 000 changes.
 
 ```luau
 vireo.workspace.apply_edit({
@@ -1258,7 +1263,7 @@ vireo.languages.register_definition(selector, provider)
 vireo.languages.register_references(selector, provider)
 ```
 
-Called by Go to Definition (F12) and Find References. Each returns a list of locations, `{ path = "...", from = pos, to = pos }`; `path` is the document itself when left out, and may be in another file, absolute or relative to the open folder. One definition is gone to at once, several are listed to pick from; what a language server says goes first.
+Called by Go to Definition (F12) and Find References. Each returns a list of locations, `{ path = "...", from = pos, to = pos }`; `path` is the document itself when left out, and may be in another file, absolute or relative to the open folder. A location outside the open folders needs `files:outside-project`, as reading that file would, and one on a network share or with `..` in its path is left out. One definition is gone to at once, several are listed to pick from; what a language server says goes first.
 
 ```luau
 vireo.languages.register_definition("markdown", function(ctx)
@@ -1811,7 +1816,7 @@ ui.markdown{ content = "# Notes\n\nSee [the guide](docs/guide.md) or [run it](co
 ui.markdown("A paragraph with a [link](https://example.com).")
 ```
 
-Markdown as the markdown preview draws it: headings, lists, tables, task lists, quotes and alerts, code blocks with their colors, images that are files of the project. A link to a web address opens in the browser, `command:<id>` runs a command of the extension or of Vireo, and a path opens that file of the project in a tab. Any other link, or all of them when you would rather decide, goes to `on_link = function(url) end`.
+Markdown as the markdown preview draws it: headings, lists, tables, task lists, quotes and alerts, code blocks with their colors, images that are files of the project. A link to a web address opens in the browser, `command:<id>` runs a command of the extension or of Vireo, and a path opens that file of the project in a tab. With `on_link = function(url) end` set, every link goes to that function and Vireo follows none itself; without it, any link that Vireo does not follow is ignored. A `command:` link can run only a command of the extension that owns the view, or a command of Vireo that the extension may run.
 
 #### ui.code
 
@@ -2142,7 +2147,11 @@ Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file.
 | Time for a language provider's answer | 150 ms to 3 s by kind, up to 10 s on request, see Language features |
 | Entries in an answer of a provider | 5 000, text cut at 64 KiB |
 | Script or module file | 4 MiB |
-| Requests in flight (files, network, programs, git), all extensions together | 16 |
+| Requests in flight (files, network, programs, git), all extensions together | 16, and 8 for one extension |
+| Values in one conversion to JSON (`vireo.json.encode`, `vireo.storage`, arguments and results of calls, `args` of lenses and rows), a table counted once for each place that holds it | 500 000 |
+| Calls of one extension to others that wait to run | 1 000, holding 16 MiB of arguments |
+| Diagnostics of one extension | 2 000 files, 50 000 items, 64 collections |
+| Series of a chart | 32, with 10 000 points each and 10 000 labels |
 | Timers | 256 per extension, none shorter than 50 ms when repeating, none longer than a day |
 | One `apply_edit` | 1 000 files, 50 000 changes |
 | Marks on files | 50 000 per call |

@@ -385,6 +385,7 @@ impl Workspace {
                     title: Some(action.title),
                     preview: true,
                     files,
+                    extension: None,
                     skipped,
                     token: None,
                 },
