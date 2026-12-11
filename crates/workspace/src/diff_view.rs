@@ -532,12 +532,15 @@ fn lines(text: &str, language: Option<Arc<Language>>) -> Vec<Line> {
     }
     raw.iter()
         .zip(spans)
-        .map(|(line, spans)| Line {
-            text: expand_tabs(line).into(),
-            spans: spans
-                .into_iter()
-                .map(|(range, highlight)| (expand_range(line, range), highlight))
-                .collect(),
+        .map(|(line, spans)| {
+            let offsets = tab_offsets(line);
+            Line {
+                text: expand_tabs(line).into(),
+                spans: spans
+                    .into_iter()
+                    .map(|(range, highlight)| (moved(offsets.as_deref(), range), highlight))
+                    .collect(),
+            }
         })
         .collect()
 }
@@ -548,27 +551,57 @@ fn expand_tabs(line: &str) -> String {
         return line.to_owned();
     }
     let mut out = String::with_capacity(line.len() + 8);
+    // The column is counted as the line goes: counting what was written for each tab would make
+    // the work grow with the square of a line of tabs.
+    let mut column = 0;
     for ch in line.chars() {
         if ch == '\t' {
-            let pad = TAB_WIDTH - out.chars().count() % TAB_WIDTH;
+            let pad = TAB_WIDTH - column % TAB_WIDTH;
             out.extend(std::iter::repeat_n(' ', pad));
+            column += pad;
         } else {
             out.push(ch);
+            column += 1;
         }
     }
     out
 }
 
+/// Where each byte offset of `line` lands after [`expand_tabs`]; `None` for a line with no tab,
+/// where nothing moves.
+fn tab_offsets(line: &str) -> Option<Vec<usize>> {
+    if !line.contains('\t') {
+        return None;
+    }
+    let mut offsets = Vec::with_capacity(line.len() + 1);
+    let (mut column, mut landed) = (0, 0);
+    for ch in line.chars() {
+        offsets.push(landed);
+        let width = if ch == '\t' {
+            TAB_WIDTH - column % TAB_WIDTH
+        } else {
+            1
+        };
+        offsets.extend(std::iter::repeat_n(landed, ch.len_utf8() - 1));
+        column += width;
+        landed += if ch == '\t' { width } else { ch.len_utf8() };
+    }
+    offsets.push(landed);
+    Some(offsets)
+}
+
+/// `range` moved to where it lands according to `offsets`.
+fn moved(offsets: Option<&[usize]>, range: Range<usize>) -> Range<usize> {
+    let Some(offsets) = offsets else {
+        return range;
+    };
+    let at = |offset: usize| offsets.get(offset).copied().unwrap_or(offset);
+    at(range.start)..at(range.end)
+}
+
 /// A byte range of `line` moved to where it lands after [`expand_tabs`].
 fn expand_range(line: &str, range: Range<usize>) -> Range<usize> {
-    if !line.contains('\t') {
-        return range;
-    }
-    let at = |offset: usize| {
-        line.get(..offset)
-            .map_or(offset, |head| expand_tabs(head).len())
-    };
-    at(range.start)..at(range.end)
+    moved(tab_offsets(line).as_deref(), range)
 }
 
 /// Pairs of lines to show, with long unchanged stretches folded except
@@ -1321,6 +1354,23 @@ mod tests {
         assert_eq!(expand_tabs("\tx"), "    x");
         assert_eq!(expand_tabs("ab\tc"), "ab  c");
         assert_eq!(expand_range("\tx", 1..2), 4..5);
+    }
+
+    #[test]
+    fn a_long_line_of_tabs_expands_in_one_pass() {
+        let line = "\t".repeat(200_000);
+        assert_eq!(expand_tabs(&line).len(), 200_000 * TAB_WIDTH);
+        assert_eq!(
+            expand_range(&line, 1_000..2_000),
+            1_000 * TAB_WIDTH..2_000 * TAB_WIDTH
+        );
+    }
+
+    #[test]
+    fn ranges_follow_tabs_after_wide_characters() {
+        let line = "é\tx";
+        assert_eq!(expand_tabs(line), "é   x");
+        assert_eq!(expand_range(line, 3..4), 5..6);
     }
 
     #[test]
