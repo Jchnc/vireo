@@ -144,3 +144,28 @@ fn a_mixin_called_outside_any_rule_is_written_as_inside_one() {
     );
     assert_eq!(format(&once), once);
 }
+
+#[test]
+fn a_statement_with_very_many_parentheses_is_read_in_time_in_proportion_to_its_length() {
+    let text = format!("a{{b: {}}}", "f(".repeat(300_000));
+    let started = std::time::Instant::now();
+    let _ = super::format(&text, &Options::default());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn a_result_that_indentation_makes_far_longer_than_the_text_is_not_written() {
+    let text = format!(
+        "{}{}{}",
+        "a{".repeat(100),
+        "b;".repeat(20_000),
+        "}".repeat(100)
+    );
+    assert_eq!(
+        super::format(&text, &Options::default()),
+        Err(Error::TooLarge)
+    );
+    // Nesting that is as deep with a few statements is formatted.
+    let shallow = format!("{}b;{}", "a{".repeat(100), "}".repeat(100));
+    assert!(super::format(&shallow, &Options::default()).is_ok());
+}

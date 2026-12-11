@@ -16,6 +16,33 @@ pub fn print(text: &str, document: &Document, commas: bool, options: &Options) -
     printer.out
 }
 
+/// A list written on one line, with the columns it takes counted as it is written: measuring the
+/// whole line again after each item takes time that grows with the square of its length.
+struct Flat {
+    text: String,
+    width: usize,
+    tab_width: usize,
+}
+
+impl Flat {
+    fn new(tab_width: usize) -> Self {
+        Self {
+            text: String::new(),
+            width: 0,
+            tab_width,
+        }
+    }
+
+    fn push_str(&mut self, text: &str) {
+        self.width += columns(text, self.tab_width);
+        self.text.push_str(text);
+    }
+
+    fn push(&mut self, ch: char) {
+        self.push_str(ch.encode_utf8(&mut [0; 4]));
+    }
+}
+
 struct Printer<'a> {
     text: &'a str,
     options: &'a Options,
@@ -120,9 +147,9 @@ impl Printer<'_> {
                     .options
                     .print_width
                     .saturating_sub(self.column() + reserve);
-                let mut flat = String::new();
+                let mut flat = Flat::new(self.options.tab_width);
                 if self.flat(node, &mut flat, budget) {
-                    self.out.push_str(&flat);
+                    self.out.push_str(&flat.text);
                 } else {
                     self.expanded(list, object, level);
                 }
@@ -167,7 +194,7 @@ impl Printer<'_> {
 
     /// Writes `node` on one line into `out`; false if that is not allowed or longer than
     /// `budget` columns.
-    fn flat(&self, node: &Node, out: &mut String, budget: usize) -> bool {
+    fn flat(&self, node: &Node, out: &mut Flat, budget: usize) -> bool {
         match node {
             Node::Scalar(range) => out.push_str(&self.text[range.clone()]),
             Node::Array(list) | Node::Object(list) => {
@@ -199,7 +226,7 @@ impl Printer<'_> {
                     if !self.flat(&item.value, out, budget) {
                         return false;
                     }
-                    if columns(out, self.options.tab_width) > budget {
+                    if out.width > budget {
                         return false;
                     }
                 }
@@ -209,7 +236,7 @@ impl Printer<'_> {
                 out.push(if object { '}' } else { ']' });
             }
         }
-        columns(out, self.options.tab_width) <= budget
+        out.width <= budget
     }
 
     /// Whether a comma follows the last item of `list`, if it is written over several lines.

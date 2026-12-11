@@ -191,3 +191,16 @@ fn a_line_comment_never_takes_the_comment_after_it_onto_its_line() {
         "1 // one\n// two\n"
     );
 }
+
+#[test]
+fn a_long_flat_list_is_measured_in_time_in_proportion_to_its_length() {
+    let items = vec!["1"; 300_000].join(",");
+    let options = Options {
+        print_width: usize::MAX / 2,
+        ..Options::default()
+    };
+    let started = std::time::Instant::now();
+    let formatted = format(&format!("[{items}]"), false, &options).expect("formats");
+    assert_eq!(formatted.lines().count(), 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
