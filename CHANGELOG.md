@@ -29,6 +29,7 @@ Release notes on GitHub come from the section of the version in this file.
 - A tab of an extension’s page closes when the extension is switched off or removed, and a web page that had the network closes when the extension no longer asks for it. The tab stayed open with its web page running, with what had been taken away.
 - Reading the clipboard is a permission of its own for extensions, `clipboard:read`, that the install and update screens list (“Read what you have copied to the clipboard”). `vireo.clipboard.read` no longer exists for an extension that does not list it, since what is copied is often a password; writing to the clipboard still needs nothing. An extension that reads it has to add the permission to its `extension.toml`, and its error says so until it does.
 - A file of a folder on another machine (SSH or SFTP) is reachable by an extension only while it is inside the folder, links on that machine followed. A link in the folder that led out of it, for example to the home folder, let an extension without `files:outside-project` read, write and delete the files it led to, as the same link in a local folder never did.
+- The files an extension changes with `apply_edit`, and those a code action of an extension changes, are checked again, with links followed, just before they are read and just before they are written, and left out when they are not inside an open folder. An extension could swap a folder in the time between the check and the write, so that a link took the new text to a file outside the open folders.
 
 ## [1.4.1] - 2026-12-09
 

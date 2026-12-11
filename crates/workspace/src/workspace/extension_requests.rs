@@ -139,16 +139,17 @@ impl Workspace {
     fn system_request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         match request {
             Request::ApplyEdits {
+                extension,
                 title,
                 preview,
                 files,
                 token,
-                ..
             } => self.apply_extension_edits(
                 super::extension_edits::EditRequest {
                     title,
                     preview,
                     files,
+                    extension: Some(extension),
                     skipped: Vec::new(),
                     token: Some(token),
                 },
