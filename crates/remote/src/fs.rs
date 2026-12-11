@@ -254,6 +254,16 @@ impl Fs for RemoteFs {
         })
     }
 
+    fn canonicalize(&self, path: &Path) -> BoxFuture<'static, io::Result<PathBuf>> {
+        let root = self.root.clone();
+        self.start_at(path, move |session, remote| {
+            with_sftp(session, true, move |sftp| {
+                let (remote, root) = (remote.clone(), root.clone());
+                async move { Ok(paths::to_local(&root, &sftp.canonicalize(remote).await?)) }
+            })
+        })
+    }
+
     fn is_local(&self) -> bool {
         false
     }

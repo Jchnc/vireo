@@ -83,6 +83,17 @@ pub trait Fs: Send + Sync + 'static {
     /// Moves or renames a file or directory.
     fn rename(&self, from: &Path, to: &Path) -> BoxFuture<'static, io::Result<()>>;
 
+    /// The path with every link in it followed, as this file system names it.
+    ///
+    /// A file system that cannot say fails, so that a caller deciding whether a path stays inside
+    /// a folder never takes the spelling of the path for an answer.
+    fn canonicalize(&self, path: &Path) -> BoxFuture<'static, io::Result<PathBuf>> {
+        let _ = path;
+        Box::pin(futures::future::ready(Err(
+            io::ErrorKind::Unsupported.into()
+        )))
+    }
+
     /// Whether this is the local disk, where paths can also be handed to
     /// other programs such as language servers.
     fn is_local(&self) -> bool;

@@ -63,6 +63,11 @@ impl Fs for LocalFs {
         async move { fs::rename(from, to) }.boxed()
     }
 
+    fn canonicalize(&self, path: &Path) -> BoxFuture<'static, io::Result<PathBuf>> {
+        let path = path.to_path_buf();
+        async move { fs::canonicalize(path) }.boxed()
+    }
+
     fn is_local(&self) -> bool {
         true
     }
@@ -186,6 +191,17 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn canonicalize_names_a_path_without_dots_and_reports_missing_ones() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        let indirect = dir.path().join("sub").join("..").join("sub");
+        let direct = block_on(LocalFs.canonicalize(&dir.path().join("sub"))).unwrap();
+        assert_eq!(block_on(LocalFs.canonicalize(&indirect)).unwrap(), direct);
+        let error = block_on(LocalFs.canonicalize(&dir.path().join("nope"))).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
