@@ -81,17 +81,18 @@ jobs:
             *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
           esac
 
-      # With both halves of the key pair the builds trust its public half and look for updates
-      # at the feed address below, and the release gets a signed feed. Without them the release
-      # is published without a feed, so no installed copy is offered it, and the builds do not
-      # look for updates at an address that has nothing at it. This is the one place that says
+      # With the public half of the key pair the builds trust it and look for updates at the
+      # feed address below, and the release gets a signed feed. Without it the release is
+      # published without a feed, so no installed copy is offered it, and the builds do not
+      # look for updates at an address that has nothing at it. The private half is a secret of
+      # the release environment, which only the feed job can read, so this job does not look
+      # for it: the feed job stops the release when it is missing. This is the one place that says
       # where updates are served from: the variables VIREO_UPDATE_FEED_URL and
       # VIREO_UPDATE_ASSETS_URL move them (see "Moving the update host" in CONTRIBUTING.md).
       - name: Check the signing
         id: signing
         env:
           TAG: ${{ github.ref_name }}
-          HAS_SIGNING_KEY: ${{ secrets.VIREO_UPDATE_SIGNING_KEY != '' }}
           PUBLIC_KEY: ${{ vars.VIREO_UPDATE_PUBLIC_KEY }}
           FEED_URL: ${{ vars.VIREO_UPDATE_FEED_URL }}
           ASSETS_URL: ${{ vars.VIREO_UPDATE_ASSETS_URL }}
@@ -100,7 +101,7 @@ jobs:
             echo "::error::The variable VIREO_UPDATE_PUBLIC_KEY is not 64 hexadecimal digits."
             exit 1
           fi
-          if [ "$HAS_SIGNING_KEY" = true ] && [ -n "$PUBLIC_KEY" ]; then
+          if [ -n "$PUBLIC_KEY" ]; then
             site="https://github.com/$GITHUB_REPOSITORY"
             feed_url="${FEED_URL:-$site/releases/latest/download/feed-2.json}"
             assets_url="${ASSETS_URL:-$site/releases/download/$TAG}"
@@ -117,7 +118,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::No signing key: this release is published without feed.json. Set the secret VIREO_UPDATE_SIGNING_KEY and the variable VIREO_UPDATE_PUBLIC_KEY."
+            echo "::warning::No public key: this release is published without feed.json. Set the variable VIREO_UPDATE_PUBLIC_KEY and the secret VIREO_UPDATE_SIGNING_KEY of the release environment."
           fi
 
   # Copies of Vireo that are installed must update themselves without being installed again. This
@@ -546,11 +547,15 @@ jobs:
   # The feed is signed once, for every system that was built: a build that failed is not in
   # it, and does not stop the rest. This is the only job that holds the signing key. It builds
   # the tool first, before the key is written to disk, so that nothing it compiles can read the
-  # key, and it has no right to write to the repository.
+  # key, and it has no right to write to the repository. The key is a secret of the `release`
+  # environment, which only a run for a `v*` tag may use (see "Once: the signing key" in
+  # CONTRIBUTING.md): a workflow of any other branch, which anyone who can push may write, cannot
+  # read it.
   feed:
     name: Feed
     needs: [tag, build, linux, macos]
     if: ${{ !cancelled() && needs.tag.result == 'success' && needs.tag.outputs.signed == 'true' && needs.build.result == 'success' }}
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -588,6 +593,10 @@ jobs:
           # The tool refuses a key that is not the pair of the key the builds trust.
           VIREO_UPDATE_PUBLIC_KEY: ${{ vars.VIREO_UPDATE_PUBLIC_KEY }}
         run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The secret VIREO_UPDATE_SIGNING_KEY is not set in the release environment."
+            exit 1
+          fi
           key="$RUNNER_TEMP/vireo-update.key"
           trap 'rm -f "$key"' EXIT
           (umask 077; printf '%s\n' "$SIGNING_KEY" > "$key")
@@ -713,6 +722,6 @@ jobs:
               jq -r '.releases[0].assets[] | "\(.platform)  \(.kind)"' release/feed-2.json
               echo '```'
             else
-              echo "**This release has no \`feed.json\`.** The signing key is not configured, so no installed copy will be offered this release as an update. Set the secret \`VIREO_UPDATE_SIGNING_KEY\` and the variable \`VIREO_UPDATE_PUBLIC_KEY\` (see Releasing in CONTRIBUTING.md), then run this workflow again for the tag."
+              echo "**This release has no \`feed.json\`.** The public key is not configured, so no installed copy will be offered this release as an update. Set the variable \`VIREO_UPDATE_PUBLIC_KEY\` and the secret \`VIREO_UPDATE_SIGNING_KEY\` of the release environment (see Releasing in CONTRIBUTING.md), then run this workflow again for the tag."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

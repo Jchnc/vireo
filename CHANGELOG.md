@@ -16,6 +16,7 @@ Release notes on GitHub come from the section of the version in this file.
 - A program in the terminal that asks to put text on the clipboard no longer replaces what you were about to paste: a notification shows the start of the text and a Copy button. The setting `terminal.clipboard_write` is `ask` by default, `always` copies as before and `never` ignores the request.
 - A snippet from a language server or an extension can no longer freeze the editor or use up its memory: a snippet whose parts are repeated into each other grows no further than a megabyte of text, and one that has many openings that never close is read in a short time, the rest of it being text.
 - Dropping a file into a script no longer hangs the editor when the `tsconfig.json` of a repository extends a file that is not a regular file or is very large, and a cargo task on a remote host that prints a very long line without ending it no longer fills the memory of the editor: the line is shown in pieces of a megabyte.
+- The key that signs updates is kept in a protected environment of the release workflow, which only a run for a release tag can read, and `cargo xtask keygen` writes the private key in a folder and a file that only its owner can read. See Releasing in CONTRIBUTING.md for setting up the environment.
 
 ## [1.4.1] - 2026-12-09
 

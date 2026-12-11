@@ -61,14 +61,16 @@ Updates are signed with an Ed25519 key. Make the pair on your own machine, in a 
 cargo xtask keygen <folder outside the repository>
 ```
 
-It writes `vireo-update.key` (the private key) and `vireo-update.pub`, and prints the public key. Keep the private key secret and backed up: with it anyone can sign an update, and without it no installed copy can ever be updated to a release signed by another key. Then, in the repository's *Settings, Secrets and variables, Actions*:
+It writes `vireo-update.key` (the private key) and `vireo-update.pub`, and prints the public key. Keep the private key secret and backed up: with it anyone can sign an update, and without it no installed copy can ever be updated to a release signed by another key.
 
-| Kind | Name | Value |
-| --- | --- | --- |
-| Secret | `VIREO_UPDATE_SIGNING_KEY` | The text of `vireo-update.key` |
-| Variable | `VIREO_UPDATE_PUBLIC_KEY` | The 64 hexadecimal digits of `vireo-update.pub` |
+The private key belongs in an environment, not among the repository's secrets: a secret of the repository can be read by a workflow on any branch that someone with write access pushes, and an environment can be limited to the runs that publish a release. In the repository's *Settings, Environments*, make an environment named `release`, under *Deployment branches and tags* choose *Selected branches and tags* and add the tag rule `v*`, and add *Required reviewers* if releases are to be approved by someone besides whoever pushes the tag. Then:
 
-The workflow compiles the public key into the program and the address of `https://github.com/<owner>/<repository>/releases/latest/download/feed-2.json` as the feed it looks at. Each build (`cargo xtask dist`) only describes its files, with their digests, in `assets-<platform>.json`; a last job, `feed`, collects the descriptions of the builds that succeeded and signs the feeds for them with `cargo xtask feed`. A Linux or macOS build that failed is simply missing from the feed (the Windows build is the one the release needs). Only that job holds the secret: it builds the tool first, and writes the secret to a temporary file for the one command and removes it after, and it never reaches the log. Without the secret or the variable the release is still published, without feeds, and the job summary says so: that copy of Vireo makes no update requests. The pre-release tags (`v0.30.0-preview.1`) are marked as such on GitHub, so they are never the *latest* release the feed address follows.
+| Where | Kind | Name | Value |
+| --- | --- | --- | --- |
+| Environment `release` | Secret | `VIREO_UPDATE_SIGNING_KEY` | The text of `vireo-update.key` |
+| *Settings, Secrets and variables, Actions* | Variable | `VIREO_UPDATE_PUBLIC_KEY` | The 64 hexadecimal digits of `vireo-update.pub` |
+
+The workflow compiles the public key into the program and the address of `https://github.com/<owner>/<repository>/releases/latest/download/feed-2.json` as the feed it looks at. Each build (`cargo xtask dist`) only describes its files, with their digests, in `assets-<platform>.json`; a last job, `feed`, collects the descriptions of the builds that succeeded and signs the feeds for them with `cargo xtask feed`. A Linux or macOS build that failed is simply missing from the feed (the Windows build is the one the release needs). Only that job runs in the `release` environment and so holds the secret: it builds the tool first, and writes the secret to a temporary file for the one command and removes it after, and it never reaches the log. Without the variable the release is still published, without feeds, and the job summary says so: that copy of Vireo makes no update requests. With the variable but without the secret the feed job fails and the release is not published, so that no release goes out without the updates it promises. The pre-release tags (`v0.30.0-preview.1`) are marked as such on GitHub, so they are never the *latest* release the feed address follows.
 
 ### Each release
 
