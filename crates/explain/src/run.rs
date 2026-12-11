@@ -57,6 +57,16 @@ impl Process {
     pub fn in_dir(dir: Option<PathBuf>) -> Self {
         Self { dir }
     }
+
+    /// Where a tool runs: the folder it was given, or else the temporary one. Without a folder of
+    /// its own it would inherit the folder the application was started from, which can be a folder
+    /// that is not trusted, and the toolchain files in it would pick the program that runs.
+    fn working_dir(&self) -> PathBuf {
+        self.dir
+            .as_ref()
+            .filter(|dir| dir.is_dir())
+            .map_or_else(std::env::temp_dir, Clone::clone)
+    }
 }
 
 impl Runner for Process {
@@ -67,9 +77,7 @@ impl Runner for Process {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(dir) = self.dir.as_ref().filter(|dir| dir.is_dir()) {
-            command.current_dir(dir);
-        }
+        command.current_dir(self.working_dir());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt as _;
@@ -114,4 +122,25 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<St
         }
         String::from_utf8_lossy(&bytes).into_owned()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_without_a_folder_runs_in_the_temporary_one() {
+        assert_eq!(Process::in_dir(None).working_dir(), std::env::temp_dir());
+        let missing = std::env::temp_dir().join("vireo-explain-no-such-folder");
+        assert_eq!(
+            Process::in_dir(Some(missing)).working_dir(),
+            std::env::temp_dir()
+        );
+    }
+
+    #[test]
+    fn a_tool_runs_in_the_folder_it_was_given() {
+        let dir = std::env::temp_dir();
+        assert_eq!(Process::in_dir(Some(dir.clone())).working_dir(), dir);
+    }
 }

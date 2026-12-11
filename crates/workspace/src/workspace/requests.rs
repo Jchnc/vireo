@@ -662,6 +662,11 @@ impl Workspace {
             line: entry.line,
         };
         self.sync_requests_root(cx);
+        // The environments that sit beside the file are the ones it is sent in, and the ones its
+        // command is written with.
+        self.requests
+            .hub
+            .update(cx, |hub, cx| hub.look_beside(&file, cx));
         if action == RunAction::CopyCommand {
             let hub = self.requests.hub.read(cx);
             let environment = hub.environments.variables(hub.environment.as_deref());
@@ -680,10 +685,6 @@ impl Workspace {
             );
             return;
         }
-        // The environments that sit beside the file are the ones it is sent in.
-        self.requests
-            .hub
-            .update(cx, |hub, cx| hub.look_beside(&file, cx));
         let view = if let Some(view) = self.request_tab_of(&file, cx) {
             view
         } else {

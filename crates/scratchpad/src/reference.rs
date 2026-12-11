@@ -348,6 +348,29 @@ pub struct Found {
     pub reference: FileRef,
 }
 
+/// The longest link target, and the longest label, that is looked for. A link in a note is a few
+/// dozen bytes; the limit keeps a text that is built to have nothing but beginnings of links
+/// from being read to its end again for each of them.
+const MOST_LINK: usize = 2048;
+
+/// The first `most` bytes of `text`, cut where a character begins.
+fn head(text: &str, most: usize) -> &str {
+    let mut end = most.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The last `most` bytes of `text`, cut where a character begins.
+fn tail(text: &str, most: usize) -> &str {
+    let mut start = text.len().saturating_sub(most);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
 /// The references a Markdown text holds, in the order they are written. Links that are not
 /// references, and references that are cut short or damaged, are left alone.
 pub fn find_links(text: &str) -> Vec<Found> {
@@ -356,7 +379,9 @@ pub fn find_links(text: &str) -> Vec<Found> {
     while let Some(at) = text[from..].find("](") {
         let open = from + at;
         from = open + 2;
-        let after = &text[from..];
+        // A target is on one line.
+        let after = head(&text[from..], MOST_LINK);
+        let after = after.split('\n').next().unwrap_or_default();
         let (target, closing) = if let Some(inner) = after.strip_prefix('<') {
             let Some(end) = inner.find(">)") else {
                 continue;
@@ -382,17 +407,20 @@ pub fn find_links(text: &str) -> Vec<Found> {
 }
 
 /// Where the `[` that opens the label that ends `before` is: the last one that is not escaped,
-/// on the same line.
+/// on the same line, within [`MOST_LINK`] bytes.
 fn link_start(before: &str) -> Option<usize> {
-    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
-    let line = &before[line_start..];
+    let near = tail(before, MOST_LINK);
+    let near_start = before.len() - near.len();
+    let line = near.rfind('\n').map_or(near, |at| &near[at + 1..]);
+    let line_start = before.len() - line.len();
     line.char_indices()
         .rev()
         .find(|&(at, ch)| {
-            let slashes = line[..at].bytes().rev().take_while(|&b| b == b'\\').count();
-            ch == '[' && slashes % 2 == 0
+            // Only a bracket is looked at for the backslashes before it.
+            ch == '[' && line[..at].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0
         })
         .map(|(at, _)| line_start + at)
+        .filter(|start| *start >= near_start)
 }
 
 #[cfg(test)]
@@ -559,6 +587,32 @@ mod tests {
         assert_eq!(found[1].reference, second);
         assert_eq!(&text[found[0].range.clone()], first.markdown());
         assert_eq!(&text[found[1].range.clone()], second.markdown());
+    }
+
+    #[test]
+    fn a_text_built_of_beginnings_of_links_is_read_in_a_time_that_grows_with_its_length() {
+        let place = FileRef::new(None, "src/main.rs", Some(7), "");
+        // Beginnings of links that never end, and a long run of backslashes before a bracket.
+        let mut text = "](".repeat(50_000);
+        text.push_str(&"\\".repeat(50_000));
+        text.push_str(&place.markdown());
+        let started = std::time::Instant::now();
+        let found = find_links(&text);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].reference, place);
+    }
+
+    #[test]
+    fn a_link_is_one_line_and_a_label_is_not_looked_for_farther_than_a_link_is_long() {
+        let place = FileRef::new(None, "src/main.rs", None, "");
+        let markdown = place.markdown();
+        let (label, target) = markdown.split_once("](").expect("a link");
+        assert_eq!(find_links(&format!("[a](\n{target}")), []);
+        let far = format!("{}{markdown}", "x".repeat(10_000));
+        assert_eq!(find_links(&far).len(), 1);
+        let long = format!("{label}{}]({target}", "y".repeat(5_000));
+        assert_eq!(find_links(&long), []);
     }
 
     #[test]

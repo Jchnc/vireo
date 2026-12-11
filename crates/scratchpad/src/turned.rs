@@ -30,9 +30,12 @@ pub fn turn_picture(bgra: &[u8], size: (u32, u32), frame: &Frame, scale: f32) ->
     }
     let (min, max) = frame.bounds();
     let reach = [max[0] - min[0], max[1] - min[1]];
-    let scale = scale
-        .min(MOST_SIDE / reach[0].max(reach[1]))
-        .max(f32::EPSILON);
+    // No floor under the scale: one would let a frame that is wide enough make a picture past the
+    // most side, which is a picture that cannot be allocated.
+    let scale = scale.min(MOST_SIDE / reach[0].max(reach[1]));
+    if scale.is_nan() || scale <= 0.0 {
+        return None;
+    }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (out_width, out_height) = (
         ((reach[0] * scale).ceil() as u32).max(1),
@@ -127,5 +130,16 @@ mod tests {
         );
         let turned = turn_picture(&two(), (2, 1), &frame, 1_000_000.0).expect("made");
         assert!(turned.width <= 4096 && turned.height <= 4096);
+    }
+
+    #[test]
+    fn a_frame_too_wide_to_count_is_kept_in_bounds() {
+        let wide = Frame::upright([0.0, 0.0], [1.0e15, 1.0e15]).turned(0.3);
+        let turned = turn_picture(&two(), (2, 1), &wide, 1.0).expect("made");
+        assert!(turned.width <= 4096 && turned.height <= 4096);
+        let endless = Frame::upright([0.0, 0.0], [f32::INFINITY, 10.0]);
+        if let Some(turned) = turn_picture(&two(), (2, 1), &endless, 1.0) {
+            assert!(turned.width <= 4096 && turned.height <= 4096);
+        }
     }
 }

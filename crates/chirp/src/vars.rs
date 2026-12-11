@@ -12,6 +12,11 @@ use serde_json::Value;
 
 use crate::dynamic::Dynamic;
 
+/// How much text the variables of one text may add to it, and the substitutions that add none
+/// count for a byte each: a variable that names others several times over makes ten times as many
+/// again at each level, and a file that holds such a chain would stop the program that fills it in.
+const BUDGET: usize = 1 << 20;
+
 /// How deep a variable may name another before it is given up as a loop.
 const DEPTH: usize = 10;
 
@@ -149,7 +154,8 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
 /// Fills the `{{...}}` of `text` in.
 pub fn expand(text: &str, variables: &Variables, dynamic: &mut Dynamic) -> Expanded {
     let mut unresolved = Vec::new();
-    let text = fill(text, variables, dynamic, &mut unresolved, 0);
+    let mut budget = BUDGET;
+    let text = fill(text, variables, dynamic, &mut unresolved, &mut budget, 0);
     Expanded { text, unresolved }
 }
 
@@ -158,6 +164,7 @@ fn fill(
     variables: &Variables,
     dynamic: &mut Dynamic,
     unresolved: &mut Vec<String>,
+    budget: &mut usize,
     depth: usize,
 ) -> String {
     let mut out = String::with_capacity(text.len());
@@ -170,7 +177,13 @@ fn fill(
             return out;
         };
         let name = after[..close].trim();
-        if let Some(value) = resolve(name, variables, dynamic, unresolved, depth) {
+        let resolved = if *budget == 0 {
+            None
+        } else {
+            resolve(name, variables, dynamic, unresolved, budget, depth)
+                .filter(|value| spend(budget, value.len() + 1))
+        };
+        if let Some(value) = resolved {
             out.push_str(&value);
         } else {
             if !unresolved.iter().any(|known| known == name) {
@@ -184,11 +197,24 @@ fn fill(
     out
 }
 
+/// Takes `cost` from `budget`; whether there was that much left.
+fn spend(budget: &mut usize, cost: usize) -> bool {
+    if let Some(left) = budget.checked_sub(cost) {
+        *budget = left;
+        true
+    } else {
+        // What does not fit ends the expansion: the rest of the references are left as written.
+        *budget = 0;
+        false
+    }
+}
+
 fn resolve(
     name: &str,
     variables: &Variables,
     dynamic: &mut Dynamic,
     unresolved: &mut Vec<String>,
+    budget: &mut usize,
     depth: usize,
 ) -> Option<String> {
     if let Some(expression) = name.strip_prefix('$') {
@@ -198,7 +224,14 @@ fn resolve(
         if depth >= DEPTH {
             return None;
         }
-        return Some(fill(value, variables, dynamic, unresolved, depth + 1));
+        return Some(fill(
+            value,
+            variables,
+            dynamic,
+            unresolved,
+            budget,
+            depth + 1,
+        ));
     }
     variables.answer_value(name)
 }
@@ -275,6 +308,40 @@ mod tests {
         let out = expand_with("{{a}}", &variables);
         assert_ne!(out.unresolved, [] as [String; 0]);
         assert!(out.text.contains("{{"));
+    }
+
+    #[test]
+    fn variables_that_name_each_other_many_times_over_are_given_up_before_they_fill_memory() {
+        // Ten levels of ten references each would make ten billion copies of the first value.
+        let mut variables = Variables::default();
+        variables.set("v0", "xxxxxxxx");
+        for level in 1..10 {
+            variables.set(
+                format!("v{level}"),
+                format!("{{{{v{}}}}}", level - 1).repeat(10),
+            );
+        }
+        let out = expand_with("{{v9}}", &variables);
+        assert!(out.text.len() < 2 * BUDGET, "{}", out.text.len());
+        assert_ne!(out.unresolved.len(), 0);
+
+        // The substitutions that add no text count too.
+        let mut variables = Variables::default();
+        variables.set("e0", "");
+        for level in 1..10 {
+            variables.set(
+                format!("e{level}"),
+                format!("{{{{e{}}}}}", level - 1).repeat(10),
+            );
+        }
+        assert_ne!(expand_with("{{e9}}", &variables).unresolved.len(), 0);
+
+        // A chain that stays small is filled in as before.
+        let mut small = Variables::default();
+        small.set("a", "1");
+        small.set("b", "{{a}}{{a}}");
+        small.set("c", "{{b}}{{b}}");
+        assert_eq!(expand_with("{{c}}", &small).text, "1111");
     }
 
     #[test]

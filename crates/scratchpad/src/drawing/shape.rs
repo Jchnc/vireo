@@ -358,6 +358,66 @@ fn big_enough(min: Pt, max: Pt) -> bool {
     (max[0] - min[0]).hypot(max[1] - min[1]) >= 4.0
 }
 
+/// The farthest from the origin that a point of an element is kept, in canvas units. A drawing is
+/// read from a file, and from the clipboard, that anything can have written: a coordinate past
+/// this would make the lengths worked out from it too big for the loops and the pictures that
+/// are made from them. Nothing a person draws comes near it.
+pub const LIMIT: f32 = 1.0e6;
+/// The biggest letters an element has, in canvas units.
+const MOST_TEXT_SIZE: f32 = 2000.0;
+/// The thickest line an element has, in canvas units.
+const MOST_WIDTH: f32 = 256.0;
+
+/// `value` held to `-most..=most`, or `otherwise` when it is not a number.
+fn within(value: f32, most: f32, otherwise: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(-most, most)
+    } else {
+        otherwise
+    }
+}
+
+/// `point` with each coordinate held to the limit.
+pub(super) fn bounded_point(point: &mut Pt) {
+    *point = [within(point[0], LIMIT, 0.0), within(point[1], LIMIT, 0.0)];
+}
+
+impl Element {
+    /// The element with every measure that came from outside held to what can be drawn: points
+    /// within [`LIMIT`], sizes that are numbers, an opacity from 0 to 1.
+    #[must_use]
+    pub fn bounded(mut self) -> Self {
+        match &mut self.shape {
+            Shape::Stroke { points } => points.iter_mut().for_each(bounded_point),
+            Shape::Rect { min, max }
+            | Shape::Diamond { min, max }
+            | Shape::Ellipse { min, max }
+            | Shape::Image { min, max, .. } => {
+                bounded_point(min);
+                bounded_point(max);
+            }
+            Shape::Arrow { from, to } => {
+                bounded_point(from);
+                bounded_point(to);
+            }
+            Shape::Text { at, size, .. } => {
+                bounded_point(at);
+                *size = within(*size, MOST_TEXT_SIZE, TEXT_SIZE).max(1.0);
+            }
+        }
+        self.waypoints.iter_mut().for_each(bounded_point);
+        self.shifts
+            .iter_mut()
+            .for_each(|shift| *shift = within(*shift, LIMIT, 0.0));
+        self.bend = within(self.bend, LIMIT, 0.0);
+        self.width = within(self.width, MOST_WIDTH, STROKE_WIDTH).max(0.0);
+        self.label_size = within(self.label_size, MOST_TEXT_SIZE, TEXT_SIZE).max(1.0);
+        self.opacity = within(self.opacity, 1.0, 1.0).max(0.0);
+        self.angle = within(self.angle, 1.0e4, 0.0);
+        self
+    }
+}
+
 impl Element {
     /// A new element with the name `id`, drawn in `style`.
     pub fn new(id: u64, shape: Shape, style: &Style) -> Self {

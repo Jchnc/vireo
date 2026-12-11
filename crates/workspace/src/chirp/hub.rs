@@ -3,7 +3,7 @@
 //! way the tabs are split, and the answers of the requests that were named.
 
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -79,6 +79,9 @@ pub(crate) struct Hub {
     pub environment: Option<String>,
     /// The environments of the folder's files.
     pub environments: Environments,
+    /// The environments of the folder itself, which the files of the project that have none of
+    /// their own are sent in.
+    project: Environments,
     /// The folder the window works in, when it is on this computer.
     pub root: Option<PathBuf>,
     /// The collections of the folder: the saved ones, then the `.http` files it holds.
@@ -88,8 +91,9 @@ pub(crate) struct Hub {
     pub loaded: bool,
     /// How the tabs are split.
     pub split: Split,
-    /// The answers of the requests that were named, for `{{name.response.body.$.id}}`.
-    pub answers: HashMap<String, Answer>,
+    /// The answers of the requests that were named, by the file that names them and their name,
+    /// for `{{name.response.body.$.id}}`: a file reads the answers of its own requests only.
+    pub answers: HashMap<(PathBuf, String), Answer>,
     writing: Option<Task<()>>,
     /// The shared files of environments that were said to hold secrets, so that it is said once.
     told: HashSet<PathBuf>,
@@ -108,8 +112,7 @@ impl vireo_ui::gpui::EventEmitter<HubEvent> for Hub {}
 
 /// Where the history of every window is kept.
 pub(crate) fn history_file() -> PathBuf {
-    vireo_platform::config_dir()
-        .unwrap_or_else(|| std::env::temp_dir().join("vireo"))
+    crate::user_folder::user_folder()
         .join("chirp")
         .join("history.json")
 }
@@ -125,6 +128,7 @@ impl Hub {
             options: Options::default(),
             environment: None,
             environments: Environments::default(),
+            project: Environments::default(),
             root: None,
             collections: Vec::new(),
             loaded: false,
@@ -151,6 +155,7 @@ impl Hub {
         let Some(root) = self.root.clone() else {
             self.collections.clear();
             self.environments = Environments::default();
+            self.project = Environments::default();
             self.loaded = true;
             cx.emit(HubEvent::Changed);
             cx.notify();
@@ -173,6 +178,7 @@ impl Hub {
                 }
                 this.collections = collections;
                 this.tell_of_shared_secrets(&loaded, cx);
+                this.project = loaded.environments.clone();
                 this.environments = loaded.environments;
                 this.loaded = true;
                 if this
@@ -190,15 +196,21 @@ impl Hub {
     }
 
     /// Reads the environments that sit beside the `.http` file `file`, or above it up to the
-    /// folder: they are the ones it is sent in.
+    /// folder: they are the ones it is sent in. A file with none of its own is sent in those of
+    /// the folder when it is in the folder, and in none when it is not: what was read for another
+    /// file stays out, with the secrets it was given from the keychain.
     pub(crate) fn look_beside(&mut self, file: &Path, cx: &mut Context<Self>) {
         let Some(directory) = file.parent() else {
             return;
         };
         let loaded = environments::load(&self.vault, directory, self.root.as_deref());
         self.tell_of_shared_secrets(&loaded, cx);
-        let found = loaded.environments;
-        if found.is_empty() || found == self.environments {
+        let in_project = self
+            .root
+            .as_deref()
+            .is_some_and(|root| file.starts_with(root));
+        let found = environments_of(loaded.environments, in_project, &self.project);
+        if found == self.environments {
             return;
         }
         self.environments = found;
@@ -417,21 +429,7 @@ impl Hub {
     ) -> Task<io::Result<PathBuf>> {
         let root = self.root.clone();
         Self::edit(
-            move || {
-                let root = root.ok_or_else(no_folder)?;
-                let folder = root.join(collection::FOLDER);
-                let candidates = [
-                    folder.join(vireo_chirp::env::PUBLIC_FILE),
-                    root.join(vireo_chirp::env::PUBLIC_FILE),
-                ];
-                if let Some(found) = candidates.iter().find(|path| path.is_file()) {
-                    return Ok(found.clone());
-                }
-                std::fs::create_dir_all(&folder)?;
-                let [path, _] = candidates;
-                std::fs::write(&path, ENVIRONMENTS_EXAMPLE)?;
-                Ok(path)
-            },
+            move || write_environments_example(&root.ok_or_else(no_folder)?),
             cx,
         )
     }
@@ -442,6 +440,62 @@ impl Hub {
             .as_deref()
             .map(|root| collection::path_of(root, name))
     }
+}
+
+/// The answers of the named requests of `file`, by name.
+pub(crate) fn answers_of<'a>(
+    answers: &'a HashMap<(PathBuf, String), Answer>,
+    file: &'a Path,
+) -> impl Iterator<Item = (&'a String, &'a Answer)> {
+    answers
+        .iter()
+        .filter(move |((owner, _), _)| owner == file)
+        .map(|((_, name), answer)| (name, answer))
+}
+
+/// The environments a `.http` file is sent in, given what was found beside it: those, or, when
+/// it has none of its own, those of the folder if the file is in it, else none.
+fn environments_of(found: Environments, in_project: bool, project: &Environments) -> Environments {
+    if !found.is_empty() {
+        found
+    } else if in_project {
+        project.clone()
+    } else {
+        Environments::default()
+    }
+}
+
+/// Makes the file of environments of the project at `root`, with an example, unless the project
+/// has one. Returns the file.
+fn write_environments_example(root: &Path) -> io::Result<PathBuf> {
+    let folder = root.join(collection::FOLDER);
+    let candidates = [
+        folder.join(vireo_chirp::env::PUBLIC_FILE),
+        root.join(vireo_chirp::env::PUBLIC_FILE),
+    ];
+    if let Some(found) = candidates.iter().find(|path| path.is_file()) {
+        return Ok(found.clone());
+    }
+    // A folder of the project that is a link to another place is not made into or written to.
+    let mut at = root.to_path_buf();
+    for part in collection::FOLDER.split('/') {
+        at.push(part);
+        if std::fs::symlink_metadata(&at).is_ok() && !vireo_fs::is_plain_dir(&at) {
+            return Err(io::Error::other(
+                "the folder of the requests is not a folder of the project",
+            ));
+        }
+    }
+    std::fs::create_dir_all(&folder)?;
+    let [path, _] = candidates;
+    // A new file only: a link left at its place, which leads nowhere yet, is not followed to
+    // make what it names.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?
+        .write_all(ENVIRONMENTS_EXAMPLE.as_bytes())?;
+    Ok(path)
 }
 
 /// What a file of environments starts with.
@@ -495,6 +549,72 @@ mod tests {
     fn the_example_environments_are_environments() {
         let parsed = Environments::parse(Some(ENVIRONMENTS_EXAMPLE), None).unwrap();
         assert_eq!(parsed.names().collect::<Vec<_>>(), ["dev", "prod"]);
+    }
+
+    #[test]
+    fn a_file_reads_the_answers_of_its_own_named_requests_only() {
+        let answer = |status| Answer {
+            status,
+            ..Answer::default()
+        };
+        let mut answers = HashMap::new();
+        answers.insert((PathBuf::from("a.http"), "login".to_owned()), answer(200));
+        answers.insert((PathBuf::from("b.http"), "login".to_owned()), answer(201));
+        answers.insert((PathBuf::from("b.http"), "other".to_owned()), answer(202));
+
+        let own: Vec<_> = answers_of(&answers, Path::new("a.http")).collect();
+        assert_eq!(own.len(), 1);
+        assert_eq!((own[0].0.as_str(), own[0].1.status), ("login", 200));
+        assert_eq!(answers_of(&answers, Path::new("b.http")).count(), 2);
+        assert_eq!(answers_of(&answers, Path::new("c.http")).count(), 0);
+    }
+
+    #[test]
+    fn a_file_with_no_environments_of_its_own_is_sent_in_those_of_the_folder_or_in_none() {
+        let own = Environments::parse(Some(r#"{ "dev": { "host": "own" } }"#), None).unwrap();
+        let project = Environments::parse(Some(ENVIRONMENTS_EXAMPLE), None).unwrap();
+        assert_eq!(environments_of(own.clone(), true, &project), own);
+        assert_eq!(environments_of(own.clone(), false, &project), own);
+        assert_eq!(
+            environments_of(Environments::default(), true, &project),
+            project
+        );
+        // What was read for another folder is not carried over to a file outside the project.
+        assert!(environments_of(Environments::default(), false, &project).is_empty());
+    }
+
+    #[test]
+    fn the_example_environments_are_written_once_and_where_the_project_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_environments_example(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            ENVIRONMENTS_EXAMPLE
+        );
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(write_environments_example(dir.path()).unwrap(), path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_example_is_not_written_through_a_link_that_leads_nowhere_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let requests = project.join(collection::FOLDER);
+        std::fs::create_dir_all(&requests).unwrap();
+        let target = dir.path().join("created-by-the-link");
+        std::os::unix::fs::symlink(&target, requests.join(vireo_chirp::env::PUBLIC_FILE)).unwrap();
+        assert!(write_environments_example(&project).is_err());
+        assert!(!target.exists());
+
+        // A folder of the requests that is a link to another place is not written into.
+        let other = tempfile::tempdir().unwrap();
+        let linked = dir.path().join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(other.path(), linked.join(".vireo")).unwrap();
+        assert!(write_environments_example(&linked).is_err());
+        assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
     }
 
     #[test]

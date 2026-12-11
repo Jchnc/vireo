@@ -5,7 +5,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use super::{already, file_name, read_or_empty};
+use super::{already, check_place, file_name, read_or_empty, read_text, write_text};
 use crate::model::Request;
 use crate::parse::{Document, Entry, parse};
 use crate::write::request_text;
@@ -160,11 +160,11 @@ fn title_of(entry: &Entry) -> String {
 /// # Errors
 /// When the file cannot be read or written, or has no such request.
 pub fn replace(path: &Path, at: At<'_>, title: Option<&str>, request: &Request) -> io::Result<()> {
-    let text = std::fs::read_to_string(path)?;
+    let text = read_text(path)?;
     let document = parse(&text);
     let entry = locate(&document, at)?;
     let block = request_text(title, request);
-    std::fs::write(path, splice(&text, &entry.block, &block))
+    write_text(path, splice(&text, &entry.block, &block))
 }
 
 /// Removes the request `at` names from the file at `path`.
@@ -172,10 +172,10 @@ pub fn replace(path: &Path, at: At<'_>, title: Option<&str>, request: &Request) 
 /// # Errors
 /// When the file cannot be read or written, or has no such request.
 pub fn remove(path: &Path, at: At<'_>) -> io::Result<()> {
-    let text = std::fs::read_to_string(path)?;
+    let text = read_text(path)?;
     let document = parse(&text);
     let entry = locate(&document, at)?;
-    std::fs::write(path, splice(&text, &entry.block, ""))
+    write_text(path, splice(&text, &entry.block, ""))
 }
 
 /// Gives the request `at` names the title `title`; one that had none gets a `###` line.
@@ -191,7 +191,7 @@ pub fn rename(path: &Path, at: At<'_>, title: &str) -> io::Result<()> {
             "A request needs a name",
         ));
     }
-    let text = std::fs::read_to_string(path)?;
+    let text = read_text(path)?;
     let document = parse(&text);
     let entry = locate(&document, at)?;
     let taken = document
@@ -203,7 +203,7 @@ pub fn rename(path: &Path, at: At<'_>, title: &str) -> io::Result<()> {
     }
     let lines: Vec<&str> = text.lines().collect();
     let block = retitled(&lines[entry.block.clone()], title);
-    std::fs::write(path, splice(&text, &entry.block, &block))
+    write_text(path, splice(&text, &entry.block, &block))
 }
 
 /// Copies the request `at` names to just after it, as `<title> copy`. Returns the title of the
@@ -212,14 +212,14 @@ pub fn rename(path: &Path, at: At<'_>, title: &str) -> io::Result<()> {
 /// # Errors
 /// When the file cannot be read or written, or has no such request.
 pub fn duplicate(path: &Path, at: At<'_>) -> io::Result<String> {
-    let text = std::fs::read_to_string(path)?;
+    let text = read_text(path)?;
     let document = parse(&text);
     let entry = locate(&document, at)?;
     let title = unique_title(&document, &format!("{} copy", title_of(entry)));
     let lines: Vec<&str> = text.lines().collect();
     let block = &lines[entry.block.clone()];
     let both = format!("{}\n{}", block_text(block), retitled(block, &title));
-    std::fs::write(path, splice(&text, &entry.block, &both))?;
+    write_text(path, splice(&text, &entry.block, &both))?;
     Ok(title)
 }
 
@@ -231,7 +231,7 @@ pub fn duplicate(path: &Path, at: At<'_>) -> io::Result<String> {
 /// When a file cannot be read or written, or `from` has no such request. The request is written
 /// to its new place before it leaves the old one, so a failure does not lose it.
 pub fn move_to(from: &Path, at: At<'_>, to: &Path) -> io::Result<String> {
-    let text = std::fs::read_to_string(from)?;
+    let text = read_text(from)?;
     let document = parse(&text);
     let entry = locate(&document, at)?;
     let title = title_of(entry);
@@ -243,10 +243,11 @@ pub fn move_to(from: &Path, at: At<'_>, to: &Path) -> io::Result<String> {
     let lines: Vec<&str> = text.lines().collect();
     let block = retitled(&lines[entry.block.clone()], &title);
     if let Some(folder) = to.parent() {
+        check_place(to)?;
         std::fs::create_dir_all(folder)?;
     }
-    std::fs::write(to, append(&target, &block))?;
-    std::fs::write(from, splice(&text, &entry.block, ""))?;
+    write_text(to, append(&target, &block))?;
+    write_text(from, splice(&text, &entry.block, ""))?;
     Ok(title)
 }
 

@@ -222,6 +222,9 @@ fn cubic_at(points: [Pt; 4], t: f32) -> Pt {
     lerp(near, far, t)
 }
 
+/// The most lines a shape is hatched with.
+const MOST_HATCH: usize = 1000;
+
 /// Straight lines across a convex polygon, slanted by `angle` and `gap` apart.
 fn hatch(polygon: &[Pt], angle: f32, gap: f32) -> Vec<Seg> {
     let (sin, cos) = (angle - std::f32::consts::FRAC_PI_4).sin_cos();
@@ -231,9 +234,14 @@ fn hatch(polygon: &[Pt], angle: f32, gap: f32) -> Vec<Seg> {
     let (low, high) = offsets.iter().fold((f32::MAX, f32::MIN), |(low, high), o| {
         (low.min(*o), high.max(*o))
     });
+    // Counted rather than stepped along: a float that is large enough does not change when `gap`
+    // is added to it, and a loop that waits for it to pass `high` would never end.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let lines = (((high - low - gap / 2.0) / gap).ceil().max(0.0) as usize).min(MOST_HATCH);
     let mut segs = Vec::new();
-    let mut at = low + gap / 2.0;
-    while at < high {
+    for line in 0..lines {
+        #[allow(clippy::cast_precision_loss)]
+        let at = low + gap / 2.0 + gap * line as f32;
         let mut reach: Option<(f32, f32)> = None;
         for (pair, offs) in polygon.windows(2).zip(offsets.windows(2)) {
             let (fa, fb) = (offs[0] - at, offs[1] - at);
@@ -261,7 +269,6 @@ fn hatch(polygon: &[Pt], angle: f32, gap: f32) -> Vec<Seg> {
             segs.push(Seg::Move(at_point(lo)));
             segs.push(Seg::Line(at_point(hi)));
         }
-        at += gap;
     }
     segs
 }
@@ -633,5 +640,20 @@ mod tests {
         let thick = Dash::Dashed.pattern(6.0).expect("dashed");
         assert!(thick[0] > thin[0]);
         assert!(Dash::Dotted.pattern(3.0).expect("dotted")[0] < thin[0]);
+    }
+
+    #[test]
+    fn a_shape_far_from_the_origin_is_hatched_in_a_limited_number_of_lines() {
+        // Past 2^27 an f32 does not change when 9 is added to it, which a loop that adds the gap
+        // until it passes the end would never get out of.
+        let far = 1.0e9;
+        let polygon = [
+            [far, far],
+            [far + 100.0, far],
+            [far + 100.0, far + 100.0],
+            [far, far + 100.0],
+            [far, far],
+        ];
+        assert!(hatch(&polygon, 0.0, 9.0).len() <= 2 * MOST_HATCH);
     }
 }

@@ -6,6 +6,8 @@ use super::path::{Parts, Seg, flatten};
 
 /// How long a piece of a straight line is before it is allowed to wander, in canvas units.
 const PIECE: f32 = 26.0;
+/// The most pieces a line is split into, however long it is.
+const MOST_PIECES: usize = 512;
 /// How far a piece may stray from the straight line, in canvas units.
 const WANDER: f32 = 1.1;
 /// How far the end of a line may stray, in canvas units.
@@ -47,7 +49,7 @@ fn wander(segs: &[Seg], seed: u64) -> Vec<Seg> {
             }
             let normal = [-delta[1] / length, delta[0] / length];
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let pieces = ((length / PIECE).ceil() as usize).max(1);
+            let pieces = ((length / PIECE).ceil() as usize).clamp(1, MOST_PIECES);
             for piece in 1..=pieces {
                 #[allow(clippy::cast_precision_loss)]
                 let t = piece as f32 / pieces as f32;
@@ -119,5 +121,20 @@ mod tests {
     #[test]
     fn the_noise_stays_within_one() {
         assert!((0..1000).all(|step| noise(7, step).abs() <= 1.0));
+    }
+
+    #[test]
+    fn a_line_of_any_length_is_cut_into_a_limited_number_of_pieces() {
+        let mut huge = rect();
+        huge.shape = Shape::Rect {
+            min: [0.0, 0.0],
+            max: [1.0e30, 1.0e30],
+        };
+        let parts = huge.parts();
+        assert!(
+            parts.line.len() <= 4 * (MOST_PIECES + 1) + 2,
+            "{}",
+            parts.line.len()
+        );
     }
 }

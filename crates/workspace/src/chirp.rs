@@ -76,6 +76,26 @@ pub(crate) fn dynamic_for(file: Option<&std::path::Path>, cx: &App) -> vireo_chi
     }
 }
 
+/// The folder the files that a request of `file` names must be in, when it must stay in one. A
+/// request of a file in a folder that is not trusted may name any path, also by a variable, and
+/// would send what it finds there to its own address: it gets the files of its project, or of its
+/// own folder when it is outside the project. A trusted folder, and a request that is no file's,
+/// may attach any file.
+pub(crate) fn confine_for(
+    file: Option<&std::path::Path>,
+    root: Option<&std::path::Path>,
+    cx: &App,
+) -> Option<std::path::PathBuf> {
+    let file = file?;
+    if crate::trust::standing(cx, file).is_trusted() {
+        return None;
+    }
+    match root {
+        Some(root) if file.starts_with(root) => Some(root.to_path_buf()),
+        _ => file.parent().map(std::path::Path::to_path_buf),
+    }
+}
+
 /// Registers the keys of the request tab. Call once at startup.
 pub(crate) fn init(cx: &mut App) {
     let context = Some(KEY_CONTEXT);

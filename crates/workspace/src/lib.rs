@@ -81,6 +81,7 @@ mod testing_panel;
 mod tree_guides;
 mod trust;
 mod updates;
+mod user_folder;
 mod view_state;
 mod web_panel;
 mod windows;

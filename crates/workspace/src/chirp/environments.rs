@@ -156,7 +156,11 @@ fn is_ours_to_write(origin: Origin) -> bool {
 /// since, by an editor or another program, is not overwritten. Whether it was written.
 fn write_over(folder: &Path, name: &str, old: &str, text: &str) -> bool {
     let path = folder.join(name);
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(old) {
+    if vireo_fs::read_plain_string(&path, vireo_chirp::env::FILE_LIMIT)
+        .ok()
+        .as_deref()
+        != Some(old)
+    {
         return false;
     }
     match std::fs::write(&path, text) {
@@ -221,7 +225,10 @@ pub(crate) fn set_secret(
         return false;
     }
     let owner = Owner::Environments(folder.to_path_buf());
-    let Ok(old) = std::fs::read_to_string(folder.join(defined.origin.file())) else {
+    let Ok(old) = vireo_fs::read_plain_string(
+        &folder.join(defined.origin.file()),
+        vireo_chirp::env::FILE_LIMIT,
+    ) else {
         return false;
     };
     let changed = toggle(&old, defined.set.as_deref(), name, secret, |value| {
@@ -371,6 +378,31 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_that_is_a_link_is_neither_read_nor_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let outside = dir.path().join("tool-settings.json");
+        std::fs::write(&outside, FILE).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join(PRIVATE_FILE)).unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let vault = Vault::in_store(store.clone());
+
+        let loaded = load(&vault, &project, Some(&project));
+
+        assert!(loaded.environments.is_empty());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), FILE);
+        // Asked to keep a variable of it, nothing is written either.
+        let defined = Definition {
+            origin: Origin::Private,
+            set: Some("dev".to_owned()),
+        };
+        assert!(!set_secret(&vault, &project, &defined, "host", true));
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), FILE);
     }
 
     #[test]

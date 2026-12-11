@@ -64,9 +64,14 @@ impl Store {
     /// A store whose user-wide items are in `global` and whose project items are in the
     /// `.vireo/scratchpad` folder of `project`, when a project is open.
     pub fn new(global: PathBuf, project: Option<&Path>) -> Self {
+        // A project can commit `.vireo/scratchpad` as a link to another place; what is kept there
+        // is not the project's, and what is written there would leave it.
+        let own = |dir: &PathBuf| project.is_some_and(|root| vireo_fs::is_inside(dir, root));
         Self {
             global,
-            project: project.map(|root| root.join(".vireo").join(FOLDER)),
+            project: project
+                .map(|root| root.join(".vireo").join(FOLDER))
+                .filter(own),
             root: project.map(Path::to_path_buf),
         }
     }
@@ -86,7 +91,8 @@ impl Store {
 
     /// The file of an item.
     pub fn path(&self, item: &ItemRef) -> Option<PathBuf> {
-        Some(self.dir(item.scope)?.join(item.kind.dir()).join(&item.file))
+        let path = self.dir(item.scope)?.join(item.kind.dir()).join(&item.file);
+        self.is_kept(item.scope, &path).then_some(path)
     }
 
     /// The folder of the pictures of a drawing, beside its file. Only a drawing has one.
@@ -98,11 +104,42 @@ impl Store {
             .file
             .rsplit_once('.')
             .map_or(item.file.as_str(), |(stem, _)| stem);
-        Some(
-            self.dir(item.scope)?
-                .join(item.kind.dir())
-                .join(format!("{stem}.{IMAGES}")),
-        )
+        let dir = self
+            .dir(item.scope)?
+            .join(item.kind.dir())
+            .join(format!("{stem}.{IMAGES}"));
+        self.is_kept(item.scope, &dir).then_some(dir)
+    }
+
+    /// Whether `path`, of an item of `scope`, is in the folder the scope keeps its items in. In
+    /// the project a folder of the scratchpad can be a link, which leads out of the project.
+    fn is_kept(&self, scope: Scope, path: &Path) -> bool {
+        match scope {
+            Scope::Global => true,
+            Scope::Project => self
+                .root
+                .as_deref()
+                .is_some_and(|root| vireo_fs::is_inside(path, root)),
+        }
+    }
+
+    /// Whether `dir` is the folder of the pictures of a drawing in one of the scopes. A copied
+    /// drawing names the folder to take its pictures from, and that name comes from the
+    /// clipboard, which anything can write: it is not read from anywhere else.
+    pub fn is_images_dir(&self, dir: &Path) -> bool {
+        let suffix = format!(".{IMAGES}");
+        let named = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(&suffix));
+        named
+            && dir.parent().is_some_and(|parent| {
+                [Scope::Global, Scope::Project].into_iter().any(|scope| {
+                    self.dir(scope)
+                        .is_some_and(|root| parent == root.join(Kind::Drawing.dir()))
+                        && self.is_kept(scope, dir)
+                })
+            })
     }
 
     /// The pictures of a drawing.
@@ -137,7 +174,11 @@ impl Store {
             let Some(dir) = self.dir(scope) else { continue };
             let index = read_index(dir);
             for kind in Kind::ALL {
-                let Ok(files) = fs::read_dir(dir.join(kind.dir())) else {
+                let kind_dir = dir.join(kind.dir());
+                if !self.is_kept(scope, &kind_dir) {
+                    continue;
+                }
+                let Ok(files) = fs::read_dir(&kind_dir) else {
                     continue;
                 };
                 for file in files.flatten() {
@@ -191,6 +232,12 @@ impl Store {
             .dir(scope)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no project is open"))?
             .join(Kind::Todo.dir());
+        if !self.is_kept(scope, &dir) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the folder is not the project's",
+            ));
+        }
         let mut files: Vec<_> = fs::read_dir(&dir)
             .into_iter()
             .flatten()
@@ -200,7 +247,7 @@ impl Store {
             .collect();
         files.sort();
         for file in files {
-            let titled = fs::read(dir.join(&file))
+            let titled = read_item(&dir.join(&file))
                 .ok()
                 .and_then(|bytes| TodoList::parse(&bytes).ok())
                 .is_some_and(|list| list.title == INBOX);
@@ -223,7 +270,7 @@ impl Store {
         let mut list = self.read_todos(item)?;
         list.add_linked(text, link)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the todo is blank"))?;
-        vireo_fs::write_atomic(&path, &list.to_bytes()?)
+        write_item(&path, &list.to_bytes()?)
     }
 
     /// Jots down an idea: a file of its own holding `text`.
@@ -251,6 +298,12 @@ impl Store {
             .dir(scope)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no project is open"))?
             .join(kind.dir());
+        if !self.is_kept(scope, &dir) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the folder is not the project's",
+            ));
+        }
         fs::create_dir_all(&dir)?;
         let (path, file) = reserve(&dir, stem, kind.extension())?;
         vireo_fs::write_atomic(&path, contents)?;
@@ -276,7 +329,7 @@ impl Store {
         let path = self
             .path(item)
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        let bytes = fs::read(&path)?;
+        let bytes = read_item(&path)?;
         parse(&bytes).map_err(|err| match set_aside(&path) {
             Ok(aside) => io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -295,6 +348,7 @@ impl Store {
         let dir = self
             .dir(item.scope)
             .map(|dir| dir.join(TRASH))
+            .filter(|dir| self.is_kept(item.scope, dir))
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         fs::create_dir_all(&dir)?;
         let (target, _) = reserve(&dir, &format!("{}-{}", now(), item.file), "")?;
@@ -327,7 +381,7 @@ impl Store {
             .file
             .rsplit_once('.')
             .map_or(item.file.as_str(), |(stem, _)| stem);
-        let moved = self.create_with(scope, item.kind, stem, &fs::read(&path)?)?;
+        let moved = self.create_with(scope, item.kind, stem, &read_item(&path)?)?;
         if let (Some(from), Some(to)) = (self.images_dir(item), self.images_dir(&moved)) {
             copy_files(&from, &to)?;
         }
@@ -344,7 +398,7 @@ impl Store {
         let mut index = read_index(dir);
         index.update(item, change);
         fs::create_dir_all(dir)?;
-        vireo_fs::write_atomic(&dir.join(INDEX), &index.to_bytes()?)
+        write_item(&dir.join(INDEX), &index.to_bytes()?)
     }
 
     /// Every tag in use, each once, in alphabetical order.
@@ -428,7 +482,14 @@ fn set_aside(path: &Path) -> io::Result<PathBuf> {
 /// Reads a scope's index; one that cannot be read is set aside and the scope starts without.
 fn read_index(dir: &Path) -> Index {
     let path = dir.join(INDEX);
-    let Ok(bytes) = fs::read(&path) else {
+    if fs::symlink_metadata(&path).is_err() {
+        return Index::default();
+    }
+    // A link under this name leads to a file that is not the scratchpad's, which the next write
+    // would replace: it is set aside as a file that cannot be read is.
+    let Ok(bytes) = read_item(&path) else {
+        tracing::warn!(path = %path.display(), "the index is not a readable file, starting a new one");
+        let _ = set_aside(&path);
         return Index::default();
     };
     serde_json::from_slice(&bytes).unwrap_or_else(|err| {
@@ -438,14 +499,36 @@ fn read_index(dir: &Path) -> Index {
     })
 }
 
+/// The most an item's file may hold: more is not a note, a list or a drawing of a person's.
+const MAX_ITEM_BYTES: u64 = 16 << 20;
+
+/// The bytes of the file of an item or of an index. It is a regular file, not a link, a device or
+/// a pipe, which a project can put under any name, and it is no larger than [`MAX_ITEM_BYTES`].
+fn read_item(path: &Path) -> io::Result<Vec<u8>> {
+    vireo_fs::read_plain(path, MAX_ITEM_BYTES)
+}
+
+/// Writes `bytes` over the file of an item or an index, as [`vireo_fs::write_atomic`] does, but
+/// not through a link: that would replace the file it leads to, which may be none of the
+/// scratchpad's.
+fn write_item(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_ok() && !vireo_fs::is_plain_file(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the file is a link, so it is not written",
+        ));
+    }
+    vireo_fs::write_atomic(path, bytes)
+}
+
 /// What the file of one item says of it, and what to search in it.
 fn read_entry(path: &Path, item: ItemRef, meta: Meta) -> io::Result<(Entry, Doc)> {
+    let bytes = read_item(path)?;
     let modified = fs::metadata(path)?
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_secs());
-    let bytes = fs::read(path)?;
     let (title, body, progress) = match item.kind {
         Kind::Note | Kind::Idea => {
             let text = String::from_utf8_lossy(&bytes);
@@ -527,6 +610,9 @@ mod tests {
         let dir = TempDir::new().expect("a temporary folder");
         let global = dir.path().join("config").join(FOLDER);
         let project = project.then(|| dir.path().join("project"));
+        if let Some(project) = &project {
+            fs::create_dir_all(project).expect("the project folder");
+        }
         (dir, Store::new(global, project.as_deref()))
     }
 
@@ -581,6 +667,21 @@ mod tests {
     fn a_project_item_needs_a_project() {
         let (_dir, store) = store(false);
         assert!(store.create(Scope::Project, Kind::Note, "x").is_err());
+    }
+
+    #[test]
+    fn only_the_picture_folders_of_the_drawings_are_taken_from() {
+        let (dir, store) = store(true);
+        let drawing = store
+            .create(Scope::Global, Kind::Drawing, "Sketch")
+            .expect("creates");
+        let own = store.images_dir(&drawing).expect("a folder");
+        assert!(store.is_images_dir(&own));
+        // A folder anywhere else, or one that is not a picture folder, is not.
+        assert!(!store.is_images_dir(dir.path()));
+        assert!(!store.is_images_dir(&dir.path().join("elsewhere.images")));
+        assert!(!store.is_images_dir(own.parent().expect("a parent")));
+        assert!(!store.is_images_dir(&own.join("..").join("..").join("x.images")));
     }
 
     #[test]
@@ -895,5 +996,128 @@ mod tests {
             again.renames().follow(Path::new("/p/a.rs")),
             Some(PathBuf::from("/p/b.rs"))
         );
+    }
+
+    #[test]
+    fn what_is_not_a_regular_file_or_is_too_big_is_not_an_item() {
+        let (_dir, store) = store(true);
+        let note = store
+            .create(Scope::Project, Kind::Note, "Plan")
+            .expect("creates");
+        let path = store.path(&note).expect("a path");
+        assert_eq!(read_item(&path).expect("reads").len(), 8);
+        assert!(read_item(path.parent().expect("a folder")).is_err());
+        let big = path.with_file_name("big.md");
+        let file = fs::File::create(&big).expect("creates");
+        file.set_len(MAX_ITEM_BYTES + 1).expect("sets the length");
+        assert!(read_item(&big).is_err());
+        assert_eq!(store.load().entries.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_of_the_project_is_neither_followed_nor_written_through() {
+        use std::os::unix::fs::symlink;
+
+        let (dir, store) = store(true);
+        let outside = dir.path().join("settings.json");
+        fs::write(&outside, r#"{"editor":"keep me"}"#).expect("writes");
+        let scope = store.dir(Scope::Project).expect("a project").to_path_buf();
+
+        // The index is a link to a file of the person's: it is set aside, and a pin makes a
+        // new index instead of replacing what the link leads to.
+        let note = store
+            .create(Scope::Project, Kind::Note, "Plan")
+            .expect("creates");
+        symlink(&outside, scope.join(INDEX)).expect("links");
+        store
+            .update_meta(&note, |meta| meta.pinned = true)
+            .expect("pins");
+        assert_eq!(
+            fs::read_to_string(&outside).expect("reads"),
+            r#"{"editor":"keep me"}"#
+        );
+        assert!(store.load().entries[0].meta.pinned);
+
+        // A list of todos that is a link is not read, and nothing is added through it.
+        let list = store
+            .create(Scope::Project, Kind::Todo, "Chores")
+            .expect("creates");
+        let list_path = store.path(&list).expect("a path");
+        fs::remove_file(&list_path).expect("removes");
+        symlink(&outside, &list_path).expect("links");
+        assert!(store.add_todo(&list, "buy milk", None).is_err());
+        assert_eq!(
+            fs::read_to_string(&outside).expect("reads"),
+            r#"{"editor":"keep me"}"#
+        );
+        assert_eq!(store.load().entries.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_the_project_that_leads_out_of_it_is_not_the_scratchpad() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new().expect("a temporary folder");
+        let (project, elsewhere) = (dir.path().join("project"), dir.path().join("elsewhere"));
+        fs::create_dir_all(project.join(".vireo")).expect("creates");
+        fs::create_dir_all(elsewhere.join(Kind::Note.dir())).expect("creates");
+        fs::write(
+            elsewhere.join(Kind::Note.dir()).join("theirs.md"),
+            "# Theirs\n",
+        )
+        .expect("writes");
+        symlink(&elsewhere, project.join(".vireo").join(FOLDER)).expect("links");
+        let store = Store::new(dir.path().join("config").join(FOLDER), Some(&project));
+        assert_eq!(store.dir(Scope::Project), None);
+        assert!(store.load().entries.is_empty());
+        assert!(store.create(Scope::Project, Kind::Note, "Mine").is_err());
+
+        // The folder of one kind of item that is a link, with the rest in place.
+        fs::remove_file(project.join(".vireo").join(FOLDER)).expect("removes");
+        let own = project.join(".vireo").join(FOLDER);
+        fs::create_dir_all(&own).expect("creates");
+        symlink(elsewhere.join(Kind::Note.dir()), own.join(Kind::Note.dir())).expect("links");
+        let store = Store::new(dir.path().join("config").join(FOLDER), Some(&project));
+        assert!(store.load().entries.is_empty());
+        assert!(store.create(Scope::Project, Kind::Note, "Mine").is_err());
+        assert_eq!(
+            fs::read_dir(elsewhere.join(Kind::Note.dir()))
+                .expect("lists")
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_pictures_of_a_drawing_are_not_those_of_a_link() {
+        use std::os::unix::fs::symlink;
+
+        let (dir, store) = store(true);
+        let drawing = store
+            .create(Scope::Project, Kind::Drawing, "Sketch")
+            .expect("creates");
+        let images = store.images_dir(&drawing).expect("a folder");
+        let others = dir.path().join("others.images");
+        fs::create_dir_all(&others).expect("creates");
+        let picture = others.join(format!("{}.png", "a".repeat(32)));
+        fs::write(&picture, b"x").expect("writes");
+        symlink(&others, &images).expect("links");
+
+        assert_eq!(store.images_dir(&drawing), None);
+        assert!(store.images(&drawing).is_none());
+        // Whoever still holds the folder does not delete, add or read through it either.
+        let pictures = ImageStore::new(images);
+        assert_eq!(
+            pictures
+                .prune(&std::collections::HashSet::new())
+                .expect("prunes"),
+            0
+        );
+        assert!(picture.exists());
+        assert!(pictures.add(b"not a picture").is_err());
+        assert!(pictures.read(&format!("{}.png", "a".repeat(32))).is_err());
     }
 }

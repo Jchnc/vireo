@@ -363,18 +363,24 @@ pub(in crate::scratchpad) fn paint_grid(
     grid: Grid,
     color: Hsla,
 ) {
+    // A view read from a file can hold any number: with none to go by there is no grid to paint,
+    // and with a zoom of nothing or less the gap below would never grow enough.
+    let usable = frame.zoom.is_finite()
+        && frame.zoom > 0.0
+        && frame.top_left.iter().all(|at| at.is_finite());
+    if !usable {
+        return;
+    }
     let mut gap = grid.gap;
     while gap * frame.zoom < GRID_LEAST {
         gap *= 5.0;
     }
     let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-    let first = |start: f32| (start / gap).floor() * gap;
     let last = [
         frame.top_left[0] + width / frame.zoom,
         frame.top_left[1] + height / frame.zoom,
     ];
-    let mut x = first(frame.top_left[0]);
-    while x <= last[0] {
+    for x in grid_lines(frame.top_left[0], last[0], gap) {
         let at = frame.to_window([x, 0.0]).x;
         window.paint_quad(solid(
             Bounds::new(
@@ -386,10 +392,8 @@ pub(in crate::scratchpad) fn paint_grid(
             Hsla::transparent_black(),
             0.0,
         ));
-        x += gap;
     }
-    let mut y = first(frame.top_left[1]);
-    while y <= last[1] {
+    for y in grid_lines(frame.top_left[1], last[1], gap) {
         let at = frame.to_window([0.0, y]).y;
         window.paint_quad(solid(
             Bounds::new(
@@ -401,8 +405,21 @@ pub(in crate::scratchpad) fn paint_grid(
             Hsla::transparent_black(),
             0.0,
         ));
-        y += gap;
     }
+}
+
+/// The most lines of the grid that are painted along one side.
+const MOST_GRID_LINES: usize = 4096;
+
+/// Where the lines of a grid with `gap` between them are, from the one at or before `start` to
+/// the last one at or before `end`. Counted rather than stepped along: a float that is large
+/// enough does not change when `gap` is added to it.
+fn grid_lines(start: f32, end: f32, gap: f32) -> impl Iterator<Item = f32> {
+    let first = (start / gap).floor() * gap;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let count = ((((end - first) / gap).floor() + 1.0) as usize).min(MOST_GRID_LINES);
+    #[allow(clippy::cast_precision_loss)]
+    (0..count).map(move |line| first + gap * line as f32)
 }
 
 /// The ring that shows what the eraser reaches, at `at` pixels from the corner of `bounds`.
@@ -466,5 +483,15 @@ mod tests {
         assert!((odd(9.0, 1.0) - 9.0).abs() < f32::EPSILON);
         assert!((odd(9.0, 1.25) - 8.8).abs() < 1e-3);
         assert!((odd(9.0, 2.0) - 9.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_lines_of_a_grid_are_counted_and_cannot_be_more_than_a_side_holds() {
+        let lines: Vec<f32> = grid_lines(-5.0, 45.0, 20.0).collect();
+        assert_eq!(lines, [-20.0, 0.0, 20.0, 40.0]);
+        // Where adding the gap to the place of a line would not change it.
+        assert!(grid_lines(1.0e30, 2.0e30, 10.0).count() <= MOST_GRID_LINES);
+        assert_eq!(grid_lines(10.0, 0.0, 5.0).count(), 0);
+        assert_eq!(grid_lines(f32::NAN, 0.0, 5.0).count(), 0);
     }
 }

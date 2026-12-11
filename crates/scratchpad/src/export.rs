@@ -73,9 +73,12 @@ pub fn export_png(
         [min[0] - MARGIN, min[1] - MARGIN],
         [max[0] + MARGIN, max[1] + MARGIN],
     );
-    let scale = scale
-        .min(LONGEST_SIDE / (max[0] - min[0]).max(max[1] - min[1]))
-        .max(0.01);
+    // No floor under the scale: one would let a drawing that is wide enough make a picture past the
+    // longest side.
+    let scale = scale.min(LONGEST_SIDE / (max[0] - min[0]).max(max[1] - min[1]));
+    if scale.is_nan() || scale <= 0.0 {
+        return Err(invalid("the drawing is too large to make a picture of"));
+    }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (width, height) = (
         ((max[0] - min[0]) * scale).ceil() as u32,
@@ -531,5 +534,17 @@ mod tests {
             .pixel(picture.width() / 2, picture.height() / 2)
             .expect("in range");
         assert!(center.red() < 60);
+    }
+
+    #[test]
+    fn a_drawing_that_has_no_size_to_make_a_picture_of_is_refused() {
+        let mut board = Board::new("t");
+        board.add(
+            Shape::Stroke {
+                points: vec![[0.0, 0.0], [f32::INFINITY, 10.0]],
+            },
+            &style(Ink::Ink, 2.0),
+        );
+        assert!(export_png(&board.saved(), &PALETTE, None, 1.0, None).is_err());
     }
 }

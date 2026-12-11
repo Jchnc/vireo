@@ -190,10 +190,13 @@ impl DrawView {
                 _ => None,
             })
             .collect();
-        let (from, store) = (
-            clip.images.clone().map(ImageStore::new),
-            self.images.clone(),
-        );
+        let from = {
+            let library = self.library.read(cx);
+            clip.images
+                .filter(|dir| library.store().is_images_dir(dir))
+                .map(ImageStore::new)
+        };
+        let store = self.images.clone();
         let missing = |store: &Option<ImageStore>| {
             files.iter().any(|file| {
                 store

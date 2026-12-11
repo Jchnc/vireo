@@ -170,10 +170,19 @@ pub struct Event {
     pub id: Option<String>,
 }
 
+/// The longest line of a stream that is kept: a longer one is dropped, as it is no event but a
+/// body that never breaks its lines, which would be read again from its start with each piece.
+const LINE_LIMIT: usize = 1 << 20;
+
 /// Reads server-sent events from the pieces of a body as they arrive.
 #[derive(Debug, Default)]
 pub struct EventParser {
     pending: Vec<u8>,
+    /// How much of `pending` was looked through for the end of a line, so that a piece is not
+    /// searched again with what came before it.
+    scanned: usize,
+    /// Whether the rest of the line that is going on is dropped, for it passed [`LINE_LIMIT`].
+    skipping: bool,
     name: String,
     data: Vec<String>,
     id: Option<String>,
@@ -185,13 +194,19 @@ impl EventParser {
     pub fn push(&mut self, chunk: &[u8]) -> Vec<Event> {
         self.pending.extend_from_slice(chunk);
         let mut events = Vec::new();
-        while let Some(end) = self
-            .pending
-            .iter()
-            .position(|byte| matches!(byte, b'\n' | b'\r'))
-        {
+        loop {
+            let from = self.scanned;
+            let Some(end) = self.pending[from..]
+                .iter()
+                .position(|byte| matches!(byte, b'\n' | b'\r'))
+                .map(|at| from + at)
+            else {
+                self.scanned = self.pending.len();
+                break;
+            };
             // A line ends in `\n`, `\r` or `\r\n`; a `\r` at the end may be half of the last.
             if self.pending[end] == b'\r' && end + 1 == self.pending.len() {
+                self.scanned = end;
                 break;
             }
             let skip = if self.pending[end] == b'\r' && self.pending[end + 1] == b'\n' {
@@ -201,9 +216,18 @@ impl EventParser {
             };
             let line = String::from_utf8_lossy(&self.pending[..end]).into_owned();
             self.pending.drain(..end + skip);
+            self.scanned = 0;
+            if std::mem::take(&mut self.skipping) {
+                continue;
+            }
             if let Some(event) = self.line(&line) {
                 events.push(event);
             }
+        }
+        if self.pending.len() > LINE_LIMIT {
+            self.pending.clear();
+            self.scanned = 0;
+            self.skipping = true;
         }
         events
     }
@@ -353,6 +377,26 @@ mod tests {
         assert_eq!(Outcome::of(404), Outcome::ClientError);
         assert_eq!(Outcome::of(503), Outcome::ServerError);
         assert_eq!(Outcome::of(101), Outcome::Informational);
+    }
+
+    #[test]
+    fn a_line_that_never_ends_is_dropped_and_the_events_after_it_are_read() {
+        let mut parser = EventParser::default();
+        let piece = vec![b'x'; 16 * 1024];
+        for _ in 0..(2 * LINE_LIMIT / piece.len()) {
+            assert_eq!(parser.push(&piece), []);
+        }
+        assert!(parser.pending.len() <= LINE_LIMIT + piece.len());
+        // The rest of that line is dropped with it, then the stream goes on as it should.
+        let events = parser.push(b"tail of the long line\ndata: ok\n\n");
+        assert_eq!(
+            events,
+            [Event {
+                name: "message".to_owned(),
+                data: "ok".to_owned(),
+                id: None,
+            }]
+        );
     }
 
     #[test]

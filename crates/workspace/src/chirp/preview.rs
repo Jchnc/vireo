@@ -4,9 +4,24 @@
 use std::io;
 use std::path::PathBuf;
 
-/// The folder the pages are written to, below the system's temporary one.
+/// The folder the pages are written to: in the cache of the user's own folder, which no one else
+/// can open, as the shared temporary folder is no place for a page that may hold private data.
 fn folder() -> PathBuf {
-    std::env::temp_dir().join("vireo-chirp-preview")
+    crate::user_folder::user_folder()
+        .join("cache")
+        .join("chirp-preview")
+}
+
+/// Makes the folder `dir` and those above it, for the user alone where the system has modes.
+fn private_folder(dir: &std::path::Path) -> io::Result<()> {
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        folder.mode(0o700);
+    }
+    folder.create(dir)
 }
 
 /// `html` with a `<base>` of `address` at the top of its head, or at its start when it has no
@@ -34,7 +49,7 @@ pub(super) fn with_base(html: &str, address: &str) -> String {
 /// Writes the page `body` that answered `address` to a file called `name`, and returns where.
 pub(super) fn write(address: &str, body: &[u8], name: &str) -> io::Result<PathBuf> {
     let folder = folder();
-    std::fs::create_dir_all(&folder)?;
+    private_folder(&folder)?;
     let path = folder.join(name);
     let text = String::from_utf8_lossy(body);
     std::fs::write(&path, with_base(&text, address))?;
@@ -67,6 +82,22 @@ mod tests {
         );
         let own = "<head><base href=\"/other/\"></head>";
         assert_eq!(with_base(own, "http://x/"), own);
+    }
+
+    #[test]
+    fn the_pages_are_kept_in_the_users_own_folder_and_not_the_shared_temporary_one() {
+        assert!(!folder().starts_with(std::env::temp_dir().join("vireo-chirp-preview")));
+        let home = tempfile::tempdir().unwrap();
+        let made = home.path().join("cache").join("pages");
+        private_folder(&made).unwrap();
+        // A folder that is there already is as good.
+        private_folder(&made).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&made).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+        }
     }
 
     #[test]

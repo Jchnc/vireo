@@ -668,8 +668,12 @@ impl ChirpView {
         if let Some(origin) = &self.origin {
             variables.extend(origin.variables.iter().cloned());
         }
-        for (name, answer) in &hub.answers {
-            variables.answer(name.clone(), answer.clone());
+        // A file reads the answers of its own requests: another file's would give it a token it
+        // was never meant to see, and a request of the same name there would overwrite it.
+        if let Some(origin) = &self.origin {
+            for (name, answer) in super::hub::answers_of(&hub.answers, &origin.file) {
+                variables.answer(name.clone(), answer.clone());
+            }
         }
         variables
     }
@@ -758,7 +762,7 @@ impl ChirpView {
             }
         };
         let variables = self.variables_now(cx);
-        let (session, options, environment, directory) = {
+        let (session, options, environment, directory, confine) = {
             let hub = self.hub.read(cx);
             (
                 hub.session.clone(),
@@ -768,6 +772,7 @@ impl ChirpView {
                     .as_ref()
                     .and_then(|origin| origin.file.parent().map(std::path::Path::to_path_buf))
                     .or_else(|| hub.root.clone()),
+                super::confine_for(self.origin_file(), hub.root.as_deref(), cx),
             )
         };
         let mut dynamic = super::dynamic_for(self.origin_file(), cx);
@@ -777,6 +782,7 @@ impl ChirpView {
                 variables: &variables,
                 dynamic: &mut dynamic,
                 directory: directory.as_deref(),
+                confine: confine.as_deref(),
             },
         );
         let prepared = match prepared {
@@ -942,7 +948,11 @@ impl ChirpView {
 
     /// Keeps the answer of a named request, for the requests that refer to it.
     fn remember_named(&self, response: &Response, cx: &mut Context<Self>) {
-        let Some(name) = self.origin.as_ref().and_then(|origin| origin.name.clone()) else {
+        let Some((file, name)) = self
+            .origin
+            .as_ref()
+            .and_then(|origin| Some((origin.file.clone(), origin.name.clone()?)))
+        else {
             return;
         };
         let answer = Named {
@@ -956,7 +966,7 @@ impl ChirpView {
             body: String::from_utf8_lossy(&response.body).into_owned(),
         };
         self.hub.update(cx, |hub, _| {
-            hub.answers.insert(name, answer);
+            hub.answers.insert((file, name), answer);
         });
     }
 

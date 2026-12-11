@@ -31,9 +31,7 @@ impl EventEmitter<LibraryEvent> for Library {}
 
 /// The folder the user's own items are kept in.
 pub(crate) fn global_dir() -> PathBuf {
-    vireo_platform::config_dir()
-        .unwrap_or_else(|| std::env::temp_dir().join("vireo"))
-        .join("scratchpad")
+    crate::user_folder::user_folder().join("scratchpad")
 }
 
 impl Library {

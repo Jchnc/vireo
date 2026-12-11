@@ -247,6 +247,17 @@ fn cache_dir() -> Option<PathBuf> {
     vireo_platform::config_dir().map(|dir| dir.join("cache").join("explain"))
 }
 
+/// Whether `url` is a web page. The links of an explanation come from language servers and
+/// extensions, and only a page is opened from them: any other address would be handed to the
+/// system, which starts whatever it is registered for.
+fn is_web(url: &str) -> bool {
+    let scheme = |scheme: &str| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    };
+    scheme("https://") || scheme("http://")
+}
+
 impl Render for ExplainPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -255,7 +266,7 @@ impl Render for ExplainPanel {
             cx,
             None,
             Rc::new(move |url, _, cx| {
-                if url.starts_with("https://") || url.starts_with("http://") {
+                if is_web(url) {
                     vireo_ui::link::open(url, cx);
                 }
             }),
@@ -446,7 +457,7 @@ impl ExplainPanel {
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (docs, search) = match &self.state {
             State::Ready { explanation, .. } => (
-                explanation.docs_url.clone(),
+                explanation.docs_url.clone().filter(|url| is_web(url)),
                 Some(explanation.search_url.clone()),
             ),
             State::Reading => (None, None),
@@ -526,5 +537,16 @@ mod tests {
             column: 5,
         };
         assert_eq!(place.label(), "main.rs:12:5");
+    }
+
+    #[test]
+    fn only_web_pages_are_opened_from_an_explanation() {
+        assert!(is_web("https://doc.rust-lang.org/error_codes/E0308.html"));
+        assert!(is_web("HTTP://example.com"));
+        assert!(!is_web("file:///etc/passwd"));
+        assert!(!is_web("\\\\host\\share\\tool.exe"));
+        assert!(!is_web("vscode://open?url=x"));
+        assert!(!is_web("javascript:alert(1)"));
+        assert!(!is_web(""));
     }
 }
