@@ -88,6 +88,8 @@ pub enum Decision {
         /// Whether the link is to this computer.
         local: bool,
     },
+    /// Do not open it: it names a file that the system would run, or one on another computer.
+    Refuse,
 }
 
 /// Whether a link is a page Vireo's browser can show.
@@ -103,15 +105,31 @@ pub fn is_page(url: &Url) -> bool {
     }
 }
 
+/// Whether `url` is a `file:` address that is not safe to open: a program or a document for the
+/// system to run, or a file on another computer, which Windows connects to and offers the
+/// user's credentials.
+fn is_unsafe_file(url: &Url) -> bool {
+    url.scheme() == "file"
+        && (!is_page(url)
+            || url
+                .host_str()
+                .is_some_and(|host| !host.eq_ignore_ascii_case("localhost")))
+}
+
 /// Where the link at `address` opens, given the two settings.
 ///
 /// Anything that is not a web page, such as a `mailto:` or a `vscode:` link,
 /// is for the system to hand to the program that handles it; it is never
-/// asked about. Text that is no address at all is left to the system too.
+/// asked about. Text that is no address at all is left to the system too. A `file:` address
+/// is the exception: it opens only when it is a page on this computer, since the system would
+/// run whatever else it names.
 pub fn decide(address: &str, general: LinkPolicy, local: LocalPolicy) -> Decision {
     let Ok(url) = Url::parse(address.trim()) else {
         return Decision::Open(Place::System);
     };
+    if is_unsafe_file(&url) {
+        return Decision::Refuse;
+    }
     if !is_page(&url) {
         return Decision::Open(Place::System);
     }
@@ -220,17 +238,33 @@ mod tests {
             ),
             Decision::Open(Place::Vireo)
         );
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_page_is_not_opened() {
+        for address in [
+            "file:///c:/site/setup.exe",
+            "FILE:///c:/site/setup.exe",
+            "file:///c:/site/",
+            "file:///home/me/run.sh",
+            "file://attacker.example/share/index.html",
+            "file://attacker.example/share/run.exe",
+        ] {
+            for policy in [LinkPolicy::Ask, LinkPolicy::Vireo, LinkPolicy::System] {
+                assert_eq!(
+                    decide(address, policy, LocalPolicy::Same),
+                    Decision::Refuse,
+                    "{address}"
+                );
+            }
+        }
         assert_eq!(
             decide(
-                "file:///c:/site/setup.exe",
-                LinkPolicy::Vireo,
+                "file://localhost/c:/site/index.html",
+                ASK,
                 LocalPolicy::Same
             ),
-            Decision::Open(Place::System)
-        );
-        assert_eq!(
-            decide("file:///c:/site/", LinkPolicy::Vireo, LocalPolicy::Same),
-            Decision::Open(Place::System)
+            Decision::Ask { local: true }
         );
     }
 

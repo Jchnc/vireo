@@ -187,14 +187,21 @@ fn skipped_message(index: &Index) -> String {
 /// Works out which installed extensions have a newer version in the registries that were read.
 pub(crate) fn find_updates(cx: &mut App) {
     let installed = installed_versions(cx);
+    let ledger = store_root()
+        .map(|root| vireo_gallery::Store::new(root).ledger())
+        .unwrap_or_default();
     let browse = state_mut(cx);
     let registries: Vec<(Source, Index)> = browse
         .registries
         .iter()
         .map(|registry| (registry.source.clone(), registry.index.clone()))
         .collect();
-    browse.updates =
-        vireo_gallery::available(&installed, &registries, &vireo_update::current_version());
+    browse.updates = vireo_gallery::available(
+        &installed,
+        &registries,
+        &vireo_update::current_version(),
+        &ledger,
+    );
 }
 
 /// Looks for updates now: reads the registries again, then updates the extensions that update

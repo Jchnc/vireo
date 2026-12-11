@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use vireo_update::KeyPair;
@@ -356,7 +357,7 @@ fn registry(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
     } else {
         Location::parse(target).map_err(failed)?
     };
-    let scratch = tempfile_dir();
+    let scratch = scratch_dir().map_err(failed)?;
     let client = Client::new(scratch.join("cache"));
     let (index, _) = client.index(&location, Duration::ZERO).map_err(failed)?;
     let _ = fs::remove_dir_all(&scratch);
@@ -378,8 +379,18 @@ fn registry(args: &[String], cwd: &Path, out: &mut dyn Write) -> Outcome {
     Ok(i32::from(!problems.is_empty()))
 }
 
-fn tempfile_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("vireo-registry-check-{}", std::process::id()))
+/// The folder the check keeps what it fetches in: one that is the person's own, since a copy of
+/// an index that someone else left there would be what the check reports on. Each check has its
+/// own, so checks that run at once do not take each other's files away.
+fn scratch_dir() -> std::io::Result<PathBuf> {
+    static CHECKS: AtomicU32 = AtomicU32::new(0);
+    let dir = vireo_platform::private::user_dir(&format!(
+        "registry-check-{}-{}",
+        std::process::id(),
+        CHECKS.fetch_add(1, Ordering::Relaxed)
+    ));
+    vireo_platform::private::make_private_dir(&dir)?;
+    Ok(dir)
 }
 
 /// What is wrong with the registry: listings that are left out and, for a

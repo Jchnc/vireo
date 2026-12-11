@@ -17,10 +17,11 @@ mod ruler;
 pub(crate) mod surface;
 mod toolbar;
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -173,6 +174,8 @@ pub(crate) struct BrowserView {
     servers: Vec<DevServer>,
     looking: Option<Task<()>>,
     reloading: Option<Task<()>>,
+    /// The tabs the page asked for lately.
+    popups: Popups,
     /// The colors the page was last told of.
     colors: (bool, [u8; 3]),
     _watch: Watch,
@@ -189,12 +192,65 @@ impl Focusable for BrowserView {
 }
 
 /// Where the web view keeps its cookies, cache and storage: in the
-/// configuration folder of Vireo, apart from every other browser's.
+/// configuration folder of Vireo, apart from every other browser's. Without one, in a folder
+/// of the person's own, since what is kept there is their sessions on the sites they visit.
 pub(crate) fn profile_dir() -> PathBuf {
-    vireo_platform::config_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("webview")
-        .join("profile")
+    match vireo_platform::config_dir() {
+        Some(config) => config.join("webview").join("profile"),
+        None => private_or_fresh(&vireo_platform::private::user_dir("webview-profile")),
+    }
+}
+
+/// `dir` made as a folder of the person's own, or, when someone else made it first, a folder
+/// under a name that no one could have chosen beforehand.
+fn private_or_fresh(dir: &Path) -> PathBuf {
+    let Err(error) = vireo_platform::private::make_private_dir(dir) else {
+        return dir.to_path_buf();
+    };
+    tracing::warn!("web view profile: {error}; using a folder for this run only");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let fresh = std::env::temp_dir().join(format!("vireo-webview-{}-{nanos}", std::process::id()));
+    if let Err(error) = vireo_platform::private::make_private_dir(&fresh) {
+        tracing::warn!("web view profile: {error}");
+    }
+    fresh
+}
+
+/// Whether `url` is a web address, the only kind of place a page is let open a tab or a window
+/// for: other addresses are a file or a document of the page's own making.
+pub(crate) fn is_web_address(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+/// The tabs a page asked for lately. A page that asks without end would fill the window with
+/// web views, so it is let have a few at a time.
+#[derive(Default)]
+struct Popups {
+    asked: VecDeque<Instant>,
+}
+
+impl Popups {
+    /// The most tabs a page may ask for in [`Self::WITHIN`].
+    const MOST: usize = 3;
+    const WITHIN: Duration = Duration::from_secs(10);
+
+    /// Notes a request at `now`, and whether the tab may open.
+    fn allow(&mut self, now: Instant) -> bool {
+        while self
+            .asked
+            .front()
+            .is_some_and(|first| now.duration_since(*first) > Self::WITHIN)
+        {
+            self.asked.pop_front();
+        }
+        if self.asked.len() >= Self::MOST {
+            return false;
+        }
+        self.asked.push_back(now);
+        true
+    }
 }
 
 impl BrowserView {
@@ -290,6 +346,7 @@ impl BrowserView {
             servers: Vec::new(),
             looking: None,
             reloading: None,
+            popups: Popups::default(),
             colors: (options_dark, options_background),
             _watch: occlusion::watch(cx),
             _subscriptions: subscriptions,
@@ -382,15 +439,16 @@ impl BrowserView {
             } => {
                 self.reach = (can_go_back, can_go_forward);
             }
-            Event::NewWindow(url) => cx.emit(BrowserEvent::NewTab(url)),
-            Event::Blocked(url) => {
-                let shown = url.chars().take(80).collect::<String>();
+            Event::NewWindow(url) if !is_web_address(&url) => Self::blocked(&url, window, cx),
+            Event::NewWindow(_) if !self.popups.allow(Instant::now()) => {
                 window.push_notification(
-                    vireo_ui::toast::Toast::warning(shown)
-                        .title("The browser does not open this address"),
+                    vireo_ui::toast::Toast::warning("The page asked for too many tabs.")
+                        .title("The browser opened no more"),
                     cx,
                 );
             }
+            Event::NewWindow(url) => cx.emit(BrowserEvent::NewTab(url)),
+            Event::Blocked(url) => Self::blocked(&url, window, cx),
             Event::Chord(chord) => {
                 // The keymap runs actions on this tab, which is being updated now.
                 let stroke = keystroke(chord);
@@ -411,6 +469,15 @@ impl BrowserView {
             Event::Frame => {}
         }
         cx.notify();
+    }
+
+    /// Says that the browser does not go to `url`.
+    fn blocked(url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = url.chars().take(80).collect::<String>();
+        window.push_notification(
+            vireo_ui::toast::Toast::warning(shown).title("The browser does not open this address"),
+            cx,
+        );
     }
 
     /// Takes the picture of the page that was asked for, when a dialog still covers it.
@@ -774,6 +841,50 @@ mod tests {
             shift,
             ..Modifiers::default()
         }
+    }
+
+    #[test]
+    fn only_web_addresses_open_a_tab_for_a_page() {
+        assert!(is_web_address("https://a.dev/x"));
+        assert!(is_web_address("HTTP://a.dev"));
+        for other in [
+            "file:///etc/hosts",
+            "file://host/share/run.exe",
+            "data:text/html,a",
+            "about:blank",
+            "javascript:alert(1)",
+            "not an address",
+        ] {
+            assert!(!is_web_address(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_page_gets_a_few_tabs_at_a_time() {
+        let start = Instant::now();
+        let mut popups = Popups::default();
+        for at in 0..Popups::MOST {
+            assert!(popups.allow(start + Duration::from_millis(at as u64)));
+        }
+        assert!(!popups.allow(start + Duration::from_secs(1)));
+        assert!(!popups.allow(start + Popups::WITHIN));
+        // Once the first ones are old enough, it may ask again.
+        assert!(popups.allow(start + Popups::WITHIN + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_profile_of_the_person_is_made_where_it_can_be_and_elsewhere_when_not() {
+        let root = tempfile::tempdir().expect("a folder");
+        let wanted = root.path().join("profile");
+        assert_eq!(private_or_fresh(&wanted), wanted);
+        assert!(wanted.is_dir());
+        // A file where the folder should be is not a folder of the person's own.
+        let taken = root.path().join("taken");
+        std::fs::write(&taken, "x").expect("a file");
+        let fresh = private_or_fresh(&taken);
+        assert_ne!(fresh, taken);
+        assert!(fresh.is_dir());
+        std::fs::remove_dir_all(fresh).expect("removed");
     }
 
     #[test]

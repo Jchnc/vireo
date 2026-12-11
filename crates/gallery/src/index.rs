@@ -46,6 +46,11 @@ pub const SCHEMA: u32 = 1;
 /// Most listings read from one index; a registry beyond it is cut short.
 const MAX_LISTINGS: usize = 5_000;
 
+/// The largest package that is downloaded. An extension holds at most 64 MiB of files, so a
+/// package that is larger is not one, and the size comes from the registry: without a limit it
+/// could have the disk filled before the digest says the file is wrong.
+pub const MAX_PACKAGE_BYTES: u64 = 128 << 20;
+
 /// Most earlier keys one publisher can list.
 const MAX_ROTATIONS: usize = 16;
 
@@ -313,6 +318,12 @@ impl Release {
         if self.size == 0 {
             return Err(format!("version {version} has no size"));
         }
+        if self.size > MAX_PACKAGE_BYTES {
+            return Err(format!(
+                "version {version} is larger than {} MiB",
+                MAX_PACKAGE_BYTES >> 20
+            ));
+        }
         Ok(())
     }
 }
@@ -533,6 +544,15 @@ pub(crate) mod tests {
         assert!(reasons[2].1.contains("lists no versions"));
         assert_eq!(reasons[3].0, "acme.broken");
         assert!(reasons[4].1.contains("listed twice"));
+    }
+
+    #[test]
+    fn a_package_larger_than_an_extension_can_be_is_a_bad_listing() {
+        let mut entry = listing("acme.words", &["1.0.0"]);
+        entry.versions[0].size = MAX_PACKAGE_BYTES;
+        assert!(entry.validate().is_ok());
+        entry.versions[0].size = MAX_PACKAGE_BYTES + 1;
+        assert!(entry.validate().expect_err("refused").contains("larger"));
     }
 
     #[test]

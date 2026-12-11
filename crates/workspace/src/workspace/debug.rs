@@ -226,19 +226,19 @@ impl Workspace {
             window,
             cx,
             |_, root, window, cx| {
-                let path = root.join(crate::tasks::config::DIR).join(config::FILE);
                 cx.spawn_in(window, async move |this, cx| {
-                    let target = path.clone();
                     let created = cx
                         .background_spawn(async move {
-                            crate::tasks::config::create_with(&target, config::TEMPLATE)
+                            let path = config::launch_file(&root)?;
+                            crate::tasks::config::create_with(&path, config::TEMPLATE)
+                                .map_err(|error| error.to_string())?;
+                            Ok::<_, String>(path)
                         })
                         .await;
                     let _ = this.update_in(cx, |this, window, cx| match created {
-                        Ok(()) => this.open_path(path, window, cx),
+                        Ok(path) => this.open_path(path, window, cx),
                         Err(err) => window.push_notification(
-                            Toast::error(err.to_string())
-                                .title("The launch file could not be made"),
+                            Toast::error(err).title("The launch file could not be made"),
                             cx,
                         ),
                     });
@@ -305,13 +305,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = root.join(crate::tasks::config::DIR).join(config::FILE);
         let folder = root.to_path_buf();
         let root = root.to_path_buf();
         cx.spawn_in(window, async move |this, cx| {
-            let target = path.clone();
             let written = cx
                 .background_spawn(async move {
+                    let target = config::launch_file(&root)?;
                     crate::tasks::config::create_with(&target, config::TEMPLATE)
                         .map_err(|error| error.to_string())?;
                     let old =
@@ -319,11 +318,12 @@ impl Workspace {
                     let text =
                         config::fit_template(&text, crate::tasks::detect::script_runner(&root));
                     let new = config::add_configuration(&old, &text)?;
-                    std::fs::write(&target, new).map_err(|error| error.to_string())
+                    std::fs::write(&target, new).map_err(|error| error.to_string())?;
+                    Ok::<_, String>(target)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match written {
-                Ok(()) => {
+                Ok(path) => {
                     // What was written is in the list at once, without waiting for a save.
                     Self::read_launch_file(folder, cx);
                     this.open_path(path, window, cx);
@@ -476,6 +476,16 @@ impl Workspace {
             panel.set_config(label, cx);
             panel.set_breakpoints(rows, cx);
         });
+    }
+
+    /// Trust was withdrawn from the folders `restricted`: a session that runs in one of them
+    /// ends, since Restricted Mode does not let a folder's program run.
+    pub(super) fn end_debug_in(&mut self, restricted: &[PathBuf], cx: &mut Context<Self>) {
+        if is_running_in(self.debug.running_in.as_deref(), restricted)
+            && (self.debug.session.is_some() || self.debug.pending.is_some())
+        {
+            self.end_debug_session(true, cx);
+        }
     }
 
     /// The folders were opened, closed or replaced: the breakpoints and launch configurations
@@ -904,6 +914,11 @@ impl Field {
 }
 
 /// How the editor draws the breakpoints of `path`.
+/// Whether the folder `running_in` is one of `folders`.
+fn is_running_in(running_in: Option<&Path>, folders: &[PathBuf]) -> bool {
+    running_in.is_some_and(|root| folders.iter().any(|folder| folder == root))
+}
+
 fn marks_of(breakpoints: &Breakpoints, path: &Path) -> Vec<BreakpointMark> {
     breakpoints
         .of(path)
@@ -959,6 +974,18 @@ impl DebugState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_ends_with_the_trust_of_the_folder_it_runs_in() {
+        let (kept, withdrawn) = (
+            PathBuf::from("/work/kept"),
+            PathBuf::from("/work/withdrawn"),
+        );
+        let restricted = [withdrawn.clone()];
+        assert!(is_running_in(Some(&withdrawn), &restricted));
+        assert!(!is_running_in(Some(&kept), &restricted));
+        assert!(!is_running_in(None, &restricted));
+    }
 
     fn config(name: &str) -> LaunchConfig {
         LaunchConfig {

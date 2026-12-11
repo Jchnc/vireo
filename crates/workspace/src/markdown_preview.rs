@@ -293,8 +293,7 @@ impl MarkdownPreview {
             return;
         };
         let path = url.split('#').next().unwrap_or(url);
-        let path = base.join(percent_decode(path));
-        if path.is_file() {
+        if let Some(path) = local_path(&base, path).filter(|path| path.is_file()) {
             cx.emit(PreviewEvent::OpenFile(path));
         }
     }
@@ -419,7 +418,20 @@ fn local_image(base: &Path, url: &str) -> Option<PathBuf> {
         }
         None => url,
     };
-    (!target.is_empty()).then(|| base.join(percent_decode(target)))
+    if target.is_empty() {
+        return None;
+    }
+    local_path(base, target)
+}
+
+/// The path that `target`, with its escapes, names in a document of the folder `base`, unless it
+/// is on another computer. Decoding can make `%5C%5Chost%5Cshare` a share, and a path that names
+/// one replaces `base` when it is joined: looking it up, or loading it, connects to that host and
+/// offers it the user's credentials. Such a path is not followed, unless `base` is on that share.
+fn local_path(base: &Path, target: &str) -> Option<PathBuf> {
+    let path = base.join(percent_decode(target));
+    let abroad = vireo_fs::is_network_path(&path) && !path.starts_with(base);
+    (!abroad).then_some(path)
 }
 
 /// The file `relative` names in `dir`, if it is a file that stays inside it once links are
@@ -1346,6 +1358,36 @@ mod tests {
         assert_eq!(
             local_image(base, "file:///home/me/a.png"),
             Some(PathBuf::from("/home/me/a.png"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_on_another_computer_is_not_followed() {
+        let base = Path::new("C:/docs");
+        for url in [
+            "%5C%5Chost.invalid%5Cshare%5Ca.png",
+            r"\\host.invalid\share\a.png",
+            "file:////host.invalid/share/a.png",
+            "%5C%5C%3F%5CUNC%5Chost.invalid%5Cshare%5Ca.png",
+        ] {
+            assert_eq!(local_image(base, url), None, "{url}");
+        }
+        assert_eq!(local_path(base, "%5C%5Chost.invalid%5Cshare%5Ca.md"), None);
+        // A document that is on a share finds what is next to it there.
+        let share = Path::new(r"\\host.invalid\share\docs");
+        assert_eq!(
+            local_path(share, "a%20b.png"),
+            Some(PathBuf::from(r"\\host.invalid\share\docs\a b.png"))
+        );
+    }
+
+    #[test]
+    fn a_path_of_this_computer_is_followed_with_its_escapes_undone() {
+        let base = Path::new("/docs");
+        assert_eq!(
+            local_path(base, "a%20b.md"),
+            Some(PathBuf::from("/docs/a b.md"))
         );
     }
 

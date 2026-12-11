@@ -93,6 +93,7 @@ impl WebView {
             previous: Mutex::new(Vec::new()),
             announced: std::sync::atomic::AtomicBool::new(false),
             held: AtomicU32::new(0),
+            copy_asked: helper::CopyAsked::default(),
         });
         let (made, options) = (Arc::clone(&page), options.clone());
         let job = Box::new(move |api: &'static Api| {
@@ -273,6 +274,7 @@ impl WebView {
     /// it out of the page too. The page's own clipboard is not the user's, as a session without a
     /// window that has the focus gives it none, so the interface keeps the clipboard.
     pub fn copy(&self, cut: bool) {
+        self.page.copy_asked.ask();
         self.run_script(&format!("window.__vireoCopy&&window.__vireoCopy({cut})"));
     }
 

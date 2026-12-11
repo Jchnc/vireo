@@ -84,6 +84,19 @@ pub enum Error {
     /// Checking, unpacking or moving the extension failed.
     #[error(transparent)]
     Package(#[from] PackageError),
+    /// The record of the extensions that were installed cannot be read.
+    #[error(
+        "the record of installed extensions, {}, cannot be read: {reason}. Nothing was changed, \
+         since it holds the keys that publishers signed with. Move the file away to begin a new \
+         record.",
+        .path.display()
+    )]
+    Ledger {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// A file could not be read or written.
     #[error("{}: {source}", .path.display())]
     Io {

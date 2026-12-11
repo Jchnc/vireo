@@ -25,11 +25,23 @@ use super::BrowserView;
 const LOOK_AGAIN: Duration = Duration::from_secs(4);
 /// The most servers a new tab lists.
 const MOST_SERVERS: usize = 6;
+/// The most servers that terminals announced that are kept, and looked for.
+const MOST_ANNOUNCED: usize = 12;
 
-/// The pages visited lately, which the windows share and a file keeps.
+/// The pages visited lately, which the windows share and a file keeps. Without a folder to keep
+/// them in, they last until the window closes.
 struct Recents {
     pages: Recent,
-    path: PathBuf,
+    path: Option<PathBuf>,
+}
+
+impl Recents {
+    /// Writes the pages to the file, when there is one.
+    fn save(&self) -> std::io::Result<()> {
+        self.path
+            .as_deref()
+            .map_or(Ok(()), |path| self.pages.save(path))
+    }
 }
 
 impl Global for Recents {}
@@ -40,19 +52,32 @@ struct Announced(Vec<DevServer>);
 
 impl Global for Announced {}
 
-/// Where the pages visited are kept: in the configuration folder of Vireo.
-fn recent_file() -> PathBuf {
-    vireo_platform::config_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("webview")
-        .join("recent.json")
+impl Announced {
+    /// Notes `server`, forgetting the one announced longest ago when there are too many. What
+    /// is printed in a terminal is not under the user's control, and every one that is kept
+    /// is looked for again and again.
+    fn note(&mut self, server: &DevServer) {
+        if self.0.iter().any(|known| known.port == server.port) {
+            return;
+        }
+        if self.0.len() >= MOST_ANNOUNCED {
+            self.0.remove(0);
+        }
+        self.0.push(server.clone());
+    }
+}
+
+/// Where the pages visited are kept: in the configuration folder of Vireo, which is private to
+/// the person. There is nowhere else that is.
+fn recent_file() -> Option<PathBuf> {
+    vireo_platform::config_dir().map(|dir| dir.join("webview").join("recent.json"))
 }
 
 /// Reads the pages visited before. Call once at startup.
 pub(super) fn init(cx: &mut App) {
     let path = recent_file();
     cx.set_global(Recents {
-        pages: Recent::load(&path),
+        pages: path.as_deref().map(Recent::load).unwrap_or_default(),
         path,
     });
     cx.set_global(Announced::default());
@@ -60,10 +85,7 @@ pub(super) fn init(cx: &mut App) {
 
 /// Notes that a terminal printed the address of `server`, for new tabs to offer.
 pub(crate) fn announce(server: &DevServer, cx: &mut App) {
-    let announced = cx.default_global::<Announced>();
-    if !announced.0.iter().any(|known| known.port == server.port) {
-        announced.0.push(server.clone());
-    }
+    cx.default_global::<Announced>().note(server);
 }
 
 /// The caption over a list of a new tab's page.
@@ -97,7 +119,7 @@ impl BrowserView {
         let (url, title) = (self.url.clone(), self.title.clone());
         cx.update_global::<Recents, _>(|recents, _| {
             if recents.pages.visit(&url, &title)
-                && let Err(err) = recents.pages.save(&recents.path)
+                && let Err(err) = recents.save()
             {
                 tracing::warn!("recent pages: cannot save: {err}");
             }
@@ -184,7 +206,7 @@ impl BrowserView {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.update_global::<Recents, _>(|recents, _| {
                             if recents.pages.forget(&forget) {
-                                let _ = recents.pages.save(&recents.path);
+                                let _ = recents.save();
                             }
                         });
                         cx.notify();
@@ -197,7 +219,7 @@ impl BrowserView {
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.update_global::<Recents, _>(|recents, _| {
                     recents.pages.clear();
-                    let _ = recents.pages.save(&recents.path);
+                    let _ = recents.save();
                 });
                 cx.notify();
             }));
@@ -258,5 +280,42 @@ impl BrowserView {
                     }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(port: u16) -> DevServer {
+        DevServer {
+            url: format!("http://localhost:{port}/")
+                .parse()
+                .expect("an address"),
+            port,
+        }
+    }
+
+    #[test]
+    fn terminals_can_announce_only_so_many_servers() {
+        let mut announced = Announced::default();
+        for port in 1000..1000 + 100 {
+            announced.note(&server(port));
+        }
+        assert_eq!(announced.0.len(), MOST_ANNOUNCED);
+        // The newest are the ones kept, and one that is announced again is not twice in it.
+        assert_eq!(announced.0.last().map(|known| known.port), Some(1099));
+        announced.note(&server(1099));
+        assert_eq!(announced.0.len(), MOST_ANNOUNCED);
+    }
+
+    #[test]
+    fn pages_are_not_written_without_a_folder_for_them() {
+        let mut recents = Recents {
+            pages: Recent::default(),
+            path: None,
+        };
+        recents.pages.visit("https://a.dev/", "A");
+        assert!(recents.save().is_ok());
     }
 }

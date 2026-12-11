@@ -20,6 +20,7 @@
 //! ```
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use vireo_dap::LaunchConfig;
 
@@ -29,6 +30,28 @@ use crate::jsonc::{blank_comments, blank_trailing_commas, code_indices};
 
 /// Name of the file, in the folder of the project's own files.
 pub(crate) const FILE: &str = "launch.json";
+
+/// The launch file of the folder `root`, unless a link on the way to it leads out of the folder.
+/// A repository can ship `.vireo` or the file as a link, and writing through it would create or
+/// change a file somewhere else.
+pub(crate) fn launch_file(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join(crate::tasks::config::DIR);
+    let file = dir.join(FILE);
+    let home = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+    for step in [&dir, &file] {
+        if std::fs::symlink_metadata(step).is_err() {
+            continue;
+        }
+        let stays = std::fs::canonicalize(step).is_ok_and(|real| real.starts_with(&home));
+        if !stays {
+            return Err(format!(
+                "{} leads out of the folder.",
+                step.strip_prefix(root).unwrap_or(step).display()
+            ));
+        }
+    }
+    Ok(file)
+}
 
 /// What a new file holds: the format, and an entry to start from.
 pub(crate) const TEMPLATE: &str = "\
@@ -486,6 +509,50 @@ fn entry(clean: &str, node: &Node, extension_adapters: &[String]) -> Result<Laun
 mod tests {
     use super::*;
     use crate::config_problems::Severity;
+
+    #[test]
+    fn the_launch_file_is_where_the_project_keeps_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let expected = dir.path().join(".vireo").join(FILE);
+        assert_eq!(launch_file(dir.path()).expect("a path"), expected);
+        std::fs::create_dir_all(dir.path().join(".vireo")).expect("a folder");
+        std::fs::write(&expected, "{}").expect("a file");
+        assert_eq!(launch_file(dir.path()).expect("a path"), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_file_that_is_a_link_out_of_the_folder_is_not_written() {
+        let outer = tempfile::tempdir().expect("a folder");
+        let project = outer.path().join("project");
+        let elsewhere = outer.path().join("elsewhere");
+        std::fs::create_dir_all(project.join(".vireo")).expect("a folder");
+        std::fs::create_dir_all(&elsewhere).expect("a folder");
+        let file = project.join(".vireo").join(FILE);
+
+        // A link to a file that is not there yet, and one to a file that is.
+        let target = elsewhere.join("created.json");
+        std::os::unix::fs::symlink(&target, &file).expect("a link");
+        assert!(launch_file(&project).is_err());
+        std::fs::remove_file(&file).expect("removed");
+        std::fs::write(elsewhere.join("existing.json"), "{}").expect("a file");
+        std::os::unix::fs::symlink(elsewhere.join("existing.json"), &file).expect("a link");
+        assert!(launch_file(&project).is_err());
+        std::fs::remove_file(&file).expect("removed");
+
+        // The folder of the file, as a link.
+        std::fs::remove_dir(project.join(".vireo")).expect("removed");
+        std::os::unix::fs::symlink(&elsewhere, project.join(".vireo")).expect("a link");
+        assert!(launch_file(&project).is_err());
+        assert!(!target.exists());
+
+        // A link that stays inside the folder is the project's own business.
+        std::fs::remove_file(project.join(".vireo")).expect("removed");
+        std::fs::create_dir_all(project.join("settings")).expect("a folder");
+        std::os::unix::fs::symlink(project.join("settings"), project.join(".vireo"))
+            .expect("a link");
+        assert!(launch_file(&project).is_ok());
+    }
 
     #[test]
     fn an_adapter_of_an_extension_is_known_only_when_the_extension_is() {

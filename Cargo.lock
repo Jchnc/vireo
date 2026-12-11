@@ -11415,6 +11415,7 @@ dependencies = [
  "url",
  "vireo-extensions",
  "vireo-fs",
+ "vireo-platform",
  "vireo-update",
 ]
 

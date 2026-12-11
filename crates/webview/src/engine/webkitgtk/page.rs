@@ -49,6 +49,8 @@ pub(super) struct Page {
     pub announced: AtomicBool,
     /// The pointer's buttons that are down, as GDK has them in the state of an event.
     pub held: AtomicU32,
+    /// Whether the interface asked for the selection, which is when the page may say it copied.
+    pub copy_asked: helper::CopyAsked,
 }
 
 impl Page {
@@ -501,8 +503,10 @@ unsafe extern "C" fn on_helper(_: Ptr, result: Ptr, data: Ptr) {
         let text = (api.value_string)((api.result_value)(result));
         let json = text_of(text);
         tracing::trace!("web page: said {json:?}");
-        if let Some(event) = json.and_then(|json| helper::event_of(&json)) {
-            page_of(data).send(event);
+        let page = page_of(data);
+        let event = json.and_then(|json| helper::event_of(&json));
+        if let Some(event) = event.and_then(|event| page.copy_asked.admit(event)) {
+            page.send(event);
         }
         if !text.is_null() {
             (api.free)(text.cast());

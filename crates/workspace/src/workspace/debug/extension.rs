@@ -553,9 +553,8 @@ impl Workspace {
                 .as_deref()
                 .and_then(|kind| extensions::debugger_owner(kind, cx))
                 .is_some_and(|owner| owner == extension);
-            if !owned {
-                return Err("A script starts sessions of its own debuggers only.".to_owned());
-            }
+            let may_run = extensions::has_permission(extension, Permission::Process, cx);
+            script_may_start(&config, owned, may_run)?;
             Ok((root, config))
         })();
         let answer = match started {
@@ -569,6 +568,21 @@ impl Workspace {
             extensions::answer(&token, answer, cx);
         }
     }
+}
+
+/// Why a script may not start a session with `config`, when it may not: it is for its own
+/// debuggers, and it may have a task of the folder run first, which is a command, only with the
+/// permission that `vireo.tasks` asks for.
+fn script_may_start(config: &LaunchConfig, owned: bool, may_run: bool) -> Result<(), String> {
+    if !owned {
+        return Err("A script starts sessions of its own debuggers only.".to_owned());
+    }
+    if config.pre_launch_task.is_some() && !may_run {
+        return Err(
+            "A script runs a task of the folder only with the `process` permission.".to_owned(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -592,6 +606,20 @@ mod tests {
             dir: Path::new("/extensions/acme.dbg").to_path_buf(),
             debugger: serde_json::from_value::<DebuggerContribution>(debugger).expect("a debugger"),
         }
+    }
+
+    #[test]
+    fn a_script_runs_a_task_of_the_folder_before_a_session_only_with_the_process_permission() {
+        let plain: LaunchConfig =
+            serde_json::from_value(json!({ "name": "A", "adapter": "dart" })).expect("config");
+        let with_task: LaunchConfig = serde_json::from_value(
+            json!({ "name": "A", "adapter": "dart", "preLaunchTask": "build" }),
+        )
+        .expect("config");
+        assert!(script_may_start(&plain, true, false).is_ok());
+        assert!(script_may_start(&with_task, true, true).is_ok());
+        assert!(script_may_start(&with_task, true, false).is_err());
+        assert!(script_may_start(&plain, false, true).is_err());
     }
 
     #[test]

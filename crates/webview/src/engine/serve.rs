@@ -4,7 +4,7 @@
 //! Every engine asks the same questions and gives the same answers, so they live here once and
 //! are tested without a system web view.
 
-use std::path::Path;
+use std::path::{Component, Path};
 
 use super::{PANEL_SCHEME, Panel};
 
@@ -35,8 +35,17 @@ fn is_own(panel: &Panel, url: &url::Url) -> bool {
             .is_some_and(|host| host.eq_ignore_ascii_case(&panel.host))
 }
 
+/// Whether `address` is a page of the panel's own pretend server, as opposed to a document of a
+/// site the panel was taken to, which the bridge of the panel runs in as well.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn is_own_address(panel: &Panel, address: &str) -> bool {
+    url::Url::parse(address).is_ok_and(|url| is_own(panel, &url))
+}
+
 /// Whether the page of a panel may be taken to `uri`: its own pages, and with the network
-/// permission the web.
+/// permission the web. A `data:` page is a document of its own that the rules of the panel do
+/// not follow into, and what loads in it is not asked of the pretend server, so it is for the
+/// panel that has the network anyway.
 pub(super) fn panel_may_open(panel: &Panel, uri: &str) -> bool {
     let Ok(url) = url::Url::parse(uri) else {
         return false;
@@ -45,8 +54,9 @@ pub(super) fn panel_may_open(panel: &Panel, uri: &str) -> bool {
         return true;
     }
     match url.scheme() {
-        "http" | "https" => panel.network,
-        "about" | "data" | "blob" => true,
+        "http" | "https" | "data" => panel.network,
+        "about" => url.as_str() == "about:blank",
+        "blob" => true,
         _ => false,
     }
 }
@@ -128,6 +138,16 @@ pub(super) fn answer_for(panel: &Panel, uri: &str) -> Answer {
     }
     let decoded = percent_decode(url.path());
     let relative = decoded.trim_start_matches('/');
+    // Judged by its spelling before the disk is asked: once decoded, a path can name a drive or
+    // a share on another computer, and on Windows even looking for one connects to it and
+    // offers it the user's credentials.
+    if relative.contains([':', '\0'])
+        || !Path::new(relative)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Answer::Missing;
+    }
     let Ok(root) = std::fs::canonicalize(&panel.root) else {
         return Answer::Missing;
     };
@@ -291,7 +311,13 @@ mod tests {
             &closed,
             &format!("{PANEL_SCHEME}://ADA-tools.vireo-ext.invalid/x")
         ));
-        assert!(panel_may_open(&closed, "data:text/html,hi"));
+        assert!(panel_may_open(&closed, "about:blank"));
+        assert!(!panel_may_open(&closed, "about:srcdoc"));
+        assert!(!panel_may_open(
+            &closed,
+            "data:text/html,<img src=http://a.dev/>"
+        ));
+        assert!(panel_may_open(&open, "data:text/html,hi"));
         assert!(!panel_may_open(&closed, "https://a.dev/"));
         assert!(panel_may_open(&open, "https://a.dev/"));
         assert!(!panel_may_open(&open, "file:///etc/passwd"));
@@ -328,6 +354,39 @@ mod tests {
         assert!(matches!(
             answer_for(&panel, &own("/__html")),
             Answer::Serve { bytes, .. } if bytes == b"<p>made by a script</p>"
+        ));
+    }
+
+    #[test]
+    fn only_the_panels_own_pages_are_its_pages() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let panel = panel(dir.path(), true);
+        assert!(is_own_address(&panel, &own("/index.html")));
+        assert!(!is_own_address(&panel, "https://a.dev/"));
+        assert!(!is_own_address(&panel, &format!("{PANEL_SCHEME}://a.dev/")));
+        assert!(!is_own_address(&panel, "not an address"));
+    }
+
+    #[test]
+    fn a_path_that_names_a_drive_or_a_share_is_not_looked_for() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = dir.path().join("ext");
+        std::fs::create_dir_all(&root).expect("a folder");
+        std::fs::write(root.join("a.txt"), "a").expect("a file");
+        let panel = panel(&root, false);
+        for path in [
+            "/%5C%5Chost.invalid%5Cshare%5Cx",
+            "/%5C%5C%3F%5CC:%5Cx",
+            "/C:%5Cwindows%5Cwin.ini",
+            "/C%3A/windows/win.ini",
+            "/a.txt:stream",
+            "/%00",
+        ] {
+            assert_eq!(answer_for(&panel, &own(path)), Answer::Missing, "{path}");
+        }
+        assert!(matches!(
+            answer_for(&panel, &own("/./a.txt")),
+            Answer::Serve { .. }
         ));
     }
 

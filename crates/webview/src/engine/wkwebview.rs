@@ -47,7 +47,7 @@ use objc2_web_kit::{
 
 use self::classes::{Delegate, PageView};
 use super::cutout::{relative_holes, visible_rects};
-use super::serve::{deliver_script, profile_uuid, uuid_text};
+use super::serve::{deliver_script, is_own_address, profile_uuid, uuid_text};
 use super::{Chord, Chords, Emulation, Event, Failure, Hole, Layout, Options, PANEL_SCHEME, Panel};
 
 /// What a page reports as it changes, which the delegate watches.
@@ -332,7 +332,20 @@ impl WebView {
     /// Sends a message, as JSON, to the page of a panel, where `vireo.onmessage` hears it.
     pub fn post(&self, json: &str) {
         if let Some(script) = deliver_script(json) {
-            self.run_script(&script);
+            // What the extension says is for its own page, not for a site the panel was taken to.
+            let on_own_page = self.shared.with(|state| {
+                // SAFETY: a live web view, on the main thread.
+                let address = unsafe { state.view.URL() }
+                    .and_then(|url| url.absoluteString())
+                    .map(|address| address.to_string());
+                match (&self.shared.panel, address) {
+                    (Some(panel), Some(address)) => is_own_address(panel, &address),
+                    _ => false,
+                }
+            });
+            if on_own_page == Some(true) {
+                self.run_script(&script);
+            }
         } else {
             tracing::warn!("web view: a message that is not JSON was not sent");
         }

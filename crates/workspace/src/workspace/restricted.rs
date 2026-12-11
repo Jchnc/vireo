@@ -318,6 +318,7 @@ impl Workspace {
             return;
         }
         let restricted = self.restricted_folders(cx);
+        self.end_debug_in(&restricted, cx);
         self.restricted
             .kept
             .retain(|root| restricted.contains(root));

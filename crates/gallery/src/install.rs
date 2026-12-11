@@ -18,7 +18,7 @@ use vireo_extensions::{API_VERSION, Extension, Finding, Manifest, Permission, Pr
 
 use crate::client::{Client, Progress};
 use crate::error::{Error, Result, io_error};
-use crate::index::{Listing, Release};
+use crate::index::{Listing, MAX_PACKAGE_BYTES, Release};
 use crate::ledger::{Ledger, Record, Store, Vouched, version_in};
 use crate::location::Location;
 use crate::starters;
@@ -147,7 +147,7 @@ impl Gallery {
         let prepared = prepared?;
         confirm_manifest(listing, release, prepared.manifest())?;
         self.store
-            .ledger()
+            .read_ledger()?
             .check_continuity(&listing.id, &trust, &listing.publisher)?;
         Ok(Candidate {
             prepared,
@@ -192,6 +192,14 @@ impl Gallery {
         cancel: &AtomicBool,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<PathBuf> {
+        if release.size > MAX_PACKAGE_BYTES {
+            return Err(Error::Index(format!(
+                "version {} of {} is larger than {} MiB",
+                release.version,
+                listing.id,
+                MAX_PACKAGE_BYTES >> 20
+            )));
+        }
         let location = index.index_file().join(&release.url)?;
         let scratch = self.store.scratch_dir();
         let stem = format!("{}-{}", listing.id, release.version);
@@ -218,8 +226,7 @@ impl Gallery {
     pub fn rollback(&self, extension: &Extension) -> Result<Extension> {
         let id = &extension.manifest.id;
         let previous = self.store.previous_dir(id);
-        let mut ledger = self.store.ledger();
-        let record = ledger.get(id).cloned();
+        let record = self.store.read_ledger()?.get(id).cloned();
         let Some(previous_version) = version_in(&previous) else {
             return Err(Error::NotListed(format!(
                 "there is no earlier version of {} to go back to",
@@ -238,26 +245,27 @@ impl Gallery {
         fs::rename(&aside, &previous).map_err(io_error(&aside))?;
         let restored = Extension::load(current)
             .map_err(|error| vireo_extensions::PackageError::Source(error.to_string()))?;
-        ledger.set(
-            id,
-            Record {
-                version: previous_version,
-                registry: record
-                    .as_ref()
-                    .map(|r| r.registry.clone())
-                    .unwrap_or_default(),
-                // The version that comes back is vouched for as it was when it was installed.
-                vouched: record.as_ref().map_or(Vouched::Unsigned, |record| {
-                    record
-                        .previous_vouched
-                        .clone()
-                        .unwrap_or_else(|| record.vouched.clone())
-                }),
-                previous: Some(extension.manifest.version.clone()),
-                previous_vouched: record.map(|record| record.vouched),
-            },
-        );
-        self.store.save(&ledger)?;
+        self.store.update_ledger(|ledger| {
+            ledger.set(
+                id,
+                Record {
+                    version: previous_version,
+                    registry: record
+                        .as_ref()
+                        .map(|r| r.registry.clone())
+                        .unwrap_or_default(),
+                    // The version that comes back is vouched for as it was when it was installed.
+                    vouched: record.as_ref().map_or(Vouched::Unsigned, |record| {
+                        record
+                            .previous_vouched
+                            .clone()
+                            .unwrap_or_else(|| record.vouched.clone())
+                    }),
+                    previous: Some(extension.manifest.version.clone()),
+                    previous_vouched: record.map(|record| record.vouched),
+                },
+            );
+        })?;
         Ok(restored)
     }
 
@@ -352,23 +360,27 @@ impl Candidate {
             let _ = fs::remove_dir_all(store.previous_dir(&id));
             prepared.commit()?
         };
-        let mut ledger = store.ledger();
-        let previous_vouched = ledger
-            .get(&id)
-            .filter(|record| Some(&record.version) == before.as_ref())
-            .map(|record| record.vouched.clone());
-        ledger.set(
-            &id,
-            Record {
-                version: extension.manifest.version.clone(),
-                registry,
-                vouched: Vouched::from(&trust),
-                previous: before,
-                previous_vouched,
-            },
-        );
-        if let Err(error) = store.save(&ledger) {
+        // A record that was not saved is told of: without it the key of the publisher is not
+        // remembered, and the next update could be signed with another.
+        let recorded = store.update_ledger(|ledger| {
+            let previous_vouched = ledger
+                .get(&id)
+                .filter(|record| Some(&record.version) == before.as_ref())
+                .map(|record| record.vouched.clone());
+            ledger.set(
+                &id,
+                Record {
+                    version: extension.manifest.version.clone(),
+                    registry,
+                    vouched: Vouched::from(&trust),
+                    previous: before,
+                    previous_vouched,
+                },
+            );
+        });
+        if let Err(error) = recorded {
             tracing::warn!("the record of {id} was not saved: {error}");
+            return Err(error);
         }
         Ok(extension)
     }
@@ -489,6 +501,39 @@ pub(crate) mod tests {
                 &mut |_| {},
             )
         }
+    }
+
+    #[test]
+    fn nothing_is_installed_while_the_record_of_keys_cannot_be_read() {
+        let fixture = Fixture::new();
+        fixture.publish("1.0.0", "", true);
+        fixture
+            .prepare("1.0.0")
+            .expect("prepares")
+            .commit()
+            .expect("commits");
+        // Another publisher's package, under the same id, as it would be accepted by a ledger
+        // that read as empty.
+        let other = fixture.root.path().join("other");
+        fixture.publish_in(
+            &other,
+            &KeyPair::generate().expect("a key"),
+            "1.1.0",
+            "",
+            true,
+        );
+        let ledger = fixture.gallery.store.root().join("installed.json");
+        fs::write(&ledger, "{ \"entries\": ").expect("damages");
+
+        assert!(matches!(
+            fixture.prepare_in(&other, "1.1.0"),
+            Err(Error::Ledger { .. })
+        ));
+        // The damaged file is left as it was, for the person to look at.
+        assert_eq!(
+            fs::read_to_string(&ledger).expect("reads"),
+            "{ \"entries\": "
+        );
     }
 
     #[test]
