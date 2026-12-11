@@ -114,6 +114,10 @@ impl PaletteTool for Chmod {
         "Permissions"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Explain chmod modes, in numbers and letters"
     }

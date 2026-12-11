@@ -1165,6 +1165,10 @@ impl EditorView {
             let band = grid.band(row);
             for level in (0..columns).step_by(tab_width) {
                 let x = grid.origin_x + px(count_f32(level) * digit_width);
+                // The levels run left to right, and none past the edge of the view shows.
+                if x > grid.bounds.right() {
+                    break;
+                }
                 out.push(Bounds::new(
                     point(x, band.top()),
                     size(px(1.0), band.size.height),

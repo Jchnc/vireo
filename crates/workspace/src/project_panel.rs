@@ -67,7 +67,7 @@ use crate::view_state::bounded_open;
 use self::expand::{Opened, present_dirs};
 pub(crate) use self::names::rebase;
 use self::names::{
-    NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, relative_path,
+    NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, printable, relative_path,
     rename_selection, target_dir, top_level,
 };
 use self::paste::{Clipboard, Landing, Mode, Resolution, Source};
@@ -2561,7 +2561,7 @@ fn copy_menu(panel: &WeakEntity<ProjectPanel>, path: &Path) -> MenuItem {
                 })
         };
         menu.item(item("Path", Lucide::Copy, |_, path| {
-            path.display().to_string()
+            printable(&path.display().to_string())
         }))
         .item(item(
             "Relative Path",
@@ -2569,7 +2569,7 @@ fn copy_menu(panel: &WeakEntity<ProjectPanel>, path: &Path) -> MenuItem {
             |this, path| relative_path(&this.root, path),
         ))
         .item(item("Name", Lucide::TextCursorInput, |_, path| {
-            file_name(path)
+            printable(&file_name(path))
         }))
     })
     .icon(Lucide::ClipboardCopy)
@@ -2613,6 +2613,9 @@ async fn run_op(fs: &dyn Fs, op: Op) -> Result<(), OpError> {
 /// to folders are left out, since they may lead back up into what is copied.
 async fn copy_all(fs: &dyn Fs, from: &Path, to: &Path) -> io::Result<()> {
     let kind = fs.metadata(from).await?.kind;
+    if kind == FileKind::Dir {
+        ensure_outside(fs, from, to).await?;
+    }
     let mut pending = vec![(from.to_path_buf(), to.to_path_buf(), kind)];
     while let Some((from, to, kind)) = pending.pop() {
         match kind {
@@ -2620,7 +2623,11 @@ async fn copy_all(fs: &dyn Fs, from: &Path, to: &Path) -> io::Result<()> {
                 fs.create_dir(&to).await?;
                 for entry in fs.read_dir(&from).await? {
                     let kind = match entry.kind {
-                        FileKind::Symlink => fs.metadata(&entry.path).await?.kind,
+                        FileKind::Symlink => match fs.metadata(&entry.path).await?.kind {
+                            // A link to a folder may lead back into what is being copied.
+                            FileKind::Dir => continue,
+                            kind => kind,
+                        },
                         kind => kind,
                     };
                     pending.push((entry.path, to.join(&entry.name), kind));
@@ -2629,6 +2636,27 @@ async fn copy_all(fs: &dyn Fs, from: &Path, to: &Path) -> io::Result<()> {
             FileKind::File => fs.write(&to, fs.read(&from).await?).await?,
             FileKind::Symlink | FileKind::Other => {}
         }
+    }
+    Ok(())
+}
+
+/// Refuses to copy the folder `from` to `to` when `to` lies inside it, which a link of the tree
+/// can bring about although the names do not show it: a copy of `a` made into a link that leads
+/// to `a` would be copied again into itself, level after level.
+async fn ensure_outside(fs: &dyn Fs, from: &Path, to: &Path) -> io::Result<()> {
+    let Some(parent) = to.parent() else {
+        return Ok(());
+    };
+    // A file system that cannot resolve a path has no links to be led back by.
+    let (Ok(source), Ok(target)) = (fs.canonicalize(from).await, fs.canonicalize(parent).await)
+    else {
+        return Ok(());
+    };
+    if target.starts_with(&source) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a folder cannot be copied into itself",
+        ));
     }
     Ok(())
 }
@@ -2826,6 +2854,53 @@ mod tests {
         assert_eq!(new_row_slot(&rows, &root, &root), Some((0, 0)));
         assert_eq!(new_row_slot(&rows, &root, &root.join("src")), Some((1, 1)));
         assert_eq!(new_row_slot(&rows, &root, &root.join("other")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_not_copied_into_a_link_that_leads_back_to_it() {
+        use futures::executor::block_on;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        let local = vireo_fs::local();
+        std::fs::create_dir(root.join("a")).expect("a folder");
+        std::fs::write(root.join("a/file.txt"), "text").expect("a file");
+        std::os::unix::fs::symlink(root.join("a"), root.join("link")).expect("a link");
+
+        let copied = block_on(run_op(
+            local.as_ref(),
+            Op::Copy {
+                from: root.join("a"),
+                to: root.join("link/a"),
+            },
+        ));
+        assert!(matches!(copied, Err(OpError::Io(_))));
+        assert!(!root.join("a/a").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_inside_a_copied_folder_is_left_out() {
+        use futures::executor::block_on;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        let local = vireo_fs::local();
+        std::fs::create_dir(root.join("a")).expect("a folder");
+        std::fs::write(root.join("a/file.txt"), "text").expect("a file");
+        std::os::unix::fs::symlink(root, root.join("a/up")).expect("a link");
+
+        let copied = block_on(run_op(
+            local.as_ref(),
+            Op::Copy {
+                from: root.join("a"),
+                to: root.join("b"),
+            },
+        ));
+        assert!(copied.is_ok());
+        assert!(root.join("b/file.txt").is_file());
+        assert!(!root.join("b/up").exists());
     }
 
     #[test]

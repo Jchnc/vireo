@@ -1420,11 +1420,9 @@ pub(crate) fn tasks_for(root: Option<&(String, PathBuf)>, cx: &App) -> Vec<crate
         .list
         .iter()
         .flat_map(|extension| {
-            extension
-                .manifest
-                .tasks
-                .iter()
-                .map(|task| crate::tasks::extension::task_of(&extension.manifest.name, task, root))
+            extension.manifest.tasks.iter().filter_map(|task| {
+                crate::tasks::extension::task_of(&extension.manifest.name, task, root)
+            })
         })
         .collect()
 }

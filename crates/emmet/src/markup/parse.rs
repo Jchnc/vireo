@@ -15,6 +15,10 @@ use crate::error::Error;
 /// The most an element or a group is repeated.
 pub(super) const MAX_REPEAT: usize = 500;
 
+/// The most levels of nesting: how deep the elements of `>` go, and how deep the groups of `(`.
+/// The rest of the work follows the tree down, one call for each of them.
+const MAX_DEPTH: usize = 64;
+
 /// Reads `source`.
 pub(super) fn parse(source: &str) -> Result<Vec<Node>, Error> {
     if source.trim().is_empty() {
@@ -24,6 +28,7 @@ pub(super) fn parse(source: &str) -> Result<Vec<Node>, Error> {
         chars: source.char_indices().collect(),
         at: 0,
         keys: 0,
+        groups: 0,
     };
     let nodes = parser.sequence(false)?;
     match parser.peek() {
@@ -36,6 +41,8 @@ struct Parser {
     chars: Vec<(usize, char)>,
     at: usize,
     keys: usize,
+    /// How many groups are open.
+    groups: usize,
 }
 
 /// Puts `node` among the children of the element that is open, or among the roots.
@@ -96,6 +103,9 @@ impl Parser {
                     if self.finished(nested) {
                         return Err(Error::Incomplete);
                     }
+                    if open.len() >= MAX_DEPTH {
+                        return Err(Error::TooLarge);
+                    }
                     open.push(element);
                 }
                 Some('+') => {
@@ -135,7 +145,12 @@ impl Parser {
 
     fn item(&mut self) -> Result<Node, Error> {
         if self.eat('(') {
+            if self.groups >= MAX_DEPTH {
+                return Err(Error::TooLarge);
+            }
+            self.groups += 1;
             let children = self.sequence(true)?;
+            self.groups -= 1;
             if !self.eat(')') {
                 return Err(Error::Unclosed('('));
             }

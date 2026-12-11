@@ -322,9 +322,11 @@ fn patterns() -> &'static Patterns {
             custom: make(r"(--[A-Za-z0-9_-]+)(?:\s*:\s*([^;{}\n]*))?"),
             dollar: make(r"(\$[A-Za-z_][A-Za-z0-9_-]*)(?:\s*:\s*([^;{}\n]*))?"),
             at: make(r"(?:^|[^A-Za-z0-9_@-])(@[A-Za-z_][A-Za-z0-9_-]*)(?:\s*:\s*([^;{}\n]*))?"),
-            mixin: make(r"@mixin\s+([A-Za-z_][A-Za-z0-9_-]*)\s*(\([^)]*\))?"),
+            // The parameters are bounded: without a closing parenthesis, the search for one
+            // would reach the end of the text for each name, however many of them there are.
+            mixin: make(r"@mixin\s+([A-Za-z_][A-Za-z0-9_-]*)\s*(\([^)]{0,512}\))?"),
             sass_mixin: make(r"(?m)^[ \t]*=\s*([A-Za-z_][A-Za-z0-9_-]*)\s*(\([^)\n]*\))?"),
-            function: make(r"@function\s+([A-Za-z_][A-Za-z0-9_-]*)\s*(\([^)]*\))?"),
+            function: make(r"@function\s+([A-Za-z_][A-Za-z0-9_-]*)\s*(\([^)]{0,512}\))?"),
             placeholder: make(r"(%[A-Za-z_][A-Za-z0-9_-]*)"),
             less_mixin: make(
                 r"(?:^|[\s;{}])([.#][A-Za-z_][A-Za-z0-9_-]*)\s*(\([^)]*\))\s*(?:when\s[^{;]*)?\{",

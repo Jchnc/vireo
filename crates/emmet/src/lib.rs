@@ -23,6 +23,11 @@ pub use pairs::{
 };
 pub use suggest::{Ask, Config, Proposal, propose, syntax_of, wrap};
 
+/// The longest abbreviation that is read, far above any a person writes. What is longer is no
+/// abbreviation, and reading it would cost more than it gives: its depth is the depth of the
+/// recursion that reads it, and a run of `$` is as wide as it is long.
+pub(crate) const LONGEST_ABBREVIATION: usize = 2048;
+
 /// What an abbreviation expands to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Syntax {

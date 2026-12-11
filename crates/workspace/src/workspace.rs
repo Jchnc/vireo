@@ -895,12 +895,20 @@ impl Workspace {
 
     /// Reads a file over the network and opens it once it arrives.
     fn open_remote(fs: &Arc<dyn Fs>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        // Looked at before the file is read: what changes while it is read
-        // then reads as a change.
-        let (looking, read) = (fs.metadata(&path), fs.read(&path));
+        let fs = Arc::clone(fs);
         cx.spawn_in(window, async move |this, cx| {
-            let facts = looking.await.ok().map(|metadata| disk_facts(&metadata));
-            let bytes = read.await;
+            // Looked at before the file is read: what changes while it is read
+            // then reads as a change. The host decides what the file is, so a device or a
+            // file of any size is not read into memory.
+            let metadata = fs.metadata(&path).await.ok();
+            let facts = metadata.as_ref().map(disk_facts);
+            let bytes = match metadata.as_ref().and_then(unreadable_over_connection) {
+                Some(reason) => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    reason,
+                )),
+                None => fs.read(&path).await,
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 // Opened twice while the first read was in flight.
                 if let Some(editor) = this.open_editor(&path, cx) {
@@ -2038,6 +2046,17 @@ impl Render for Workspace {
 }
 
 /// What a file system said of a file, as the editor notes it.
+/// Why the file `metadata` describes is not read over a connection, when it is not.
+fn unreadable_over_connection(metadata: &vireo_fs::Metadata) -> Option<&'static str> {
+    if metadata.kind != vireo_fs::FileKind::File {
+        Some("It is not a regular file.")
+    } else if metadata.len > vireo_remote::LARGEST_READ {
+        Some("It is too large to open from another computer.")
+    } else {
+        None
+    }
+}
+
 fn disk_facts(metadata: &vireo_fs::Metadata) -> DiskFacts {
     DiskFacts {
         modified: metadata.modified,
@@ -2086,4 +2105,32 @@ fn load(path: &Path) -> Result<Buffer, String> {
         return Ok(buffer);
     }
     Buffer::open(path).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metadata(kind: vireo_fs::FileKind, len: u64) -> vireo_fs::Metadata {
+        vireo_fs::Metadata {
+            kind,
+            len,
+            modified: None,
+            readonly: false,
+        }
+    }
+
+    #[test]
+    fn only_regular_files_of_a_sensible_size_are_read_over_a_connection() {
+        use vireo_fs::FileKind;
+
+        assert_eq!(
+            unreadable_over_connection(&metadata(FileKind::File, 1024)),
+            None
+        );
+        assert!(unreadable_over_connection(&metadata(FileKind::Other, 0)).is_some());
+        assert!(unreadable_over_connection(&metadata(FileKind::Dir, 0)).is_some());
+        let too_large = vireo_remote::LARGEST_READ + 1;
+        assert!(unreadable_over_connection(&metadata(FileKind::File, too_large)).is_some());
+    }
 }

@@ -208,7 +208,12 @@ impl Workspace {
         let file = layers::folder_settings_path(root);
         let saved = catalogue::spec(SETTING)
             .ok_or_else(|| "the setting is not listed".to_owned())
-            .and_then(|spec| document::save_value(&file, spec, &json!(value)))
+            .and_then(|spec| {
+                if layers::is_linked(&file) {
+                    return Err(layers::LINKED.to_owned());
+                }
+                document::save_value(&file, spec, &json!(value))
+            })
             .and_then(|()| std::fs::read_to_string(&file).map_err(|err| err.to_string()));
         match saved {
             Ok(text) => {

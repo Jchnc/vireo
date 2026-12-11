@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use vireo_editor_view::{EditorView, languages};
-use vireo_fs::Fs;
+use vireo_fs::{FileKind, Fs};
 use vireo_lsp::{path_from_uri, uri_from_path};
 use vireo_ui::gpui::{Context, Entity, Window};
 
@@ -83,10 +83,11 @@ impl Workspace {
     }
 }
 
-/// The text of `path`, unless it is too large or not text.
+/// The text of `path`, unless it is too large or not text. A device or a pipe reports no size,
+/// so only a regular file is read.
 async fn read_small(fs: &dyn Fs, path: &Path) -> Option<String> {
-    let size = fs.metadata(path).await.ok()?.len;
-    if size > MAX_FILE_BYTES {
+    let metadata = fs.metadata(path).await.ok()?;
+    if metadata.kind != FileKind::File || metadata.len > MAX_FILE_BYTES {
         return None;
     }
     String::from_utf8(fs.read(path).await.ok()?).ok()
@@ -153,6 +154,26 @@ fn excerpt(text: &str, line: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_regular_file_of_a_small_size_is_read() {
+        use futures::executor::block_on;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let local = vireo_fs::local();
+        let small = dir.path().join("small.txt");
+        std::fs::write(&small, "text").expect("a file");
+        let large = dir.path().join("large.txt");
+        let size = usize::try_from(MAX_FILE_BYTES).expect("a size");
+        std::fs::write(&large, vec![b'a'; size + 1]).expect("a file");
+
+        assert_eq!(
+            block_on(read_small(local.as_ref(), &small)).as_deref(),
+            Some("text")
+        );
+        assert_eq!(block_on(read_small(local.as_ref(), &large)), None);
+        assert_eq!(block_on(read_small(local.as_ref(), dir.path())), None);
+    }
 
     #[test]
     fn a_block_is_taken_to_its_closing_line() {

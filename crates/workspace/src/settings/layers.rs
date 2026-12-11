@@ -43,6 +43,39 @@ pub fn folder_settings_path(root: &Path) -> PathBuf {
     root.join(FOLDER_DIR).join(FILE_NAME)
 }
 
+/// The longest settings file of a folder that is read, far above any a person writes.
+const LONGEST_FOLDER_FILE: u64 = 1024 * 1024;
+
+/// The text of the settings file at `path`, a file a folder holds, when it is a plain file of a
+/// length settings are read from. A folder can make the name a link to a device that never ends
+/// or to a pipe that never answers, which reading as a whole would fill the memory with or wait
+/// on for good.
+pub fn read_folder_file(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    // Looked at before it is opened, as opening a pipe waits for whoever writes to it.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LONGEST_FOLDER_FILE + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= LONGEST_FOLDER_FILE).then_some(text)
+}
+
+/// What is said when a folder's settings file is not written because it is a link.
+pub const LINKED: &str = "the folder's settings file is a link, which Vireo does not write through";
+
+/// Whether the settings file `path` of a folder is, or is in, a link. Writing to it would write
+/// wherever the link leads, which whoever made the folder chose.
+pub fn is_linked(path: &Path) -> bool {
+    path.ancestors().take(2).any(|part| {
+        std::fs::symlink_metadata(part).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    })
+}
+
 /// Whose file it is, which decides what may be set in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -378,6 +411,15 @@ impl Checker<'_> {
     /// Keeps `extensions.<extension>.<setting>`, which the extension checks when it reads it.
     fn take_extension_setting(&mut self, path: &[&str], member: &Member) {
         if path.len() != 3 {
+            return;
+        }
+        // Every setting of an extension is the user's own, as the settings of the window are.
+        if self.origin != Origin::User {
+            let key = path.join(".");
+            self.warn(
+                member.key.clone(),
+                format!("`{key}` belongs to the window, so only your own settings file sets it"),
+            );
             return;
         }
         let Ok(value) = serde_json::from_str::<Value>(&self.clean[member.value.clone()]) else {
@@ -749,11 +791,18 @@ impl Layers {
         let analysis = analyze(body, Origin::of_folder(trusted));
         let error = analysis.error();
         if let Some(folder) = self.folders.get_mut(root) {
+            // A file with a mistake keeps the settings it last had, except when the folder's
+            // standing changed: those were read under the old one, and a folder the user no
+            // longer trusts must not keep the shell or the formatter it chose.
+            if error.is_none() || folder.trusted != trusted {
+                folder.layer = if error.is_none() {
+                    analysis.layer.clone()
+                } else {
+                    Layer::default()
+                };
+            }
             folder.trusted = trusted;
             folder.text = text.map(str::to_owned);
-            if error.is_none() {
-                folder.layer = analysis.layer.clone();
-            }
         }
         error.map_or(Ok(analysis), Err)
     }
@@ -1203,6 +1252,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_users_file_sets_what_an_extension_reads() {
+        let text = r#"{ "extensions": { "acme_words": { "goal": 500 } } }"#;
+
+        let own = analyze(text, Origin::User);
+        assert_eq!(own.layer.base["extensions"]["acme_words"]["goal"], 500);
+
+        for origin in [Origin::Folder, Origin::of_folder(true)] {
+            let folder = analyze(text, origin);
+            assert!(folder.layer.base.is_empty());
+            assert_eq!(folder.ignored(), 1);
+            assert_eq!(&text[folder.problems[0].range.clone()], "\"goal\"");
+        }
+    }
+
+    #[test]
     fn a_trusted_folder_may_set_what_runs_programs_but_not_what_belongs_to_the_window() {
         let text = r#"{
             "window": { "zoom": 1.5 },
@@ -1257,6 +1321,89 @@ mod tests {
             "pwsh.exe"
         );
         assert!(layers.folders[&a].trusted);
+    }
+
+    #[test]
+    fn a_folder_that_loses_trust_keeps_nothing_it_chose_when_its_file_breaks() {
+        let a = PathBuf::from("/a");
+        let mut layers = Layers::default();
+        layers.hold(&a);
+        layers
+            .set_folder_file(
+                &a,
+                Some(r#"{ "terminal": { "shell": "pwsh.exe" }, "editor": { "tab_size": 6 } }"#),
+                true,
+            )
+            .expect("applied");
+        assert_eq!(
+            layers.folders[&a].layer.settings().terminal.shell,
+            "pwsh.exe"
+        );
+
+        layers
+            .set_folder_file(&a, Some("{ \"terminal\": "), false)
+            .expect_err("broken");
+
+        assert_eq!(layers.folders[&a].layer.settings().terminal.shell, "");
+        assert!(!layers.folders[&a].trusted);
+    }
+
+    #[test]
+    fn a_folders_file_is_read_only_when_it_is_a_plain_file_of_a_fair_length() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("settings.json");
+        assert_eq!(read_folder_file(&file), None);
+        std::fs::write(&file, "{ \"editor\": {} }").expect("written");
+        assert_eq!(
+            read_folder_file(&file).as_deref(),
+            Some("{ \"editor\": {} }")
+        );
+        assert_eq!(read_folder_file(dir.path()), None);
+        let long = "x".repeat(usize::try_from(LONGEST_FOLDER_FILE).expect("fits") + 1);
+        std::fs::write(&file, long).expect("written");
+        assert_eq!(read_folder_file(&file), None);
+    }
+
+    #[test]
+    fn a_link_is_not_written_through() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        let outside = dir.path().join("outside.json");
+        let file = folder_settings_path(&project);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("mkdir");
+        assert!(!is_linked(&file));
+        std::fs::write(&file, "{}").expect("written");
+        assert!(!is_linked(&file));
+        std::fs::remove_file(&file).expect("removed");
+        if !link_file(&outside, &file) {
+            return;
+        }
+        assert!(is_linked(&file));
+
+        std::fs::remove_file(&file).expect("removed");
+        let hidden = dir.path().join("hidden");
+        std::fs::create_dir_all(&hidden).expect("mkdir");
+        std::fs::remove_dir(file.parent().expect("a folder")).expect("removed");
+        if !link_dir(&hidden, &project.join(FOLDER_DIR)) {
+            return;
+        }
+        assert!(is_linked(&file));
+    }
+
+    /// Makes `at` a link to the file `target`; `false` where a link cannot be made.
+    fn link_file(target: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, at).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target, at).is_ok();
+    }
+
+    /// Makes `at` a link to the folder `target`; `false` where a link cannot be made.
+    fn link_dir(target: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, at).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_dir(target, at).is_ok();
     }
 
     #[test]

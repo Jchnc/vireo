@@ -626,6 +626,27 @@ fn invalid_opacity_is_rejected() {
 }
 
 #[test]
+fn sizes_and_radii_outside_their_ranges_are_rejected() {
+    for (was, now) in [
+        ("ui_size = 13.0", "ui_size = nan"),
+        ("ui_size = 13.0", "ui_size = 4000.0"),
+        ("editor_size = 14.0", "editor_size = 0.0"),
+        ("editor_size = 14.0", "editor_size = inf"),
+        ("editor_line_height = 1.5", "editor_line_height = -1.0"),
+        ("small = 4.0", "small = -2.0"),
+        ("large = 10.0", "large = 1e9"),
+    ] {
+        let text = DARK_SOURCE.replace(was, now);
+        assert_ne!(text, DARK_SOURCE, "{was}");
+        assert!(
+            matches!(Theme::from_toml(&text), Err(ThemeError::OutOfRange { .. })),
+            "{now}"
+        );
+    }
+    assert!(Theme::from_toml(DARK_SOURCE).is_ok());
+}
+
+#[test]
 fn invalid_color_message_is_clear() {
     let text = DARK_SOURCE.replace("#1c1e24", "blue");
     let message = Theme::from_toml(&text).expect_err("bad color").to_string();

@@ -32,6 +32,9 @@ const GLOBALS: [&str; 3] = ["inherit", "initial", "unset"];
 /// Expands `abbreviation` to a declaration, written for `syntax`.
 pub(crate) fn expand(syntax: Syntax, abbreviation: &str) -> Result<Output, Error> {
     let abbreviation = abbreviation.trim();
+    if abbreviation.len() > crate::LONGEST_ABBREVIATION {
+        return Err(Error::TooLarge);
+    }
     if abbreviation.is_empty() {
         return Err(Error::Empty);
     }

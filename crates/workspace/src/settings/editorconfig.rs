@@ -17,6 +17,16 @@ const FILE_NAME: &str = ".editorconfig";
 /// Largest range of numbers, as in `{1..9}`, that is spelled out.
 const RANGE_LIMIT: i64 = 1000;
 
+/// Longest glob of a section header that is turned into a pattern. Every range in it spells out
+/// up to a thousand numbers, so the length of the glob bounds the size of the pattern.
+const LONGEST_GLOB: usize = 512;
+
+/// Longest pattern a glob may expand to.
+const LONGEST_PATTERN: usize = 128 * 1024;
+
+/// Largest `.editorconfig` file that is read.
+const LARGEST_FILE: u64 = 256 * 1024;
+
 /// One `[glob]` section of a file.
 #[derive(Debug)]
 struct Section {
@@ -89,9 +99,15 @@ impl File {
 /// the file's folder. `None` when the glob cannot be a pattern.
 fn glob_matcher(glob: &str) -> Option<Regex> {
     let glob = glob.trim();
+    if glob.len() > LONGEST_GLOB {
+        return None;
+    }
     let chars: Vec<char> = glob.chars().collect();
     let mut at = 0;
     let body = translate(&chars, &mut at, false);
+    if body.len() > LONGEST_PATTERN {
+        return None;
+    }
     // Without a slash the glob names files in any folder below.
     let prefix = if glob.contains('/') { "" } else { "(?:.*/)?" };
     // A leading slash is only there to say the glob is not a bare name.
@@ -190,7 +206,8 @@ fn number_range(inner: &str) -> Option<String> {
     let (from, to) = inner.split_once("..")?;
     let (from, to): (i64, i64) = (from.parse().ok()?, to.parse().ok()?);
     let (low, high) = (from.min(to), from.max(to));
-    if high - low > RANGE_LIMIT {
+    // The difference of two numbers can be wider than a number.
+    if i128::from(high) - i128::from(low) > i128::from(RANGE_LIMIT) {
         return None;
     }
     let numbers: Vec<String> = (low..=high).map(|n| n.to_string()).collect();
@@ -316,6 +333,18 @@ pub struct Cache {
     folders: Mutex<HashMap<PathBuf, Option<Arc<File>>>>,
 }
 
+/// The text of a file, unless it is larger than a file of settings has any reason to be.
+fn read_bounded(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LARGEST_FILE + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= LARGEST_FILE).then_some(text)
+}
+
 impl Cache {
     /// Forgets what was read, so the files are read again.
     pub fn clear(&self) {
@@ -330,7 +359,7 @@ impl Cache {
         folders
             .entry(folder.to_path_buf())
             .or_insert_with(|| {
-                let text = std::fs::read_to_string(folder.join(FILE_NAME)).ok()?;
+                let text = read_bounded(&folder.join(FILE_NAME))?;
                 Some(Arc::new(File::parse(&text)))
             })
             .clone()
@@ -369,6 +398,40 @@ mod tests {
 
     fn matches(glob: &str, path: &str) -> bool {
         glob_matcher(glob).expect("a pattern").is_match(path)
+    }
+
+    #[test]
+    fn a_range_as_wide_as_the_numbers_is_not_spelled_out() {
+        // Too wide a range stays what it was written as, braces and all.
+        for glob in [
+            "{-2..9223372036854775807}",
+            "{-9223372036854775808..9223372036854775807}",
+        ] {
+            assert!(matches(glob, glob));
+            assert!(!matches(glob, "5"));
+        }
+        assert!(matches("{1..3}", "2"));
+    }
+
+    #[test]
+    fn a_glob_that_expands_too_far_is_left_out() {
+        let ranges = "{0..1000}".repeat(100);
+        assert!(glob_matcher(&ranges).is_none());
+        assert!(glob_matcher(&"a".repeat(LONGEST_GLOB + 1)).is_none());
+    }
+
+    #[test]
+    fn a_file_larger_than_the_limit_is_not_read() {
+        let folder =
+            std::env::temp_dir().join(format!("vireo-editorconfig-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let path = folder.join(FILE_NAME);
+        std::fs::write(&path, "root = true\n").expect("a file");
+        assert!(read_bounded(&path).is_some());
+        let size = usize::try_from(LARGEST_FILE).expect("a size");
+        std::fs::write(&path, "#".repeat(size + 1)).expect("a file");
+        assert!(read_bounded(&path).is_none());
+        std::fs::remove_dir_all(&folder).expect("removed");
     }
 
     #[test]

@@ -209,11 +209,16 @@ pub(crate) fn gutter_width(line_count: usize, digit_width: f32, numbers: bool, f
 }
 
 /// Display width of a line's leading spaces and tabs, or `None` for a
-/// line that is blank.
+/// line that is blank. Only the first [`MAX_SHAPED_BYTES`] characters are looked at, so a line
+/// that starts with megabytes of spaces costs no more than one of a screenful: it counts as
+/// indented as far as they go.
 pub(crate) fn indent_columns(chars: impl Iterator<Item = char>, tab_width: usize) -> Option<usize> {
     let tab_width = tab_width.max(1);
     let mut column = 0;
-    for ch in chars {
+    for (seen, ch) in chars.enumerate() {
+        if seen == MAX_SHAPED_BYTES {
+            return Some(column);
+        }
         match ch {
             ' ' => column += 1,
             '\t' => column += tab_width - column % tab_width,
@@ -412,6 +417,14 @@ mod tests {
         assert_eq!(indent_columns("x".chars(), 4), Some(0));
         assert_eq!(indent_columns("   \n".chars(), 4), None);
         assert_eq!(indent_columns("".chars(), 4), None);
+    }
+
+    #[test]
+    fn a_line_of_endless_indentation_is_measured_only_so_far() {
+        let mut scanned = 0;
+        let spaces = std::iter::repeat(' ').inspect(|_| scanned += 1);
+        assert_eq!(indent_columns(spaces, 4), Some(MAX_SHAPED_BYTES));
+        assert_eq!(scanned, MAX_SHAPED_BYTES + 1);
     }
 
     #[test]

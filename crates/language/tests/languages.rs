@@ -1085,3 +1085,20 @@ fn the_tests_of_languages_read_by_their_lines_are_found_with_a_grammar_too() {
         ["math::adds"]
     );
 }
+
+#[test]
+fn a_file_of_very_many_sections_has_its_outline_in_one_pass() {
+    // Every item looked through those before it for one of the same scope.
+    let sections = 60_000;
+    let found = outline("TOML", &"[a]\n".repeat(sections));
+    assert_eq!(found.len(), sections);
+}
+
+#[test]
+fn a_deeply_nested_file_has_its_folds_found_in_one_pass() {
+    // The parent of each node was looked for from the root of the tree.
+    let depth = 30_000;
+    let text = format!("{}1{}", "[\n".repeat(depth), "\n]".repeat(depth));
+    let (rope, syntax) = parse("JSON", &text);
+    assert_ne!(syntax.fold_ranges(&rope).len(), 0);
+}

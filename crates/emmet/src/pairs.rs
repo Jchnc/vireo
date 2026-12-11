@@ -1,6 +1,7 @@
 //! The tags of a document and the pairs they make: selecting what is inside a tag or the whole
 //! element, going to the tag that matches, and taking a tag away and leaving what it held.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// An element of a document of markup.
@@ -49,6 +50,9 @@ pub fn elements(text: &str) -> Vec<Element> {
     let mut found: Vec<Element> = Vec::new();
     // The elements that are open: where they are in `found`, and their names.
     let mut open: Vec<(usize, String)> = Vec::new();
+    // How many of them have each name, so that an end tag of a name that is not open is known to
+    // close nothing without looking through them all.
+    let mut counts: HashMap<String, usize> = HashMap::new();
     let mut at = 0;
     while let Some(offset) = text[at..].find('<') {
         let start = at + offset;
@@ -70,12 +74,16 @@ pub fn elements(text: &str) -> Vec<Element> {
             let Some(end) = text[start..].find('>').map(|end| start + end + 1) else {
                 break;
             };
-            if let Some(place) = open
-                .iter()
-                .rposition(|(_, open)| open.eq_ignore_ascii_case(name))
+            let closed = name.to_ascii_lowercase();
+            if counts.get(&closed).is_some_and(|open| *open > 0)
+                && let Some(place) = open.iter().rposition(|(_, open)| *open == closed)
             {
                 found[open[place].0].close = Some(start..end);
-                open.truncate(place);
+                for (_, gone) in open.drain(place..) {
+                    if let Some(count) = counts.get_mut(&gone) {
+                        *count -= 1;
+                    }
+                }
             }
             at = end;
             continue;
@@ -100,11 +108,7 @@ pub fn elements(text: &str) -> Vec<Element> {
             continue;
         }
         if RAW_TEXT.contains(&lower.as_str()) {
-            let needle = format!("</{lower}");
-            let from = text[end..]
-                .to_ascii_lowercase()
-                .find(&needle)
-                .map(|at| end + at);
+            let from = vireo_language::web::raw_text_end(&text[end..], &lower).map(|at| end + at);
             if let Some(from) = from
                 && let Some(close_end) = text[from..].find('>')
             {
@@ -115,6 +119,7 @@ pub fn elements(text: &str) -> Vec<Element> {
             }
             continue;
         }
+        *counts.entry(lower.clone()).or_default() += 1;
         open.push((index, lower));
     }
     found
@@ -291,6 +296,25 @@ mod tests {
             "<script>if (a < b) { x = '</p>' }</script>"
         );
         assert_eq!(outer(text, &found[1]), "<a title=\"x>y\">t</a>");
+    }
+
+    #[test]
+    fn an_end_tag_of_raw_text_is_found_in_any_case() {
+        let text = "<STYLE>a { }</Style><script>x</SCRIPT >";
+        let found = elements(text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(outer(text, &found[0]), "<STYLE>a { }</Style>");
+        assert_eq!(outer(text, &found[1]), "<script>x</SCRIPT >");
+    }
+
+    #[test]
+    fn a_document_of_many_tags_is_read_in_one_pass() {
+        // What copies the rest of the text for each script, or looks through every open
+        // element for each end tag that closes none, takes minutes on these.
+        let scripts = "<script></script>".repeat(50_000);
+        assert_eq!(elements(&scripts).len(), 50_000);
+        let unmatched = format!("{}{}", "<a>".repeat(100_000), "</b>".repeat(100_000));
+        assert_eq!(elements(&unmatched).len(), 100_000);
     }
 
     #[test]

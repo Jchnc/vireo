@@ -324,6 +324,10 @@ impl PaletteTool for Http {
         "HTTP status"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "What an HTTP status code means"
     }

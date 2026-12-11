@@ -1,7 +1,7 @@
 //! The items of a file that an outline query selects: what the breadcrumbs and
 //! the symbol pickers list for a language that has no language server.
 
-use std::{cmp::Reverse, ops::Range};
+use std::{cmp::Reverse, collections::HashMap, ops::Range};
 
 use ropey::Rope;
 use tree_sitter::{self as ts, StreamingIterator};
@@ -136,6 +136,8 @@ pub(crate) fn items(query: &OutlineQuery, tree: &ts::Tree, rope: &Rope) -> Vec<O
     // The items with the pattern that found each: of two patterns that find the same node, the
     // one written first says what it is, which lets a general pattern follow a special one.
     let mut found: Vec<(usize, OutlineItem)> = Vec::new();
+    // Where in `found` the item of each scope is, so that a scope seen again is found at once.
+    let mut places: HashMap<Range<usize>, usize> = HashMap::new();
     let mut cursor = ts::QueryCursor::new();
     let mut matches = cursor.matches(&query.query, tree.root_node(), RopeText(rope));
     while let Some(m) = matches.next() {
@@ -182,13 +184,13 @@ pub(crate) fn items(query: &OutlineQuery, tree: &ts::Tree, rope: &Rope) -> Vec<O
             name_range: first.byte_range(),
             depth: 0,
         };
-        match found.iter_mut().find(|(_, held)| held.scope == item.scope) {
-            Some((pattern, held)) if m.pattern_index < *pattern => {
-                *pattern = m.pattern_index;
-                *held = item;
-            }
+        match places.get(&item.scope).copied() {
+            Some(at) if m.pattern_index < found[at].0 => found[at] = (m.pattern_index, item),
             Some(_) => {}
-            None => found.push((m.pattern_index, item)),
+            None => {
+                places.insert(item.scope.clone(), found.len());
+                found.push((m.pattern_index, item));
+            }
         }
     }
     let mut found: Vec<OutlineItem> = found.into_iter().map(|(_, item)| item).collect();

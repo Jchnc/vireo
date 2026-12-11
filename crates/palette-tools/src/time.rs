@@ -401,6 +401,10 @@ impl PaletteTool for Time {
         "Date and time"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Timestamps, dates and the time now"
     }

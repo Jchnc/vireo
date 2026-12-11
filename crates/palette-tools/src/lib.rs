@@ -233,6 +233,14 @@ pub trait PaletteTool: Sync {
     /// shows what they make as the keyword is typed.
     fn usage(&self) -> &'static [Usage];
 
+    /// Whether the palette may keep what was typed to ask it, to offer it again. Not for a tool
+    /// that takes what a person pastes, such as a token or a document: what is typed would stay
+    /// on disk and come back on the screen. It is for the tools whose requests are a word and a
+    /// parameter, such as `password 20`.
+    fn remembers_request(&self) -> bool {
+        false
+    }
+
     /// What it makes of the request: nothing when the request is not for it.
     fn answer(&self, request: &Request<'_>, rng: &mut dyn Rng) -> Vec<Answer>;
 }
@@ -302,6 +310,20 @@ mod tests {
             now_ms: 1_732_450_000_000,
         };
         answer(&request, &mut Seeded::new(7))
+    }
+
+    #[test]
+    fn what_is_pasted_into_a_tool_is_not_for_the_palette_to_keep() {
+        let remembered: Vec<_> = tools()
+            .iter()
+            .filter(|tool| tool.remembers_request())
+            .map(|tool| tool.name())
+            .collect();
+
+        for tool in ["JWT", "Base64", "Hash", "URL encoding", "JSON"] {
+            assert!(!remembered.contains(&tool), "{tool}");
+        }
+        assert!(remembered.contains(&"Password"));
     }
 
     #[test]

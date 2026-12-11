@@ -1,7 +1,10 @@
 //! Completion in HTML: element names, attributes and what they take, closing tags and character
 //! references, with the stylesheet completion inside `<style>` elements and `style` attributes.
 
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::OnceLock,
+};
 
 use regex::Regex;
 
@@ -9,7 +12,7 @@ use super::html_data::{
     ARIA_ATTRIBUTES, ATTRIBUTES, BOOLEAN_ATTRIBUTES, ENTITIES, EVENT_ATTRIBUTES, GLOBAL_ATTRIBUTES,
     RAW_TEXT, TAGS, VALUES, VOID,
 };
-use super::{Dialect, Kind, Suggestion, css, word_start, words};
+use super::{Dialect, Kind, Suggestion, css, raw_text_end, word_start, words};
 
 /// Where the cursor is in the markup.
 enum Place {
@@ -143,6 +146,9 @@ fn scan(head: &str) -> Scan {
     let bytes = head.as_bytes();
     let len = head.len();
     let mut open: Vec<String> = Vec::new();
+    // How many of them have each name, so that an end tag of a name that is not open is known to
+    // close nothing without looking through them all.
+    let mut counts: HashMap<String, usize> = HashMap::new();
     let finish = |open: Vec<String>, place: Place| Scan { open, place };
     let mut i = 0;
     while i < len {
@@ -180,8 +186,14 @@ fn scan(head: &str) -> Scan {
                 return finish(open, place);
             };
             let closed = after[..name].to_ascii_lowercase();
-            if let Some(at) = open.iter().rposition(|open| *open == closed) {
-                open.truncate(at);
+            if counts.get(&closed).is_some_and(|open| *open > 0)
+                && let Some(at) = open.iter().rposition(|open| *open == closed)
+            {
+                for gone in open.drain(at..) {
+                    if let Some(count) = counts.get_mut(&gone) {
+                        *count -= 1;
+                    }
+                }
             }
             i += 2 + name + end + 1;
             continue;
@@ -208,17 +220,17 @@ fn scan(head: &str) -> Scan {
             continue;
         }
         if words(RAW_TEXT).any(|raw| raw == tag) {
-            let lower = head[next..].to_ascii_lowercase();
-            let Some(end) = lower.find(&format!("</{tag}")) else {
+            let Some(end) = raw_text_end(&head[next..], &tag) else {
                 return finish(open, Place::Raw { tag, start: next });
             };
-            let Some(close) = lower[end..].find('>') else {
+            let Some(close) = head[next + end..].find('>') else {
                 return finish(open, Place::Nothing);
             };
             i = next + end + close + 1;
             continue;
         }
         if !words(VOID).any(|void| void == tag) {
+            *counts.entry(tag.clone()).or_default() += 1;
             open.push(tag);
         }
     }
@@ -466,8 +478,10 @@ fn value(
     // The token that is being written: a value is a list of words for some attributes, and one
     // word that may have a `/` or a `:` in it for others.
     let token = inner
-        .rfind(char::is_whitespace)
-        .map_or(start, |at| start + at + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(start, |(at, c)| start + at + c.len_utf8());
     let range = token..offset;
     let wanted = &head[token..];
     let mut found = Vec::new();

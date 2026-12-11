@@ -477,6 +477,9 @@ impl<'de> Deserialize<'de> for SyntaxStyle {
     }
 }
 
+/// The largest corner radius a theme may ask for, in logical pixels.
+const MAX_RADIUS: f32 = 64.0;
+
 /// Typography.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -556,6 +559,31 @@ impl Theme {
         let opacity = theme.window.opacity;
         if !(0.0..=1.0).contains(&opacity) {
             return Err(ThemeError::InvalidOpacity(opacity));
+        }
+        // The ranges the settings that override these are kept to. A size that is not a number, or
+        // is far outside what text can be laid out at, is not a size to draw the window with.
+        let numbers = [
+            ("fonts.ui_size", theme.fonts.ui_size, 8.0, 32.0),
+            ("fonts.editor_size", theme.fonts.editor_size, 6.0, 72.0),
+            (
+                "fonts.editor_line_height",
+                theme.fonts.editor_line_height,
+                1.0,
+                3.0,
+            ),
+            ("radius.small", theme.radius.small, 0.0, MAX_RADIUS),
+            ("radius.medium", theme.radius.medium, 0.0, MAX_RADIUS),
+            ("radius.large", theme.radius.large, 0.0, MAX_RADIUS),
+        ];
+        for (name, value, min, max) in numbers {
+            if !(min..=max).contains(&value) {
+                return Err(ThemeError::OutOfRange {
+                    name,
+                    value,
+                    min,
+                    max,
+                });
+            }
         }
         Ok(theme)
     }

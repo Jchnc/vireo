@@ -402,7 +402,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = std::fs::read_to_string(layers::folder_settings_path(root)).ok();
+        let text = layers::read_folder_file(&layers::folder_settings_path(root));
         let trusted = crate::trust::standing(cx, root).is_trusted();
         let result = layers::apply_folder_file(root, text.as_deref(), trusted, cx);
         // A folder without a file has nothing to report.
@@ -502,7 +502,7 @@ impl Workspace {
             if !changes.iter().any(|change| change.path == file) {
                 continue;
             }
-            let text = std::fs::read_to_string(&file).ok();
+            let text = layers::read_folder_file(&file);
             // What was just saved from an editor was applied already.
             if layers::folder_file_changed(&root, text.as_deref(), cx) {
                 self.reload_folder_settings(true, window, cx);

@@ -16,6 +16,10 @@ pub(crate) enum Layout {
     Minified,
 }
 
+/// The most text an indented document may come to. Indenting adds a line break and the blanks of
+/// its depth for each comma, so a short document that is deep and long makes a very large one.
+const LONGEST_RESULT: usize = 4 * 1024 * 1024;
+
 /// Why `source` is not JSON, as the parser says it, with its place.
 pub(crate) fn check(source: &str) -> Result<(), String> {
     serde_json::from_str::<IgnoredAny>(source)
@@ -38,6 +42,9 @@ pub(crate) fn reformat(source: &str, layout: Layout) -> Result<String, String> {
         }
     };
     while let Some(c) = chars.next() {
+        if out.len() > LONGEST_RESULT {
+            return Err("the indented text would be too large to show".to_owned());
+        }
         match c {
             '"' => {
                 out.push(c);
@@ -141,7 +148,14 @@ impl PaletteTool for Json {
                 }
                 answers
             }
-            Err(message) if asked => vec![Answer::new(Glyph::Braces, "Not valid JSON", message)],
+            Err(message) if asked => {
+                let title = if check(source).is_ok() {
+                    "Too large to indent"
+                } else {
+                    "Not valid JSON"
+                };
+                vec![Answer::new(Glyph::Braces, title, message)]
+            }
             Err(_) => Vec::new(),
         }
     }
@@ -177,6 +191,22 @@ mod tests {
         assert_eq!(out, r#"[1e10,0.10,"é\n"]"#);
         assert_eq!(reformat("[]", Layout::Pretty).as_deref(), Ok("[]"));
         assert_eq!(reformat("  7 ", Layout::Pretty).as_deref(), Ok("7"));
+    }
+
+    #[test]
+    fn a_document_that_indents_into_far_more_text_is_refused() {
+        // Every comma of a list a hundred levels down is a line break and two hundred blanks.
+        let source = format!(
+            "{}{}0{}",
+            "[".repeat(100),
+            "0,".repeat(300_000),
+            "]".repeat(100)
+        );
+
+        assert!(reformat(&source, Layout::Pretty).is_err());
+        assert!(reformat(&source, Layout::Minified).is_ok());
+        let answers = ask(&format!("json {source}"));
+        assert_eq!(answers[0].detail, "Too large to indent");
     }
 
     #[test]

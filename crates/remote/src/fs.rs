@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use vireo_fs::{DirEntry, FileKind, Fs, Metadata, PathChange};
 
 use crate::error::RemoteError;
@@ -32,6 +32,10 @@ pub(crate) const TEMPORARY_MARKER: &str = ".vireo-tmp-";
 
 /// Mode for files that did not exist before; the server's umask trims it.
 const NEW_FILE_MODE: u32 = 0o644;
+
+/// Largest file [`Fs::read`] returns whole. The host decides what a file holds, and one that
+/// never ends, such as a link to a device, would otherwise be read until memory runs out.
+pub const LARGEST_READ: u64 = 64 << 20;
 
 /// A remote host's files, presented as local-looking paths.
 ///
@@ -184,12 +188,7 @@ impl RemoteFs {
 
 impl Fs for RemoteFs {
     fn read(&self, path: &Path) -> BoxFuture<'static, io::Result<Vec<u8>>> {
-        self.start_at(path, |session, remote| {
-            with_sftp(session, true, move |sftp| {
-                let remote = remote.clone();
-                async move { Ok(sftp.read(remote).await?) }
-            })
-        })
+        self.read_within(path, LARGEST_READ)
     }
 
     fn write(&self, path: &Path, contents: Vec<u8>) -> BoxFuture<'static, io::Result<()>> {
@@ -218,7 +217,7 @@ impl Fs for RemoteFs {
                         .map(|entry| {
                             let name = entry.file_name();
                             DirEntry {
-                                path: directory.join(&name),
+                                path: directory.join(&*paths::local_segment(&name)),
                                 kind: kind_of(entry.file_type()),
                                 name,
                             }

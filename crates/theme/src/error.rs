@@ -33,6 +33,18 @@ pub enum ThemeError {
     /// `window.opacity` is outside `0.0..=1.0`.
     #[error("window.opacity must be within 0.0..=1.0, got {0}")]
     InvalidOpacity(f32),
+    /// A size, a line height or a radius is not a number within the range it is kept to.
+    #[error("{name} must be within {min}..={max}, got {value}")]
+    OutOfRange {
+        /// The key of the number, such as `fonts.ui_size`.
+        name: &'static str,
+        /// What the theme says.
+        value: f32,
+        /// The least it may be.
+        min: f32,
+        /// The most it may be.
+        max: f32,
+    },
     /// A color string is malformed.
     #[error(transparent)]
     Color(#[from] ParseColorError),

@@ -309,6 +309,10 @@ impl PaletteTool for Color {
         "Color"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Convert between hex, RGB, HSL and OKLCH"
     }

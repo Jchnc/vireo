@@ -107,10 +107,14 @@ impl WorkspaceFile {
         if path.trim().is_empty() {
             return Err("has an empty path.");
         }
-        Ok(FolderEntry {
-            path: normalize(&dir.join(path)),
-            name,
-        })
+        let path = normalize(&dir.join(path));
+        // Looking at a folder on another computer connects to it and offers Windows
+        // credentials to whoever wrote its name here, before the user has seen the folder. A
+        // file kept on a share may list the folders of that same share.
+        if vireo_fs::is_network_path(&path) && path.components().next() != dir.components().next() {
+            return Err("is on another computer, which a workspace file cannot list.");
+        }
+        Ok(FolderEntry { path, name })
     }
 
     /// The text of the file when it is saved in `dir`.
@@ -340,6 +344,40 @@ mod tests {
 
         assert_eq!(read.folders[0].path, far);
         assert!(!text.contains("../.."), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_on_another_computer_is_refused() {
+        for path in [
+            r"\\\\host\\share\\x",
+            "//host/share",
+            r"\\\\?\\UNC\\host\\share",
+        ] {
+            let text = format!(r#"{{ "folders": [{{ "path": "{path}" }}] }}"#);
+
+            assert_eq!(
+                WorkspaceFile::parse(&text, &dir()),
+                Err(
+                    "Folder 1 is on another computer, which a workspace file cannot list."
+                        .to_owned()
+                ),
+                "{path}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_on_a_share_may_list_that_shares_folders() {
+        let share = Path::new(r"\\host\share\work");
+        let same = r#"{ "folders": ["api", "../web", "\\\\host\\share\\other"] }"#;
+        let other = r#"{ "folders": ["\\\\elsewhere\\share\\x"] }"#;
+
+        let file = WorkspaceFile::parse(same, share).expect("folders of the same share");
+
+        assert_eq!(file.folders.len(), 3);
+        assert!(WorkspaceFile::parse(other, share).is_err());
     }
 
     #[test]

@@ -5,6 +5,10 @@
 //! either alternative (one may be empty), so `license{,.*,-*}` takes `LICENSE`,
 //! `LICENSE.txt` and `LICENSE-MIT` but not `LICENSEE`.
 
+/// The most plain patterns the braces of one pattern may expand to. Every group multiplies them, so
+/// a pattern of a few hundred characters could otherwise ask for more than memory holds.
+const MAX_ALTERNATIVES: usize = 64;
+
 /// A pattern with its alternatives expanded and its case folded away.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Glob {
@@ -20,7 +24,11 @@ impl Glob {
         if pattern.is_empty() {
             return None;
         }
-        let alternatives = expand(&pattern.to_lowercase())?
+        let pattern = pattern.to_lowercase();
+        if alternative_count(&pattern) > MAX_ALTERNATIVES {
+            return None;
+        }
+        let alternatives = expand(&pattern)?
             .into_iter()
             .map(|alternative| alternative.chars().collect())
             .collect();
@@ -33,6 +41,20 @@ impl Glob {
             .iter()
             .any(|pattern| wildcard(pattern, name))
     }
+}
+
+/// How many plain patterns the braces of `pattern` expand to, without expanding them.
+fn alternative_count(pattern: &str) -> usize {
+    let mut count = 1_usize;
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        count = count.saturating_mul(rest[open + 1..open + close].split(',').count());
+        rest = &rest[open + close + 1..];
+    }
+    count
 }
 
 /// Expands the first group of braces, then the rest of each result.
@@ -121,6 +143,14 @@ mod tests {
         }
         assert!(!hit("license{,.*,-*,_*}", "LICENSEE"));
         assert!(hit("{a,b}{1,2}", "b2"));
+    }
+
+    #[test]
+    fn braces_that_expand_to_too_many_patterns_compile_to_nothing() {
+        let many = "{a,b}".repeat(40);
+        assert!(Glob::new(&many).is_none());
+        assert!(Glob::new(&"{a,b}".repeat(6)).is_some());
+        assert!(Glob::new(&format!("{{{}}}", ["x"; 65].join(","))).is_none());
     }
 
     #[test]

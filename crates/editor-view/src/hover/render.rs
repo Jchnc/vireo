@@ -57,6 +57,25 @@ pub(crate) fn fix_index(target: &str) -> Option<(usize, usize)> {
     Some((diagnostic.parse().ok()?, fix.parse().ok()?))
 }
 
+/// Whether `target` is one the popup keeps for its own buttons.
+///
+/// Text of a diagnostic or of a documentation page may carry any link, so a link that spells one of
+/// these would act as the button when clicked, applying a fix or opening a definition on its own.
+fn is_reserved(target: &str) -> bool {
+    target
+        .trim_start()
+        .get(..6)
+        .is_some_and(|start| start.eq_ignore_ascii_case("vireo-"))
+}
+
+/// The links of a text, without those that spell a target the popup keeps for its own buttons.
+fn openable(links: Vec<(Range<usize>, SharedString)>) -> Vec<(Range<usize>, SharedString)> {
+    links
+        .into_iter()
+        .filter(|(_, target)| !is_reserved(target))
+        .collect()
+}
+
 /// The color a plain label is drawn in.
 #[derive(Clone, Copy)]
 pub(crate) enum Tone {
@@ -294,6 +313,7 @@ impl Painter {
         pills: Vec<Range<usize>>,
         underline: bool,
     ) -> AnyElement {
+        let links = openable(links);
         let order = self.next_order();
         let element = SelectableText::new(
             (self.scope, order),
@@ -872,6 +892,19 @@ mod tests {
         assert_eq!(fix_index(&format!("{FIX_TARGET}2:1")), Some((2, 1)));
         assert_eq!(fix_index(&format!("{FIX_TARGET}2")), None);
         assert_eq!(fix_index("https://example.com"), None);
+    }
+
+    #[test]
+    fn a_link_in_the_text_cannot_spell_a_target_of_the_popup() {
+        let link = |target: &str| (0..1, SharedString::from(target.to_owned()));
+        let links = openable(vec![
+            link("https://example.com"),
+            link(&format!("{FIX_TARGET}0:0")),
+            link("  Vireo-Explain:1"),
+            link(DEFINITION_TARGET),
+        ]);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].1.as_ref(), "https://example.com");
     }
 
     #[test]

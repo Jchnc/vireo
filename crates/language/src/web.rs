@@ -228,6 +228,23 @@ pub fn is_color_keyword(word: &str) -> bool {
     words(css_data::COLORS).any(|color| color == word)
 }
 
+/// Where the end tag of the element called `name`, in lowercase, starts in `text`, the text that
+/// follows the start tag of an element whose content is not markup, such as `script`. The case of
+/// the tag does not matter. Nothing is copied: the rest of a document would be, for each such
+/// element in it.
+pub fn raw_text_end(text: &str, name: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = text[from..].find("</") {
+        let start = from + found;
+        let after = &text.as_bytes()[start + 2..];
+        if after.len() >= name.len() && after[..name.len()].eq_ignore_ascii_case(name.as_bytes()) {
+            return Some(start);
+        }
+        from = start + 2;
+    }
+    None
+}
+
 /// The byte where the run of name characters that ends at `end` begins.
 fn word_start(text: &str, end: usize) -> usize {
     let head = &text[..end];

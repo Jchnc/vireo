@@ -83,6 +83,10 @@ impl PaletteTool for Random {
         "Random"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Random numbers, dice and coin flips"
     }

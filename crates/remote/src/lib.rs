@@ -67,7 +67,7 @@ pub use connections::{
 pub use credentials::{CredentialStore, KeyringStore, MemoryStore};
 pub use error::RemoteError;
 pub use exec::{Collected, CommandRunner, ExecEvent, ExecStream, Wait};
-pub use fs::RemoteFs;
+pub use fs::{LARGEST_READ, RemoteFs};
 pub use git::RemoteGit;
 pub use lsp::RemoteLauncher;
 pub use paths::{alias_of, is_remote_path, root_for, root_name};

@@ -213,13 +213,27 @@ impl Pointer {
         let Some(on_hover) = on_hover else {
             return;
         };
-        if let Some(before) = before {
-            on_hover(LinkHover::Off(&links[before].1), window, cx);
+        let (left, entered) = changed_links(before, over, links);
+        if let Some(target) = left {
+            on_hover(LinkHover::Off(target), window, cx);
         }
-        if let Some(over) = over {
-            on_hover(LinkHover::Over(&links[over].1), window, cx);
+        if let Some(target) = entered {
+            on_hover(LinkHover::Over(target), window, cx);
         }
     }
+}
+
+/// The targets of the link the pointer left and of the one it came over, among `links`. The text
+/// is drawn again with other links under the same element, so an index kept from an earlier frame
+/// may name none now; it names nothing then.
+fn changed_links(
+    before: Option<usize>,
+    over: Option<usize>,
+    links: &[(Range<usize>, SharedString)],
+) -> (Option<&SharedString>, Option<&SharedString>) {
+    let target =
+        |index: Option<usize>| index.and_then(|index| links.get(index)).map(|link| &link.1);
+    (target(before), target(over))
 }
 
 impl Element for SelectableText {
@@ -502,6 +516,23 @@ fn range_boxes(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_that_is_gone_is_not_looked_up() {
+        let link = |text: &str| (0..1, SharedString::from(text.to_owned()));
+        let links = [link("a"), link("b")];
+
+        let (left, entered) = changed_links(Some(1), Some(0), &links);
+        assert_eq!(
+            (left.map(|t| &**t), entered.map(|t| &**t)),
+            (Some("b"), Some("a"))
+        );
+
+        // The pointer rested on the fifth link, and the text now has two.
+        let (left, entered) = changed_links(Some(4), Some(7), &links);
+        assert_eq!((left, entered), (None, None));
+        assert_eq!(changed_links(None, None, &links), (None, None));
+    }
 
     #[test]
     fn a_hand_that_drifts_a_little_still_clicks() {

@@ -747,3 +747,44 @@ fn only_the_names_of_properties_have_documentation() {
             .all(|suggestion| suggestion.documentation.is_none())
     );
 }
+
+#[test]
+fn a_space_that_takes_more_than_a_byte_ends_the_word_before_the_cursor() {
+    // A no-break space, the ideographic space and a line separator.
+    for space in ['\u{a0}', '\u{3000}', '\u{2028}'] {
+        let page = format!("<p class=\"muted\"></p>\n<a class=\"lead{space}mu|\">");
+        let found = html(&page);
+        assert!(has(&found, "muted"), "{space:?}");
+    }
+}
+
+#[test]
+fn a_document_of_many_elements_is_read_in_one_pass() {
+    // What copies the rest of the text for each raw-text element, or looks through every open
+    // element for each end tag that closes none, takes minutes on these.
+    let raw = "<title></title>".repeat(40_000);
+    assert!(has(&html(&format!("{raw}<di|")), "div"));
+    let unmatched = format!("{}{}", "<a>".repeat(80_000), "</b>".repeat(80_000));
+    assert!(has(&html(&format!("{unmatched}<di|")), "div"));
+}
+
+#[test]
+fn the_end_tag_of_raw_text_is_found_in_any_case() {
+    assert!(has(&html("<STYLE>a{}</Style>\n<di|"), "div"));
+    assert!(has(
+        &html(
+            "<script>a</SCRIPT>
+<di|"
+        ),
+        "div"
+    ));
+}
+
+#[test]
+fn mixins_that_are_never_closed_are_read_in_one_pass() {
+    // The search for a closing parenthesis ran to the end of the text for each of them.
+    let page = format!("{}a {{ @inc| }}", "@mixin m(\n".repeat(30_000));
+    assert!(has(&scss(&page), "@include"));
+    let page = format!("{}a {{ @inc| }}", "@function f(\n".repeat(30_000));
+    assert!(has(&scss(&page), "@include"));
+}

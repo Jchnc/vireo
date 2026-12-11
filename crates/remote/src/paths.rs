@@ -10,6 +10,7 @@
 //! would make the OS look for a network server called `vireo-ssh`, so code
 //! that may see them must check [`is_remote_path`] first and go through `Fs`.
 
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
 /// The fake server or top-level directory name shared by all remote roots.
@@ -129,10 +130,23 @@ pub(crate) fn is_relative_path(path: &str) -> bool {
     path.split('/').all(is_local_name)
 }
 
+/// The name `segment` of a remote path as one component of a local path.
+///
+/// A host may call a file anything, such as `C:\Users\me\notes.txt`. On Windows that would not be
+/// one component: joined onto a path, it would replace everything before it and name a file of
+/// this computer. The characters that make a name more than one component become `_`.
+pub(crate) fn local_segment(segment: &str) -> Cow<'_, str> {
+    if cfg!(windows) && segment.contains(['\\', ':']) {
+        Cow::Owned(segment.replace(['\\', ':'], "_"))
+    } else {
+        Cow::Borrowed(segment)
+    }
+}
+
 /// Converts a remote POSIX path to its place under `root`. `.` and `..`
 /// segments are resolved lexically and cannot climb above the remote `/`.
 pub(crate) fn to_local(root: &Path, remote: &str) -> PathBuf {
-    let mut segments: Vec<std::borrow::Cow<'_, str>> = Vec::new();
+    let mut segments: Vec<Cow<'_, str>> = Vec::new();
     for segment in remote.split('/') {
         match segment {
             "" | "." => {}
@@ -182,6 +196,22 @@ mod tests {
         );
         assert_eq!(to_remote(&root, &root).as_deref(), Some("/"));
         assert_eq!(to_local(&root, "/"), root);
+    }
+
+    #[test]
+    fn a_name_that_is_a_local_path_stays_below_the_root() {
+        let root = root();
+        let local = to_local(&root, r"/home/C:\Users\me\notes.txt");
+        assert!(local.starts_with(&root));
+        assert_eq!(local.strip_prefix(&root).unwrap().components().count(), 2);
+        assert_eq!(
+            to_local(&root, "/C:/x").parent().unwrap().parent(),
+            Some(root.as_path())
+        );
+        if cfg!(windows) {
+            assert_eq!(local_segment(r"C:\a"), "C__a");
+        }
+        assert_eq!(local_segment("plain.rs"), "plain.rs");
     }
 
     #[test]

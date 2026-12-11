@@ -48,6 +48,17 @@ fn files_round_trip_with_awkward_names_and_bytes() {
 }
 
 #[test]
+fn a_file_over_the_limit_is_not_read() {
+    let (_login, fs) = setup();
+    let file = home(&fs, "ten.txt");
+    block_on(fs.write(&file, b"0123456789".to_vec())).unwrap();
+
+    assert_eq!(block_on(fs.read_within(&file, 10)).unwrap(), b"0123456789");
+    let error = block_on(fs.read_within(&file, 9)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
 fn large_files_round_trip() {
     let (_login, fs) = setup();
     let file = home(&fs, "big.bin");
