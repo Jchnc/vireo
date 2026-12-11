@@ -8,6 +8,7 @@
 mod change;
 mod local;
 mod network;
+mod plain;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use futures::future::BoxFuture;
 pub use change::{ChangeBatch, ChangeKind, PathChange};
 pub use local::{LocalFs, write_atomic, write_atomic_private};
 pub use network::is_network_path;
+pub use plain::{is_inside, is_plain_dir, is_plain_file, read_plain, read_plain_string};
 
 /// What a directory entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
