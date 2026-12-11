@@ -597,6 +597,10 @@
         {
           "const": "webview",
           "description": "`webview`: Show web pages of its own in a tab."
+        },
+        {
+          "const": "clipboard:read",
+          "description": "`clipboard:read`: Read what you have copied to the clipboard."
         }
       ]
     },

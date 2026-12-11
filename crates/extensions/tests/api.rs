@@ -89,7 +89,7 @@ fn await_turns_callbacks_into_straight_line_code() {
             end)
             "#,
         ),
-        "",
+        "permissions = [\"clipboard:read\"]\n",
     );
     run(&host);
 
@@ -119,6 +119,26 @@ fn await_turns_callbacks_into_straight_line_code() {
 }
 
 #[test]
+fn the_clipboard_can_be_read_only_with_its_permission() {
+    let probe = command(
+        "
+        vireo.window.show_message(`{vireo.clipboard.read ~= nil}|{vireo.clipboard.write ~= nil}`)
+        ",
+    );
+    let (host, collector, _root) = start(&probe, "");
+    run(&host);
+    assert_eq!(collector.wait_messages(1), ["false|true"]);
+
+    let (host, collector, _root) = start(
+        &probe,
+        "permissions = [\"clipboard:read\"]
+",
+    );
+    run(&host);
+    assert_eq!(collector.wait_messages(1), ["true|true"]);
+}
+
+#[test]
 fn a_dismissed_question_gives_nil_and_a_failure_gives_an_error() {
     let (host, collector, _root) = start(
         &command(
@@ -127,7 +147,7 @@ fn a_dismissed_question_gives_nil_and_a_failure_gives_an_error() {
             vireo.clipboard.read(function(text, err) vireo.window.show_message(`{text}/{err}`) end)
             "#,
         ),
-        "",
+        "permissions = [\"clipboard:read\"]\n",
     );
     run(&host);
     let questions = collector.wait_for(2, is_question);

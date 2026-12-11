@@ -14,12 +14,17 @@ use crate::site::script_site;
 
 /// What a permission gives: how a line of a script reaches it, as written, and the table of
 /// `vireo` that is missing.
-const GATED: [(Permission, &str, &str); 10] = [
+const GATED: [(Permission, &str, &str); 11] = [
     (Permission::Network, "vireo.http", "vireo.http"),
     (Permission::Process, "vireo.process", "vireo.process"),
     (Permission::Process, "vireo.terminals", "vireo.terminals"),
     (Permission::Process, "vireo.tasks", "vireo.tasks"),
     (Permission::Webview, "vireo.webview", "vireo.webview"),
+    (
+        Permission::ClipboardRead,
+        "clipboard.read",
+        "vireo.clipboard",
+    ),
     (
         Permission::FilesWrite,
         "workspace.write_file",
@@ -115,6 +120,17 @@ mod tests {
             let hint = permission_hint(NIL, &manifest(""), dir.path()).expect("a hint");
             assert!(hint.contains("`files:write`"), "{hint}");
         }
+    }
+
+    #[test]
+    fn reading_the_clipboard_without_its_permission_names_it() {
+        let dir = folder(
+            "local x = 1
+vireo.clipboard.read(f)
+",
+        );
+        let hint = permission_hint(NIL, &manifest(""), dir.path()).expect("a hint");
+        assert!(hint.contains("`clipboard:read`"), "{hint}");
     }
 
     #[test]

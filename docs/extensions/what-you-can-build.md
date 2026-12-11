@@ -12,7 +12,7 @@ Actions the person runs, from the palette, a key, a menu or the status bar.
 - **Insert the date or a UUID** (basic). [`vireo.editor.insert`](../../crates/extensions/README.md#changing-the-editor) writes at every cursor.
 - **Sort and number lines** (intermediate). One undo step for any number of edits with [`vireo.editor.edit`](../../crates/extensions/README.md#changing-the-editor).
 - **Quick open from a list** (basic). Ask which template, snippet or file with [`vireo.window.pick`](../../crates/extensions/README.md#window) and [`input`](../../crates/extensions/README.md#window), then insert it or open it with [`vireo.workspace.open`](../../crates/extensions/README.md#workspace).
-- **Paste as something else** (intermediate). Read the clipboard with [`vireo.clipboard`](../../crates/extensions/README.md#clipboard), turn JSON into a table or a list into Markdown, and insert.
+- **Paste as something else** (intermediate). Read the clipboard with [`vireo.clipboard`](../../crates/extensions/README.md#clipboard) (it asks for the `clipboard:read` permission), turn JSON into a table or a list into Markdown, and insert.
 
 ## Feedback in the editor
 

@@ -1086,7 +1086,8 @@ declare vireo: {
 		get: (id: string) -> { [string]: (...any) -> () }?,
 	},
 	clipboard: {
-		--- The callback gets the text, or nil when the clipboard holds none.
+		--- The callback gets the text, or nil when the clipboard holds none. Needs the
+		--- `clipboard:read` permission: without it this is nil.
 		read: (callback: (text: string?) -> ()) -> (),
 		write: (text: string) -> (),
 	},

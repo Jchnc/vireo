@@ -112,9 +112,7 @@ program = "adapter/wordy-dap"  # started from the extension folder, or found on 
 args = ["--stdio"]
 ```
 
-`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs), `files:write` (change files in the open folders) and `webview` (show web pages of its own in a tab). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
-
-The ids of commands, views, pages and the like belong to the extension whose id they start with. When one extension’s id is the start of another’s (`acme` and `acme.tools`), an id that starts with the longer one is the longer one’s, and the shorter extension’s claim to it is refused and shown with the extension. Two extensions that declare a debugger of the same type both lose it.
+`permissions` names what the extension asks to be allowed to do; each is one of `network` (send and receive data over the network), `files:outside-project` (read files outside the open folders), `process` (run programs), `files:write` (change files in the open folders) and `webview` (show web pages of its own in a tab) and `clipboard:read` (read the clipboard). The APIs behind a permission do not exist for an extension that did not ask for it. Installing an extension that asks for any lists them in plain words before anything is installed.
 
 Unknown keys are errors. Errors name the file and, when it can be found, the line. Paths use `/`, are relative and may not leave the extension folder (symlinks included).
 
@@ -450,10 +448,11 @@ The extension starts when a session of its debugger begins (`onDebug:<type>`). I
 | `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]`; `[[language_servers]]`; `[[debuggers]]` that start an adapter |
 | `files:write` | `vireo.workspace.write_file`, `create_dir`, `rename`, `delete` and `apply_edit`: changing files in the open folders |
 | `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed. A tab of a page closes when its extension is switched off or removed, and so does a web page that had the network when the extension no longer lists `network` after it was changed |
+| `clipboard:read` | `vireo.clipboard.read`: what is on the clipboard, which is often a password; writing to it needs no permission |
 
 `Manifest::permissions` and `Permission::describe` give the list and a sentence for each, for the screen that asks before an extension is installed.
 
-A script that uses what a permission it did not declare fails, as any script that calls `nil` does, but its error also says which permission it needs and that it goes in `permissions` of `extension.toml`. An extension written before `process`, `files:write` or `webview` existed meets this the first time it runs on a Vireo that has them: update its manifest and reload it, and Vireo asks the person again, listing what the update asks for, when it is installed over the old one.
+A script that uses what a permission it did not declare fails, as any script that calls `nil` does, but its error also says which permission it needs and that it goes in `permissions` of `extension.toml`. An extension written before `process`, `files:write`, `webview` or `clipboard:read` existed meets this the first time it runs on a Vireo that has them: update its manifest and reload it, and Vireo asks the person again, listing what the update asks for, when it is installed over the old one.
 
 ## Command line
 
@@ -718,6 +717,8 @@ vireo.window.input({ prompt = "Daily goal", value = "500" }, function(text) end)
 vireo.clipboard.read(callback)   -- callback(text): nil when the clipboard holds no text
 vireo.clipboard.write(text)
 ```
+
+`read` exists only for an extension that lists the `clipboard:read` permission, since what was copied is often a password or a token. `write` needs none.
 
 ### Workspace
 
