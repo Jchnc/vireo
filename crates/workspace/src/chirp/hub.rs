@@ -112,8 +112,7 @@ impl vireo_ui::gpui::EventEmitter<HubEvent> for Hub {}
 
 /// Where the history of every window is kept.
 pub(crate) fn history_file() -> PathBuf {
-    vireo_platform::config_dir()
-        .unwrap_or_else(|| std::env::temp_dir().join("vireo"))
+    crate::user_folder::user_folder()
         .join("chirp")
         .join("history.json")
 }
