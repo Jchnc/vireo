@@ -49,6 +49,11 @@ impl Workspace {
         match route::decide(url, workbench.open_links, workbench.open_local_links) {
             Decision::Open(place) => self.open_link_in(place, url, window, cx),
             Decision::Ask { local } => Self::ask_where_to_open(url, local, window, cx),
+            Decision::Refuse => window.push_notification(
+                Toast::warning(url.chars().take(80).collect::<String>())
+                    .title("Vireo does not open this address"),
+                cx,
+            ),
         }
     }
 
