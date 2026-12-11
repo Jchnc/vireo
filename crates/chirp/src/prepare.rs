@@ -243,30 +243,31 @@ fn file_reference(line: &str) -> Option<Reference> {
 
 fn read_file(reference: &Reference, context: &mut Context<'_>) -> Result<Vec<u8>, PrepareError> {
     let given = Path::new(&reference.path);
-    let mut path = match context.directory {
+    let written = match context.directory {
         Some(directory) if given.is_relative() => directory.join(given),
         _ => given.to_path_buf(),
     };
-    let failed = |path: &Path, message: String| PrepareError::File {
-        path: path.to_path_buf(),
+    // Errors name the file as the request does, not as the system resolved it.
+    let failed = |message: String| PrepareError::File {
+        path: written.clone(),
         message,
     };
+    let mut path = written.clone();
     if let Some(folder) = context.confine {
         // What is read is the file the checked path leads to, not the path again.
-        path = std::fs::canonicalize(&path).map_err(|error| failed(&path, error.to_string()))?;
+        path = std::fs::canonicalize(&path).map_err(|error| failed(error.to_string()))?;
         let inside = std::fs::canonicalize(folder).is_ok_and(|folder| path.starts_with(folder));
         if !inside {
             return Err(failed(
-                &path,
                 "it is outside this folder; trust the folder to send a file from elsewhere"
                     .to_owned(),
             ));
         }
         if !vireo_fs::is_plain_file(&path) {
-            return Err(failed(&path, "it is not a regular file".to_owned()));
+            return Err(failed("it is not a regular file".to_owned()));
         }
     }
-    let bytes = std::fs::read(&path).map_err(|error| failed(&path, error.to_string()))?;
+    let bytes = std::fs::read(&path).map_err(|error| failed(error.to_string()))?;
     if reference.expand
         && let Ok(text) = std::str::from_utf8(&bytes)
     {
