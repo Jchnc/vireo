@@ -768,22 +768,15 @@ impl Workspace {
             .remote_mapping(&cwd)
             .and_then(|host| host.to_remote(&cwd));
         let messages = match &host_cwd {
-            Some(host_cwd) => cargo_task::host_json_task(&task).map(|launched| {
+            Some(host_cwd) => cargo_task::host_json_task(&task).and_then(|launched| {
                 let parser = CargoJson::new(Path::new(host_cwd));
-                (
-                    launched,
-                    Messages {
-                        file: Sidecar::new(),
-                        parser,
-                    },
-                )
+                let file = Sidecar::new()?;
+                Some((launched, Messages { file, parser }))
             }),
             None => std::env::current_exe().ok().and_then(|exe| {
-                let file = Sidecar::new();
-                cargo_task::json_task(&task, &exe, file.path()).map(|launched| {
-                    let parser = CargoJson::new(&cwd);
-                    (launched, Messages { file, parser })
-                })
+                let (launched, file) = cargo_task::json_run(&task, &exe)?;
+                let parser = CargoJson::new(&cwd);
+                Some((launched, Messages { file, parser }))
             }),
         };
         let (launched, messages) = match messages {

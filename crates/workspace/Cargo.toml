@@ -18,6 +18,7 @@ notify.workspace = true
 regex.workspace = true
 roxmltree.workspace = true
 ropey.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 vireo-chirp.workspace = true
 vireo-cli.workspace = true
@@ -50,9 +51,6 @@ url.workspace = true
 vireo-webview.workspace = true
 which.workspace = true
 zeroize.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true
