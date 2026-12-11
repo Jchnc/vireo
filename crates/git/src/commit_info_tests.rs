@@ -141,3 +141,15 @@ fn the_working_tree_is_compared_with_a_commit() {
         ]
     );
 }
+
+#[test]
+fn a_revision_that_is_an_option_is_never_given_to_git() {
+    let Some(sb) = Sandbox::new(true) else { return };
+    sb.commit_as(&[("a.txt", "a\n")], "First");
+    let repo = sb.repo();
+    assert!(repo.commit_info("--output=injected").is_err());
+    assert!(repo.changes_since("--output=injected").is_err());
+    assert!(repo.commit_details("--output=injected").is_err());
+    assert!(repo.revision_text("--output=injected", "a.txt").is_err());
+    assert!(!sb.at("injected").exists(), "git wrote the file");
+}

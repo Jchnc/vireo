@@ -251,3 +251,23 @@ fn a_stash_without_untracked_files_has_no_third_parent() {
     let id = sb.repo().stashes().expect("list")[0].id.clone();
     assert_eq!(sb.repo().stash_untracked_revision(&id), None);
 }
+
+#[test]
+fn an_id_that_is_not_an_object_id_is_never_given_to_git() {
+    let Some(sb) = based() else { return };
+    sb.write("a.txt", "one\n");
+    sb.repo()
+        .stash_push(None, StashKind::Tracked)
+        .expect("push");
+    let repo = sb.repo();
+    for id in ["--output=injected", "-p", "stash@{0}", ""] {
+        assert!(
+            matches!(repo.stash_files(id), Err(GitError::StashGone)),
+            "{id}"
+        );
+        assert_eq!(repo.stash_untracked_revision(id), None, "{id}");
+    }
+    assert!(!sb.at("injected").exists(), "git wrote the file");
+    let id = repo.stashes().expect("list")[0].id.clone();
+    assert_eq!(repo.stash_files(&id).expect("files").len(), 1);
+}

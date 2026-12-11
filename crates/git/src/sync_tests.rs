@@ -135,3 +135,27 @@ fn an_unreachable_remote_reports_gits_message() {
     assert!(matches!(err, GitError::Command { .. }), "{err:?}");
     assert_ne!(err.detail(), "");
 }
+
+#[test]
+fn a_remote_named_like_an_option_is_not_a_remote() {
+    let Some(sb) = Sandbox::new(true) else { return };
+    sb.commit_as(&[("a.txt", "one\n")], "First");
+    sb.git(&["config", "remote.--upload-pack=touch injected.url", "."]);
+    let repo = sb.repo();
+    assert_eq!(repo.remotes(), Vec::<String>::new());
+    assert!(!repo.sync_status().has_remote);
+    assert!(matches!(repo.fetch(), Err(GitError::NoRemote)));
+    assert!(matches!(repo.publish(), Err(GitError::NoRemote)));
+    assert!(!sb.at("injected").exists(), "git ran the option");
+}
+
+#[test]
+fn a_branch_named_like_an_option_is_not_published() {
+    let Some(sb) = Sandbox::with_remote() else {
+        return;
+    };
+    sb.commit_as(&[("a.txt", "one\n")], "First");
+    sb.git(&["symbolic-ref", "HEAD", "refs/heads/--receive-pack=touch"]);
+    assert!(sb.repo().publish().is_err());
+    assert!(!sb.at("touch").exists());
+}

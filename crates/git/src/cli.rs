@@ -313,6 +313,24 @@ pub(crate) fn command_error<S: AsRef<OsStr>>(args: &[S], out: &Output) -> GitErr
     }
 }
 
+/// Whether `text` is the full id of an object: 40 hexadecimal digits, or 64 in a repository that
+/// uses SHA-256. A list that git prints holds text the repository chose, such as a subject, so an
+/// id read from it is checked before it is given to git again.
+pub(crate) fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// `name`, unless it starts with `-`, which git would take for an option instead of for the
+/// branch, remote or revision it names.
+pub(crate) fn not_an_option(name: &str) -> Result<&str, GitError> {
+    if name.starts_with('-') {
+        return Err(GitError::Backend(format!(
+            "'{name}' is not a name git can be given"
+        )));
+    }
+    Ok(name)
+}
+
 /// The arguments up to `--`, so an error never prints thousands of paths.
 fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {
     let mut parts: Vec<String> = Vec::new();

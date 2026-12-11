@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::branch::check_branch_name;
 use crate::changes::{Change, FileChange};
-use crate::cli::{Output, command_error, run, run_checked, run_internal};
+use crate::cli::{Output, command_error, is_object_id, run, run_checked, run_internal};
 use crate::error::GitError;
 use crate::repository::Repository;
 
@@ -168,8 +168,12 @@ impl Repository {
     /// [`StashKind::IncludeUntracked`] holds. Sorted by path.
     ///
     /// # Errors
-    /// Fails when git cannot run or `id` is not a stash.
+    /// [`GitError::StashGone`] when `id` is not the id of an object, or git's own failure when git
+    /// cannot run or it is not a stash.
     pub fn stash_files(&self, id: &str) -> Result<Vec<Change>, GitError> {
+        if !is_object_id(id) {
+            return Err(GitError::StashGone);
+        }
         let (parent, stashed) = (format!("{id}^1"), id.to_owned());
         let out = run_checked(
             self.target(),
@@ -196,6 +200,9 @@ impl Repository {
     /// parent, when it has one.
     #[must_use]
     pub fn stash_untracked_revision(&self, id: &str) -> Option<String> {
+        if !is_object_id(id) {
+            return None;
+        }
         let rev = format!("{id}^3");
         run(
             self.target(),
@@ -302,7 +309,7 @@ fn parse_stashes(text: &str) -> Vec<Stash> {
 
 fn parse_stash(index: usize, record: &str) -> Option<Stash> {
     let mut fields = record.split(SEPARATOR);
-    let id = fields.next()?;
+    let id = fields.next().filter(|id| is_object_id(id))?;
     let subject = fields.next()?;
     let date = fields.next()?;
     let (branch, message) = split_subject(subject);
@@ -425,6 +432,18 @@ mod tests {
         assert_eq!(branch.as_deref(), Some("main"));
         assert_eq!(message, "fix: the parser: again");
         assert_eq!(parse_stashes(""), []);
+    }
+
+    #[test]
+    fn a_record_whose_id_is_not_an_object_id_is_not_a_stash_but_keeps_its_place() {
+        let text = format!(
+            "\u{1e}--output=/tmp/x\u{1f}On main: forged\u{1f}now\n\u{1e}{}\u{1f}On main: real\u{1f}now\n",
+            "5".repeat(40)
+        );
+        let stashes = parse_stashes(&text);
+        assert_eq!(stashes.len(), 1);
+        assert_eq!(stashes[0].message, "real");
+        assert_eq!(stashes[0].index, 1);
     }
 
     #[test]

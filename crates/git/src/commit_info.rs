@@ -1,7 +1,7 @@
 //! One commit in full: who made it and when, what it says, and the files it changed.
 
 use crate::changes::Change;
-use crate::cli::run_checked;
+use crate::cli::{not_an_option, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 use crate::stash::parse_name_status;
@@ -56,6 +56,7 @@ impl Repository {
     /// # Errors
     /// Fails when the commit does not exist or git cannot run.
     pub fn commit_info(&self, id: &str) -> Result<CommitInfo, GitError> {
+        not_an_option(id)?;
         let shown = run_checked(
             self.target(),
             &[
@@ -98,6 +99,7 @@ impl Repository {
     /// # Errors
     /// Fails when the commit does not exist or git cannot run.
     pub fn changes_since(&self, id: &str) -> Result<Vec<Change>, GitError> {
+        not_an_option(id)?;
         let out = run_checked(
             self.target(),
             &[

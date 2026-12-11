@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::cli::run_checked;
+use crate::cli::{not_an_option, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 
@@ -100,6 +100,7 @@ impl Repository {
     /// # Errors
     /// Fails when the commit does not exist or git cannot run.
     pub fn commit_details(&self, id: &str) -> Result<CommitDetails, GitError> {
+        not_an_option(id)?;
         let out = run_checked(
             self.target(),
             &[

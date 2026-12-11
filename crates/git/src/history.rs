@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::cli::run_checked;
+use crate::cli::{is_object_id, not_an_option, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 
@@ -68,6 +68,7 @@ impl Repository {
     /// # Errors
     /// Fails when git cannot run.
     pub fn revision_text(&self, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+        not_an_option(rev)?;
         self.object_text(format!("{rev}:{path}").into())
     }
 }
@@ -92,6 +93,10 @@ fn parse_history(text: &str, requested: &str) -> Vec<FileCommit> {
         ) else {
             continue;
         };
+        // Given to git again as part of a revision, from text a subject can imitate.
+        if !is_object_id(id) {
+            continue;
+        }
         // A merge lists no files: the path is the one the commits above it left us with.
         let (path, previous_path) = lines
             .find_map(parse_status)
@@ -155,11 +160,17 @@ mod tests {
 
     #[test]
     fn a_merge_without_files_keeps_the_current_path() {
-        let text = "\u{1e}aa\u{1f}a\u{1f}X\u{1f}now\u{1f}Merge branch 'x'\n\n\u{1e}bb\u{1f}b\u{1f}X\u{1f}now\u{1f}Edit\n\nM\tf.txt\n";
+        let text = "\u{1e}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{1f}a\u{1f}X\u{1f}now\u{1f}Merge branch 'x'\n\n\u{1e}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\u{1f}b\u{1f}X\u{1f}now\u{1f}Edit\n\nM\tf.txt\n";
         let commits = parse_history(text, "f.txt");
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].path, "f.txt");
         assert_eq!(commits[1].path, "f.txt");
+    }
+
+    #[test]
+    fn a_record_whose_id_is_not_an_object_id_is_not_a_commit() {
+        let text = "\u{1e}--output=/tmp/x\u{1f}x\u{1f}Eve\u{1f}now\u{1f}Edit\n\nM\tf.txt\n";
+        assert_eq!(parse_history(text, "f.txt"), []);
     }
 
     #[test]
