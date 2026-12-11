@@ -26,10 +26,45 @@ struct Reported {
     problems: Vec<Problem>,
 }
 
+/// Most files one extension has diagnostics for, over all its collections.
+const MAX_FILES: usize = 2_000;
+
+/// Most diagnostics one extension has, over all its files.
+const MAX_ITEMS: usize = 50_000;
+
+/// Most collections one extension makes.
+const MAX_COLLECTIONS: usize = 64;
+
 /// The diagnostics of extensions, by extension and collection, then by file.
 #[derive(Default)]
 pub(super) struct ExtensionDiagnostics {
     sets: HashMap<(String, String), HashMap<PathBuf, Reported>>,
+}
+
+impl ExtensionDiagnostics {
+    /// Whether `extension` may report `items` diagnostics for `file` in `collection`, which
+    /// replaces what the collection reported for that file. What is kept here is outside the
+    /// memory the script is given, and is drawn again each time the Problems panel refreshes, so
+    /// what one extension may have is limited.
+    fn has_room(&self, (extension, collection): (&str, &str), file: &Path, items: usize) -> bool {
+        let (mut files, mut total, mut collections) = (0, 0, 0);
+        let mut known = false;
+        for ((owner, name), reported) in &self.sets {
+            if owner != extension {
+                continue;
+            }
+            known |= name == collection;
+            collections += 1;
+            for (at, set) in reported {
+                if name == collection && at == file {
+                    continue;
+                }
+                files += 1;
+                total += set.items.len();
+            }
+        }
+        (known || collections < MAX_COLLECTIONS) && files < MAX_FILES && total + items <= MAX_ITEMS
+    }
 }
 
 /// The name an editor keeps what a collection reported under, apart from the other origins.
@@ -133,6 +168,17 @@ impl Workspace {
     ) {
         let path = PathBuf::from(file);
         let key = (extension.to_owned(), collection.to_owned());
+        if !self
+            .extension_diagnostics
+            .has_room((extension, collection), &path, items.len())
+        {
+            tracing::warn!(
+                extension,
+                collection,
+                "too many diagnostics; `{file}` was left out"
+            );
+            return;
+        }
         if items.is_empty() {
             let files = self.extension_diagnostics.sets.get_mut(&key);
             if let Some(files) = files {
@@ -300,6 +346,54 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    fn reported(items: usize) -> Reported {
+        Reported {
+            items: vec![item(); items],
+            text: None,
+            problems: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn one_extension_may_not_hold_more_than_its_share_of_diagnostics() {
+        let mut held = ExtensionDiagnostics::default();
+        let mut set = |extension: &str, collection: &str, file: &str, items: usize| {
+            held.sets
+                .entry((extension.to_owned(), collection.to_owned()))
+                .or_default()
+                .insert(PathBuf::from(file), reported(items));
+        };
+        for index in 0..MAX_FILES {
+            set("a.b", "lint", &format!("f{index}.rs"), 1);
+        }
+        set("c.d", "lint", "x.rs", 1);
+        let room = |extension: &str, collection: &str, file: &str, items: usize| {
+            held.has_room((extension, collection), Path::new(file), items)
+        };
+        // A file it has is replaced, a new one is refused, and another extension is not affected.
+        assert!(room("a.b", "lint", "f0.rs", 5));
+        assert!(!room("a.b", "lint", "new.rs", 1));
+        assert!(!room("a.b", "other", "new.rs", 1));
+        assert!(room("c.d", "lint", "new.rs", 1));
+        // The items are counted over the files, and a file's own are given back when it is set.
+        assert!(room("c.d", "lint", "x.rs", MAX_ITEMS));
+        assert!(!room("c.d", "lint", "x.rs", MAX_ITEMS + 1));
+        assert!(!room("c.d", "lint", "y.rs", MAX_ITEMS));
+    }
+
+    #[test]
+    fn the_collections_of_one_extension_are_limited() {
+        let mut held = ExtensionDiagnostics::default();
+        for index in 0..MAX_COLLECTIONS {
+            held.sets
+                .entry(("a.b".to_owned(), format!("c{index}")))
+                .or_default();
+        }
+        assert!(held.has_room(("a.b", "c0"), Path::new("f.rs"), 1));
+        assert!(!held.has_room(("a.b", "new"), Path::new("f.rs"), 1));
+        assert!(held.has_room(("c.d", "new"), Path::new("f.rs"), 1));
     }
 
     #[test]

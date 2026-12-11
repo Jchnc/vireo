@@ -252,3 +252,31 @@ fn mistakes_in_widgets_are_told_to_the_script() {
     assert!(texts[0].contains("two widgets have the key"), "{texts:?}");
     assert!(texts[1].contains("height"), "{texts:?}");
 }
+
+#[test]
+fn the_ids_of_widgets_that_are_gone_are_used_again() {
+    // Every id the interface is shown stays with it for as long as it runs, so a script that
+    // swaps its widgets for others again and again must not make a new id each time.
+    let script = command(
+        r#"
+        for i = 1, 40 do
+            vireo.decorations.set(nil, { { line = 1, key = "k" .. i, below = ui.text("x") } })
+        end
+        "#,
+    );
+    let (host, collector, _root) = start(&script);
+    run(&host);
+    let sets = collector.wait_for(40, |request| matches!(request, Request::Decorate { .. }));
+    let mut views = std::collections::HashSet::new();
+    for set in sets {
+        let Request::Decorate { items, .. } = set else {
+            unreachable!()
+        };
+        for item in items.iter() {
+            if let DecorationKind::Widget { view, .. } = &item.kind {
+                views.insert(view.clone());
+            }
+        }
+    }
+    assert!(views.len() <= 2, "{views:?}");
+}

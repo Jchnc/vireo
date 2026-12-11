@@ -6,6 +6,9 @@
 //! a job queued for the other thread: the arguments cross as JSON, the function runs there under
 //! that extension's time budget, and its result crosses back the same way.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use mlua::{Error, Function, Lua, MultiValue, Result, Table, Value, Variadic};
 use serde_json::Value as Json;
 
@@ -40,6 +43,64 @@ impl Drop for Reply {
     }
 }
 
+/// Most calls of one extension that wait for the extensions it calls. The arguments of a call
+/// are kept on the host's heap, which the memory limit of the VM does not cover, so what waits
+/// is counted instead.
+const MAX_PENDING_CALLS: usize = 1_000;
+
+/// Most bytes of arguments that the calls of one extension hold while they wait.
+const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
+
+/// What the calls of one extension that have not run yet hold.
+#[derive(Default)]
+pub(crate) struct Pending {
+    calls: AtomicUsize,
+    bytes: AtomicUsize,
+}
+
+impl Pending {
+    /// Counts a call with arguments of `bytes`, or refuses it when too many wait.
+    fn queue(self: &Arc<Self>, bytes: usize) -> Option<Queued> {
+        let calls = self.calls.fetch_add(1, Ordering::AcqRel);
+        let held = self.bytes.fetch_add(bytes, Ordering::AcqRel);
+        let queued = Queued {
+            pending: Arc::clone(self),
+            bytes,
+        };
+        // Dropping `queued` gives back what was counted.
+        (calls < MAX_PENDING_CALLS && held.saturating_add(bytes) <= MAX_PENDING_BYTES)
+            .then_some(queued)
+    }
+}
+
+/// A place among the waiting calls, given back when the call has run or is dropped.
+pub(crate) struct Queued {
+    pending: Arc<Pending>,
+    bytes: usize,
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.pending.calls.fetch_sub(1, Ordering::AcqRel);
+        self.pending.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+/// About how many bytes `value` takes as JSON.
+fn size_of(value: &Json) -> usize {
+    match value {
+        Json::Null | Json::Bool(_) | Json::Number(_) => 8,
+        Json::String(text) => text.len() + 2,
+        Json::Array(items) => 2 + items.iter().map(|item| size_of(item) + 1).sum::<usize>(),
+        Json::Object(entries) => {
+            2 + entries
+                .iter()
+                .map(|(key, item)| key.len() + 3 + size_of(item) + 1)
+                .sum::<usize>()
+        }
+    }
+}
+
 /// A call of an exported function, queued for the extension that exports it.
 pub(crate) struct Call {
     /// The name the function is exported under.
@@ -48,6 +109,8 @@ pub(crate) struct Call {
     pub args: Vec<Json>,
     /// Where the result goes.
     pub reply: Reply,
+    /// Keeps its place among the calls that wait until the call is run.
+    _queued: Queued,
 }
 
 pub(super) fn extensions_table(lua: &Lua, env: &Env, registry: &Registry) -> Result<Table> {
@@ -120,6 +183,15 @@ fn call(env: &Env, lua: &Lua, id: &str, name: &str, mut args: Vec<Value>) -> Res
         .iter()
         .map(|arg| lua_to_json(arg).map_err(Error::runtime))
         .collect::<Result<Vec<_>>>()?;
+    let queued = env
+        .context
+        .calls
+        .queue(args.iter().map(size_of).sum())
+        .ok_or_else(|| {
+            Error::runtime(format!(
+                "too many calls wait to run, or they carry too much; wait for answers before                  calling `{id}` again"
+            ))
+        })?;
     let mailbox = env
         .context
         .shared
@@ -141,6 +213,7 @@ fn call(env: &Env, lua: &Lua, id: &str, name: &str, mut args: Vec<Value>) -> Res
         function: name.to_owned(),
         args,
         reply,
+        _queued: queued,
     }));
     Ok(())
 }
@@ -148,10 +221,12 @@ fn call(env: &Env, lua: &Lua, id: &str, name: &str, mut args: Vec<Value>) -> Res
 /// Runs `function` as an exported function with `args` and hands its result to `reply`, in the
 /// VM whose runner and exports these are.
 pub(crate) fn serve(lua: &Lua, registry: &Registry, id: &str, call: Call) -> Result<()> {
+    // Its place among the waiting calls is held until the function has run.
     let Call {
         function,
         args,
         reply,
+        _queued,
     } = call;
     let Some(exported) = registry
         .exports
@@ -181,4 +256,43 @@ pub(crate) fn serve(lua: &Lua, registry: &Registry, id: &str, call: Call) -> Res
         call_args.push(super::json_to_lua(lua, arg)?);
     }
     registry.runner.call::<()>(MultiValue::from_iter(call_args))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn calls_that_wait_are_counted_and_given_back() {
+        let pending = Arc::new(Pending::default());
+        let held: Vec<Queued> = (0..MAX_PENDING_CALLS)
+            .map(|_| pending.queue(10).expect("room"))
+            .collect();
+        assert!(pending.queue(10).is_none(), "one too many");
+        assert_eq!(pending.calls.load(Ordering::Acquire), MAX_PENDING_CALLS);
+        drop(held);
+        assert_eq!(pending.calls.load(Ordering::Acquire), 0);
+        assert_eq!(pending.bytes.load(Ordering::Acquire), 0);
+        assert!(pending.queue(10).is_some());
+    }
+
+    #[test]
+    fn the_arguments_of_waiting_calls_are_limited_in_bytes() {
+        let pending = Arc::new(Pending::default());
+        let big = MAX_PENDING_BYTES / 2 + 1;
+        let first = pending.queue(big).expect("room");
+        assert!(pending.queue(big).is_none(), "more than the limit together");
+        assert_eq!(pending.bytes.load(Ordering::Acquire), big);
+        drop(first);
+        assert!(pending.queue(big).is_some());
+    }
+
+    #[test]
+    fn the_size_of_arguments_follows_their_text() {
+        let long = "x".repeat(1_000);
+        assert!(size_of(&json!(long)) >= 1_000);
+        assert!(size_of(&json!({ "a": [long.clone(), long] })) >= 2_000);
+    }
 }

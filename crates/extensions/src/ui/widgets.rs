@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use mlua::{Function, Lua, Result, Value};
 
-use super::runtime::ViewRuntime;
+use super::runtime::{Shared, ViewRuntime};
 use super::surface::INSTANCE_SEPARATOR;
 
 /// The most widgets one file may have.
@@ -28,6 +28,21 @@ pub(crate) enum WidgetSource {
 
 /// The widgets of one file: the slot of each, by the key the script gave it.
 type Slots = HashMap<String, String>;
+
+impl Shared {
+    /// Drops the slots of the widgets `gone` and keeps their numbers for the next widgets.
+    fn release_widgets(&mut self, gone: Vec<String>) {
+        for id in gone {
+            self.slots.remove(&id);
+            if let Some(number) = id
+                .rsplit_once(INSTANCE_SEPARATOR)
+                .and_then(|(_, number)| number.parse().ok())
+            {
+                self.free_widgets.push(number);
+            }
+        }
+    }
+}
 
 impl ViewRuntime {
     /// Makes `widgets`, which a script set for `file`, what the file has: a key that was there
@@ -47,11 +62,11 @@ impl ViewRuntime {
                 ids.push(id.clone());
                 continue;
             }
-            shared.widget_count += 1;
-            let id = format!(
-                "{}.widget{INSTANCE_SEPARATOR}{}",
-                self.extension, shared.widget_count
-            );
+            let number = shared.free_widgets.pop().unwrap_or_else(|| {
+                shared.widget_count += 1;
+                shared.widget_count
+            });
+            let id = format!("{}.widget{INSTANCE_SEPARATOR}{number}", self.extension);
             shared
                 .widgets
                 .entry(file.to_owned())
@@ -74,9 +89,7 @@ impl ViewRuntime {
         if known.is_empty() {
             shared.widgets.remove(file);
         }
-        for id in gone {
-            shared.slots.remove(&id);
-        }
+        shared.release_widgets(gone);
         Ok(ids)
     }
 
@@ -94,9 +107,7 @@ impl ViewRuntime {
                 .flat_map(HashMap::into_values)
                 .collect(),
         };
-        for id in gone {
-            shared.slots.remove(&id);
-        }
+        shared.release_widgets(gone);
     }
 
     /// Gives the slot `id` what it shows, making the slot when there is none.

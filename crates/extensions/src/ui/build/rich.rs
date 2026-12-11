@@ -23,6 +23,9 @@ const MAX_COLUMNS: usize = 64;
 /// The most points a series of a chart has.
 const MAX_POINTS: usize = 10_000;
 
+/// Most series of a chart. Each one holds its own points, up to `MAX_POINTS`.
+const MAX_SERIES: usize = 32;
+
 /// The tallest a chart may be, in pixels at a zoom of one.
 const MAX_CHART_HEIGHT: u16 = 1_000;
 
@@ -220,6 +223,7 @@ impl Builder<'_> {
         let mut keys = HashSet::new();
         let list = opt_table(table, "tabs")?.unwrap_or_else(|| table.clone());
         for (index, value) in list.sequence_values::<Table>().enumerate() {
+            self.count()?;
             let tab = value?;
             let key = key_for(&tab, "tab", index + 1)?;
             if !keys.insert(key.clone()) {
@@ -371,6 +375,7 @@ impl Builder<'_> {
         let mut actions = Vec::new();
         if let Some(list) = opt_table(table, "actions")? {
             for (index, value) in list.sequence_values::<Table>().enumerate() {
+                self.count()?;
                 let button = value?;
                 if button.get::<Option<String>>("kind")?.as_deref() != Some("button") {
                     return Err(Error::runtime(
@@ -676,6 +681,11 @@ pub(super) fn chart(table: &Table, id: String) -> Result<Chart> {
     let mut series = Vec::new();
     if let Some(list) = opt_table(table, "series")? {
         for (index, one) in list.sequence_values::<Table>().enumerate() {
+            if index == MAX_SERIES {
+                return Err(Error::runtime(format!(
+                    "a chart has at most {MAX_SERIES} series; show fewer, or add them up"
+                )));
+            }
             let one = one?;
             series.push(Series {
                 name: opt_text(&one, "name")?.unwrap_or_else(|| format!("Series {}", index + 1)),
@@ -698,6 +708,11 @@ pub(super) fn chart(table: &Table, id: String) -> Result<Chart> {
     let mut labels = Vec::new();
     if let Some(list) = opt_table(table, "labels")? {
         for label in list.sequence_values::<Value>() {
+            if labels.len() == MAX_POINTS {
+                return Err(Error::runtime(format!(
+                    "a chart has at most {MAX_POINTS} labels; one for each point at most"
+                )));
+            }
             labels.push(match label? {
                 Value::String(text) => cut(&text.to_str()?),
                 number @ (Value::Integer(_) | Value::Number(_)) => number_cell(&number).text,

@@ -747,6 +747,37 @@ mod tests {
     }
 
     #[test]
+    fn tabs_actions_series_and_labels_are_counted_too() {
+        let tabs = format!(
+            "local tabs = {{}}
+for i = 1, {} do tabs[i] = {{ key = tostring(i), label = 'x' }} end
+return ui.tabs{{ tabs = tabs }}",
+            MAX_NODES + 1
+        );
+        assert!(failure(&tabs).contains("at most"));
+        let actions = format!(
+            "local actions = {{}}
+for i = 1, {} do actions[i] = ui.button{{ label = 'x' }} end
+return ui.form{{ actions = actions }}",
+            MAX_NODES + 1
+        );
+        assert!(failure(&actions).contains("at most"));
+        let series = "local series = {}
+for i = 1, 33 do series[i] = { values = { 1, 2 } } end
+return ui.chart{ series = series }";
+        assert!(failure(series).contains("at most 32 series"));
+        let labels = "local labels = {}
+for i = 1, 10001 do labels[i] = i end
+return ui.chart{ values = { 1, 2 }, labels = labels }";
+        assert!(failure(labels).contains("at most 10000 labels"));
+        built(
+            &lua(),
+            "return ui.chart{ series = { { values = { 1, 2 } }, { values = { 3, 4 } } }, labels = { 'a', 'b' } }",
+        )
+        .expect("builds");
+    }
+
+    #[test]
     fn a_progress_is_a_whole_number_of_thousandths_within_the_bar() {
         let lua = lua();
         let permille = |value: &str| {

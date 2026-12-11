@@ -2146,7 +2146,11 @@ Ctrl+S in the tab saves it, and closing a tab with changes asks, as for a file.
 | Time for a language provider's answer | 150 ms to 3 s by kind, up to 10 s on request, see Language features |
 | Entries in an answer of a provider | 5 000, text cut at 64 KiB |
 | Script or module file | 4 MiB |
-| Requests in flight (files, network, programs, git), all extensions together | 16 |
+| Requests in flight (files, network, programs, git), all extensions together | 16, and 8 for one extension |
+| Values in one conversion to JSON (`vireo.json.encode`, `vireo.storage`, arguments and results of calls, `args` of lenses and rows), a table counted once for each place that holds it | 500 000 |
+| Calls of one extension to others that wait to run | 1 000, holding 16 MiB of arguments |
+| Diagnostics of one extension | 2 000 files, 50 000 items, 64 collections |
+| Series of a chart | 32, with 10 000 points each and 10 000 labels |
 | Timers | 256 per extension, none shorter than 50 ms when repeating, none longer than a day |
 | One `apply_edit` | 1 000 files, 50 000 changes |
 | Marks on files | 50 000 per call |

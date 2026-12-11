@@ -27,7 +27,7 @@ mod workspace;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
@@ -40,7 +40,7 @@ pub(crate) use self::debug::{
     ConfigJob, Resolution, event_name as debug_event_name, event_table as debug_event_table,
     resolve as resolve_debug_config,
 };
-pub(crate) use self::extensions::{Call, serve as serve_call};
+pub(crate) use self::extensions::{Call, Pending, serve as serve_call};
 pub(crate) use self::files::{Watch, kind_name};
 pub(crate) use self::languages::{ProvideJob, provide};
 pub(crate) use self::testing::serve as serve_test;
@@ -136,6 +136,10 @@ pub(crate) struct ApiContext {
     pub profiler: Arc<Profiler>,
     /// The queue of the thread the VM runs on, which answers go through.
     pub jobs: Sender<Job>,
+    /// The requests of this extension that are running on threads of their own.
+    pub in_flight: Arc<AtomicUsize>,
+    /// The calls of this extension to others that have not run yet.
+    pub calls: Arc<Pending>,
     next_question: AtomicU64,
 }
 
@@ -155,6 +159,8 @@ impl ApiContext {
             shared: Arc::clone(&spec.shared),
             profiler: Arc::clone(&spec.profiler),
             jobs: spec.jobs.clone(),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            calls: Arc::default(),
             next_question: AtomicU64::new(1),
         }
     }

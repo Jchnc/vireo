@@ -57,8 +57,12 @@ pub(super) struct Shared {
     tools: HashMap<String, HashMap<String, Function>>,
     /// The slot of each widget, by the file it is in and the key the script gave it.
     pub(super) widgets: HashMap<String, HashMap<String, String>>,
-    /// How many widgets were given a slot, which numbers the next.
+    /// How many numbers widgets were given, which numbers the next new one.
     pub(super) widget_count: u64,
+    /// The numbers of widgets that are gone, which the next widgets take before a new number is
+    /// made: the interface keeps every id it is shown for as long as it runs, so a script that
+    /// sets widgets of ever new keys would otherwise grow it without end.
+    pub(super) free_widgets: Vec<u64>,
 }
 
 /// The state of an extension's views: shared by the functions of `vireo.views`
