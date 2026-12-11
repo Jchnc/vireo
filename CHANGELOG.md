@@ -33,6 +33,7 @@ Release notes on GitHub come from the section of the version in this file.
 - A commit subject or a stash message that holds the control characters the lists are cut with can no longer add made-up rows to the commit graph, the history of a file or the stash list, with an author, a time and parents of the author's choosing; the lists are cut at a byte that git never prints from a message.
 - The files of a commit in the commit graph, of a stash and of the changes against a commit are listed only when their path lies under the working tree. A commit can hold an entry named like `\server\share\file`, `C:\file` or `../file`, and clicking it opened that location, which on Windows made the computer connect to the server and offer your sign-in.
 - The commit graph no longer stalls or runs out of memory on a history with a commit of tens of thousands of parents: it draws at most 256 lanes, and a line to a parent beyond them is left out.
+- Vireo no longer fetches in the background from a folder you have not trusted. Fetching can start programs and contact addresses that the repository itself names, so it now waits until you trust the folder, or until you fetch by hand.
 
 ## [1.4.1] - 2026-12-09
 

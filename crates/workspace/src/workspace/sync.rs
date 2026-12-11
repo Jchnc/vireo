@@ -1,7 +1,7 @@
 //! Fetching, pulling and pushing: the commands behind the status bar's sync button, the Source
 //! Control panel and the palette.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use vireo_ui::confirm::{Kind, Prompt, confirm};
@@ -140,19 +140,19 @@ impl Workspace {
         }));
     }
 
-    /// One background fetch of every repository that has a remote. Quiet: a remote that cannot
-    /// be reached right now is not news.
+    /// One background fetch of every trusted repository that has a remote. Quiet: a remote that
+    /// cannot be reached right now is not news.
     fn autofetch(&mut self, cx: &mut Context<Self>) {
         let idle = self.git.running.is_none() && self.git.autofetch.is_none();
         if !idle || !self.window_settings.git.autofetch {
             return;
         }
-        let roots: Vec<PathBuf> = self
-            .projects
-            .iter()
-            .filter(|project| project.git.sync.has_remote)
-            .map(|project| project.root.clone())
-            .collect();
+        let roots = autofetch_roots(
+            self.projects
+                .iter()
+                .map(|project| (project.root.as_path(), project.git.sync.has_remote)),
+            |root| crate::trust::standing(cx, root).is_trusted(),
+        );
         if roots.is_empty() {
             return;
         }
@@ -175,5 +175,34 @@ impl Workspace {
                 this.refresh_git(cx);
             });
         }));
+    }
+}
+
+/// The folders a background fetch may visit: those with a remote that the user has trusted. A
+/// folder that is not trusted is never contacted unprompted, because fetching runs programs and
+/// reaches addresses its repository names.
+fn autofetch_roots<'a>(
+    projects: impl Iterator<Item = (&'a Path, bool)>,
+    trusted: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    projects
+        .filter(|&(root, has_remote)| has_remote && trusted(root))
+        .map(|(root, _)| root.to_path_buf())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_trusted_folders_with_a_remote_are_fetched_unprompted() {
+        let projects = [
+            (Path::new("trusted"), true),
+            (Path::new("local-only"), false),
+            (Path::new("untrusted"), true),
+        ];
+        let roots = autofetch_roots(projects.into_iter(), |root| root != Path::new("untrusted"));
+        assert_eq!(roots, vec![PathBuf::from("trusted")]);
     }
 }
