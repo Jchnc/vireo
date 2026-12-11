@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
+A security release. A folder you have not trusted can no longer run programs through its git configuration, tasks, test runners, language servers, debuggers or request files, and extensions get only the access their permissions name. Remote connections, web views, the extension gallery and the update client check more of what they are sent, and many readers of project files now refuse links and oversized files.
+
 ### Fixed
 - A file with a single indented line is opened with the indentation that line shows, two spaces for example, where it took the width of the settings; it took three indented lines to tell.
 - A pinned or pointed-at git blame card stays open when a hover from the language server becomes ready behind it; the late hover closed the card.
@@ -581,7 +585,8 @@ The extension platform, and a large set of tools built into the editor.
 
 - The workspace, tooling and a startup benchmark.
 
-[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/Jchnc/vireo/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Jchnc/vireo/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/Jchnc/vireo/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Jchnc/vireo/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Jchnc/vireo/compare/v1.2.0...v1.3.0
