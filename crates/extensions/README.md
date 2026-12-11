@@ -294,7 +294,7 @@ type = "enum"
 options = ["words", "characters"]  # required for enum
 ```
 
-Settings appear in Vireo's Settings under *Extensions*, in a group named after the extension, and are kept in `settings.json` as `"extensions": { "acme_word-count": { "goal": 500 } }` (the id's dots written as underscores). A number is whole when its default, `min` and `max` are written without a fraction. Read them with `vireo.settings.get`; a value that does not fit the declaration reads as the default.
+Settings appear in Vireo's Settings under *Extensions*, in a group named after the extension, and are kept in `settings.json` as `"extensions": { "acme_word-count": { "goal": 500 } }` (the id's dots written as underscores). A number is whole when its default, `min` and `max` are written without a fraction. Only your own `settings.json` sets them: a folder's `.vireo/settings.json` that names one has it left out with a warning. Read them with `vireo.settings.get`; a value that does not fit the declaration reads as the default.
 
 ### Sidebar and panel views
 
@@ -390,7 +390,7 @@ A language a person picks for a document (the status bar, or "Editor: Change Lan
 
 ### Tasks
 
-A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension name>: <name>` beside the tasks found in the project, and runs it in a terminal of the panel with its output read for problems, exactly as the project's own tasks in `.vireo/tasks.json` do (see its template for what `cwd`, `group`, `default` and `problem_matcher` mean). `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. A task runs programs, so the extension must list the `process` permission or its manifest is refused. It needs no script: the task is there before the extension ever runs, and `vireo.tasks.run` starts it from one.
+A `[[tasks]]` entry adds a task to `Tasks: Run Task…`, listed as `<extension name>: <name>` beside the tasks found in the project, and runs it in a terminal of the panel with its output read for problems, exactly as the project's own tasks in `.vireo/tasks.json` do (see its template for what `cwd`, `group`, `default` and `problem_matcher` mean). `${workspaceFolder}` stands for the project's folder in `command`, `args`, `cwd` and `env`. A `cwd` must be inside the project: a task whose `cwd` leaves it (`..`, or a path of another place) is left out of the list. A task runs programs, so the extension must list the `process` permission or its manifest is refused. It needs no script: the task is there before the extension ever runs, and `vireo.tasks.run` starts it from one.
 
 ### Debuggers
 
