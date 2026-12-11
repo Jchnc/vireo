@@ -19,6 +19,7 @@ Release notes on GitHub come from the section of the version in this file.
 - The line of an error that Vireo shows for an extension, and the hint about a missing permission it works out from it, follow only a script inside the extension's folder. The text of an error is written by the extension, and a place in it that was absolute, climbed out with `..` or named a network share made Vireo read that file, or connect to that host on Windows, while it looked.
 - A view that sets `on_link` hears every link of its markdown, with no `command:` or web link followed first, so it can vet what it renders. Without one, a `command:` link runs only a command of the extension that owns the view, or a command of Vireo that extensions may run.
 - An extension whose id is the start of another’s (`acme` and `acme.tools`) can no longer declare the commands, pages or views of the longer one and receive what is run or opened under its name; each id goes to the extension it belongs to, and the claim that is refused is shown with the extension. A debugger type declared by two extensions is refused for both, so one cannot take the sessions of the other.
+- A click on a code lens, or on a piece of a row an extension draws, runs a command of that extension only, with the arguments it wrote. Before, the command could be another extension’s, which took the arguments for what its own lenses sent and ran them with the permissions it was given.
 
 ## [1.4.1] - 2026-12-09
 

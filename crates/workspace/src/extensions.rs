@@ -1316,19 +1316,32 @@ pub(crate) fn runnable(
     own_only: bool,
     cx: &App,
 ) -> Result<Runnable, String> {
-    let state = cx.try_global::<Extensions>();
+    let (list, palette) = cx
+        .try_global::<Extensions>()
+        .map_or((&[][..], &[][..]), |state| {
+            (state.list.as_slice(), state.commands.as_slice())
+        });
+    runnable_among(list, palette, (extension, name), own_only)
+}
+
+/// [`runnable`] over the extensions that are switched on and the commands they put in the
+/// palette, as `(title, id)`.
+fn runnable_among(
+    list: &[Extension],
+    palette: &[(String, String)],
+    (extension, name): (&str, &str),
+    own_only: bool,
+) -> Result<Runnable, String> {
+    let requester = list.iter().find(|loaded| loaded.manifest.id == extension);
     let declared = if own_only {
-        state.is_some_and(|state| {
-            state.list.iter().any(|loaded| {
-                let manifest = &loaded.manifest;
-                manifest.id == extension
-                    && (manifest.commands.iter().any(|command| command.id == name)
-                        || manifest.pages.iter().any(|page| page.id == name)
-                        || manifest.views.iter().any(|view| view.id == name))
-            })
+        requester.is_some_and(|loaded| {
+            let manifest = &loaded.manifest;
+            manifest.commands.iter().any(|command| command.id == name)
+                || manifest.pages.iter().any(|page| page.id == name)
+                || manifest.views.iter().any(|view| view.id == name)
         })
     } else {
-        state.is_some_and(|state| state.commands.iter().any(|(_, id)| id == name))
+        palette.iter().any(|(_, id)| id == name)
     };
     if declared {
         return Ok(Runnable::Extension(name.to_owned()));
@@ -1342,13 +1355,36 @@ pub(crate) fn runnable(
         ));
     };
     match builtin.permission() {
-        Some(permission) if !has_permission(extension, permission, cx) => Err(format!(
-            "\u{201c}{}\u{201d} needs the `{}` permission, which {} did not ask for.",
-            builtin.title,
-            permission.name(),
-            extension_name_of(extension, cx),
-        )),
+        Some(permission)
+            if !requester.is_some_and(|loaded| loaded.manifest.has_permission(permission)) =>
+        {
+            Err(format!(
+                "\u{201c}{}\u{201d} needs the `{}` permission, which {} did not ask for.",
+                builtin.title,
+                permission.name(),
+                requester.map_or(extension, |loaded| loaded.manifest.name.as_str()),
+            ))
+        }
         _ => Ok(Runnable::Builtin(builtin)),
+    }
+}
+
+/// Runs `command` for a lens or a row that `extension` drew. The arguments are the extension's
+/// own, so the command has to be one of its own: another extension would take them for what its
+/// own lenses sent.
+pub(crate) fn run_own_command(
+    extension: &str,
+    command: &str,
+    args: Option<Value>,
+    context: CommandContext,
+    cx: &App,
+) -> Result<(), String> {
+    match runnable(extension, command, true, cx)? {
+        Runnable::Extension(id) => run_command_with(&id, args, context, cx),
+        Runnable::Builtin(_) => Err(format!(
+            "“{command}” is not a command of {}.",
+            extension_name_of(extension, cx)
+        )),
     }
 }
 
@@ -2008,6 +2044,75 @@ mod tests {
         // Only what an extension is written in is checked.
         assert_eq!(found("README.md"), None);
         assert_eq!(extension_folder_of(&root.path().join("other.toml")), None);
+    }
+
+    fn loaded(id: &str, permissions: &str) -> Extension {
+        let source = format!(
+            "id = \"{id}\"
+name = \"Test\"
+version = \"1.0.0\"
+{permissions}
+             [[commands]]
+id = \"{id}.go\"
+title = \"Go\"
+"
+        );
+        Extension {
+            manifest: vireo_extensions::Manifest::parse(&source, Path::new("extension.toml"))
+                .expect("manifest"),
+            dir: PathBuf::new(),
+            snippets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_script_runs_only_what_it_is_given() {
+        let list = [
+            loaded("acme.bare", ""),
+            loaded("acme.busy", "permissions = [\"process\", \"files:write\"]"),
+        ];
+        let palette: Vec<(String, String)> = list
+            .iter()
+            .map(|e| (e.manifest.name.clone(), format!("{}.go", e.manifest.id)))
+            .collect();
+        let run = |who: &str, name: &str, own_only: bool| {
+            runnable_among(&list, &palette, (who, name), own_only)
+        };
+        let message = |who: &str, name: &str| run(who, name, false).err().unwrap_or_default();
+
+        assert!(matches!(
+            run("acme.bare", "acme.busy.go", false),
+            Ok(Runnable::Extension(id)) if id == "acme.busy.go"
+        ));
+        assert!(matches!(
+            run("acme.bare", "vireo.view.toggle-sidebar", false),
+            Ok(Runnable::Builtin(_))
+        ));
+        assert!(matches!(
+            run("acme.bare", "View: Toggle Sidebar", false),
+            Ok(Runnable::Builtin(_))
+        ));
+        // What starts programs or writes files needs the permission to.
+        for id in ["vireo.tasks.run", "vireo.git.push", "vireo.file.save-all"] {
+            assert!(message("acme.bare", id).contains("permission"), "{id}");
+            assert!(matches!(
+                run("acme.busy", id, false),
+                Ok(Runnable::Builtin(_))
+            ));
+        }
+        // The rest of the palette is not theirs, whatever it is called.
+        for name in ["Workspace: Trust This Folder", "workspace.trust", ""] {
+            assert!(
+                message("acme.busy", name).contains("no command called"),
+                "{name}"
+            );
+        }
+        // The text of a link or a lens is not written by the extension that owns the command.
+        assert!(run("acme.bare", "acme.busy.go", true).is_err());
+        assert!(matches!(
+            run("acme.bare", "acme.bare.go", true),
+            Ok(Runnable::Extension(_))
+        ));
     }
 
     fn update(view: &str, handled: u64) -> Request {
