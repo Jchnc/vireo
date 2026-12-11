@@ -320,11 +320,15 @@ fn parse_listing(listing: &[u8]) -> Vec<Entry> {
 /// filter, and a driver process, to compare a file with the index, so reading the status would
 /// start whatever the configuration names. The filters of the user's own configuration stay, and
 /// with them what the user relies on, such as a repository that stores large files elsewhere.
+///
+/// The configuration read is the repository's own, and it can point the work tree at a folder the
+/// user has trusted, so the repository counts as restricted when its folder is, whatever its work
+/// tree is.
 pub(crate) fn without_local_filters(
     repo: &gix::Repository,
     folder: &Path,
 ) -> Result<Option<gix::Repository>, GitError> {
-    if !is_restricted(folder) {
+    if !is_restricted(folder) && !is_restricted(repo.common_dir()) {
         return Ok(None);
     }
     let mut copy = repo.clone();
@@ -388,6 +392,7 @@ fn config_entries(folder: &Path) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Repository;
     use crate::sandbox::Sandbox;
 
     fn entry(local: bool, key: &str, value: &str) -> Entry {
@@ -804,6 +809,41 @@ touch hook-ran
         assert!(!sb.at("ext-ran").exists(), "the command ran");
         let _ = sb.repo().fetch();
         assert!(sb.at("ext-ran").exists(), "the command is a working one");
+    }
+
+    #[test]
+    fn a_work_tree_the_repository_points_at_does_not_make_it_trusted() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sb) = with_changed_file_and_filter() else {
+            return;
+        };
+        let trusted = tempfile::tempdir().expect("temp dir");
+        let work = trusted.path().join("tree");
+        std::fs::create_dir_all(&work).expect("work tree");
+        std::fs::write(work.join("a.txt"), "b\n").expect("file");
+        sb.write(
+            ".git/info/attributes",
+            "*.txt filter=mark
+",
+        );
+        sb.git(&["config", "core.worktree", &work.to_string_lossy()]);
+        let repo = Repository::discover(&sb.at("."))
+            .expect("discover")
+            .expect("repository");
+        assert_eq!(
+            repo.workdir(),
+            work,
+            "the repository's work tree is where it says"
+        );
+        let root = trusted.path().to_path_buf();
+        restrict_where(move |asked| !asked.starts_with(&root));
+        let status = repo.status();
+        restrict_where(|_| false);
+        status.expect("status");
+        for marker in ["filter-ran", "smudge-ran"] {
+            assert!(!work.join(marker).exists(), "{marker} ran in the work tree");
+            assert!(!sb.at(marker).exists(), "{marker} ran in the folder opened");
+        }
     }
 
     #[test]
