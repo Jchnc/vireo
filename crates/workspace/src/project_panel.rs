@@ -67,7 +67,7 @@ use crate::view_state::bounded_open;
 use self::expand::{Opened, present_dirs};
 pub(crate) use self::names::rebase;
 use self::names::{
-    NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, relative_path,
+    NameProblem, Rules, check_name, differs_only_by_case, duplicate_name, printable, relative_path,
     rename_selection, target_dir, top_level,
 };
 use self::paste::{Clipboard, Landing, Mode, Resolution, Source};
@@ -2561,7 +2561,7 @@ fn copy_menu(panel: &WeakEntity<ProjectPanel>, path: &Path) -> MenuItem {
                 })
         };
         menu.item(item("Path", Lucide::Copy, |_, path| {
-            path.display().to_string()
+            printable(&path.display().to_string())
         }))
         .item(item(
             "Relative Path",
@@ -2569,7 +2569,7 @@ fn copy_menu(panel: &WeakEntity<ProjectPanel>, path: &Path) -> MenuItem {
             |this, path| relative_path(&this.root, path),
         ))
         .item(item("Name", Lucide::TextCursorInput, |_, path| {
-            file_name(path)
+            printable(&file_name(path))
         }))
     })
     .icon(Lucide::ClipboardCopy)

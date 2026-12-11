@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::names::{Rules, check_name, duplicate_name};
+use super::names::{Rules, check_name, duplicate_name, printable};
 
 /// What pasting does to the items it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +31,7 @@ impl Clipboard {
     pub(super) fn new(paths: Vec<PathBuf>, mode: Mode) -> Self {
         let text = paths
             .iter()
-            .map(|path| path.display().to_string())
+            .map(|path| printable(&path.display().to_string()))
             .collect::<Vec<_>>()
             .join("\n");
         Self { paths, mode, text }

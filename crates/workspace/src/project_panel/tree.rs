@@ -8,6 +8,8 @@ use std::path::Path;
 
 use vireo_project::{DirEntry, EntryKind, sort_entries};
 
+use super::names::printable;
+
 /// Folders that hold nothing worth showing, in the tree and in what the
 /// explorer opens on its own: version control data, installed packages and
 /// build output.
@@ -123,9 +125,9 @@ fn collect(
         };
         nodes.push(Node {
             label: if is_dir {
-                format!("{}/", entry.name)
+                format!("{}/", printable(&entry.name))
             } else {
-                entry.name
+                printable(&entry.name)
             },
             children,
             omitted,
