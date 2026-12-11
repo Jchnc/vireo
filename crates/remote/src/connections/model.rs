@@ -246,6 +246,13 @@ impl Connection {
         format!("{}@{}{port}", self.user, self.host)
     }
 
+    /// Whether `user` on `host` is the account this connection signs in to,
+    /// and not one of the jump hosts on the way. Only that account may be
+    /// given the connection's secrets.
+    pub fn is_reached_as(&self, user: &str, host: &str) -> bool {
+        self.user == user && self.host.eq_ignore_ascii_case(host)
+    }
+
     /// Whether `needle` is in what a filter looks at: the name, the address,
     /// the group and the notes, without regard to case.
     pub fn matches(&self, needle: &str) -> bool {

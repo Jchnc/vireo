@@ -19,6 +19,7 @@ Release notes on GitHub come from the section of the version in this file.
 - A link in a hover popup that points at a network share (`\\host\share`) is no longer followed unless the share is one of the folders of the window. On Windows, opening one offered your credentials to the host.
 - The formatters and language servers a project keeps (`node_modules`, `.venv`, `vendor/bin`) are looked for only up to the root of the project's git repository, no longer in every folder above it, so a program placed in a folder that other users of the machine can write to, such as `C:\node_modules`, is not run. In a restricted folder, `ruff`, `black` and `mago` of the project's `.venv` and `vendor/bin` are no longer run either: the ones on your `PATH` are used.
 - Formatting a crafted file no longer holds a formatter thread for minutes or grows to gigabytes: a Less statement with hundreds of thousands of parentheses, a JSON list with a very large `printWidth`, and Less nested a hundred deep are handled in proportion to their size, and a result far longer than its text is refused.
+- A connection's saved password, and the password typed in the Test button of the connection form, go only to the machine they are for. A jump host on the way no longer receives them and asks for its own password instead, which is never kept for the connection. Importing a file that replaces a saved connection and gives it other jump hosts can no longer hand the saved password to them either.
 
 ## [1.4.1] - 2026-12-09
 

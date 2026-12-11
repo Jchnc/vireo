@@ -626,7 +626,7 @@ impl Workspace {
                 let quiet: Arc<dyn Prompts> = Arc::new(Quiet);
                 let prompts = match &saved {
                     Some(connection) => {
-                        Arc::new(SavedAnswers::new(quiet, saved::vault(), &connection.id))
+                        Arc::new(SavedAnswers::new(quiet, saved::vault(), connection))
                             as Arc<dyn Prompts>
                     }
                     None => quiet,

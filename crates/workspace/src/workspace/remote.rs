@@ -402,7 +402,7 @@ impl Workspace {
             Arc::new(SavedAnswers::new(
                 Arc::clone(&window_prompts),
                 connections::vault(),
-                &connection.id,
+                connection,
             ))
         });
         let prompts: Arc<dyn Prompts> = match &saved_answers {
