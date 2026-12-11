@@ -127,12 +127,35 @@ fn add_segs(builder: &mut PathBuilder, segs: &[Seg], scale: f32) {
     }
 }
 
+/// The most dashes a path is cut into. A longer path is drawn whole: it is the length of the
+/// path, not what is in the window, that the dashes are cut for, and a path of a length that came
+/// from a file would take more than the editor has to give.
+const MOST_DASHES: f32 = 20_000.0;
+
+/// How many dashes of `pattern` canvas units, an on and an off, `segs` is cut into, by the
+/// lengths of the lines between its points.
+fn dashes_in(segs: &[Seg], pattern: f32) -> f32 {
+    let mut last = [0.0, 0.0];
+    let mut length = 0.0_f32;
+    for seg in segs {
+        let to = match *seg {
+            Seg::Move(p) | Seg::Line(p) | Seg::Cubic(_, _, p) => p,
+            Seg::Close => continue,
+        };
+        if !matches!(seg, Seg::Move(_)) {
+            length += (to[0] - last[0]).hypot(to[1] - last[1]);
+        }
+        last = to;
+    }
+    length / pattern
+}
+
 fn stroked(segs: &[Seg], width: f32, dash: Option<[f32; 2]>, scale: f32) -> Option<Path<Pixels>> {
     if segs.is_empty() {
         return None;
     }
     let mut builder = PathBuilder::stroke(px((width * scale).max(0.5)));
-    if let Some([on, off]) = dash {
+    if let Some([on, off]) = dash.filter(|[on, off]| dashes_in(segs, on + off) <= MOST_DASHES) {
         builder = builder.dash_array(&[px(on * scale), px(off * scale)]);
     }
     add_segs(&mut builder, segs, scale);
@@ -520,4 +543,17 @@ fn paint_element(
         &pass.theme,
         pass.font.as_deref(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_counted_in_dashes_by_the_lengths_between_its_points() {
+        let line = [Seg::Move([0.0, 0.0]), Seg::Line([300.0, 400.0]), Seg::Close];
+        assert!((dashes_in(&line, 10.0) - 50.0).abs() < 1e-3);
+        let far = [Seg::Move([-1.0e30, 0.0]), Seg::Line([1.0e30, 0.0])];
+        assert!(dashes_in(&far, 12.0) > MOST_DASHES);
+    }
 }

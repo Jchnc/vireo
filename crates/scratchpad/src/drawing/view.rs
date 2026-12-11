@@ -29,6 +29,20 @@ impl Default for View {
 }
 
 impl View {
+    /// The view with a zoom that is a number within the limits and an origin that is not past
+    /// the limit of the canvas, as a file read from outside can have neither.
+    #[must_use]
+    pub fn bounded(self) -> Self {
+        let zoom = if self.zoom.is_finite() {
+            self.zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            Self::default().zoom
+        };
+        let mut origin = self.origin;
+        super::shape::bounded_point(&mut origin);
+        Self { origin, zoom }
+    }
+
     /// Where a canvas point is in the window.
     pub fn to_screen(&self, p: Pt) -> Pt {
         [

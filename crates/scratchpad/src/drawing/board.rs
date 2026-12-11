@@ -166,11 +166,14 @@ impl Board {
     /// Reads a drawing from the text of its file.
     pub fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
         let mut saved: Saved = serde_json::from_slice(bytes)?;
-        // Files from before elements were kept by a name of their own have the name they had.
+        saved.view = saved.view.bounded();
         for slot in &mut saved.elements {
-            if slot.key == 0 {
-                Arc::make_mut(slot).key = slot.id;
+            let mut element = Element::clone(slot).bounded();
+            // Files from before elements were kept by a name of their own have the name they had.
+            if element.key == 0 {
+                element.key = element.id;
             }
+            *slot = Arc::new(element);
         }
         if saved.version < 2 {
             // Pictures were always drawn first. Putting them first makes the drawing look as it did.
@@ -649,7 +652,7 @@ impl Board {
         let mut inserted = Vec::new();
         for source in sources {
             let id = renamed[&source.key];
-            let mut copy = source.moved(delta, id);
+            let mut copy = source.moved(delta, id).bounded();
             copy.key = id;
             copy.start_bind = copy.start_bind.and_then(|key| renamed.get(&key).copied());
             copy.end_bind = copy.end_bind.and_then(|key| renamed.get(&key).copied());
@@ -798,11 +801,22 @@ impl Board {
     }
 }
 
+/// The most elbow arrows that are tied to shapes which are routed again at once. Each one looks
+/// through the whole drawing for what is in its way, so in a drawing of tens of thousands the work
+/// would keep the editor busy for minutes: the arrows past this keep the route they were saved
+/// with.
+const MOST_ROUTED: usize = 500;
+
 /// Works out the routes of the elbow arrows among `elements` that are tied to shapes again.
 fn reroute(elements: &mut [Arc<Element>]) {
     let stack = elements.to_vec();
+    let mut routed_arrows = 0;
     for slot in elements {
         if slot.route == Route::Elbow && (slot.start_bind.is_some() || slot.end_bind.is_some()) {
+            if routed_arrows == MOST_ROUTED {
+                break;
+            }
+            routed_arrows += 1;
             let routed = follow_among(slot, &stack);
             if routed != **slot {
                 *slot = Arc::new(routed);
@@ -912,6 +926,7 @@ fn group(mut steps: Vec<Edit>) -> Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::shape::LIMIT;
     use crate::drawing::style::{Fill, Ink};
 
     fn style() -> Style {
@@ -1508,5 +1523,47 @@ mod tests {
         let mut board = Board::new("a");
         board.set_title("  Plan  ");
         assert_eq!(board.title(), "Plan");
+    }
+
+    #[test]
+    fn a_file_with_absurd_numbers_is_read_with_numbers_that_can_be_drawn() {
+        let text = br#"{"version":2,"grid":true,"view":{"origin":[1e30,-1e30],"zoom":-4.0},
+            "elements":[{"id":1,"shape":{"type":"rect","min":[-1e30,0.0],"max":[1e30,1e30]},
+            "opacity":50.0,"width":-3.0,"angle":1e30,"sketchy":true,"fill":"hatch"}]}"#;
+        let board = Board::parse(text).expect("reads");
+        let view = board.view();
+        assert!(
+            view.zoom >= crate::drawing::view::MIN_ZOOM
+                && view.zoom <= crate::drawing::view::MAX_ZOOM
+        );
+        assert!(view.origin.iter().all(|c| c.abs() <= LIMIT));
+        let Shape::Rect { min, max } = board.elements()[0].shape else {
+            panic!("a rectangle")
+        };
+        assert!([min, max].iter().flatten().all(|c| c.abs() <= LIMIT));
+        let element = &board.elements()[0];
+        assert!((0.0..=1.0).contains(&element.opacity));
+        assert!(element.width >= 0.0);
+        assert!(element.angle.abs() <= 1.0e4);
+        // Making what is drawn of it ends.
+        let _ = element.parts();
+    }
+
+    #[test]
+    fn copies_of_elements_are_kept_to_the_limits_too() {
+        let mut board = Board::new("d");
+        let key = rect(&mut board, 0.0);
+        let source = board.elements()[0].clone();
+        assert_eq!(source.key, key);
+        let inserted = board.insert_copies([&*source], [1.0e30, 0.0]);
+        let copy = board
+            .elements()
+            .iter()
+            .find(|element| element.key == inserted[0])
+            .expect("inserted");
+        let Shape::Rect { min, max } = copy.shape else {
+            panic!("a rectangle")
+        };
+        assert!([min, max].iter().flatten().all(|c| c.abs() <= LIMIT));
     }
 }
