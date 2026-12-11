@@ -121,10 +121,11 @@ fn ran(root: &Path) -> Vec<String> {
 
 /// How rust-analyzer is started for `root` when the folder is not trusted.
 fn plan_for(root: &Path, config: &ServerConfig) -> Plan {
-    let read = |name: &str| fs::read_to_string(root.join(name)).ok();
+    let read = |name: &str| safe::Found::read(&root.join(name));
     let exists = |path: &Path| path.exists();
     let toolchain = || Toolchain::Unmanaged;
     let folders = || vec!["src".to_owned()];
+    let named = |_: &str| Some(Vec::new());
     safe::plan(
         &config.name,
         &Surroundings {
@@ -133,6 +134,7 @@ fn plan_for(root: &Path, config: &ServerConfig) -> Plan {
             project: Some(&read),
             exists: &exists,
             folders: &folders,
+            named: &named,
             toolchain: &toolchain,
         },
     )

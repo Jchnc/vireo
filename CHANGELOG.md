@@ -10,6 +10,7 @@ Release notes on GitHub come from the section of the version in this file.
 
 - On Windows, a language server that starts through an npm `.cmd` launcher no longer runs a program such as `node.exe` kept in the folder it serves, so opening a file of a folder you have not trusted cannot start it.
 - PowerShell Editor Services is no longer looked for in `%ProgramData%`, where any user of the machine may create folders, and its logs and session file are kept in the `cache` folder of the Vireo configuration folder instead of the shared temporary folder. Set `editor.powershell_editor_services` to keep a copy in `%ProgramData%`.
+- In a restricted folder, the files that tell whether a language server would run the project's code are read as the servers read them: comments, escapes in the name of a key and `extends` in `pyrightconfig.json` and `.luarc.json`, the `analysis_options.yaml` files of packages inside the folder and the files they include, and a settings file that is not UTF-8 holds the server back instead of being taken for absent. rust-analyzer is held back for a project with a `rust-project.json`, and phpactor starts without the project's Composer autoloader and checkers.
 
 ## [1.4.1] - 2026-12-09
 

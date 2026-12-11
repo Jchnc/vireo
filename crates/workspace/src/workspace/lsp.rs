@@ -1826,7 +1826,7 @@ impl Workspace {
 /// from what the project holds.
 fn restricted_plan(config: &vireo_lsp::ServerConfig, root: &Path) -> SafePlan {
     let local = !vireo_remote::is_remote_path(root);
-    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+    let read = |name: &str| safe::Found::read(&root.join(name));
     let exists = |path: &Path| local && path.exists();
     let folders = || {
         std::fs::read_dir(root)
@@ -1837,6 +1837,7 @@ fn restricted_plan(config: &vireo_lsp::ServerConfig, root: &Path) -> SafePlan {
             .filter_map(|entry| entry.file_name().into_string().ok())
             .collect()
     };
+    let named = |name: &str| files_named(root, name);
     // The toolchain a host has chosen is not known from here either.
     let toolchain = || {
         if local {
@@ -1851,12 +1852,51 @@ fn restricted_plan(config: &vireo_lsp::ServerConfig, root: &Path) -> SafePlan {
             root,
             command: &config.command,
             // What a host's project holds is not known from here.
-            project: local.then_some(&read as &dyn Fn(&str) -> Option<String>),
+            project: local.then_some(&read as &safe::ProjectFile<'_>),
             exists: &exists,
             folders: &folders,
+            named: &named,
             toolchain: &toolchain,
         },
     )
+}
+
+/// The most folders looked through for the files of a name, past which a project is too big to
+/// be told.
+const MAX_FOLDERS_LOOKED_THROUGH: usize = 5000;
+
+/// The paths, from `root` and with `/` between their parts, of the files called `name` in the
+/// folders inside it, or `None` when there are more folders than are looked through. Links to
+/// folders are not followed, and neither are `.git` and `node_modules`.
+fn files_named(root: &Path, name: &str) -> Option<Vec<String>> {
+    let mut found = Vec::new();
+    let mut pending = vec![String::new()];
+    let mut looked = 0;
+    while let Some(folder) = pending.pop() {
+        looked += 1;
+        if looked > MAX_FOLDERS_LOOKED_THROUGH {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(root.join(&folder)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(entry_name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let path = format!("{folder}{entry_name}");
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    if !matches!(entry_name.as_str(), ".git" | "node_modules") {
+                        pending.push(format!("{path}/"));
+                    }
+                }
+                Ok(_) if entry_name == name && !folder.is_empty() => found.push(path),
+                _ => {}
+            }
+        }
+    }
+    Some(found)
 }
 
 /// Where `place` is as people read it: `src/main.rs:10:16`, from `root` when it is inside it.
@@ -2285,6 +2325,34 @@ mod remote_tests {
         assert_eq!(
             not_installed_message("box", &servers(&["mine"]), "Restart Language Servers"),
             "mine is not installed on box. Install one there, then run Restart Language Servers."
+        );
+    }
+}
+
+#[cfg(test)]
+mod restricted_tests {
+    use std::fs;
+
+    use super::files_named;
+
+    #[test]
+    fn the_files_of_a_name_are_found_in_the_folders_inside() {
+        let root = tempfile::tempdir().expect("folder");
+        for file in [
+            "analysis_options.yaml",
+            "packages/app/analysis_options.yaml",
+            "packages/app/lib/other.yaml",
+            "node_modules/x/analysis_options.yaml",
+            ".git/analysis_options.yaml",
+        ] {
+            let path = root.path().join(file);
+            fs::create_dir_all(path.parent().expect("parent")).expect("folders");
+            fs::write(path, "").expect("file");
+        }
+        // The file of the folder itself is not among them.
+        assert_eq!(
+            files_named(root.path(), "analysis_options.yaml"),
+            Some(vec!["packages/app/analysis_options.yaml".to_owned()])
         );
     }
 }
