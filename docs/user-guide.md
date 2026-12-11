@@ -426,7 +426,7 @@ Import offers a Vireo file, the hosts of `~/.ssh/config`, PuTTY's saved sessions
 
 **The status bar.** While a folder of a host is open, its connection's name leads the status bar with an icon in its color (amber and unplugged when the connection was lost); a click opens a menu to open another folder on the host, reconnect, disconnect and show the Remote view.
 
-Vireo checks the host against `~/.ssh/known_hosts` and asks before trusting a new one; it refuses to connect when a known host presents a different key. It signs in with the SSH agent, then your key files (asking for a passphrase when needed), then a password. Files are read and written over SFTP; saves go through a temporary file so a dropped connection never truncates a file.
+Vireo checks the host against `~/.ssh/known_hosts` and asks before trusting a new one; it refuses to connect when a known host presents a different key, also one of another type than the keys recorded for it (to accept a host that really changed its key, remove its line from `known_hosts`). It signs in with the SSH agent, then your key files (asking for a passphrase when needed), then a password. Files are read and written over SFTP; saves go through a temporary file so a dropped connection never truncates a file.
 
 Hosts behind a bastion work. `ProxyJump` chains (and the hosts they name in your config, with their own ports, users and keys) are followed one hop at a time, each hop checked against `known_hosts` and signed in to, and `ProxyCommand` is run for hosts that need one. In the host box, `user@host -J bastion` (or `-J first,second`) adds jump hosts to what you type, overriding the config. The picker shows which hosts are reached through others.
 

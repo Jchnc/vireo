@@ -598,6 +598,9 @@ enum Trust {
 fn trust_of(known_hosts: &Path, host: &str, port: u16, key: &PublicKey) -> Trust {
     match check_known_hosts_path(host, port, key, known_hosts) {
         Ok(true) => Trust::Known,
+        // A key of another type than those recorded is not a first connection: a host that
+        // is known presents a key it is known by, so this is a swap.
+        Ok(false) if has_recorded_keys(known_hosts, host, port) => Trust::Changed,
         Ok(false) => Trust::Unknown,
         Err(russh::keys::Error::KeyChanged { .. }) => Trust::Changed,
         Err(error) => {
@@ -605,6 +608,10 @@ fn trust_of(known_hosts: &Path, host: &str, port: u16, key: &PublicKey) -> Trust
             Trust::Unknown
         }
     }
+}
+
+fn has_recorded_keys(known_hosts: &Path, host: &str, port: u16) -> bool {
+    known_host_keys_path(host, port, known_hosts).is_ok_and(|keys| !keys.is_empty())
 }
 
 async fn verify_host_key(
