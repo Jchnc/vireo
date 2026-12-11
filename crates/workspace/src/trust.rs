@@ -289,6 +289,11 @@ fn entries_of(list: &[String]) -> Vec<Entry> {
 
 /// What `folder` is compared by: its parts joined with `/`, without a `.`, a `..` or a closing
 /// separator, and in lower case where the file system ignores case.
+///
+/// Only the ASCII letters of a folder of this machine's own disks are folded. A folder on a host
+/// or in WSL is on a file system that tells `App` from `app`, and names that Unicode folds
+/// together, such as a Kelvin sign and `k`, are two names on NTFS: a folder is never trusted
+/// for being spelled like another, and one whose case is spelled otherwise is asked about.
 fn key_of(folder: &Path) -> String {
     let mut key = String::new();
     let mut parts: Vec<String> = Vec::new();
@@ -309,11 +314,29 @@ fn key_of(folder: &Path) -> String {
     }
     key.push_str(&parts.join("/"));
     let key = key.trim_end_matches('/');
-    if cfg!(windows) {
-        key.to_lowercase()
+    if ignores_case(folder) {
+        key.to_ascii_lowercase()
     } else {
         key.to_owned()
     }
+}
+
+/// Whether the file system that holds `folder` ignores the case of names: the disks of Windows,
+/// but not a host, which is a Unix system whatever this machine is, nor a WSL distribution.
+fn ignores_case(folder: &Path) -> bool {
+    if !cfg!(windows) || vireo_remote::is_remote_path(folder) {
+        return false;
+    }
+    !matches!(
+        folder.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(
+                prefix.kind(),
+                std::path::Prefix::UNC(server, _) | std::path::Prefix::VerbatimUNC(server, _)
+                    if server.eq_ignore_ascii_case("wsl$")
+                        || server.eq_ignore_ascii_case("wsl.localhost")
+            )
+    )
 }
 
 /// Whether the folder `entry` is `path`, or holds it.
@@ -438,6 +461,43 @@ mod tests {
                 .standing(Path::new("\\\\vireo-ssh\\build\\home\\bob"))
                 .is_trusted()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_of_a_host_or_of_wsl_is_not_told_from_another_by_case_alone() {
+        let trust = Trust::new(
+            true,
+            &[
+                r"\\vireo-ssh\build\home\ada\app".to_owned(),
+                r"\\wsl$\Ubuntu\home\ada\app".to_owned(),
+            ],
+        );
+        let trusted = |path: &str| trust.standing(Path::new(path)).is_trusted();
+        assert!(trusted(r"\\vireo-ssh\build\home\ada\app\src"));
+        assert!(!trusted(r"\\vireo-ssh\build\home\ada\App"));
+        assert!(trusted(r"\\wsl$\Ubuntu\home\ada\app"));
+        assert!(!trusted(r"\\wsl$\Ubuntu\home\ada\APP"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_that_unicode_folds_to_another_is_not_that_folder() {
+        // The Kelvin sign, which `to_lowercase` makes a `k` and NTFS keeps as its own letter.
+        let trust = Trust::new(true, &[r"C:\work\kit".to_owned()]);
+        assert!(
+            !trust
+                .standing(Path::new("C:\\work\\\u{212a}it"))
+                .is_trusted()
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn case_tells_two_folders_apart_where_the_file_system_does() {
+        let trust = Trust::new(true, &list(&["work/app"]));
+        assert!(trust.standing(&at("work/app/src")).is_trusted());
+        assert!(!trust.standing(&at("work/App")).is_trusted());
     }
 
     #[test]
