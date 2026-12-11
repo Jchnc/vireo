@@ -9,14 +9,15 @@ use crate::cli::{is_object_id, run_checked};
 use crate::error::GitError;
 use crate::repository::Repository;
 
-/// Ends each commit in the log output, and is told apart from any text a message can hold.
-pub(crate) const RECORD: u8 = 0x1e;
+/// Ends each commit in the log output. A NUL is the one byte that git never prints from a message,
+/// where the other separators can be written into a subject to make a commit of its own.
+pub(crate) const RECORD: u8 = 0;
 const SEPARATOR: char = '\x1f';
 /// What a graph needs of a commit. Records end with [`RECORD`] so that one is known to be
 /// complete as soon as it has been read.
-pub(crate) const FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1e";
+pub(crate) const FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x00";
 /// [`FORMAT`] with the rest of the message, for a filter to look through.
-pub(crate) const FILTER_FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1f%b%x1e";
+pub(crate) const FILTER_FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1f%b%x00";
 
 /// `for-each-ref` fields: the object, what an annotated tag points at, and the reference.
 const REF_FORMAT: &str = "--format=%(objectname)%1f%(*objectname)%1f%(refname)";

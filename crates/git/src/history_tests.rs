@@ -166,3 +166,18 @@ fn line_endings_are_normalised_and_binary_is_refused() {
     );
     assert_eq!(repo.revision_text("HEAD", "b.bin").expect("binary"), None);
 }
+
+#[test]
+fn a_subject_that_imitates_a_record_makes_no_commit_of_its_own() {
+    let Some(sb) = Sandbox::new(true) else { return };
+    sb.commit_as(&[("a.txt", "a\n")], "Base");
+    let fake = "f".repeat(40);
+    let subject = format!("Real\u{1e}{fake}\u{1f}fffffff\u{1f}Eve\u{1f}now\u{1f}Forged");
+    sb.commit_as(&[("a.txt", "b\n")], &subject);
+    let commits = sb
+        .repo()
+        .file_history(&sb.at("a.txt"), 10)
+        .expect("history");
+    assert_eq!(commits.len(), 2);
+    assert!(commits.iter().all(|commit| commit.id != fake));
+}

@@ -12,10 +12,11 @@ use crate::cli::{Output, command_error, is_object_id, run, run_checked, run_inte
 use crate::error::GitError;
 use crate::repository::Repository;
 
-/// Starts each stash in the list output, and is told apart from any text a message can hold.
-const RECORD: char = '\x1e';
+/// Starts each stash in the list output. A NUL is the one byte that git never prints from a
+/// message, where the other separators can be written into one to make a stash of its own.
+const RECORD: char = '\0';
 const SEPARATOR: char = '\x1f';
-const FORMAT: &str = "--format=%x1e%H%x1f%gs%x1f%cr";
+const FORMAT: &str = "--format=%x00%H%x1f%gs%x1f%cr";
 
 /// What `git stash` writes for the branch of a detached `HEAD`.
 const NO_BRANCH: &str = "(no branch)";
@@ -393,10 +394,10 @@ mod tests {
 
     /// Real `git stash list` output: a message, an automatic one, a detached `HEAD`, and a stash
     /// made by `git stash store`.
-    const FIXTURE: &str = "\u{1e}1111111111111111111111111111111111111111\u{1f}On feature/x: try the new parser\u{1f}2 hours ago\n\
-\u{1e}2222222222222222222222222222222222222222\u{1f}WIP on main: 3e1f6a0 Tidy the greeting\u{1f}3 days ago\n\
-\u{1e}3333333333333333333333333333333333333333\u{1f}WIP on (no branch): 9d8c7b6 Detached\u{1f}2 weeks ago\n\
-\u{1e}4444444444444444444444444444444444444444\u{1f}saved by a script\u{1f}1 year ago\n";
+    const FIXTURE: &str = "\u{0}1111111111111111111111111111111111111111\u{1f}On feature/x: try the new parser\u{1f}2 hours ago\n\
+\u{0}2222222222222222222222222222222222222222\u{1f}WIP on main: 3e1f6a0 Tidy the greeting\u{1f}3 days ago\n\
+\u{0}3333333333333333333333333333333333333333\u{1f}WIP on (no branch): 9d8c7b6 Detached\u{1f}2 weeks ago\n\
+\u{0}4444444444444444444444444444444444444444\u{1f}saved by a script\u{1f}1 year ago\n";
 
     #[test]
     fn the_list_reads_messages_branches_and_ages() {
@@ -437,7 +438,7 @@ mod tests {
     #[test]
     fn a_record_whose_id_is_not_an_object_id_is_not_a_stash_but_keeps_its_place() {
         let text = format!(
-            "\u{1e}--output=/tmp/x\u{1f}On main: forged\u{1f}now\n\u{1e}{}\u{1f}On main: real\u{1f}now\n",
+            "\u{0}--output=/tmp/x\u{1f}On main: forged\u{1f}now\n\u{0}{}\u{1f}On main: real\u{1f}now\n",
             "5".repeat(40)
         );
         let stashes = parse_stashes(&text);
