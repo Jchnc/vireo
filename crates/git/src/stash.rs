@@ -4,7 +4,7 @@
 //! position changes whenever a stash is made or dropped, possibly by another program.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use crate::branch::check_branch_name;
 use crate::changes::{Change, FileChange};
@@ -230,8 +230,9 @@ impl Repository {
             .stdout
             .split(|byte| *byte == 0)
             .filter(|name| !name.is_empty())
-            .map(|name| Change {
-                path: self.workdir().join(String::from_utf8_lossy(name).as_ref()),
+            .filter_map(|name| inside(self.workdir(), &String::from_utf8_lossy(name)))
+            .map(|path| Change {
+                path,
                 kind: FileChange::Untracked,
             })
             .collect())
@@ -348,8 +349,21 @@ fn split_subject(subject: &str) -> (Option<String>, String) {
     (branch, message.to_owned())
 }
 
+/// `name`, a path that git printed, under `workdir`; `None` when it would lead anywhere else.
+/// The names are those of a commit's tree, which its author chooses: joining one that is absolute,
+/// that holds `..` or that starts with a drive or a network share would leave the working tree,
+/// and Windows connects to the share to open it.
+pub(crate) fn inside(workdir: &Path, name: &str) -> Option<PathBuf> {
+    let relative = Path::new(name);
+    relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| workdir.join(relative))
+}
+
 /// Parses `git diff --name-status -z`: a status, then one path, or two for a rename or a copy.
-pub(crate) fn parse_name_status(workdir: &std::path::Path, bytes: &[u8]) -> Vec<Change> {
+/// An entry whose path does not lie under `workdir` is left out.
+pub(crate) fn parse_name_status(workdir: &Path, bytes: &[u8]) -> Vec<Change> {
     let mut parts = bytes
         .split(|byte| *byte == 0)
         .map(|part| String::from_utf8_lossy(part).into_owned());
@@ -365,25 +379,23 @@ pub(crate) fn parse_name_status(workdir: &std::path::Path, bytes: &[u8]) -> Vec<
             'T' => FileChange::TypeChange,
             'R' | 'C' => {
                 let Some(new) = parts.next() else { break };
-                let change = Change {
-                    path: workdir.join(&new),
-                    kind: if letter == 'R' {
-                        FileChange::Renamed {
-                            from: workdir.join(&first),
-                        }
-                    } else {
-                        FileChange::Added
-                    },
-                };
-                files.push(change);
+                if let (Some(path), Some(from)) = (inside(workdir, &new), inside(workdir, &first)) {
+                    files.push(Change {
+                        path,
+                        kind: if letter == 'R' {
+                            FileChange::Renamed { from }
+                        } else {
+                            FileChange::Added
+                        },
+                    });
+                }
                 continue;
             }
             _ => FileChange::Modified,
         };
-        files.push(Change {
-            path: workdir.join(&first),
-            kind,
-        });
+        if let Some(path) = inside(workdir, &first) {
+            files.push(Change { path, kind });
+        }
     }
     files
 }
@@ -448,8 +460,23 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_leaves_the_working_tree_is_left_out() {
+        let root = Path::new("root");
+        let mut bytes = b"M\0ok.txt\0A\0../outside.txt\0A\0/etc/passwd\0D\0a/../../b\0".to_vec();
+        bytes.extend_from_slice(
+            b"R100\0ok.txt\0../moved.txt\0R100\0../old.txt\0new.txt\0M\0fine/too.txt\0",
+        );
+        if cfg!(windows) {
+            bytes.extend_from_slice(b"A\0\\\\host\\share\\x\0A\0C:\\x\0");
+        }
+        let files = parse_name_status(root, &bytes);
+        let paths: Vec<_> = files.iter().map(|change| change.path.clone()).collect();
+        assert_eq!(paths, [root.join("ok.txt"), root.join("fine/too.txt")]);
+    }
+
+    #[test]
     fn name_status_output_becomes_changes() {
-        let root = std::path::Path::new("root");
+        let root = Path::new("root");
         let bytes = b"M\0a.txt\0A\0dir/new.txt\0D\0gone.txt\0R096\0old.txt\0moved.txt\0T\0link\0";
         let files = parse_name_status(root, bytes);
         let summary: Vec<_> = files
