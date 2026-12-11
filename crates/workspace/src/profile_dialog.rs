@@ -24,8 +24,10 @@ use vireo_ui::surface;
 use vireo_ui::zoom::zoomed;
 
 use crate::profile::{
-    Diff, ExtensionRef, Kind as Change, Mode, Profile, Section, SectionDiff, diff as profile_diff,
+    Diff, ExtensionRef, Item, Kind as Change, Mode, Profile, Section, SectionDiff,
+    diff as profile_diff,
 };
+use crate::settings::catalogue::{Scope, scope_of};
 
 /// Width of the card.
 const WIDTH: f32 = 660.0;
@@ -39,8 +41,16 @@ const BODY_MAX_HEIGHT: f32 = 440.0;
 /// What the card takes besides its body: the heading, the buttons and the room above and below.
 const CHROME_HEIGHT: f32 = 230.0;
 
-/// Differences listed before the rest is counted.
+/// Differences listed before the rest is counted. The settings that run a program are not among
+/// them: those are always all listed.
 const ITEMS_SHOWN: usize = 150;
+
+/// Whether `item` sets something that makes Vireo run a program, such as the shell of the
+/// terminal. A profile that sets one is a command, so it is shown whole and first, however many
+/// other differences it has.
+fn runs_a_program(item: &Item) -> bool {
+    scope_of(&item.label) == Scope::Restricted
+}
 
 /// What the dialog is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,16 +437,41 @@ impl Body {
             .into_any_element()
     }
 
+    /// The settings that make Vireo run a program, which come before every other difference.
+    fn programs(programs: &[&Item], theme: &Theme) -> AnyElement {
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(zoomed(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.warning)
+                    .child("Programs this profile makes Vireo run"),
+            )
+            .children(programs.iter().map(|item| change_row(item, theme)))
+            .into_any_element()
+    }
+
     /// What the chosen parts would change, grouped by part.
     fn preview(diff: &Diff, theme: &Theme) -> AnyElement {
         let [added, changed, removed] = diff.totals();
+        let programs: Vec<&Item> = diff
+            .sections
+            .iter()
+            .flat_map(|section| &section.groups)
+            .flat_map(|group| &group.items)
+            .filter(|item| runs_a_program(item))
+            .collect();
         let mut shown = 0;
         let mut body = v_flex().gap_3();
+        if !programs.is_empty() {
+            body = body.child(Self::programs(&programs, theme));
+        }
         for section in &diff.sections {
             let mut group_list = v_flex().gap_2();
             for group in &section.groups {
                 let mut rows = v_flex();
-                for item in &group.items {
+                for item in group.items.iter().filter(|item| !runs_a_program(item)) {
                     if shown >= ITEMS_SHOWN {
                         break;
                     }
@@ -505,13 +540,13 @@ impl Body {
                     .border_color(theme.border)
                     .bg(theme.foreground.opacity(0.03))
                     .child(body)
-                    .when(total > shown, |el| {
+                    .when(total > shown + programs.len(), |el| {
                         el.child(
                             div()
                                 .pt_2()
                                 .text_size(zoomed(12.0))
                                 .text_color(theme.muted_foreground)
-                                .child(format!("and {} more", total - shown)),
+                                .child(format!("and {} more", total - shown - programs.len())),
                         )
                     }),
             )
@@ -626,7 +661,7 @@ impl Body {
 }
 
 /// One difference: how it changes, what it is and its values.
-fn change_row(item: &crate::profile::Item, theme: &Theme) -> impl IntoElement {
+fn change_row(item: &Item, theme: &Theme) -> impl IntoElement {
     let (mark, tone) = match item.kind {
         Change::Added => ("+", theme.success),
         Change::Changed => ("~", theme.warning),
@@ -661,10 +696,10 @@ fn change_row(item: &crate::profile::Item, theme: &Theme) -> impl IntoElement {
                 .child(item.label.clone()),
         )
         .children(values.map(|values| {
+            // Wrapped rather than cut: a value is only reviewed when all of it can be read.
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .font_family(theme.mono_font_family.clone())
                 .text_size(zoomed(11.5))
                 .text_color(theme.muted_foreground)
@@ -679,5 +714,28 @@ impl Render for Body {
             .child(self.header(cx))
             .child(self.body(window, cx))
             .child(self.footer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(label: &str) -> Item {
+        Item {
+            kind: Change::Added,
+            label: label.to_owned(),
+            before: None,
+            after: Some("\"x\"".to_owned()),
+        }
+    }
+
+    #[test]
+    fn the_settings_that_run_a_program_are_told_apart() {
+        assert!(runs_a_program(&item("terminal.shell")));
+        assert!(runs_a_program(&item("terminal.shell_args")));
+        assert!(runs_a_program(&item("format.prefer_project_tool")));
+        assert!(!runs_a_program(&item("editor.tab_size")));
+        assert!(!runs_a_program(&item("aaa.unknown")));
     }
 }
