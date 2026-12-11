@@ -36,10 +36,10 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
-    pub(crate) fn new(tracker: Arc<Mutex<Tracker>>) -> Arc<Mutex<Self>> {
+    pub(crate) fn new(tracker: Arc<Mutex<Tracker>>, nonce: Option<String>) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             parser: Box::default(),
-            tap: Tap::new(tracker),
+            tap: Tap::new(tracker, nonce),
         }))
     }
 }

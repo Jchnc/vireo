@@ -8,6 +8,7 @@
 //! clash, is left as it is.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,9 @@ const ZSH_ENV: &str = include_str!("integration/zshenv.zsh");
 const ZSH_PROFILE: &str = include_str!("integration/zprofile.zsh");
 const ZSH_RC: &str = include_str!("integration/zshrc.zsh");
 const FISH: &str = include_str!("integration/fish.fish");
+
+/// The variable that gives a shell the nonce of its marks.
+const NONCE_VAR: &str = "VIREO_MARK_NONCE";
 
 /// The shells that have a script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,13 +89,15 @@ fn clashes(dialect: Dialect, args: &[String]) -> bool {
 
 /// The arguments and environment that make the shell `dialect` print the marks, given the
 /// `args` it would be started with, or `None` when it cannot be done. `home` is where the
-/// scripts that the shell reads from a file are kept.
+/// scripts that the shell reads from a file are kept, and `nonce` what the scripts end the marks that
+/// carry text with (see [`marks`](crate::marks)).
 pub(crate) fn prepare(
     dialect: Dialect,
     args: &[String],
     prompt: PromptStyle,
     home: &Path,
     user_zdotdir: Option<OsString>,
+    nonce: &str,
 ) -> Option<Setup> {
     if clashes(dialect, args) {
         return None;
@@ -99,6 +105,7 @@ pub(crate) fn prepare(
     let mut env = vec![
         ("VIREO_PROMPT".to_owned(), prompt.name().to_owned()),
         ("VIREO_SHELL_INTEGRATION".to_owned(), "1".to_owned()),
+        (NONCE_VAR.to_owned(), nonce.to_owned()),
     ];
     let mut args = args.to_vec();
     match dialect {
@@ -157,16 +164,28 @@ pub(crate) fn prepare(
     Some(Setup { args, env })
 }
 
-/// The folder the scripts are kept in, which a version of Vireo has to itself.
+/// The folder the scripts are kept in, which a version of Vireo has to itself. The shell runs what
+/// is there, so it is a folder of the person alone (see [`install`]).
 pub(crate) fn home() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "vireo-shell-integration-{}",
-        env!("CARGO_PKG_VERSION")
-    ))
+    vireo_platform::private::user_dir(concat!("shell-integration-", env!("CARGO_PKG_VERSION")))
 }
 
-/// Writes `files`, relative to `dir`, unless they are there already, and returns `dir`.
+/// A word that only the shell this terminal starts knows: it ends the marks that carry text, so
+/// that output of a program cannot pass for them.
+pub(crate) fn new_nonce() -> Option<String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    }))
+}
+
+/// Writes `files`, relative to `dir`, unless they are there already, and returns `dir`. A folder
+/// that is not the person's own is an error: another user of the machine could have made it first,
+/// and the shell would run what they put in it.
 fn install(dir: &Path, files: &[(&str, &str)]) -> io::Result<PathBuf> {
+    vireo_platform::private::make_private_dir(dir)?;
     for (name, text) in files {
         let path = dir.join(name);
         if fs::read_to_string(&path).is_ok_and(|found| found == *text) {
@@ -216,12 +235,14 @@ fn encoded_command(script: &str) -> String {
 mod tests {
     use super::*;
 
+    const NONCE: &str = "n0nce";
+
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|arg| (*arg).to_owned()).collect()
     }
 
     fn setup(dialect: Dialect, list: &[&str], dir: &Path) -> Setup {
-        prepare(dialect, &args(list), PromptStyle::Minimal, dir, None).expect("a setup")
+        prepare(dialect, &args(list), PromptStyle::Minimal, dir, None, NONCE).expect("a setup")
     }
 
     fn env_of<'a>(setup: &'a Setup, name: &str) -> Option<&'a str> {
@@ -312,6 +333,7 @@ mod tests {
             PromptStyle::Shell,
             dir.path(),
             Some(OsString::from("/home/dev/.config/zsh")),
+            NONCE,
         )
         .expect("a setup");
 
@@ -372,7 +394,8 @@ mod tests {
                     &args(&list),
                     PromptStyle::Minimal,
                     dir.path(),
-                    None
+                    None,
+                    NONCE
                 ),
                 None,
                 "{dialect:?} {list:?}"
@@ -423,5 +446,64 @@ mod tests {
                 assert!(text.contains(mark), "{name} lacks {mark}");
             }
         }
+    }
+
+    #[test]
+    fn every_script_ends_the_marks_that_carry_text_with_the_nonce_and_keeps_it_from_programs() {
+        for (name, text) in [
+            ("powershell", POWERSHELL),
+            ("bash", BASH),
+            ("zsh", ZSH_RC),
+            ("fish", FISH),
+        ] {
+            assert!(
+                text.contains("nonce") || text.contains("Nonce"),
+                "{name} does not use the nonce"
+            );
+        }
+        // The shells that read the variable once forget it, so that what they start does not
+        // have it; zsh does that in the file it reads first.
+        for (name, text) in [
+            ("powershell", POWERSHELL),
+            ("bash", BASH),
+            ("zsh", ZSH_ENV),
+            ("fish", FISH),
+        ] {
+            assert!(text.contains(NONCE_VAR), "{name} does not read {NONCE_VAR}");
+        }
+    }
+
+    #[test]
+    fn the_shell_is_given_the_nonce_and_a_new_one_is_made_each_time() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let setup = setup(Dialect::Bash, &[], dir.path());
+        assert_eq!(env_of(&setup, NONCE_VAR), Some(NONCE));
+        let (first, second) = (new_nonce().expect("a nonce"), new_nonce().expect("a nonce"));
+        assert_ne!(first, second);
+        assert_eq!(first.len(), 32);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scripts_are_not_kept_in_a_link_planted_in_their_place() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).expect("folder");
+        let planted = dir.path().join("planted");
+        std::os::unix::fs::symlink(&elsewhere, &planted).expect("link");
+
+        assert!(install(&planted, &[("x.sh", "one")]).is_err());
+        assert_eq!(fs::read_dir(&elsewhere).expect("read dir").count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_of_scripts_is_for_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("scripts");
+        install(&folder, &[("x.sh", "one")]).expect("install");
+        let mode = fs::metadata(&folder).expect("folder").permissions().mode();
+        assert_eq!(mode & 0o077, 0);
     }
 }

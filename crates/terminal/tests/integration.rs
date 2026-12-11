@@ -271,14 +271,18 @@ fn powershell_prints_its_marks_with_the_exit_codes_and_the_folder() {
         let blocks = shell.run("Write-Output done", 7);
         assert_eq!(code_of(&blocks.items[7]), Some(0));
 
+        // The word that ends the marks is the shell's own, not the environment of what it runs.
+        let blocks = shell.run("Write-Output \"nonce=[$env:VIREO_MARK_NONCE]\"", 8);
+        assert_eq!(shell.output(&blocks.items[8]), "nonce=[]");
+
         // PowerShell 7 can make a program that fails an error of its own, which still has the
         // code of the program.
-        let blocks = shell.run("$PSNativeCommandUseErrorActionPreference = $true", 8);
-        assert_eq!(code_of(&blocks.items[8]), Some(0));
-        let blocks = shell.run(EXIT_THREE, 9);
-        assert_eq!(code_of(&blocks.items[9]), Some(3));
-        let blocks = shell.run("Get-Item ./missing-file-zz", 10);
-        assert_eq!(code_of(&blocks.items[10]), Some(1));
+        let blocks = shell.run("$PSNativeCommandUseErrorActionPreference = $true", 9);
+        assert_eq!(code_of(&blocks.items[9]), Some(0));
+        let blocks = shell.run(EXIT_THREE, 10);
+        assert_eq!(code_of(&blocks.items[10]), Some(3));
+        let blocks = shell.run("Get-Item ./missing-file-zz", 11);
+        assert_eq!(code_of(&blocks.items[11]), Some(1));
 
         // The prompt of the minimal style is an arrow, which the terminal draws its folder above.
         let last = blocks.items.last().expect("a prompt");
@@ -323,6 +327,10 @@ fn check_posix_marks(shell: &Shell) {
     let blocks = shell.run("echo after", 3);
     assert_eq!(blocks.items[2].state, BlockState::Empty);
     assert_eq!(shell.output(&blocks.items[3]), "after");
+
+    // The word that ends the marks is the shell's own, not the environment of what it runs.
+    let blocks = shell.run("echo \"nonce=[${VIREO_MARK_NONCE-}]\"", 4);
+    assert_eq!(shell.output(&blocks.items[4]), "nonce=[]");
 }
 
 #[test]

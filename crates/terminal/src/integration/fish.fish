@@ -8,6 +8,11 @@ set -g __vireo_integrated 1
 set -g __vireo_ran
 set -g __vireo_cwd
 
+# The word the terminal gave this shell to end the marks that carry text with, so that output of a
+# program cannot pass for them. It is kept out of the environment of what the shell starts.
+set -g __vireo_nonce $VIREO_MARK_NONCE
+set -e VIREO_MARK_NONCE
+
 if functions -q fish_prompt
     functions -c fish_prompt __vireo_original_prompt
 else
@@ -28,7 +33,7 @@ end
 
 function __vireo_preexec --on-event fish_preexec
     set -g __vireo_ran 1
-    printf '\e]133;C\a\e]633;E;%s\a' (__vireo_escape "$argv[1]")
+    printf '\e]133;C\a\e]633;E;%s;%s\a' (__vireo_escape "$argv[1]") $__vireo_nonce
 end
 
 function fish_prompt
@@ -39,7 +44,7 @@ function fish_prompt
     end
     if test "$PWD" != "$__vireo_cwd"
         set -g __vireo_cwd $PWD
-        printf '\e]633;P;Cwd=%s\a' (__vireo_escape "$PWD")
+        printf '\e]633;P;Cwd=%s;%s\a' (__vireo_escape "$PWD") $__vireo_nonce
     end
     printf '\e]133;A\a'
     if test "$VIREO_PROMPT" = shell

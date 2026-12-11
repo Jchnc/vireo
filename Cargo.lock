@@ -11649,10 +11649,12 @@ name = "vireo-terminal"
 version = "1.4.1"
 dependencies = [
  "alacritty_terminal",
+ "getrandom 0.4.3",
  "regex",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "vireo-platform",
 ]
 
 [[package]]

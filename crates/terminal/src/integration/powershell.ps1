@@ -5,6 +5,11 @@
 if ($Global:__VireoIntegrated -or -not (Get-Module PSReadLine)) { return }
 $Global:__VireoIntegrated = $true
 
+# The word the terminal gave this shell to end the marks that carry text with, so that output of a
+# program cannot pass for them. It is kept out of the environment of what the shell starts.
+$Global:__VireoNonce = $env:VIREO_MARK_NONCE
+Remove-Item Env:VIREO_MARK_NONCE -ErrorAction SilentlyContinue
+
 $Global:__VireoMinimal = $env:VIREO_PROMPT -ne 'shell'
 $Global:__VireoOriginalPrompt = $function:prompt
 $Global:__VireoRunning = $false
@@ -56,7 +61,7 @@ function Global:prompt {
     $Global:__VireoLastError = $newest
 
     if ($PWD.Provider.Name -eq 'FileSystem') {
-        $text += __Vireo-Mark ('633;P;Cwd=' + (__Vireo-Escape $PWD.ProviderPath))
+        $text += __Vireo-Mark ('633;P;Cwd=' + (__Vireo-Escape $PWD.ProviderPath) + ';' + $Global:__VireoNonce)
     }
     $text += __Vireo-Mark '133;A'
     if ($Global:__VireoMinimal) {
@@ -77,7 +82,7 @@ function Global:PSConsoleHostReadLine {
     $line = & $Global:__VireoReadLine
     if (-not [string]::IsNullOrWhiteSpace($line)) {
         $Global:__VireoRunning = $true
-        [Console]::Write((__Vireo-Mark '133;C') + (__Vireo-Mark ('633;E;' + (__Vireo-Escape ([string]$line)))))
+        [Console]::Write((__Vireo-Mark '133;C') + (__Vireo-Mark ('633;E;' + (__Vireo-Escape ([string]$line)) + ';' + $Global:__VireoNonce)))
     }
     $line
 }

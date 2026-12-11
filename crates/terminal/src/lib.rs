@@ -33,5 +33,5 @@ pub use search::{SearchError, SearchMatch, SearchQuery, search};
 pub use snapshot::{
     CursorShape, Run, SelectionSpan, Snapshot, SnapshotCursor, SnapshotLine, TermColor,
 };
-pub use terminal::{SelectionKind, Terminal, ViewportPoint};
+pub use terminal::{HEADLESS_MARK_NONCE, SelectionKind, Terminal, ViewportPoint};
 pub use text::CellLine;

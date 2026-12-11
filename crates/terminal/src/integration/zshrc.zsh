@@ -39,7 +39,7 @@ __vireo_ran=
 __vireo_preexec() {
     __vireo_ran=1
     __vireo_escape "$1"
-    print -rn -- $'\e]133;C\a\e]633;E;'"$REPLY"$'\a'
+    print -rn -- $'\e]133;C\a\e]633;E;'"$REPLY;$__vireo_nonce"$'\a'
 }
 
 # Runs before each prompt is drawn: reports the command that ended and puts the marks in the prompt.
@@ -52,7 +52,7 @@ __vireo_precmd() {
     if [[ $PWD != $__vireo_cwd ]]; then
         __vireo_cwd=$PWD
         __vireo_escape "$PWD"
-        print -rn -- $'\e]633;P;Cwd='"$REPLY"$'\a'
+        print -rn -- $'\e]633;P;Cwd='"$REPLY;$__vireo_nonce"$'\a'
     fi
     if [[ $VIREO_PROMPT == shell ]]; then
         [[ $PS1 == *'133;A'* ]] || PS1=$'%{\e]133;A\a%}'"$PS1"$'%{\e]133;B\a%}'

@@ -2,6 +2,11 @@
 # show them as blocks. The shell is started with this file in place of its own startup files, so
 # they are read here first.
 
+# The word the terminal gave this shell to end the marks that carry text with, so that output of a
+# program cannot pass for them. It is kept out of the environment of what the shell starts.
+__vireo_nonce=$VIREO_MARK_NONCE
+unset VIREO_MARK_NONCE
+
 if [ -n "$VIREO_BASH_LOGIN" ]; then
     [ -r /etc/profile ] && . /etc/profile
     if [ -r ~/.bash_profile ]; then
@@ -57,14 +62,14 @@ __vireo_before() {
     if [[ $entry =~ ^[[:space:]]*([0-9]+)\*?[[:space:]]+(.*)$ ]] && [ "${BASH_REMATCH[1]}" != "$__vireo_history" ]; then
         __vireo_history=${BASH_REMATCH[1]}
         __vireo_escape "${BASH_REMATCH[2]}"
-        printf '\e]633;E;%s\a' "$REPLY"
+        printf '\e]633;E;%s;%s\a' "$REPLY" "$__vireo_nonce"
     fi
     # A prompt that no command ran at is not a command that ended, which the terminal knows.
     printf '\e]133;D;%s\a' "$status"
     if [ "$PWD" != "$__vireo_cwd" ]; then
         __vireo_cwd=$PWD
         __vireo_escape "$PWD"
-        printf '\e]633;P;Cwd=%s\a' "$REPLY"
+        printf '\e]633;P;Cwd=%s;%s\a' "$REPLY" "$__vireo_nonce"
     fi
     return "$status"
 }

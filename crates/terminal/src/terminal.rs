@@ -34,6 +34,10 @@ const INITIAL_CELL_HEIGHT: u16 = 16;
 const MIN_COLUMNS: u16 = 2;
 const MIN_ROWS: u16 = 1;
 const MAX_CELLS_PER_AXIS: u16 = 4096;
+
+/// The nonce a headless terminal reads the marks that carry text with, so that tests and previews
+/// can show the marks of a shell; a terminal with a shell makes one for each start.
+pub const HEADLESS_MARK_NONCE: &str = "headless";
 /// Most steps of the wheel handed to a program at once.
 const MAX_WHEEL_STEPS: u32 = 30;
 
@@ -239,7 +243,7 @@ impl Terminal {
             term,
             shared,
             backend: Backend::Headless {
-                stream: Stream::new(Arc::clone(&tracker)),
+                stream: Stream::new(Arc::clone(&tracker), Some(HEADLESS_MARK_NONCE.to_owned())),
             },
             scrollback,
             pulls_history: true,
@@ -272,7 +276,7 @@ impl Terminal {
         let feeder = Feeder {
             term: Arc::clone(&term),
             shared: Arc::clone(&shared),
-            stream: Stream::new(Arc::clone(&tracker)),
+            stream: Stream::new(Arc::clone(&tracker), None),
         };
         let terminal = Self {
             term,
@@ -772,7 +776,11 @@ fn start_shell(
         ("TERM".to_owned(), "xterm-256color".to_owned()),
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
     ]);
-    if let Some(setup) = integrate(options, &args) {
+    let nonce = integration::new_nonce();
+    if let Some(setup) = nonce
+        .as_deref()
+        .and_then(|nonce| integrate(options, &args, nonce))
+    {
         args = setup.args;
         env.extend(setup.env);
     }
@@ -789,14 +797,18 @@ fn start_shell(
     let pty = tty::new(&pty_options, window_size, 0).map_err(TerminalError::Spawn)?;
     let event_loop = EventLoop::new(term.clone(), Proxy(shared.clone()), pty, true, false)
         .map_err(TerminalError::EventLoop)?
-        .with_tap(Box::new(Tap::new(Arc::clone(tracker))));
+        .with_tap(Box::new(Tap::new(Arc::clone(tracker), nonce)));
     let sender = event_loop.channel();
     shared.set_sender(sender.clone());
     Ok((sender, event_loop.spawn()))
 }
 
 /// How the shell `options` start is made to mark its commands, if it is to be.
-fn integrate(options: &TerminalOptions, args: &[String]) -> Option<integration::Setup> {
+fn integrate(
+    options: &TerminalOptions,
+    args: &[String],
+    nonce: &str,
+) -> Option<integration::Setup> {
     let prompt = options.prompt.filter(|_| options.command.is_none())?;
     let dialect = integration::Dialect::of(&options::shell_program(options))?;
     integration::prepare(
@@ -805,6 +817,7 @@ fn integrate(options: &TerminalOptions, args: &[String]) -> Option<integration::
         prompt,
         &integration::home(),
         std::env::var_os("ZDOTDIR"),
+        nonce,
     )
 }
 
