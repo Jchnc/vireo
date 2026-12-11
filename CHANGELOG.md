@@ -8,6 +8,7 @@ Release notes on GitHub come from the section of the version in this file.
 
 ### Security
 - Updates are downloaded into a folder of your own, `~/.cache/vireo/update` on Linux, where they were put in the temporary folder that every user of the machine shares, and the helper that applies an update waits in a folder of your own too, so that another user cannot replace an update after it was checked. A downloaded update is checked against its digest and signature once more right before it is installed, an update that says it is larger than 1 GiB is refused, an `https` address that sends Vireo on to an insecure one is not followed, and the password of the update feed is no longer written in error messages.
+- A second launch of Vireo hands what it was asked to open only to a Vireo of the same user. On Windows it checks who runs the other end of the pipe before it sends the folders and addresses, and on Linux and macOS the socket is in the runtime folder of the session, or in a folder of your own when there is none, where it was in the temporary folder that everyone shares. What Vireo builds for Java and Kotlin programs, when there is no configuration folder, is kept in a folder of your own as well.
 
 ## [1.4.1] - 2026-12-09
 

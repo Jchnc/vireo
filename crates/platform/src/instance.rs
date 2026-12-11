@@ -275,13 +275,16 @@ where
 mod platform {
     use std::fs::{File, OpenOptions};
     use std::io;
+    use std::os::windows::fs::OpenOptionsExt as _;
     use std::sync::Arc;
     use std::sync::mpsc::Sender;
     use std::time::{Duration, Instant};
 
     use tokio::net::windows::named_pipe::ServerOptions;
+    use windows_sys::Win32::Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
 
     use super::{Endpoint, Request, answer};
+    use crate::pipe_peer;
 
     /// The error code of a pipe whose instances all have a client.
     const PIPE_BUSY: i32 = 231;
@@ -290,20 +293,32 @@ mod platform {
         format!(r"\\.\pipe\{}", endpoint.name())
     }
 
-    /// Opens the pipe, waiting for a free instance for at most `limit`.
+    /// Opens the pipe, waiting for a free instance for at most `limit`. Only a pipe that a process
+    /// of the same user serves is used: its name can be worked out by anyone, so another user of
+    /// the machine could have made it first, and would be told what the launch opens.
     pub(super) fn connect(endpoint: &Endpoint, limit: Duration) -> io::Result<File> {
         let started = Instant::now();
-        loop {
+        let pipe = loop {
             match OpenOptions::new()
                 .read(true)
                 .write(true)
+                // The server learns who connects, but cannot act as that user.
+                .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
                 .open(path(endpoint))
             {
                 Err(err) if err.raw_os_error() == Some(PIPE_BUSY) && started.elapsed() < limit => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                other => return other,
+                other => break other?,
             }
+        };
+        if pipe_peer::served_by_me(&pipe)? {
+            Ok(pipe)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the pipe is served by another user",
+            ))
         }
     }
 
@@ -357,7 +372,7 @@ mod platform {
     use std::io;
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::net::UnixStream;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::mpsc::Sender;
     use std::time::Duration;
@@ -366,16 +381,38 @@ mod platform {
 
     use super::{Endpoint, Request, answer};
 
-    fn path(endpoint: &Endpoint) -> PathBuf {
-        std::env::var_os("XDG_RUNTIME_DIR")
+    /// Whether only the person running this process can make or remove entries in `dir`.
+    fn is_private(dir: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(dir).is_ok_and(|meta| {
+            meta.is_dir()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.mode() & 0o022 == 0
+        })
+    }
+
+    /// The folder the socket is in. Another user must not be able to put a socket of their own
+    /// there, which would be told what each launch opens, so this is the runtime folder of the
+    /// session when that is the person's own, and a folder made for them otherwise, never the
+    /// temporary folder everyone shares.
+    fn folder() -> io::Result<PathBuf> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-            .unwrap_or_else(std::env::temp_dir)
-            .join(format!("{}.sock", endpoint.name()))
+            .filter(|dir| dir.is_absolute() && is_private(dir));
+        if let Some(runtime) = runtime {
+            return Ok(runtime);
+        }
+        let folder = crate::private::user_dir("instance");
+        crate::private::make_private_dir(&folder)?;
+        Ok(folder)
+    }
+
+    fn path(endpoint: &Endpoint) -> io::Result<PathBuf> {
+        Ok(folder()?.join(format!("{}.sock", endpoint.name())))
     }
 
     pub(super) fn connect(endpoint: &Endpoint, limit: Duration) -> io::Result<UnixStream> {
-        let stream = UnixStream::connect(path(endpoint))?;
+        let stream = UnixStream::connect(path(endpoint)?)?;
         stream.set_read_timeout(Some(limit))?;
         stream.set_write_timeout(Some(limit))?;
         Ok(stream)
@@ -386,7 +423,13 @@ mod platform {
         handler: Arc<dyn Fn(Request) + Send + Sync>,
         bound: Sender<io::Result<()>>,
     ) {
-        let path = path(endpoint);
+        let path = match path(endpoint) {
+            Ok(path) => path,
+            Err(err) => {
+                let _ = bound.send(Err(err));
+                return;
+            }
+        };
         // Nobody answered, so a file left here belongs to an instance that
         // did not get to clean up.
         let _ = std::fs::remove_file(&path);
@@ -414,7 +457,32 @@ mod platform {
     }
 
     pub(super) fn cleanup(endpoint: &Endpoint) {
-        let _ = std::fs::remove_file(path(endpoint));
+        if let Ok(path) = path(endpoint) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use super::is_private;
+
+        #[test]
+        fn only_a_folder_that_others_cannot_change_is_trusted() {
+            let root = tempfile::tempdir().expect("a folder");
+            let dir = root.path().join("runtime");
+            fs::create_dir(&dir).expect("a folder");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("a mode");
+            assert!(is_private(&dir));
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).expect("a mode");
+            assert!(!is_private(&dir));
+            assert!(!is_private(&dir.join("missing")));
+            let file = root.path().join("file");
+            fs::write(&file, "x").expect("a file");
+            assert!(!is_private(&file));
+        }
     }
 }
 

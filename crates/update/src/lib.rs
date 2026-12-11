@@ -26,7 +26,6 @@ pub mod feed;
 pub mod handoff;
 mod hex;
 pub mod install;
-mod private;
 pub mod signature;
 pub mod swap;
 #[cfg(any(test, feature = "testing"))]
@@ -46,7 +45,7 @@ pub const FEED_URL_VAR: &str = "VIREO_UPDATE_FEED_URL";
 /// cut short is continued. On Linux it is in the person's cache folder, not
 /// in the temporary folder that every user of the machine shares.
 pub fn download_dir() -> std::path::PathBuf {
-    private::user_dir("update")
+    vireo_platform::private::user_dir("update")
 }
 
 /// The version of this build, as text.

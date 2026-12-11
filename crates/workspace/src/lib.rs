@@ -103,7 +103,16 @@ pub fn run_jvm_adapter(args: &[std::ffi::OsString]) -> Option<i32> {
 /// is how a terminal task starts one that no build tool runs by itself; the code it exits with, or
 /// `None` for any other start.
 pub fn run_jvm_program(args: &[std::ffi::OsString]) -> Option<i32> {
-    vireo_jvm::launcher::run(args, &jvm_cache_dir())
+    if args.first()? != vireo_jvm::launcher::FLAG {
+        return None;
+    }
+    match jvm_cache_dir() {
+        Ok(cache) => vireo_jvm::launcher::run(args, &cache),
+        Err(error) => {
+            eprintln!("Cannot keep what is built for the program: {error}");
+            Some(1)
+        }
+    }
 }
 
 /// Runs `vireo ext ...`, the commands that create, check, package and publish extensions, when
@@ -142,10 +151,16 @@ pub fn run_update_cli(args: &[std::ffi::OsString]) -> Option<i32> {
 
 /// Where what is learned of a Java or Kotlin project and what is built without a build tool are
 /// kept.
-pub(crate) fn jvm_cache_dir() -> std::path::PathBuf {
-    vireo_platform::config_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("jvm")
+///
+/// What is kept there is run later, so without a configuration folder of the person it is a
+/// folder of their own and not one in the temporary folder that everyone shares.
+pub(crate) fn jvm_cache_dir() -> std::io::Result<std::path::PathBuf> {
+    if let Some(config) = vireo_platform::config_dir() {
+        return Ok(config.join("jvm"));
+    }
+    let folder = vireo_platform::private::user_dir("jvm");
+    vireo_platform::private::make_private_dir(&folder)?;
+    Ok(folder)
 }
 pub use perf_run::start_if_asked as run_perf_script;
 pub use windows::{open_requested, open_startup_windows, open_urls};

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use crate::error::{Context as _, Error, Result};
-use crate::{private, unpack};
+use crate::unpack;
 
 /// The argument that makes the program run the plan in the file after it,
 /// instead of opening a window.
@@ -534,7 +534,8 @@ pub fn clear_old_downloads(downloads: &Path, current: &semver::Version) {
 /// plan once this process has quit.
 pub fn spawn_helper(plan: &SwapPlan, current_exe: &Path) -> Result<()> {
     let dir = helper_dir();
-    private::make_private_dir(&dir)?;
+    vireo_platform::private::make_private_dir(&dir)
+        .context(|| format!("could not use {}", dir.display()))?;
     clear_helpers(&dir);
     let id = std::process::id();
     let helper = dir.join(format!("vireo-update-{id}{}", std::env::consts::EXE_SUFFIX));
@@ -565,7 +566,7 @@ pub fn spawn_helper(plan: &SwapPlan, current_exe: &Path) -> Result<()> {
 }
 
 fn helper_dir() -> PathBuf {
-    private::user_dir("update-helper")
+    vireo_platform::private::user_dir("update-helper")
 }
 
 fn clear_helpers(dir: &Path) {

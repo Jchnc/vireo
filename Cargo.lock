@@ -11698,6 +11698,7 @@ dependencies = [
  "tracing",
  "ureq",
  "url",
+ "vireo-platform",
  "vireo-update",
  "zip",
 ]

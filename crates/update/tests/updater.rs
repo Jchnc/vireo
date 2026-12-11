@@ -587,6 +587,6 @@ fn a_link_in_place_of_the_version_folder_is_refused() {
     fs::create_dir(&elsewhere).expect("a folder");
     std::os::unix::fs::symlink(&elsewhere, fixture.downloads().join("0.29.0")).expect("a link");
     let outcome = fetch(&fixture, &fixture.updater("0.28.0", true));
-    assert!(matches!(outcome, Err(Error::Unsupported(_))), "{outcome:?}");
+    assert!(matches!(outcome, Err(Error::Io { .. })), "{outcome:?}");
     assert_eq!(fs::read_dir(&elsewhere).expect("a folder").count(), 0);
 }

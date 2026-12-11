@@ -18,7 +18,6 @@ use crate::error::{Context as _, Error, Result};
 use crate::feed::{Asset, AssetKind, Channel, Feed, Target, Update, platform};
 use crate::handoff;
 use crate::install::{Flavor, bundle_of};
-use crate::private;
 use crate::signature::{PublicKey, Subject};
 use crate::swap::{self, Program, SwapPlan};
 
@@ -200,8 +199,10 @@ impl Updater {
         let file = folder.join(file_name(&url));
         // What is downloaded is run later; it is kept where only this user
         // can put a file.
-        private::make_private_dir(dir)?;
-        private::make_private_dir(&folder)?;
+        vireo_platform::private::make_private_dir(dir)
+            .context(|| format!("could not use {}", dir.display()))?;
+        vireo_platform::private::make_private_dir(&folder)
+            .context(|| format!("could not use {}", folder.display()))?;
         let downloaded = Downloaded {
             version: update.release.version.clone(),
             kind: asset.kind,
