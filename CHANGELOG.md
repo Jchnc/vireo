@@ -23,6 +23,7 @@ Release notes on GitHub come from the section of the version in this file.
 - Stopping trust in a folder also stops the extensions under development inside it. They kept running, and loaded again at the start and whenever their files changed, with the permissions their manifest asked for.
 - An extension that updates itself is updated only from the registry it was installed from. Before, any registry that listed the same id could supply the update, and an extension installed from a file was updated from a registry that happened to list its id; the update is still taken only when it asks for no new permission.
 - Going back to the previous version of an extension also goes back to how that version was vouched for, and installing an extension from a file forgets what a registry said of an earlier one with its id. Before, the badge of the version that was replaced stayed with the one put back, and a file inherited the badge of a registry entry.
+- The website and source links an extension’s page in the gallery shows are kept only when they are web addresses (`http` or `https`). A registry could list any address, which a click handed to whatever program the system has for its kind.
 
 ## [1.4.1] - 2026-12-09
 
