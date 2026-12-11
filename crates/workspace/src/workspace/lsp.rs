@@ -1277,6 +1277,10 @@ impl Workspace {
                 .map(Path::to_path_buf);
             base.map(|base| base.join(crate::markdown_preview::percent_decode(location)))
         };
+        // A share of another machine is opened only from a folder the window shows: on Windows even
+        // looking at one connects to its host and offers it the user's credentials, and a link in
+        // a hover is text that the project, or a dependency of it, wrote.
+        let path = path.filter(|path| !is_foreign_share(path) || self.root_for(path).is_some());
         // A file on a host is opened to find out whether there is one.
         let Some(path) = path.filter(|path| Self::is_remote_file(path) || path.is_file()) else {
             return;
@@ -1861,6 +1865,18 @@ fn restricted_plan(config: &vireo_lsp::ServerConfig, root: &Path) -> SafePlan {
     )
 }
 
+/// Whether `path` names a share of another machine (`\\host\share`), which is not the way a folder
+/// of a remote host is shown.
+fn is_foreign_share(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    !vireo_remote::is_remote_path(path)
+        && matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        )
+}
+
 /// The most folders looked through for the files of a name, past which a project is too big to
 /// be told.
 const MAX_FOLDERS_LOOKED_THROUGH: usize = 5000;
@@ -2332,8 +2348,9 @@ mod remote_tests {
 #[cfg(test)]
 mod restricted_tests {
     use std::fs;
+    use std::path::Path;
 
-    use super::files_named;
+    use super::{files_named, is_foreign_share};
 
     #[test]
     fn the_files_of_a_name_are_found_in_the_folders_inside() {
@@ -2354,5 +2371,18 @@ mod restricted_tests {
             files_named(root.path(), "analysis_options.yaml"),
             Some(vec!["packages/app/analysis_options.yaml".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_share_of_another_machine_is_told_from_a_folder_of_a_host() {
+        assert!(!is_foreign_share(&std::env::temp_dir()));
+        assert!(!is_foreign_share(Path::new("relative/file.rs")));
+        assert!(!is_foreign_share(
+            &vireo_remote::root_for("box").join("home").join("a.rs")
+        ));
+        if cfg!(windows) {
+            assert!(is_foreign_share(Path::new(r"\\attacker\share\a.rs")));
+            assert!(is_foreign_share(Path::new(r"\\?\UNC\attacker\share\a.rs")));
+        }
     }
 }
