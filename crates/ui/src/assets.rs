@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use gpui_kit::assets::{AllAssets, Assets as ComponentAssets, IconName, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
@@ -271,24 +271,25 @@ icon_assets!(
     ]
 );
 
-/// The icons of a name an extension asked for, which are looked for once.
-static BY_NAME: Mutex<Option<HashMap<String, Option<IconName>>>> = Mutex::new(None);
-
 /// The Lucide icon called `name` in kebab case, such as `folder-open`. Extensions name their
 /// icons this way, and any icon of the catalog will do.
 pub fn lucide(name: &str) -> Option<IconName> {
-    let mut known = BY_NAME.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = known.get_or_insert_with(HashMap::new);
-    if let Some(found) = known.get(name) {
-        return *found;
-    }
-    let path = format!("icons/{name}.svg");
-    let found = IconName::ALL
-        .iter()
+    static BY_NAME: OnceLock<HashMap<String, IconName>> = OnceLock::new();
+    // The names of the catalog, which is all there is to find: what is asked for is not kept, as
+    // an extension can ask for any number of names that are not in it.
+    BY_NAME
+        .get_or_init(|| {
+            IconName::ALL
+                .iter()
+                .filter_map(|icon| {
+                    let path = icon.path();
+                    let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+                    Some((name.to_owned(), *icon))
+                })
+                .collect()
+        })
+        .get(name)
         .copied()
-        .find(|icon| icon.path() == path.as_str());
-    known.insert(name.to_owned(), found);
-    found
 }
 
 /// The SVG files of the icon themes, by the path they are served at.
@@ -436,6 +437,9 @@ mod tests {
             Ok(Some(_))
         ));
         assert_eq!(lucide("not-an-icon"), None);
+        // What is asked for and not there is no work to remember, however much of it there is.
+        assert_eq!(lucide(&"x".repeat(100_000)), None);
+        assert_eq!(lucide(""), None);
     }
 
     #[test]
