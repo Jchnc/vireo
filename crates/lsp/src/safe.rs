@@ -10,10 +10,13 @@
 //! The decision is plain data in, plain data out: which server, where it is installed and what
 //! the project's files say.
 
+use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::jsonc;
 use crate::powershell;
 use crate::toolchain::Toolchain;
 use crate::typescript;
@@ -42,8 +45,41 @@ pub struct Safe {
     pub note: &'static str,
 }
 
+/// What reading a file of a project found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// There is no such file.
+    Absent,
+    /// The text of the file.
+    Text(String),
+    /// There is a file, and it cannot be read as text: it is not UTF-8, as a file saved as UTF-16
+    /// is not, or it cannot be opened. The server may read what this check cannot, so a file
+    /// that is looked at and is like this holds the server back.
+    Unreadable,
+}
+
+impl Found {
+    /// What there is at `path`.
+    #[must_use]
+    pub fn read(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::Text(text),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                Self::Absent
+            }
+            Err(_) => Self::Unreadable,
+        }
+    }
+
+    fn is_present(&self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+}
+
 /// Reads a file of a project by its name from the project's folder.
-pub type ProjectFile<'a> = dyn Fn(&str) -> Option<String> + 'a;
+pub type ProjectFile<'a> = dyn Fn(&str) -> Found + 'a;
 
 /// What a decision looks at besides the name of the server.
 pub struct Surroundings<'a> {
@@ -51,14 +87,16 @@ pub struct Surroundings<'a> {
     pub root: &'a Path,
     /// Where the server's executable is.
     pub command: &'a Path,
-    /// The text of a file of the project by its name from the project's folder, `None` for a file
-    /// that is not there; and `None` as the whole answer when the project cannot be read, as a
-    /// folder on a host cannot from here.
+    /// What a file of the project holds, by its name from the project's folder; `None` as the
+    /// whole answer when the project cannot be read, as a folder on a host cannot from here.
     pub project: Option<&'a ProjectFile<'a>>,
     /// Whether a file is there, where the server runs.
     pub exists: &'a dyn Fn(&Path) -> bool,
     /// The names of the folders inside the folder, where the server runs.
     pub folders: &'a dyn Fn() -> Vec<String>,
+    /// The paths from the folder of the files of a name inside it, at any depth; `None` when
+    /// there are too many folders to look through.
+    pub named: &'a dyn Fn(&str) -> Option<Vec<String>>,
     /// The Rust toolchain the user chose, which a server that runs the compiler is pinned to.
     /// Asked only by a server that needs it, as it can take a moment.
     pub toolchain: &'a dyn Fn() -> Toolchain,
@@ -72,6 +110,7 @@ pub fn plan(server: &str, around: &Surroundings<'_>) -> Plan {
         "typescript-language-server" => typescript(around),
         "pyright" | "basedpyright" => pyright(around),
         "pylsp" => Plan::Safer(pylsp()),
+        "phpactor" => Plan::Safer(phpactor()),
         "lua-language-server" => lua(around),
         "jdtls" => {
             Plan::Held("it imports the project by running its Maven or Gradle build".to_owned())
@@ -115,14 +154,26 @@ fn rust_analyzer(around: &Surroundings<'_>) -> Plan {
             "the project's rust-analyzer.toml cannot be looked at from here".to_owned(),
         );
     };
-    let named = configuration_files(around, project)
-        .into_iter()
-        .filter_map(|file| project(&file).map(|text| (file, text)))
-        .find_map(|(file, text)| setting_that_runs(&text).map(|setting| (file, setting)));
-    if let Some((file, setting)) = named {
+    // A project described by a `rust-project.json` names its own sysroot, whose compiler
+    // rust-analyzer runs, and the programs that run the project.
+    if let Some(file) = project_description(around, project) {
         return Plan::Held(format!(
-            "{file} sets {setting}, which can run programs or turn on what a safe start leaves off"
+            "{file} describes the project and can name the programs rust-analyzer runs"
         ));
+    }
+    for file in configuration_files(around, project) {
+        match project(&file) {
+            Found::Absent => {}
+            Found::Unreadable => return unreadable(&file),
+            Found::Text(text) => {
+                if let Some(setting) = setting_that_runs(&text) {
+                    return Plan::Held(format!(
+                        "{file} sets {setting}, which can run programs or turn on what a safe \
+                         start leaves off"
+                    ));
+                }
+            }
+        }
     }
     let env = match (around.toolchain)() {
         Toolchain::Default(name) => vec![("RUSTUP_TOOLCHAIN".to_owned(), name)],
@@ -233,7 +284,7 @@ fn configuration_files(around: &Surroundings<'_>, project: &ProjectFile<'_>) -> 
     let mut places = vec![String::new()];
     for level in 1..around.root.ancestors().count() {
         let up = "../".repeat(level);
-        if project(&format!("{up}Cargo.toml")).is_some() {
+        if project(&format!("{up}Cargo.toml")).is_present() {
             places.push(up);
         }
     }
@@ -246,6 +297,44 @@ fn configuration_files(around: &Surroundings<'_>, project: &ProjectFile<'_>) -> 
         .iter()
         .flat_map(|place| names.iter().map(move |name| format!("{place}{name}")))
         .collect()
+}
+
+/// The `rust-project.json` that describes the project, which rust-analyzer finds in the folder or
+/// in one above it, or else in a folder inside: the first there is, from the folder.
+fn project_description(around: &Surroundings<'_>, project: &ProjectFile<'_>) -> Option<String> {
+    let names = ["rust-project.json", ".rust-project.json"];
+    let above = (0..around.root.ancestors().count()).map(|level| "../".repeat(level));
+    let inside = (around.folders)()
+        .into_iter()
+        .map(|name| format!("{name}/"));
+    above
+        .chain(inside)
+        .flat_map(|place| names.iter().map(move |name| format!("{place}{name}")))
+        .find(|file| project(file).is_present())
+}
+
+/// The plan for a server that is held back as a file of the project cannot be read as text.
+fn unreadable(file: &str) -> Plan {
+    Plan::Held(format!(
+        "{file} cannot be read as text, and the server may read what is in it"
+    ))
+}
+
+/// The text of each of the files `names` that the project has, or the name of the first that is
+/// there and cannot be read.
+fn present<'n>(
+    project: &ProjectFile<'_>,
+    names: &[&'n str],
+) -> Result<Vec<(&'n str, String)>, &'n str> {
+    let mut found = Vec::new();
+    for name in names {
+        match project(name) {
+            Found::Absent => {}
+            Found::Text(text) => found.push((*name, text)),
+            Found::Unreadable => return Err(*name),
+        }
+    }
+    Ok(found)
 }
 
 /// pylsp without the plugins that run what the project configures: pylint and mypy load plugins
@@ -267,9 +356,27 @@ fn pylsp() -> Safe {
     }
 }
 
+/// phpactor without the project's Composer autoloader, which it includes to find classes, and
+/// so runs, and without the checkers that run a tool of the project's `vendor/bin`. The
+/// configuration files of a project are loaded only for a folder phpactor has been told to
+/// trust, which a restricted folder is not.
+fn phpactor() -> Safe {
+    Safe {
+        initialization_options: Some(json!({
+            "composer.enable": false,
+            "language_server_phpstan.enabled": false,
+            "language_server_psalm.enabled": false,
+            "language_server_php_cs_fixer.enabled": false
+        })),
+        settings: None,
+        env: Vec::new(),
+        note: "not the project's Composer autoloader or its checkers",
+    }
+}
+
 /// The names a Pyright configuration gives an interpreter by, which Pyright then runs to ask for
-/// the paths it searches.
-const INTERPRETER_KEYS: [&str; 3] = ["venvPath", "\"venv\"", "pythonPath"];
+/// the paths it searches, and the one that makes it read another file for more of them.
+const INTERPRETER_KEYS: [&str; 4] = ["venvPath", "venv", "pythonPath", "extends"];
 
 /// Pyright runs the Python of the environment it finds, which is the project's own when the
 /// project names one or keeps one in its folder.
@@ -279,18 +386,44 @@ fn pyright(around: &Surroundings<'_>) -> Plan {
             "the project's Python environment cannot be looked at from here".to_owned(),
         );
     };
-    let names_one = ["pyrightconfig.json", "pyproject.toml"]
-        .iter()
-        .filter_map(|file| project(file))
-        .any(|text| INTERPRETER_KEYS.iter().any(|key| text.contains(key)));
-    let keeps_one = [".venv/pyvenv.cfg", "venv/pyvenv.cfg"]
-        .iter()
-        .any(|file| project(file).is_some());
-    if names_one || keeps_one {
-        Plan::Held("it would run the Python of the project's virtual environment".to_owned())
-    } else {
-        Plan::Unchanged
+    let files = match present(project, &["pyrightconfig.json", "pyproject.toml"]) {
+        Ok(files) => files,
+        Err(name) => return unreadable(name),
+    };
+    for (name, text) in files {
+        let Some(settings) = pyright_settings(name, &text) else {
+            return unreadable(name);
+        };
+        if jsonc::has_key(&settings, &|key| INTERPRETER_KEYS.contains(&key)) {
+            return Plan::Held(
+                "it would run the Python of the project's virtual environment".to_owned(),
+            );
+        }
     }
+    if [".venv/pyvenv.cfg", "venv/pyvenv.cfg"]
+        .iter()
+        .any(|file| project(file).is_present())
+    {
+        return Plan::Held(
+            "it would run the Python of the project's virtual environment".to_owned(),
+        );
+    }
+    Plan::Unchanged
+}
+
+/// What the file `name` of a project says to Pyright: the whole of a `pyrightconfig.json`, the
+/// tables of Pyright in a `pyproject.toml`. `None` for a file that is not what it is named.
+fn pyright_settings(name: &str, text: &str) -> Option<Value> {
+    if name != "pyproject.toml" {
+        return jsonc::parse(text);
+    }
+    let table = serde_json::to_value(text.parse::<toml::Table>().ok()?).ok()?;
+    Some(Value::Array(
+        ["pyright", "basedpyright"]
+            .iter()
+            .filter_map(|tool| table.pointer(&format!("/tool/{tool}")).cloned())
+            .collect(),
+    ))
 }
 
 /// Lua Language Server loads the plugin a `.luarc.json` or `.vscode/settings.json` names, which
@@ -299,15 +432,22 @@ fn lua(around: &Surroundings<'_>) -> Plan {
     let Some(project) = around.project else {
         return Plan::Held("the project's configuration cannot be looked at from here".to_owned());
     };
-    let names_plugin = [".luarc.json", ".luarc.jsonc", ".vscode/settings.json"]
-        .iter()
-        .filter_map(|file| project(file))
-        .any(|text| text.contains("\"plugin") || text.contains(".plugin\""));
-    if names_plugin {
-        Plan::Held("the project's configuration names a plugin to run".to_owned())
-    } else {
-        Plan::Unchanged
+    let files = match present(
+        project,
+        &[".luarc.json", ".luarc.jsonc", ".vscode/settings.json"],
+    ) {
+        Ok(files) => files,
+        Err(name) => return unreadable(name),
+    };
+    for (name, text) in files {
+        let Some(settings) = jsonc::parse(&text) else {
+            return unreadable(name);
+        };
+        if jsonc::has_key(&settings, &|key| key.eq_ignore_ascii_case("plugin")) {
+            return Plan::Held("the project's configuration names a plugin to run".to_owned());
+        }
     }
+    Plan::Unchanged
 }
 
 /// PowerShell Editor Services checks scripts with `PSScriptAnalyzer`, which reads the
@@ -319,32 +459,121 @@ fn powershell_editor_services(around: &Surroundings<'_>) -> Plan {
             "the project's PSScriptAnalyzerSettings.psd1 cannot be looked at from here".to_owned(),
         );
     };
-    let names_rules = project("PSScriptAnalyzerSettings.psd1")
-        .is_some_and(|text| text.to_ascii_lowercase().contains("customrulepath"));
-    if names_rules {
+    let name = "PSScriptAnalyzerSettings.psd1";
+    let text = match project(name) {
+        Found::Absent => return Plan::Unchanged,
+        Found::Unreadable => return unreadable(name),
+        Found::Text(text) => text,
+    };
+    // PowerShell reads a backtick in a name as nothing, so a key may be written around one.
+    if text
+        .to_ascii_lowercase()
+        .replace('`', "")
+        .contains("customrulepath")
+    {
         Plan::Held("the project's PSScriptAnalyzerSettings.psd1 names rules to run".to_owned())
     } else {
         Plan::Unchanged
     }
 }
 
+/// The most files of analysis options that are looked through for a plugin.
+const MAX_OPTION_FILES: usize = 64;
+
 /// The Dart analysis server loads the analyzer plugins that an `analysis_options.yaml` names,
-/// which are packages with code in them.
+/// which are packages with code in them. It reads the file of the folder or the nearest one above
+/// it, the one of every package inside it, and the files each of them includes.
 fn dart(around: &Surroundings<'_>) -> Plan {
     let Some(project) = around.project else {
         return Plan::Held(
             "the project's analysis options cannot be looked at from here".to_owned(),
         );
     };
-    let names_plugin = project("analysis_options.yaml").is_some_and(|text| {
-        text.lines()
-            .any(|line| line.trim_start().starts_with("plugins:"))
-    });
-    if names_plugin {
-        Plan::Held("the project's analysis options name a plugin to run".to_owned())
-    } else {
-        Plan::Unchanged
+    let name = "analysis_options.yaml";
+    let Some(inside) = (around.named)(name) else {
+        return Plan::Held(
+            "the project has too many folders to look for analysis options".to_owned(),
+        );
+    };
+    let above =
+        (0..around.root.ancestors().count()).map(|level| format!("{}{name}", "../".repeat(level)));
+    let mut pending: Vec<String> = above.chain(inside).collect();
+    let mut seen = HashSet::new();
+    while let Some(file) = pending.pop() {
+        if !seen.insert(file.clone()) {
+            continue;
+        }
+        if seen.len() > MAX_OPTION_FILES {
+            return Plan::Held("the project's analysis options include too many files".to_owned());
+        }
+        let text = match project(&file) {
+            Found::Absent => continue,
+            Found::Unreadable => return unreadable(&file),
+            Found::Text(text) => text,
+        };
+        match analysis_options(&file, &text) {
+            Ok(includes) => pending.extend(includes),
+            Err(reason) => {
+                return Plan::Held(format!("{file} {reason}"));
+            }
+        }
     }
+    Plan::Unchanged
+}
+
+/// What the analysis options `text` of the file `file` of a project include, as paths from the
+/// project's folder, or why the file cannot be told to name no plugin. The text is not parsed as
+/// YAML: it is held to the plain block style that the files are written in, and a plugin is
+/// named by the word `plugins` wherever it is, so that no spelling of the key escapes the check.
+fn analysis_options(file: &str, text: &str) -> Result<Vec<String>, &'static str> {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    if lines.iter().any(|line| line.contains('\\')) {
+        return Err("uses escapes in its text that cannot be looked through");
+    }
+    if lines.iter().any(|line| line.contains("plugins")) {
+        return Err("names a plugin to run");
+    }
+    if lines
+        .iter()
+        .any(|line| line.trim_start().starts_with(['?', '{']))
+    {
+        return Err("is written in a style that cannot be looked through");
+    }
+    let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut includes = Vec::new();
+    for line in lines
+        .iter()
+        .filter(|line| line.trim_start_matches(['"', '\'']).starts_with("include"))
+    {
+        let Some((_, value)) = line.split_once(':') else {
+            return Err("includes a file that cannot be told");
+        };
+        let value = value
+            .split(" #")
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches(['"', '\'']);
+        // A package's options are the ones pub installed, as for any other dependency.
+        if value.starts_with("package:") {
+            continue;
+        }
+        let relative = !value.is_empty()
+            && !value.starts_with(['/', '[', '{', '&', '*', '!', '|', '>'])
+            && !value.contains(':');
+        if !relative {
+            return Err("includes a file that cannot be looked at");
+        }
+        includes.push(if folder.is_empty() {
+            value.to_owned()
+        } else {
+            format!("{folder}/{value}")
+        });
+    }
+    Ok(includes)
 }
 
 /// TypeScript's own `tsserver` is the one that is told where to find it, so that the one in the
@@ -405,6 +634,8 @@ mod tests {
     /// A project with `files` and an installation that has `installed`.
     struct World {
         files: HashMap<String, String>,
+        /// The files of the project that are there and cannot be read as text.
+        unreadable: Vec<String>,
         installed: Vec<PathBuf>,
         toolchain: Toolchain,
     }
@@ -430,9 +661,16 @@ mod tests {
                     .iter()
                     .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
                     .collect(),
+                unreadable: Vec::new(),
                 installed: installed.iter().map(PathBuf::from).collect(),
                 toolchain: Toolchain::Unmanaged,
             }
+        }
+
+        /// The same, with the file `name` there and not text.
+        fn with_unreadable(mut self, name: &str) -> Self {
+            self.unreadable.push(name.to_owned());
+            self
         }
 
         /// The same, for a user whose toolchain is `toolchain`.
@@ -442,10 +680,27 @@ mod tests {
         }
 
         fn plan(&self, server: &str, command: &str) -> Plan {
-            let read = |name: &str| self.files.get(name).cloned();
+            let read = |name: &str| {
+                if self.unreadable.iter().any(|file| file == name) {
+                    return Found::Unreadable;
+                }
+                self.files
+                    .get(name)
+                    .map_or(Found::Absent, |text| Found::Text(text.clone()))
+            };
             let exists = |path: &Path| self.installed.iter().any(|known| known == path);
             let toolchain = || self.toolchain.clone();
             let folders = || folders_of(&self.files);
+            let named = |name: &str| {
+                let ending = format!("/{name}");
+                Some(
+                    self.files
+                        .keys()
+                        .filter(|file| !file.starts_with("..") && file.ends_with(&ending))
+                        .cloned()
+                        .collect(),
+                )
+            };
             plan(
                 server,
                 &Surroundings {
@@ -454,6 +709,7 @@ mod tests {
                     project: Some(&read),
                     exists: &exists,
                     folders: &folders,
+                    named: &named,
                     toolchain: &toolchain,
                 },
             )
@@ -820,7 +1076,6 @@ name = \"app\"
         let world = World::new(&[], &[]);
         for server in [
             "intelephense",
-            "phpactor",
             "sqls",
             "docker-langserver",
             "lemminx",
@@ -845,6 +1100,7 @@ name = \"app\"
         let exists = |_: &Path| false;
         let toolchain = || Toolchain::Unmanaged;
         let folders = Vec::new;
+        let named = |_: &str| Some(Vec::new());
         let unreadable = |server: &str| {
             plan(
                 server,
@@ -854,6 +1110,7 @@ name = \"app\"
                     project: None,
                     exists: &exists,
                     folders: &folders,
+                    named: &named,
                     toolchain: &toolchain,
                 },
             )
@@ -863,6 +1120,205 @@ name = \"app\"
         assert!(held(&unreadable("rust-analyzer")).is_some());
         assert!(held(&unreadable("dart")).is_some());
         assert_eq!(unreadable("gopls"), Plan::Unchanged);
+    }
+
+    #[test]
+    fn phpactor_starts_without_the_autoloader_and_the_checkers_of_the_project() {
+        let Plan::Safer(safe) = World::new(&[], &[]).plan("phpactor", "phpactor") else {
+            panic!("phpactor has a safe mode");
+        };
+        let options = safe.initialization_options.expect("options");
+        assert_eq!(options["composer.enable"], json!(false));
+        for checker in ["phpstan", "psalm", "php_cs_fixer"] {
+            assert_eq!(
+                options[format!("language_server_{checker}.enabled")],
+                json!(false),
+                "{checker}"
+            );
+        }
+    }
+
+    #[test]
+    fn rust_analyzer_is_held_back_for_a_project_that_describes_itself() {
+        for file in [
+            "rust-project.json",
+            ".rust-project.json",
+            "../rust-project.json",
+            "../../.rust-project.json",
+            "app/rust-project.json",
+        ] {
+            let plan = World::new(&[(file, r#"{ "sysroot": "./tc", "crates": [] }"#)], &[])
+                .plan("rust-analyzer", "ra");
+            assert!(
+                held(&plan).is_some_and(|reason| reason.contains("rust-project.json")),
+                "{file}: {plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_as_text_holds_back_the_server_that_would_read_it() {
+        for (server, file) in [
+            ("rust-analyzer", "rust-analyzer.toml"),
+            ("pyright", "pyrightconfig.json"),
+            ("pyright", "pyproject.toml"),
+            ("basedpyright", "pyrightconfig.json"),
+            ("lua-language-server", ".luarc.json"),
+            ("lua-language-server", ".vscode/settings.json"),
+            (powershell::NAME, "PSScriptAnalyzerSettings.psd1"),
+            ("dart", "analysis_options.yaml"),
+        ] {
+            let world = World::new(&[], &[]).with_unreadable(file);
+            let plan = world.plan(server, "x");
+            assert!(
+                held(&plan).is_some_and(|reason| reason.contains(file)),
+                "{server} with {file}: {plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pyright_reads_its_configuration_as_pyright_does() {
+        for (file, text) in [
+            // An escaped name is the name.
+            ("pyrightconfig.json", r#"{ "\u0076envPath": "." }"#),
+            ("pyrightconfig.json", r#"{ "venv": ".venv", }"#),
+            // Another file may name the interpreter.
+            ("pyrightconfig.json", r#"{ "extends": "./base.json" }"#),
+            // A name inside an execution environment counts too.
+            (
+                "pyrightconfig.json",
+                r#"{ "executionEnvironments": [{ "root": "a", "pythonPath": "./py" }] }"#,
+            ),
+            ("pyproject.toml", "[tool.basedpyright]\nvenvPath = \".\"\n"),
+            ("pyproject.toml", "[tool.pyright]\nextends = \"x.toml\"\n"),
+            // Not a configuration that can be told.
+            ("pyrightconfig.json", "{ not json"),
+            ("pyproject.toml", "[tool.pyright\n"),
+        ] {
+            let world = World::new(&[(file, text)], &[]);
+            let planned = world.plan("pyright", "langserver");
+            assert!(held(&planned).is_some(), "{file}: {text}: {planned:?}");
+        }
+        // Words that are not the names, and the settings of other tools, are no reason.
+        let plain = World::new(
+            &[
+                (
+                    "pyrightconfig.json",
+                    "// types\n{ \"include\": [\"src\"], \"note\": \"venv\", }",
+                ),
+                ("pyproject.toml", "[tool.ruff]\nvenv = \"x\"\n"),
+            ],
+            &[],
+        );
+        assert_eq!(plain.plan("pyright", "langserver"), Plan::Unchanged);
+    }
+
+    #[test]
+    fn lua_reads_its_configuration_as_lua_does() {
+        for (file, text) in [
+            (".luarc.json", r#"{ "runtime.\u0070lugin": "p.lua" }"#),
+            (
+                ".luarc.json",
+                r#"{ "runtime": { "\u0070lugin": "p.lua" } }"#,
+            ),
+            (
+                ".luarc.jsonc",
+                "{ // run\n  \"runtime.plugin\": \"p.lua\", }",
+            ),
+            (
+                ".vscode/settings.json",
+                r#"{ "Lua.runtime.plugin": "p.lua" }"#,
+            ),
+            (".luarc.json", "{ not json"),
+        ] {
+            let world = World::new(&[(file, text)], &[]);
+            let planned = world.plan("lua-language-server", "lls");
+            assert!(held(&planned).is_some(), "{file}: {text}: {planned:?}");
+        }
+        let other = World::new(
+            &[(
+                ".vscode/settings.json",
+                "{ // the editor\n \"editor.tabSize\": 2, \"eslint.plugins\": [], }",
+            )],
+            &[],
+        );
+        assert_eq!(other.plan("lua-language-server", "lls"), Plan::Unchanged);
+    }
+
+    #[test]
+    fn powershell_reads_a_rule_path_written_around_a_backtick() {
+        let world = World::new(
+            &[(
+                "PSScriptAnalyzerSettings.psd1",
+                "@{ \"Custom`RulePath\" = '.\\rules.psm1' }",
+            )],
+            &[],
+        );
+        assert!(held(&world.plan(powershell::NAME, "pwsh")).is_some());
+    }
+
+    #[test]
+    fn dart_looks_through_the_options_of_the_project_as_the_server_does() {
+        for files in [
+            // A mapping written in flow style.
+            vec![(
+                "analysis_options.yaml",
+                "analyzer: {plugins: [custom_lint]}\n",
+            )],
+            vec![("analysis_options.yaml", "{analyzer: {plugins: [x]}}\n")],
+            // A name written with an escape.
+            vec![(
+                "analysis_options.yaml",
+                "analyzer:\n  \"\\x70lugins\": [x]\n",
+            )],
+            // Included files, even through another.
+            vec![
+                ("analysis_options.yaml", "include: shared/base.yaml\n"),
+                ("shared/base.yaml", "analyzer:\n  plugins:\n    - x\n"),
+            ],
+            vec![
+                ("analysis_options.yaml", "include: a.yaml\n"),
+                ("a.yaml", "include: \"b.yaml\" # more\n"),
+                ("b.yaml", "plugins:\n  - x\n"),
+            ],
+            // The options of a package inside, and of a folder above.
+            vec![("packages/app/analysis_options.yaml", "plugins:\n  - x\n")],
+            vec![("../analysis_options.yaml", "plugins:\n  - x\n")],
+            // A file that cannot be followed.
+            vec![("analysis_options.yaml", "include: /etc/options.yaml\n")],
+            vec![("analysis_options.yaml", "include: [a.yaml, b.yaml]\n")],
+        ] {
+            let world = World::new(&files, &[]);
+            let planned = world.plan("dart", "dart");
+            assert!(held(&planned).is_some(), "{files:?}: {planned:?}");
+        }
+        let fine = World::new(
+            &[
+                (
+                    "analysis_options.yaml",
+                    "include: package:lints/recommended.yaml\n# no plugins here\nlinter:\n  rules:\n    - camel_case_types\n",
+                ),
+                (
+                    "packages/app/analysis_options.yaml",
+                    "include: ../../analysis_options.yaml\n",
+                ),
+            ],
+            &[],
+        );
+        assert_eq!(fine.plan("dart", "dart"), Plan::Unchanged);
+    }
+
+    #[test]
+    fn a_loop_of_included_files_is_looked_through_once() {
+        let world = World::new(
+            &[
+                ("analysis_options.yaml", "include: a.yaml\n"),
+                ("a.yaml", "include: analysis_options.yaml\n"),
+            ],
+            &[],
+        );
+        assert_eq!(world.plan("dart", "dart"), Plan::Unchanged);
     }
 
     #[test]

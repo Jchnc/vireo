@@ -9,6 +9,7 @@
 //! What a value says is never rewritten, so the result is the file with other whitespace,
 //! which [`crate::biome`] checks.
 
+use crate::text::ends_with_ignore_case;
 use crate::{Error, Options};
 
 /// How deep blocks may nest.
@@ -133,11 +134,8 @@ impl Reader<'_> {
                     }
                     buffer.push(ch);
                     self.at += 1;
-                    let url = ch == '('
-                        && buffer
-                            .trim_end_matches('(')
-                            .to_ascii_lowercase()
-                            .ends_with("url");
+                    let url =
+                        ch == '(' && ends_with_ignore_case(buffer.trim_end_matches('('), "url");
                     if !(url && self.url(&mut buffer)?) {
                         parens += 1;
                     }
@@ -257,6 +255,14 @@ fn place_comment(entries: &mut Vec<Entry>, comment: String, breaks: usize) {
     }
 }
 
+/// How many times the length of the text its result may be. Indentation makes a result longer, and
+/// a deeply nested file of short statements more so: the result of a few megabytes of text can
+/// be gigabytes, which is not text anyone formats.
+const MAX_GROWTH: usize = 8;
+
+/// The length a result may always have, for the small texts that grow more than that.
+const MIN_LIMIT: usize = 1024 * 1024;
+
 /// Formats the Less in `text`.
 pub fn format(text: &str, options: &Options) -> Result<String, Error> {
     let mut reader = Reader { text, at: 0 };
@@ -270,11 +276,18 @@ pub fn format(text: &str, options: &Options) -> Result<String, Error> {
         ));
     }
     let mut out = String::new();
-    print(&entries, 0, &options.indent_unit(), &mut out);
+    let limit = text.len().saturating_mul(MAX_GROWTH).max(MIN_LIMIT);
+    print(&entries, 0, &options.indent_unit(), limit, &mut out)?;
     Ok(out)
 }
 
-fn print(entries: &[Entry], depth: usize, unit: &str, out: &mut String) {
+fn print(
+    entries: &[Entry],
+    depth: usize,
+    unit: &str,
+    limit: usize,
+    out: &mut String,
+) -> Result<(), Error> {
     let margin = unit.repeat(depth);
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 && entry.blank_before {
@@ -301,7 +314,7 @@ fn print(entries: &[Entry], depth: usize, unit: &str, out: &mut String) {
                     out.push_str(" {");
                 }
                 out.push('\n');
-                print(children, depth + 1, unit, out);
+                print(children, depth + 1, unit, limit, out)?;
                 out.push_str(&margin);
                 out.push('}');
             }
@@ -311,7 +324,11 @@ fn print(entries: &[Entry], depth: usize, unit: &str, out: &mut String) {
             out.push_str(trailing);
         }
         out.push('\n');
+        if out.len() > limit {
+            return Err(Error::TooLarge);
+        }
     }
+    Ok(())
 }
 
 /// The first statement that has a `//` comment in it, which only a list of selectors may.
@@ -378,7 +395,7 @@ fn collapse(text: &str) -> String {
         match ch {
             '"' | '\'' => quote = Some(ch),
             // What is in `url(` that is not a string is not read.
-            '(' if out.to_ascii_lowercase().ends_with("url(")
+            '(' if ends_with_ignore_case(&out, "url(")
                 && !matches!(
                     chars.clone().find(|next| !next.is_whitespace()),
                     Some('"' | '\'')
@@ -727,7 +744,7 @@ fn values(value: &str) -> String {
                 at = end;
                 continue;
             }
-            '(' if out.to_ascii_lowercase().ends_with("url")
+            '(' if ends_with_ignore_case(&out, "url")
                 && !matches!(
                     chars[at + 1..].iter().find(|c| !c.is_whitespace()),
                     Some('"' | '\'')

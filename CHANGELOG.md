@@ -11,6 +11,15 @@ Release notes on GitHub come from the section of the version in this file.
 - A pinned or pointed-at git blame card stays open when a hover from the language server becomes ready behind it; the late hover closed the card.
 - A file in a folder that is not a git repository no longer shows "Uncommitted changes" as the inline blame of the lines edited in it.
 
+### Security
+- On Windows, a language server that starts through an npm `.cmd` launcher no longer runs a program such as `node.exe` kept in the folder it serves, so opening a file of a folder you have not trusted cannot start it.
+- PowerShell Editor Services is no longer looked for in `%ProgramData%`, where any user of the machine may create folders, and its logs and session file are kept in the `cache` folder of the Vireo configuration folder instead of the shared temporary folder. Set `editor.powershell_editor_services` to keep a copy in `%ProgramData%`.
+- In a restricted folder, the files that tell whether a language server would run the project's code are read as the servers read them: comments, escapes in the name of a key and `extends` in `pyrightconfig.json` and `.luarc.json`, the `analysis_options.yaml` files of packages inside the folder and the files they include, and a settings file that is not UTF-8 holds the server back instead of being taken for absent. rust-analyzer is held back for a project with a `rust-project.json`, and phpactor starts without the project's Composer autoloader and checkers.
+- A language server on a remote host can no longer name a file of your own machine: a file address it sends that is not under the host's own files, whichever way it is written, is dropped, so the host cannot edit or open local files or make Vireo reach a network share.
+- A link in a hover popup that points at a network share (`\\host\share`) is no longer followed unless the share is one of the folders of the window. On Windows, opening one offered your credentials to the host.
+- The formatters and language servers a project keeps (`node_modules`, `.venv`, `vendor/bin`) are looked for only up to the root of the project's git repository, no longer in every folder above it, so a program placed in a folder that other users of the machine can write to, such as `C:\node_modules`, is not run. In a restricted folder, `ruff`, `black` and `mago` of the project's `.venv` and `vendor/bin` are no longer run either: the ones on your `PATH` are used.
+- Formatting a crafted file no longer holds a formatter thread for minutes or grows to gigabytes: a Less statement with hundreds of thousands of parentheses, a JSON list with a very large `printWidth`, and Less nested a hundred deep are handled in proportion to their size, and a result far longer than its text is refused.
+
 ## [1.4.1] - 2026-12-09
 
 The exit code of a program that fails in PowerShell 7 with native command errors turned on is shown in its terminal block.

@@ -18,6 +18,7 @@ mod error;
 mod folding;
 mod hover;
 mod inlays;
+mod jsonc;
 mod launch;
 mod position;
 pub mod powershell;

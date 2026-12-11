@@ -11,6 +11,14 @@ pub fn columns(text: &str, tab_width: usize) -> usize {
         + text.matches('\t').count() * tab_width
 }
 
+/// Whether `text` ends with `suffix`, whatever the case of its ASCII letters. Only the end of
+/// `text` is looked at, so that asking of a long text, again and again, takes time in proportion
+/// to the asking and not to the length.
+pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len()
+        && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
 /// The whitespace that starts the line of `text` that `offset` is in.
 pub fn line_indent(text: &str, offset: usize) -> &str {
     let start = text[..offset].rfind('\n').map_or(0, |at| at + 1);

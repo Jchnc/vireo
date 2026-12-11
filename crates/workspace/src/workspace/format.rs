@@ -192,7 +192,7 @@ impl Workspace {
             .map(Engine::Builtin);
         let project_tool = |tool: Tool| {
             path.filter(|_| local && trusted)
-                .and_then(|path| external::find(tool, path))
+                .and_then(|path| external::find(tool, path, self.tool_scope(path, true)))
                 .map(Engine::External)
         };
         let language_name = view.language().map(|language| language.name());
@@ -200,7 +200,9 @@ impl Workspace {
         let system_tool = |trusted: bool| {
             path.filter(|_| local)
                 .zip(language_name)
-                .and_then(|(path, name)| external::find_for_language(name, path, trusted))
+                .and_then(|(path, name)| {
+                    external::find_for_language(name, path, self.tool_scope(path, trusted))
+                })
                 .map(Engine::External)
         };
         // Whether a tool of the language was not looked for because it runs code of the project.
@@ -235,7 +237,7 @@ impl Workspace {
             ),
             Formatter::Auto => {
                 let preferred = (format.prefer_project_tool && builtin.is_some())
-                    .then(|| Self::preferred_tool(path.filter(|_| local && trusted)))
+                    .then(|| self.preferred_tool(path.filter(|_| local && trusted)))
                     .flatten();
                 if let Some(engine) = preferred.or(builtin) {
                     Plan::Engine(engine)
@@ -259,9 +261,20 @@ impl Workspace {
         }
     }
 
+    /// Where the tools of the project of `path` are looked for.
+    fn tool_scope<'a>(&'a self, path: &'a Path, trusted: bool) -> external::Scope<'a> {
+        external::Scope {
+            root: self
+                .root_for(path)
+                .or_else(|| path.parent())
+                .unwrap_or(path),
+            trusted,
+        }
+    }
+
     /// The tool the project formats with, when it has one installed: Biome if a `biome.json` is
     /// the nearest configuration, else Prettier, else Biome.
-    fn preferred_tool(path: Option<&Path>) -> Option<Engine> {
+    fn preferred_tool(&self, path: Option<&Path>) -> Option<Engine> {
         let path = path?;
         let tools = match config::discover(path).map(|found| found.tool) {
             Some(config::Tool::Biome) => [Tool::Biome, Tool::Prettier],
@@ -269,7 +282,7 @@ impl Workspace {
         };
         tools
             .into_iter()
-            .find_map(|tool| external::find(tool, path))
+            .find_map(|tool| external::find(tool, path, self.tool_scope(path, true)))
             .map(Engine::External)
     }
 

@@ -161,12 +161,18 @@ pub fn bundled_typescript(server: &Path, exists: &dyn Fn(&Path) -> bool) -> Opti
     })
 }
 
-/// The nearest `node_modules`, from the folder up, that has a TypeScript.
+/// The nearest `node_modules`, from the folder up, that has a TypeScript. The search goes up as
+/// far as the root of the repository the folder is in, where the packages of a monorepo share
+/// theirs, and no further: the folders above are not the project's, and another user of the
+/// machine may have made one of them.
 fn project_typescript(around: &Surroundings<'_>) -> Option<Project> {
-    around
-        .root
-        .ancestors()
-        .take(MAX_LEVELS)
+    let folders: Vec<&Path> = around.root.ancestors().take(MAX_LEVELS).collect();
+    let up_to = folders
+        .iter()
+        .position(|folder| (around.exists)(&folder.join(".git")))
+        .unwrap_or(0);
+    folders[..=up_to]
+        .iter()
         .map(|folder| folder.join("node_modules"))
         .find_map(|modules| {
             let package = modules.join("typescript");
@@ -308,10 +314,13 @@ mod tests {
             self
         }
 
-        /// A project whose `node_modules` has TypeScript `version` with its platform package.
+        /// A project, in the repository `/p`, whose `node_modules` has TypeScript `version` with
+        /// its platform package.
         fn project_typescript(self, version: &str) -> Self {
             let package = format!(r#"{{ "name": "typescript", "version": "{version}" }}"#);
-            let world = self.file("/p/node_modules/typescript/package.json", &package);
+            let world = self
+                .file("/p/.git", "")
+                .file("/p/node_modules/typescript/package.json", &package);
             if version.starts_with("7.") {
                 world.file(
                     &format!("/p/node_modules/@typescript/typescript-{PLATFORM}/lib/tsc{EXE}"),
@@ -404,6 +413,19 @@ mod tests {
     }
 
     #[test]
+    fn the_node_modules_above_the_repository_of_the_folder_are_not_the_projects() {
+        let package = r#"{ "name": "typescript", "version": "7.0.2" }"#;
+        let world = World::trusted()
+            .file("/p/node_modules/typescript/package.json", package)
+            .file(&tsc(), "")
+            .program("tsgo", "/g/tsgo");
+        // No repository holds the folder, so the ones of `/p` are another's.
+        assert_eq!(picked(&world), native!("/g/tsgo"));
+        let own = world.file("/p/app/node_modules/typescript/package.json", package);
+        let own_tsc = format!("/p/app/node_modules/@typescript/typescript-{PLATFORM}/lib/tsc{EXE}");
+        assert_eq!(picked(&own.file(&own_tsc, "")), native!(&own_tsc));
+    }
+    #[test]
     fn a_folder_that_is_not_trusted_never_runs_the_executable_of_its_project() {
         let world = World::default()
             .project_typescript("7.0.2")
@@ -420,6 +442,7 @@ mod tests {
     #[test]
     fn typescript_hoisted_to_a_folder_above_is_the_project_s() {
         let world = World::trusted()
+            .file("/.git", "")
             .file(
                 "/node_modules/typescript/package.json",
                 r#"{ "version": "7.1.0-beta" }"#,
@@ -440,6 +463,7 @@ mod tests {
     fn the_native_preview_of_a_project_is_its_native_server_too() {
         let tsgo = format!("/p/node_modules/@typescript/native-preview-{PLATFORM}/lib/tsgo{EXE}");
         let world = World::trusted()
+            .file("/p/.git", "")
             .file(
                 "/p/node_modules/@typescript/native-preview/package.json",
                 r#"{ "version": "7.0.0-dev.20260707.2" }"#,
@@ -450,6 +474,7 @@ mod tests {
             "/p/node_modules/@typescript/native-preview/node_modules/@typescript/native-preview-{PLATFORM}/lib/tsgo{EXE}"
         );
         let nested_world = World::trusted()
+            .file("/p/.git", "")
             .file(
                 "/p/node_modules/@typescript/native-preview/package.json",
                 r#"{ "version": "7.0.0-dev.20260707.2" }"#,
