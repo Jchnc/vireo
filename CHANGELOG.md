@@ -34,6 +34,7 @@ Release notes on GitHub come from the section of the version in this file.
 - The files of a commit in the commit graph, of a stash and of the changes against a commit are listed only when their path lies under the working tree. A commit can hold an entry named like `\server\share\file`, `C:\file` or `../file`, and clicking it opened that location, which on Windows made the computer connect to the server and offer your sign-in.
 - The commit graph no longer stalls or runs out of memory on a history with a commit of tens of thousands of parents: it draws at most 256 lanes, and a line to a parent beyond them is left out.
 - Vireo no longer fetches in the background from a folder you have not trusted. Fetching can start programs and contact addresses that the repository itself names, so it now waits until you trust the folder, or until you fetch by hand.
+- The Source Control panel counts the conflicts left in a file by reading only regular files, and never more than 8 MiB of one. A link in a repository that points at a device or a pipe that never ends no longer holds the panel's refresh.
 
 ## [1.4.1] - 2026-12-09
 
