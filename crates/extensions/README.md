@@ -1260,7 +1260,7 @@ vireo.languages.register_definition(selector, provider)
 vireo.languages.register_references(selector, provider)
 ```
 
-Called by Go to Definition (F12) and Find References. Each returns a list of locations, `{ path = "...", from = pos, to = pos }`; `path` is the document itself when left out, and may be in another file, absolute or relative to the open folder. One definition is gone to at once, several are listed to pick from; what a language server says goes first.
+Called by Go to Definition (F12) and Find References. Each returns a list of locations, `{ path = "...", from = pos, to = pos }`; `path` is the document itself when left out, and may be in another file, absolute or relative to the open folder. A location outside the open folders needs `files:outside-project`, as reading that file would, and one on a network share or with `..` in its path is left out. One definition is gone to at once, several are listed to pick from; what a language server says goes first.
 
 ```luau
 vireo.languages.register_definition("markdown", function(ctx)
