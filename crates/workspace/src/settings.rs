@@ -1406,7 +1406,9 @@ pub fn terminal_settings(cx: &App) -> TerminalSettings {
 }
 
 /// Indentation a text already uses, judged from its indented lines:
-/// `(insert_spaces, tab_size)`, or `None` when it has too few to tell.
+/// `(insert_spaces, tab_size)`, or `None` when none tells. One indented line
+/// is enough: a short file that steps in once by two spaces is indented by
+/// two, and the settings' width would contradict what it shows.
 pub fn detect_indentation(text: &str) -> Option<(bool, usize)> {
     let mut tabs = 0_usize;
     let mut spaces = 0_usize;
@@ -1431,7 +1433,7 @@ pub fn detect_indentation(text: &str) -> Option<(bool, usize)> {
         }
         previous = indent;
     }
-    if tabs + spaces < 3 {
+    if tabs + spaces == 0 {
         return None;
     }
     if tabs > spaces {
@@ -2073,5 +2075,14 @@ mod tests {
         let tabs = "a {\n\tb\n\t\tc\n\td\n}\n";
         assert_eq!(detect_indentation(tabs), Some((false, 4)));
         assert_eq!(detect_indentation("plain\ntext\n"), None);
+    }
+
+    #[test]
+    fn one_indented_line_is_enough_to_tell() {
+        let html = "<!DOCTYPE html>\n<html>\n  <body></body>\n</html>\n";
+        assert_eq!(detect_indentation(html), Some((true, 2)));
+        assert_eq!(detect_indentation("a:\n\tb\n"), Some((false, 4)));
+        // A single space is alignment, not a width.
+        assert_eq!(detect_indentation("/**\n * text\n */\n"), None);
     }
 }
