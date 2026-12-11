@@ -1232,6 +1232,12 @@ impl Host {
         self.shared.storage.set_dir(dir);
     }
 
+    /// Deletes what the extension `id` stored. Called when it is uninstalled, so that nothing it
+    /// kept is read by an extension that takes its id later.
+    pub fn forget_storage(&self, id: &str) {
+        self.shared.storage.forget(id);
+    }
+
     /// Gives an extension the values people set for its settings, by key. The
     /// running extension hears about the keys that changed.
     pub fn set_settings(&self, extension: &str, values: Map<String, Value>) {

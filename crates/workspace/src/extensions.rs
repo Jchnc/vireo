@@ -970,6 +970,14 @@ pub(crate) fn remove(key: &str, cx: &mut App) {
     apply(false, cx);
 }
 
+/// Deletes what the extension `id` stored with `vireo.storage`, which goes with it when it is
+/// uninstalled.
+pub(crate) fn forget_data(id: &str, cx: &App) {
+    if let Some(state) = cx.try_global::<Extensions>() {
+        state.host.forget_storage(id);
+    }
+}
+
 /// Starts or stops developing a folder; whether the list of folders changed.
 pub(crate) fn set_develop_folder(folder: &Path, develop: bool, cx: &mut App) -> bool {
     let Some(state) = state_mut(cx) else {

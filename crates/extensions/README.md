@@ -785,7 +785,7 @@ vireo.storage.set("pinned", pins, "workspace")
 
 A workspace is the file it is saved in, when it is saved to one: its folders can come and go and the values stay. Otherwise it is its folder, or, with several folders, the set of them in any order, so adding a folder to an unsaved workspace starts a store of its own, and so does saving the workspace to a file. A window with nothing open has no workspace.
 
-The files are in `extension-data/<extension id>/` in Vireo's configuration folder.
+The files are in `extension-data/<extension id>/` in Vireo's configuration folder. Uninstalling an extension deletes that folder with it, so an extension that is installed later under the same id starts with nothing.
 
 ### JSON
 

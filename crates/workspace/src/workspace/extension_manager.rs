@@ -701,7 +701,7 @@ impl Workspace {
             window,
             cx,
             Prompt::new(format!("Uninstall {}?", item.name))
-                .message("Its folder is deleted from the extensions folder. This cannot be undone.")
+                .message("Its folder and what it stored are deleted. This cannot be undone.")
                 .destructive()
                 .primary("Uninstall"),
         );
@@ -720,6 +720,7 @@ impl Workspace {
             let _ = this.update_in(cx, |_, window, cx| match removed {
                 Ok(()) => {
                     extensions::remove(&key, cx);
+                    extensions::forget_data(&item.id, cx);
                     extensions::gallery::forget(&item.id, cx);
                     window.push_notification(
                         Toast::info(format!("Uninstalled {}.", item.name)).fading(),
