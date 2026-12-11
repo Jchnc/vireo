@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use vireo_update::signature::Subject;
 use vireo_update::testing::{Served, Server};
 use vireo_update::{
-    Asset, AssetKind, Channel, Config, Downloaded, Error, Feed, Flavor, KeyPair, Release, Updater,
-    Version, platform, sha256_file,
+    Asset, AssetKind, Channel, Config, Downloaded, Error, Feed, Flavor, Install, KeyPair, Release,
+    Updater, Version, platform, sha256_file,
 };
 
 const FILE_NAME: &str = "Vireo-Setup-0.29.0-x64.exe";
@@ -53,6 +53,18 @@ impl Fixture {
 
     /// [`Self::publish`] for a file that is signed as one kind and listed as another.
     fn publish_signed(&self, signed: AssetKind, kind: AssetKind, described: &[u8], served: Served) {
+        self.publish_sized(signed, kind, described, described.len() as u64, served);
+    }
+
+    /// [`Self::publish_signed`] for a file that the feed says has `size` bytes.
+    fn publish_sized(
+        &self,
+        signed: AssetKind,
+        kind: AssetKind,
+        described: &[u8],
+        size: u64,
+        served: Served,
+    ) {
         let dir = self.dir.path().join("digest-source");
         fs::write(&dir, described).expect("a file");
         let sha256 = sha256_file(&dir).expect("a digest");
@@ -75,7 +87,7 @@ impl Fixture {
                         platform: platform(),
                         kind,
                         url: format!("files/{FILE_NAME}"),
-                        size: described.len() as u64,
+                        size,
                         sha256,
                         signature,
                     }],
@@ -442,4 +454,139 @@ fn a_cancelled_download_keeps_what_arrived() {
         .join(format!("{FILE_NAME}.part"));
     let kept = fs::metadata(&part).expect("a partial file").len();
     assert!(kept > 30_000 && kept < fixture.body.len() as u64);
+}
+
+/// A file is checked again when it is used, not only when it arrived: whatever
+/// replaced it in between is not run.
+#[test]
+fn a_file_that_changed_after_the_download_is_not_applied() {
+    let fixture = Fixture::new();
+    let downloaded = fetch(&fixture, &fixture.updater("0.28.0", true)).expect("a download");
+    fs::write(&downloaded.path, b"something else").expect("a replaced file");
+    let exe = fixture.downloads().join("vireo");
+    let outcome = downloaded.apply(&Install::from_command_line(exe, None));
+    assert!(matches!(outcome, Err(Error::Digest { .. })), "{outcome:?}");
+}
+
+#[test]
+fn a_file_larger_than_an_update_may_be_is_not_downloaded() {
+    let fixture = Fixture::new();
+    fixture.publish_sized(
+        AssetKind::Installer,
+        AssetKind::Installer,
+        &fixture.body,
+        u64::MAX,
+        Served::new(fixture.body.clone()),
+    );
+    let outcome = fetch(&fixture, &fixture.updater("0.28.0", true));
+    assert!(matches!(outcome, Err(Error::Feed(_))), "{outcome:?}");
+    assert!(
+        fixture
+            .server
+            .requests()
+            .iter()
+            .all(|request| !request.path.ends_with(FILE_NAME)),
+        "nothing is asked for that could not be kept"
+    );
+}
+
+#[test]
+fn a_redirect_to_the_same_server_is_followed() {
+    let fixture = Fixture::new();
+    fixture.server.serve(
+        "moved.json",
+        Served::redirect(&fixture.server.url("feed.json")),
+    );
+    let updater = Updater::new(Config {
+        feed_url: fixture.server.url("moved.json"),
+        channel: Channel::Stable,
+        current: Version::new(0, 28, 0),
+        flavor: Flavor::Installed,
+        key: None,
+    });
+    assert!(updater.check().expect("a feed").is_some());
+}
+
+#[test]
+fn a_redirect_to_an_insecure_address_is_not_followed() {
+    let fixture = Fixture::new();
+    fixture.server.serve(
+        "moved.json",
+        Served::redirect("http://updates.example.org/feed.json"),
+    );
+    let updater = Updater::new(Config {
+        feed_url: fixture.server.url("moved.json"),
+        channel: Channel::Stable,
+        current: Version::new(0, 28, 0),
+        flavor: Flavor::Installed,
+        key: None,
+    });
+    assert!(matches!(updater.check(), Err(Error::Url(_))));
+}
+
+#[test]
+fn a_redirect_that_never_ends_is_given_up() {
+    let fixture = Fixture::new();
+    fixture.server.serve(
+        "loop.json",
+        Served::redirect(&fixture.server.url("loop.json")),
+    );
+    let updater = Updater::new(Config {
+        feed_url: fixture.server.url("loop.json"),
+        channel: Channel::Stable,
+        current: Version::new(0, 28, 0),
+        flavor: Flavor::Installed,
+        key: None,
+    });
+    assert!(matches!(updater.check(), Err(Error::Network(_))));
+}
+
+/// The password of the feed's address is the person's secret; an error that
+/// ends up in a log or on screen does not have it.
+#[test]
+fn an_error_does_not_tell_the_password_of_the_feed() {
+    let fixture = Fixture::new();
+    let address =
+        fixture
+            .server
+            .url("missing.json")
+            .replacen("http://", "http://reader:hunter2@", 1);
+    let updater = Updater::new(Config {
+        feed_url: address,
+        channel: Channel::Stable,
+        current: Version::new(0, 28, 0),
+        flavor: Flavor::Installed,
+        key: None,
+    });
+    let error = updater.check().expect_err("a missing feed").to_string();
+    assert!(error.contains("404"), "{error}");
+    assert!(!error.contains("hunter2"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_download_folder_is_closed_to_other_users() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = Fixture::new();
+    fs::set_permissions(fixture.downloads(), fs::Permissions::from_mode(0o755)).expect("a mode");
+    let downloaded = fetch(&fixture, &fixture.updater("0.28.0", true)).expect("a download");
+    for folder in [
+        fixture.downloads(),
+        downloaded.path.parent().expect("a folder"),
+    ] {
+        let mode = fs::metadata(folder).expect("a folder").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{}", folder.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_version_folder_is_refused() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.downloads().join("elsewhere");
+    fs::create_dir(&elsewhere).expect("a folder");
+    std::os::unix::fs::symlink(&elsewhere, fixture.downloads().join("0.29.0")).expect("a link");
+    let outcome = fetch(&fixture, &fixture.updater("0.28.0", true));
+    assert!(matches!(outcome, Err(Error::Unsupported(_))), "{outcome:?}");
+    assert_eq!(fs::read_dir(&elsewhere).expect("a folder").count(), 0);
 }

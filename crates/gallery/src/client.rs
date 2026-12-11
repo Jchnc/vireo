@@ -140,17 +140,16 @@ impl Client {
 
     /// One request, conditional on what the cached copy was served with.
     fn ask(&self, url: &url::Url, limit: u64, have: Option<&Validators>) -> Result<Answer> {
-        let mut request = self.agent.get(url.as_str());
+        let mut headers = Vec::new();
         if let Some(have) = have {
             if let Some(etag) = &have.etag {
-                request = request.header("If-None-Match", etag);
+                headers.push(("If-None-Match", etag.as_str()));
             }
             if let Some(modified) = &have.last_modified {
-                request = request.header("If-Modified-Since", modified);
+                headers.push(("If-Modified-Since", modified.as_str()));
             }
         }
-        let mut response = request
-            .call()
+        let mut response = vireo_update::download::get(&self.agent, url, &headers)
             .map_err(|err| Error::Network(format!("{url} could not be reached: {err}")))?;
         let status = response.status();
         if status.as_u16() == 304 {

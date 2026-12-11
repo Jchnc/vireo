@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use crate::error::{Context as _, Error, Result};
-use crate::unpack;
+use crate::{private, unpack};
 
 /// The argument that makes the program run the plan in the file after it,
 /// instead of opening a window.
@@ -534,7 +534,7 @@ pub fn clear_old_downloads(downloads: &Path, current: &semver::Version) {
 /// plan once this process has quit.
 pub fn spawn_helper(plan: &SwapPlan, current_exe: &Path) -> Result<()> {
     let dir = helper_dir();
-    fs::create_dir_all(&dir).context(|| format!("could not create {}", dir.display()))?;
+    private::make_private_dir(&dir)?;
     clear_helpers(&dir);
     let id = std::process::id();
     let helper = dir.join(format!("vireo-update-{id}{}", std::env::consts::EXE_SUFFIX));
@@ -542,7 +542,14 @@ pub fn spawn_helper(plan: &SwapPlan, current_exe: &Path) -> Result<()> {
         .context(|| format!("could not copy {} for the update", current_exe.display()))?;
     let plan_file = dir.join(format!("plan-{id}.json"));
     let text = serde_json::to_string_pretty(plan).map_err(|err| Error::Archive(err.to_string()))?;
-    fs::write(&plan_file, text).context(|| format!("could not write {}", plan_file.display()))?;
+    // A name that is already taken is not written through: the folder is the
+    // person's own, and a plan that is not new is not this one.
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&plan_file)
+        .and_then(|mut file| io::Write::write_all(&mut file, text.as_bytes()))
+        .context(|| format!("could not write {}", plan_file.display()))?;
     let mut command = Command::new(&helper);
     command
         .arg(HELPER_FLAG)
@@ -558,7 +565,7 @@ pub fn spawn_helper(plan: &SwapPlan, current_exe: &Path) -> Result<()> {
 }
 
 fn helper_dir() -> PathBuf {
-    std::env::temp_dir().join("vireo-update-helper")
+    private::user_dir("update-helper")
 }
 
 fn clear_helpers(dir: &Path) {

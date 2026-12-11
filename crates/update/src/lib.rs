@@ -26,6 +26,7 @@ pub mod feed;
 pub mod handoff;
 mod hex;
 pub mod install;
+mod private;
 pub mod signature;
 pub mod swap;
 #[cfg(any(test, feature = "testing"))]
@@ -42,9 +43,10 @@ pub const VERSION_VAR: &str = "VIREO_VERSION";
 pub const FEED_URL_VAR: &str = "VIREO_UPDATE_FEED_URL";
 
 /// Where downloads wait; the same folder every time, so a download that was
-/// cut short is continued.
+/// cut short is continued. On Linux it is in the person's cache folder, not
+/// in the temporary folder that every user of the machine shares.
 pub fn download_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("vireo-update")
+    private::user_dir("update")
 }
 
 /// The version of this build, as text.

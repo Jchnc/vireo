@@ -6,6 +6,9 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Security
+- Updates are downloaded into a folder of your own, `~/.cache/vireo/update` on Linux, where they were put in the temporary folder that every user of the machine shares, and the helper that applies an update waits in a folder of your own too, so that another user cannot replace an update after it was checked. A downloaded update is checked against its digest and signature once more right before it is installed, an update that says it is larger than 1 GiB is refused, an `https` address that sends Vireo on to an insecure one is not followed, and the password of the update feed is no longer written in error messages.
+
 ## [1.4.1] - 2026-12-09
 
 The exit code of a program that fails in PowerShell 7 with native command errors turned on is shown in its terminal block.

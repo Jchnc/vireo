@@ -19,6 +19,7 @@ pub struct Served {
     ranges: bool,
     cut_after: Option<usize>,
     etag: Option<String>,
+    redirect: Option<String>,
 }
 
 impl Served {
@@ -29,6 +30,15 @@ impl Served {
             ranges: true,
             cut_after: None,
             etag: None,
+            redirect: None,
+        }
+    }
+
+    /// An answer that sends the reader on to `location`.
+    pub fn redirect(location: &str) -> Self {
+        Self {
+            redirect: Some(location.to_owned()),
+            ..Self::new(Vec::new())
         }
     }
 
@@ -202,6 +212,13 @@ fn answer(
         )?;
         return stream.shutdown(Shutdown::Both);
     };
+    if let Some(location) = &file.redirect {
+        write!(
+            stream,
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        return stream.shutdown(Shutdown::Both);
+    }
     if file.etag.is_some() && file.etag == if_none_match {
         stream.write_all(
             b"HTTP/1.1 304 Not Modified
