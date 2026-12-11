@@ -68,6 +68,10 @@ impl PaletteTool for Password {
         "Password"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Generate passwords and PINs"
     }

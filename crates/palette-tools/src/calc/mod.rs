@@ -161,6 +161,10 @@ impl PaletteTool for Calculator {
         "Calculator"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Math, bases, bitwise operators and unit conversions"
     }

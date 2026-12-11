@@ -27,6 +27,10 @@ impl PaletteTool for Nanoid {
         "Nano ID"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Generate short URL-safe ids"
     }

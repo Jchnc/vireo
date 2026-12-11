@@ -85,6 +85,14 @@ pub(crate) struct Habits {
     habits: Vec<Habit>,
 }
 
+/// Whether what the tool called `name` was asked may be kept: the tool says so, and a tool that is
+/// gone has nothing to say. What a person pastes into a tool, such as a token, is not kept.
+fn keeps_requests(name: &str) -> bool {
+    vireo_palette_tools::tools()
+        .iter()
+        .any(|tool| tool.name() == name && tool.remembers_request())
+}
+
 impl Habits {
     pub(crate) fn is_empty(&self) -> bool {
         self.habits.is_empty()
@@ -123,7 +131,7 @@ impl Habits {
         let habit = &mut self.habits[at];
         habit.score = habit.score_at(now) + 1.0;
         habit.at = now;
-        if !used.request.is_empty() {
+        if !used.request.is_empty() && (used.kind != Kind::Tool || keeps_requests(&used.name)) {
             habit.request.clone_from(&used.request);
         }
         self.limit(now);
@@ -167,9 +175,15 @@ impl Habits {
             .collect()
     }
 
-    /// Keeps what a file edited by hand may have grown past the limit.
+    /// Keeps what a file edited by hand may have grown past the limit, and drops the requests
+    /// that an earlier version kept of the tools that take what is pasted.
     pub(crate) fn truncate(&mut self) {
         self.habits.truncate(MAX_HABITS);
+        for habit in &mut self.habits {
+            if habit.kind == Kind::Tool && !keeps_requests(&habit.name) {
+                habit.request.clear();
+            }
+        }
     }
 
     /// Drops the lowest scores beyond [`MAX_HABITS`].
@@ -245,6 +259,28 @@ mod tests {
         assert_eq!(habits.score(Kind::Command, "Save", NOW), 0.0);
         assert!(habits.is_empty());
         assert_eq!(habits.ranked(NOW).len(), 0);
+    }
+
+    #[test]
+    fn what_is_pasted_into_a_tool_is_not_kept() {
+        let mut habits = Habits::default();
+        habits.note(&tool("JWT", "jwt eyJhbGciOi.payload.signature"), NOW);
+        habits.note(&tool("Password", "password 20"), NOW);
+        assert_eq!(habits.requests(NOW), ["password 20"]);
+        assert_eq!(habits.len(), 2, "the tool itself is still counted");
+
+        // A file that an earlier version wrote holds the request.
+        let mut written: Habits = serde_json::from_str(
+            r#"[{"kind":"tool","name":"JWT","request":"jwt eyJ.x.y","score":1.0,"at":1800000000}]"#,
+        )
+        .expect("a list of habits");
+        written.truncate();
+        assert_eq!(written.requests(NOW), Vec::<String>::new());
+        assert!(
+            !serde_json::to_string(&written)
+                .expect("json")
+                .contains("eyJ")
+        );
     }
 
     #[test]

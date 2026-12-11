@@ -202,6 +202,10 @@ impl PaletteTool for Lorem {
         "Lorem ipsum"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Placeholder text"
     }

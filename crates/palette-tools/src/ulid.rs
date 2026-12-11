@@ -34,6 +34,10 @@ impl PaletteTool for Ulid {
         "ULID"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Generate sortable ULIDs"
     }

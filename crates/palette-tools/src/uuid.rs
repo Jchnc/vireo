@@ -110,6 +110,10 @@ impl PaletteTool for Uuid {
         "UUID"
     }
 
+    fn remembers_request(&self) -> bool {
+        true
+    }
+
     fn about(&self) -> &'static str {
         "Generate UUID v4 and v7"
     }
