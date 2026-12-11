@@ -658,6 +658,9 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match committed {
                 Ok(extension) => {
                     let key = extension.dir.display().to_string();
+                    // What came from a file is not what a registry vouched for, whatever was
+                    // installed under this id before.
+                    extensions::gallery::forget(&extension.manifest.id, cx);
                     extensions::add(extension, Origin::Installed, cx);
                     let text = match before {
                         Some(before) if before != version => {

@@ -369,13 +369,21 @@ pub(crate) fn forget(id: &str, cx: &mut App) {
 }
 
 /// Updates the extensions that update themselves and have a newer version, one after the other.
-/// An update that asks for something the installed version did not is left for the user, who is
-/// shown it as any other update.
+/// An update that asks for something the installed version did not, or that another registry than
+/// the one the extension came from offers, is left for the user, who is shown it as any other
+/// update.
 pub(crate) fn auto_update(cx: &mut App) -> Task<()> {
     let updates = state_mut(cx).updates.clone();
+    let ledger = store_root().map(|root| vireo_gallery::Store::new(root).ledger());
     let wanted: Vec<Update> = updates
         .into_iter()
         .filter(|update| crate::extensions::auto_update_enabled(&update.id, cx))
+        .filter(|update| {
+            from_its_own_registry(
+                update,
+                ledger.as_ref().and_then(|ledger| ledger.get(&update.id)),
+            )
+        })
         .collect();
     cx.spawn(async move |cx| {
         for update in wanted {
@@ -394,6 +402,14 @@ pub(crate) fn auto_update(cx: &mut App) -> Task<()> {
             }
         }
     })
+}
+
+/// Whether `update` is offered by the registry the extension was installed from. Another registry
+/// that lists the same id is not who the person chose to take code from, and an extension that
+/// no record says where it came from, such as one installed from a file, has no registry to
+/// update from.
+fn from_its_own_registry(update: &Update, record: Option<&vireo_gallery::Record>) -> bool {
+    record.is_some_and(|record| record.registry == update.source.address())
 }
 
 /// The icon of the extension `id` as a file of the cache, fetched away from the interface thread.
@@ -421,7 +437,59 @@ pub(crate) fn readme(id: &str, cx: &mut App) -> Task<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    use vireo_gallery::{Listing, Location, Record, Release, Vouched};
+
     use super::*;
+
+    fn offered_by(source: Source) -> Update {
+        let listing: Listing = serde_json::from_str(
+            r#"{ "id": "acme.tool", "name": "Tool", "publisher": { "name": "Acme" }, "versions": [] }"#,
+        )
+        .expect("listing");
+        let release: Release = serde_json::from_str(
+            r#"{ "version": "2.0.0", "url": "tool.vireoext", "sha256": "00", "size": 1 }"#,
+        )
+        .expect("release");
+        Update {
+            id: "acme.tool".to_owned(),
+            from: "1.0.0".to_owned(),
+            source,
+            listing,
+            release,
+        }
+    }
+
+    fn installed_from(registry: &str) -> Record {
+        Record {
+            version: "1.0.0".to_owned(),
+            registry: registry.to_owned(),
+            vouched: Vouched::Unsigned,
+            previous: None,
+            previous_vouched: None,
+        }
+    }
+
+    #[test]
+    fn an_update_is_taken_only_from_the_registry_the_extension_came_from() {
+        let mine = Location::parse("https://registry.example/index.json").expect("address");
+        let theirs = Location::parse("https://other.example/index.json").expect("address");
+        let from_mine = offered_by(Source::Registry(mine.clone()));
+        let from_theirs = offered_by(Source::Registry(theirs));
+        let record = installed_from(&mine.to_string());
+        assert!(from_its_own_registry(&from_mine, Some(&record)));
+        assert!(!from_its_own_registry(&from_theirs, Some(&record)));
+        // The starters have an empty address, and no other registry has.
+        assert!(from_its_own_registry(
+            &offered_by(Source::Starters),
+            Some(&installed_from(""))
+        ));
+        assert!(!from_its_own_registry(
+            &from_mine,
+            Some(&installed_from(""))
+        ));
+        // An extension that was not installed from a registry is not updated by one.
+        assert!(!from_its_own_registry(&from_mine, None));
+    }
 
     #[test]
     fn the_starters_are_listed_before_any_registry_and_a_bad_one_is_reported() {

@@ -428,9 +428,12 @@ pub(crate) fn installed_page(id: &str, version: &str, cx: &App) -> Option<Galler
     );
     page.installed = Some(version.to_owned());
     page.previous = previous;
-    // How it was vouched for when it was installed counts, not what the registry says now.
-    if let Some(record) =
-        store_root().and_then(|root| vireo_gallery::Store::new(root).ledger().get(id).cloned())
+    // How it was vouched for when it was installed counts, not what the registry says now, but
+    // only for the version that was installed then: a record of another version says nothing
+    // of the one that is here.
+    if let Some(record) = store_root()
+        .and_then(|root| vireo_gallery::Store::new(root).ledger().get(id).cloned())
+        .filter(|record| record.version == version)
     {
         page.trust = Some(Trust::from(record.vouched));
     }

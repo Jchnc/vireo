@@ -21,6 +21,8 @@ Release notes on GitHub come from the section of the version in this file.
 - An extension whose id is the start of another’s (`acme` and `acme.tools`) can no longer declare the commands, pages or views of the longer one and receive what is run or opened under its name; each id goes to the extension it belongs to, and the claim that is refused is shown with the extension. A debugger type declared by two extensions is refused for both, so one cannot take the sessions of the other.
 - A click on a code lens, or on a piece of a row an extension draws, runs a command of that extension only, with the arguments it wrote. Before, the command could be another extension’s, which took the arguments for what its own lenses sent and ran them with the permissions it was given.
 - Stopping trust in a folder also stops the extensions under development inside it. They kept running, and loaded again at the start and whenever their files changed, with the permissions their manifest asked for.
+- An extension that updates itself is updated only from the registry it was installed from. Before, any registry that listed the same id could supply the update, and an extension installed from a file was updated from a registry that happened to list its id; the update is still taken only when it asks for no new permission.
+- Going back to the previous version of an extension also goes back to how that version was vouched for, and installing an extension from a file forgets what a registry said of an earlier one with its id. Before, the badge of the version that was replaced stayed with the one put back, and a file inherited the badge of a registry entry.
 
 ## [1.4.1] - 2026-12-09
 
