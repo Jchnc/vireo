@@ -11259,6 +11259,7 @@ dependencies = [
  "tracing",
  "ureq",
  "url",
+ "vireo-fs",
 ]
 
 [[package]]

@@ -30,6 +30,7 @@ fn prepared(request: &Request) -> vireo_chirp::Prepared {
             variables: &Variables::default(),
             dynamic: &mut dynamic,
             directory: None,
+            confine: None,
         },
     )
     .expect("a request that can be prepared")

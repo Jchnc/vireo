@@ -16,6 +16,7 @@ thiserror.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 url.workspace = true
+vireo-fs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

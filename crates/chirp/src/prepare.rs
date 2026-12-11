@@ -60,6 +60,10 @@ pub struct Context<'a> {
     pub dynamic: &'a mut Dynamic,
     /// The folder `< ./file` is relative to: the one of the `.http` file.
     pub directory: Option<&'a Path>,
+    /// The folder the files a body names must be in, with every link followed, when they must be
+    /// in one. A request of a folder that is not trusted names files of its own choosing, and
+    /// the path may come from a variable, so it gets no file that is outside its project.
+    pub confine: Option<&'a Path>,
 }
 
 /// Fills in `request`.
@@ -206,6 +210,12 @@ struct Reference {
     expand: bool,
 }
 
+/// Whether a line of `text` is a file reference, which a body sent as it is would be read as.
+pub(crate) fn names_a_file(text: &str) -> bool {
+    text.lines()
+        .any(|line| file_reference(line.trim()).is_some())
+}
+
 fn file_reference(line: &str) -> Option<Reference> {
     if line.contains('\n') {
         return None;
@@ -213,7 +223,9 @@ fn file_reference(line: &str) -> Option<Reference> {
     let rest = line.strip_prefix('<')?;
     let (expand, rest) = match rest.strip_prefix('@') {
         Some(rest) => (true, rest),
-        None => (false, rest),
+        // A markup tag or a comparison starts with `<` too: a file is `< ./file`, with a space.
+        None if rest.starts_with(char::is_whitespace) => (false, rest),
+        None => return None,
     };
     // `<@latin1 ./file` names an encoding first; the encoding is not used.
     let path = rest.trim();
@@ -231,14 +243,30 @@ fn file_reference(line: &str) -> Option<Reference> {
 
 fn read_file(reference: &Reference, context: &mut Context<'_>) -> Result<Vec<u8>, PrepareError> {
     let given = Path::new(&reference.path);
-    let path = match context.directory {
+    let mut path = match context.directory {
         Some(directory) if given.is_relative() => directory.join(given),
         _ => given.to_path_buf(),
     };
-    let bytes = std::fs::read(&path).map_err(|error| PrepareError::File {
-        path: path.clone(),
-        message: error.to_string(),
-    })?;
+    let failed = |path: &Path, message: String| PrepareError::File {
+        path: path.to_path_buf(),
+        message,
+    };
+    if let Some(folder) = context.confine {
+        // What is read is the file the checked path leads to, not the path again.
+        path = std::fs::canonicalize(&path).map_err(|error| failed(&path, error.to_string()))?;
+        let inside = std::fs::canonicalize(folder).is_ok_and(|folder| path.starts_with(folder));
+        if !inside {
+            return Err(failed(
+                &path,
+                "it is outside this folder; trust the folder to send a file from elsewhere"
+                    .to_owned(),
+            ));
+        }
+        if !vireo_fs::is_plain_file(&path) {
+            return Err(failed(&path, "it is not a regular file".to_owned()));
+        }
+    }
+    let bytes = std::fs::read(&path).map_err(|error| failed(&path, error.to_string()))?;
     if reference.expand
         && let Ok(text) = std::str::from_utf8(&bytes)
     {
@@ -278,6 +306,7 @@ mod tests {
                 variables,
                 dynamic: &mut dynamic,
                 directory,
+                confine: None,
             },
         )
     }
@@ -369,6 +398,89 @@ mod tests {
             prepared(&one, &variables, Some(dir.path())),
             Err(PrepareError::File { .. })
         ));
+    }
+
+    #[test]
+    fn a_line_that_starts_with_an_angle_bracket_is_a_file_only_when_a_space_follows() {
+        let variables = Variables::default();
+        for text in ["<html></html>", "<.env", "<a>1</a>", "<!DOCTYPE html>"] {
+            let mut one = request("POST", "http://x");
+            one.body = text.to_owned();
+            assert_eq!(
+                prepared(&one, &variables, None).unwrap().body,
+                text.as_bytes()
+            );
+        }
+        assert!(names_a_file("a\n< ./b"));
+        assert!(names_a_file("<@ ./b"));
+        assert!(!names_a_file("a\n<b\n<"));
+    }
+
+    /// Prepares the body `body` of a request from a folder that is not trusted: its files must
+    /// be in `inside`.
+    fn confined(
+        body: &str,
+        variables: &Variables,
+        directory: &Path,
+        inside: &Path,
+    ) -> Result<Vec<u8>, PrepareError> {
+        let mut one = request("POST", "http://x");
+        one.body = body.to_owned();
+        one.set_header("Content-Type", "multipart/form-data; boundary=B");
+        let mut dynamic = Dynamic::at(0, 1);
+        prepare(
+            &one,
+            &mut Context {
+                variables,
+                dynamic: &mut dynamic,
+                directory: Some(directory),
+                confine: Some(inside),
+            },
+        )
+        .map(|prepared| prepared.body)
+    }
+
+    #[test]
+    fn a_confined_request_reads_files_of_its_folder_and_no_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join("api")).unwrap();
+        std::fs::write(project.join("data.json"), "mine").unwrap();
+        std::fs::write(dir.path().join("private.key"), "not mine").unwrap();
+        let api = project.join("api");
+        let none = Variables::default();
+
+        assert_eq!(
+            confined("< ../data.json", &none, &api, &project).unwrap(),
+            b"mine"
+        );
+        for outside in ["< ../../private.key", "<@ ../../private.key"] {
+            let error = confined(outside, &none, &api, &project).unwrap_err();
+            assert!(error.to_string().contains("trust the folder"), "{error}");
+        }
+        let absolute = dir.path().join("private.key");
+        let named = format!("< {}", absolute.display());
+        assert!(confined(&named, &none, &api, &project).is_err());
+        // The name of a file is what it is after the variables are filled in.
+        let mut variables = Variables::default();
+        variables.set("schema", "../../private.key");
+        assert!(confined("< {{schema}}", &variables, &api, &project).is_err());
+        assert!(confined("--B\n\n< ../../private.key\n--B--", &none, &api, &project).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_the_folder_does_not_lead_a_confined_request_out_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(dir.path().join("private.key"), "not mine").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("private.key"), project.join("key.json"))
+            .unwrap();
+        std::os::unix::fs::symlink("/dev/zero", project.join("endless")).unwrap();
+        let none = Variables::default();
+        assert!(confined("< ./key.json", &none, &project, &project).is_err());
+        assert!(confined("< ./endless", &none, &project, &project).is_err());
     }
 
     #[test]

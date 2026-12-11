@@ -758,7 +758,7 @@ impl ChirpView {
             }
         };
         let variables = self.variables_now(cx);
-        let (session, options, environment, directory) = {
+        let (session, options, environment, directory, confine) = {
             let hub = self.hub.read(cx);
             (
                 hub.session.clone(),
@@ -768,6 +768,7 @@ impl ChirpView {
                     .as_ref()
                     .and_then(|origin| origin.file.parent().map(std::path::Path::to_path_buf))
                     .or_else(|| hub.root.clone()),
+                super::confine_for(self.origin_file(), hub.root.as_deref(), cx),
             )
         };
         let mut dynamic = super::dynamic_for(self.origin_file(), cx);
@@ -777,6 +778,7 @@ impl ChirpView {
                 variables: &variables,
                 dynamic: &mut dynamic,
                 directory: directory.as_deref(),
+                confine: confine.as_deref(),
             },
         );
         let prepared = match prepared {
