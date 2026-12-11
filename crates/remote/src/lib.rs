@@ -22,6 +22,7 @@ mod error;
 mod exec;
 mod fs;
 mod git;
+mod lines;
 mod lsp;
 mod names;
 mod paths;

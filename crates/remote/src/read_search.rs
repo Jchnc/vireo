@@ -95,7 +95,7 @@ pub(crate) fn search(
         };
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         let folder = Folder {
-            rules: with_gitignore(fs, &folder, &entries),
+            rules: with_gitignore(fs, &folder, &entries, options, &mut spent),
             ..folder
         };
         let mut files = Vec::new();
@@ -174,18 +174,24 @@ pub(crate) fn search(
 }
 
 /// The rules that apply inside `folder`: those above it, and its own `.gitignore` if it has one.
+/// The file is read like any other the search reads: not when it is too large, and counted in
+/// what the search has spent.
 fn with_gitignore(
     fs: &dyn Fs,
     folder: &Folder,
     entries: &[vireo_fs::DirEntry],
+    options: &SearchOptions,
+    spent: &mut Spent,
 ) -> Vec<Arc<Gitignore>> {
     let mut rules = folder.rules.clone();
     let own = entries
         .iter()
         .find(|entry| entry.name == ".gitignore" && entry.kind == FileKind::File);
     if let Some(own) = own
-        && let Ok(bytes) = block_on(fs.read(&own.path))
+        && spent.bytes < MAX_BYTES
+        && let Some(bytes) = block_on(read_file(fs, &own.path, options))
     {
+        spent.bytes += bytes.len() as u64;
         let mut builder = GitignoreBuilder::new(&folder.path);
         for line in String::from_utf8_lossy(&bytes).lines() {
             // A line that is not a valid pattern is as good as absent.
@@ -326,6 +332,22 @@ mod tests {
         );
         let names: Vec<_> = found.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, [".hidden/x.txt", "keep.log", "src/real.rs"]);
+    }
+
+    #[test]
+    fn a_gitignore_over_the_size_limit_is_not_read() {
+        let dir = folder(&[
+            (".gitignore", &format!("*.log\n# {}\n", "x".repeat(200))),
+            ("debug.log", "needle"),
+        ]);
+        let options = SearchOptions {
+            max_file_size: 100,
+            ..SearchOptions::default()
+        };
+        let (found, summary) = run(dir.path(), "needle", &options);
+        // The file is as good as absent, so its rules do not leave the log out.
+        assert_eq!(found, [("debug.log".to_owned(), vec![0])]);
+        assert_eq!(summary.files_searched, 1);
     }
 
     #[test]

@@ -25,6 +25,7 @@ Release notes on GitHub come from the section of the version in this file.
 - Connections imported from a file are checked like the form: a key file on a network share (`\\server\share`), a folder that is not a path on the host, and a user with an `@` or a colon are left out, with the reason, instead of being saved.
 - A search on a host in a folder you have not trusted runs `git grep` with the repository's hooks and file system monitor turned off, as the other git commands there are.
 - On Windows, a file on a host named like a drive or a share (`C:\…`, `\\server\…`) or holding a backslash no longer opens a local file or a network share from a folder listing, a search result or the watcher; and a file name with a newline in it can no longer forge a search hit for another file.
+- A line of search output longer than a megabyte, or of watcher output longer than 64 KiB, is skipped instead of held in memory. The project files read from a host (`tasks.json`, `Cargo.toml`, `package.json` and the others tasks are listed from) are read only when they are plain files of at most 4 MiB, as on this machine. A `.gitignore` on a host that is searched by reading its files is subject to the same size limit as the files, and counts toward what a search reads.
 
 ## [1.4.1] - 2026-12-09
 

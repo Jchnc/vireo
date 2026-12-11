@@ -424,3 +424,23 @@ fn operations_after_disconnect_fail_cleanly() {
     let error = block_on(fs.read(&file)).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotConnected);
 }
+
+#[test]
+fn a_file_is_read_within_a_limit_and_a_longer_one_is_refused() {
+    let (login, fs) = setup();
+    std::fs::write(login.server.on_disk(&format!("{HOME}/small.json")), "{}").unwrap();
+    std::fs::write(
+        login.server.on_disk(&format!("{HOME}/big.json")),
+        "x".repeat(100),
+    )
+    .unwrap();
+
+    let small = block_on(fs.read_within(&home(&fs, "small.json"), 100)).unwrap();
+    assert_eq!(small, b"{}");
+    let exact = block_on(fs.read_within(&home(&fs, "big.json"), 100)).unwrap();
+    assert_eq!(exact.len(), 100);
+    let error = block_on(fs.read_within(&home(&fs, "big.json"), 99)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let error = block_on(fs.read_within(&home(&fs, "missing.json"), 99)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+}

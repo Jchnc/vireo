@@ -241,13 +241,19 @@ fn hits_parse_in_every_tools_shape() {
 }
 
 #[test]
-fn output_is_cut_into_lines_across_chunks() {
-    let mut splitter = LineSplitter::default();
-    assert_eq!(splitter.push(b"one\ntw").len(), 1);
-    assert_eq!(splitter.push(b"o\n\nthr"), [b"two".to_vec(), Vec::new()]);
-    assert_eq!(splitter.push(b"ee"), Vec::<Vec<u8>>::new());
-    assert_eq!(splitter.finish(), Some(b"three".to_vec()));
-    assert_eq!(splitter.finish(), None);
+fn a_line_of_output_that_never_ends_does_not_fill_the_memory() {
+    let long = vec![b'a'; MAX_LINE + 10];
+    let mut events = vec![ExecEvent::Stdout(b"x.rs\x001:hit\n".to_vec())];
+    events.push(ExecEvent::Stdout(long));
+    events.push(ExecEvent::Stdout(b" more\ny.rs\x002:hit\n".to_vec()));
+    events.push(ExecEvent::Exit(Some(0)));
+    let (result, files) = run(
+        &searcher(Canned::new(events), Tool::Ripgrep),
+        &query("hit"),
+        &SearchOptions::default(),
+    );
+    assert_eq!(result.unwrap().matches, 2);
+    assert_eq!(files.len(), 2);
 }
 
 #[test]

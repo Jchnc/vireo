@@ -28,6 +28,7 @@ use vireo_search::{
 };
 
 use crate::exec::{CommandRunner, ExecEvent, Wait};
+use crate::lines::LineSplitter;
 use crate::paths;
 use crate::read_search;
 use crate::shell::{posix, quote};
@@ -40,6 +41,9 @@ const POLL: Duration = Duration::from_millis(50);
 const MAX_STDERR: usize = 8 * 1024;
 /// Exit code the scripts use when the folder cannot be entered.
 const NO_SUCH_FOLDER: u32 = 3;
+/// The longest line of a search program's output that is kept. A longer one, which a file with
+/// one huge line of text makes, is left out whole rather than held in memory.
+const MAX_LINE: usize = 1024 * 1024;
 
 /// The program a search runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +179,7 @@ impl TextSearch for RemoteSearch {
             torn: false,
             summary: SearchSummary::default(),
         };
-        let mut lines = LineSplitter::default();
+        let mut lines = LineSplitter::new(MAX_LINE);
         let (mut status, mut stderr) = (None, Vec::new());
         let mut full = false;
 
@@ -426,30 +430,6 @@ pub(crate) fn parse_hit(line: &[u8]) -> Option<Hit> {
         number,
         text: text.trim_end_matches('\r').to_owned(),
     })
-}
-
-/// Cuts a byte stream into lines, whatever the chunks look like.
-#[derive(Default)]
-struct LineSplitter {
-    pending: Vec<u8>,
-}
-
-impl LineSplitter {
-    fn push(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
-        self.pending.extend_from_slice(data);
-        let mut lines = Vec::new();
-        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let rest = self.pending.split_off(end + 1);
-            self.pending.pop();
-            lines.push(std::mem::replace(&mut self.pending, rest));
-        }
-        lines
-    }
-
-    /// The last line, when the output did not end with a newline.
-    fn finish(&mut self) -> Option<Vec<u8>> {
-        (!self.pending.is_empty()).then(|| std::mem::take(&mut self.pending))
-    }
 }
 
 /// The matches of the file being read.
