@@ -12,10 +12,10 @@ mod wire;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use commands::kind;
 pub use commands::{
@@ -142,6 +142,51 @@ impl Connection {
     ) -> Result<std::sync::Arc<Self>, Error> {
         let stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
             .map_err(|error| Error::Protocol(format!("cannot connect to {address}: {error}")))?;
+        Self::start(stream, &address.to_string(), incoming)
+    }
+
+    /// Waits for a machine that was started to connect to `listener`, until it is `given_up`
+    /// on or `wait` has passed, and starts reading what it sends. The machine is the one that
+    /// connects, so no other program can take its place by being first to a port it is to
+    /// listen on; a program that connects and does not speak the protocol is let go.
+    pub fn accept(
+        listener: &TcpListener,
+        wait: Duration,
+        mut given_up: impl FnMut() -> bool,
+        incoming: &mpsc::Sender<Incoming>,
+    ) -> Result<std::sync::Arc<Self>, Error> {
+        let waiting =
+            |what: &str| Error::Protocol(format!("{what} did not connect to the debugger"));
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| Error::Protocol(error.to_string()))?;
+        let until = Instant::now() + wait;
+        loop {
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    stream.set_nonblocking(false).ok();
+                    if let Ok(connection) = Self::start(stream, &peer.to_string(), incoming.clone())
+                    {
+                        return Ok(connection);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if given_up() || Instant::now() >= until {
+                        return Err(waiting("The Java virtual machine"));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => return Err(Error::Protocol(error.to_string())),
+            }
+        }
+    }
+
+    /// Shakes hands over `stream`, which leads to `peer`, and starts reading what comes.
+    fn start(
+        stream: TcpStream,
+        peer: &str,
+        incoming: mpsc::Sender<Incoming>,
+    ) -> Result<std::sync::Arc<Self>, Error> {
         stream.set_nodelay(true).ok();
         let mut stream = stream;
         stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
@@ -153,7 +198,7 @@ impl Connection {
             .read_exact(&mut answer)
             .map_err(|error| Error::Protocol(format!("no handshake: {error}")))?;
         if answer != HANDSHAKE {
-            return Err(Error::Protocol(format!("{address} is not a JDWP port")));
+            return Err(Error::Protocol(format!("{peer} is not a JDWP port")));
         }
         stream.set_read_timeout(None).ok();
         let reader = stream
@@ -405,6 +450,53 @@ mod tests {
         });
         let (sender, _receiver) = mpsc::channel();
         let error = Connection::connect(address, sender).err().expect("refused");
+        assert!(matches!(error, Error::Protocol(_)), "{error}");
+    }
+
+    /// A machine that connects to `address` and shakes hands, as one that was started to
+    /// connect back does.
+    fn connects_to(address: SocketAddr, first: &'static [u8]) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).expect("the debugger");
+            stream.write_all(first).expect("a hello");
+            let mut hello = [0; HANDSHAKE.len()];
+            let answered = stream.read_exact(&mut hello).is_ok() && hello == *HANDSHAKE;
+            if answered && first == HANDSHAKE {
+                let (id, ..) = read_command(&mut stream);
+                reply(&mut stream, id, 0, &[7]);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    }
+
+    #[test]
+    fn the_machine_that_connects_back_is_the_one_that_is_waited_for() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("an address");
+        // Whatever gets to the port first without speaking the protocol is let go.
+        let stranger = connects_to(address, b"GET / HTTP/1.1 ");
+        let machine = connects_to(address, HANDSHAKE);
+        let (sender, _receiver) = mpsc::channel();
+        let connection =
+            Connection::accept(&listener, Duration::from_secs(5), || false, &sender).expect("it");
+        assert_eq!(connection.send(1, 4, &[]).expect("a reply"), [7]);
+        // A stranger that was not reached is let go with the port.
+        drop(listener);
+        stranger.join().expect("done");
+        machine.join().expect("done");
+    }
+
+    #[test]
+    fn waiting_for_a_machine_ends_when_it_is_given_up_on_or_late() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let (sender, _receiver) = mpsc::channel();
+        let error = Connection::accept(&listener, Duration::from_secs(30), || true, &sender)
+            .err()
+            .expect("given up");
+        assert!(matches!(error, Error::Protocol(_)), "{error}");
+        let error = Connection::accept(&listener, Duration::from_millis(50), || false, &sender)
+            .err()
+            .expect("late");
         assert!(matches!(error, Error::Protocol(_)), "{error}");
     }
 }

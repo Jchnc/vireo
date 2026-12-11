@@ -30,6 +30,8 @@ Release notes on GitHub come from the section of the version in this file.
 - The results of the test runners are kept in the `cache` folder of the Vireo configuration folder, readable by you alone, and no longer in a folder of the shared temporary folder that another user could fill with a file or a link of their own; a report is read only up to a size a report can have.
 - The file that Cargo's messages are written to for a task is made in a way no other user can predict or take.
 - Tests are no longer run when a file is saved in a folder that is restricted.
+- The debugger of a Java program that Vireo starts waits for the program to connect to it, where the program listened on a port that any user of the machine could connect to first and so take over the program.
+- The file of the class path of a Java program, which is read as options by Java, is made in a way no other user can predict or take, and is removed when the session ends.
 
 ## [1.4.1] - 2026-12-09
 
