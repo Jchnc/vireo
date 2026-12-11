@@ -29,6 +29,7 @@ Release notes on GitHub come from the section of the version in this file.
 - A remote host can no longer list a file of another folder, or of your own machine, through the entries it sends for a folder: an entry whose path is not the folder's own, or whose name has a path in it, is dropped.
 - The results of the test runners are kept in the `cache` folder of the Vireo configuration folder, readable by you alone, and no longer in a folder of the shared temporary folder that another user could fill with a file or a link of their own; a report is read only up to a size a report can have.
 - The file that Cargo's messages are written to for a task is made in a way no other user can predict or take.
+- Tests are no longer run when a file is saved in a folder that is restricted.
 
 ## [1.4.1] - 2026-12-09
 
