@@ -787,6 +787,15 @@ pub const CATALOGUE: &[SettingSpec] = &[
         kind: Kind::Bool,
     },
     SettingSpec {
+        key: "terminal.clipboard_write",
+        section: Section::Terminal,
+        scope: Scope::Folder,
+        group: "Behavior",
+        title: "Clipboard Requests",
+        description: "What happens when a program in the terminal asks to put text on the clipboard. Ask shows a notification that copies the text when you press its button; Always copies it right away; Never ignores the request.",
+        kind: Kind::Enum(&[("ask", "Ask"), ("always", "Always"), ("never", "Never")]),
+    },
+    SettingSpec {
         key: "tasks.auto_detect",
         section: Section::Tasks,
         scope: Scope::Folder,

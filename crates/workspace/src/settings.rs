@@ -550,6 +550,9 @@ pub struct TerminalSettings {
     /// `minimal` shows each command as a block with a small prompt, `shell` keeps the prompt
     /// the shell draws.
     pub prompt: TerminalPrompt,
+    /// What happens when a program in a terminal asks to put text on the clipboard: `ask` offers
+    /// it in a notification that copies on a click, `always` copies it, `never` ignores it.
+    pub clipboard_write: TerminalClipboardWrite,
 }
 
 /// Build, test and script tasks.
@@ -1185,6 +1188,19 @@ impl TerminalPrompt {
     }
 }
 
+/// Whether a program in a terminal may put text on the clipboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalClipboardWrite {
+    /// A notification offers the text, and copies it when the button is pressed.
+    #[default]
+    Ask,
+    /// The text is copied as soon as the program asks.
+    Always,
+    /// The request is ignored.
+    Never,
+}
+
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
@@ -1196,6 +1212,7 @@ impl Default for TerminalSettings {
             copy_on_select: false,
             cursor_style: TerminalCursorStyle::Block,
             prompt: TerminalPrompt::Minimal,
+            clipboard_write: TerminalClipboardWrite::Ask,
         }
     }
 }
@@ -1684,6 +1701,7 @@ mod tests {
         assert!(defaults.shell.is_empty() && defaults.shell_args.is_empty());
         assert!(!defaults.copy_on_select);
         assert_eq!(defaults.prompt, TerminalPrompt::Minimal);
+        assert_eq!(defaults.clipboard_write, TerminalClipboardWrite::Ask);
 
         let text = r#"{ "terminal": {
             "font_size": 12.5,
@@ -1692,7 +1710,8 @@ mod tests {
             "scrollback": 500,
             "copy_on_select": true,
             "cursor_style": "bar",
-            "prompt": "shell"
+            "prompt": "shell",
+            "clipboard_write": "never"
         } }"#;
         let terminal = Settings::parse(text).expect("valid").terminal;
         assert_eq!(terminal.shell, "/usr/bin/zsh");
@@ -1701,6 +1720,7 @@ mod tests {
         assert!(terminal.copy_on_select);
         assert_eq!(terminal.cursor_style, TerminalCursorStyle::Bar);
         assert_eq!(terminal.prompt, TerminalPrompt::Shell);
+        assert_eq!(terminal.clipboard_write, TerminalClipboardWrite::Never);
         assert!((terminal.font_size - 12.5).abs() < f32::EPSILON);
 
         let partial = Settings::parse(r#"{ "terminal": { "scrollback": 1 } }"#).expect("valid");
@@ -1708,6 +1728,9 @@ mod tests {
         assert!(rejected(r#"{ "terminal": { "cursor": "bar" } }"#));
         assert!(rejected(r#"{ "terminal": { "cursor_style": "beam" } }"#));
         assert!(rejected(r#"{ "terminal": { "prompt": "fancy" } }"#));
+        assert!(rejected(
+            r#"{ "terminal": { "clipboard_write": "sometimes" } }"#
+        ));
     }
 
     #[test]
