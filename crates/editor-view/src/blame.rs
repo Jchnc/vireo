@@ -379,6 +379,14 @@ impl EditorView {
         }
     }
 
+    /// Whether the open card stays when a hover would take its place: it was clicked, or the
+    /// pointer is on it.
+    pub(crate) fn blame_card_holds(&self, window: &Window) -> bool {
+        self.blame.card.is_some()
+            && (self.blame.sticky.tracker.is_pinned()
+                || self.blame.sticky.over_popup(window.mouse_position()))
+    }
+
     /// Whether the focus is in the card, which is drawn beside the editor and not in it: the
     /// focus that went there did not leave the editor for something else.
     pub(crate) fn blame_card_focused(&self, window: &Window, cx: &Context<Self>) -> bool {

@@ -258,6 +258,11 @@ impl EditorView {
             .sticky
             .settle(step, window, cx, on_elapsed)
         {
+            // A hover that comes due while the pointer is on the blame card, or after the card
+            // was clicked, would close the card under the pointer: the card keeps its place.
+            Some(Step::Open(_)) if self.blame_card_holds(window) => {
+                self.features.hover.dismiss();
+            }
             Some(Step::Open(range)) => {
                 self.open_hover(range, cx);
                 if window.modifiers().secondary(cx) {
