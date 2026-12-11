@@ -114,6 +114,16 @@ impl ImageStore {
         &self.dir
     }
 
+    /// Fails when the folder is there but is a link to another place. A project can commit the
+    /// folder of the pictures of a drawing so, and pictures read from it, written to it or
+    /// deleted from it would be those of somewhere else.
+    fn check_folder(&self) -> io::Result<()> {
+        if fs::symlink_metadata(&self.dir).is_ok() && !vireo_fs::is_plain_dir(&self.dir) {
+            return Err(invalid("the folder of the pictures is a link"));
+        }
+        Ok(())
+    }
+
     /// The file of a picture, or none for a name that is not one of a picture's.
     pub fn path(&self, file: &str) -> Option<PathBuf> {
         is_file_name(file).then(|| self.dir.join(file))
@@ -126,6 +136,7 @@ impl ImageStore {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("the picture is too big"));
         }
+        self.check_folder()?;
         let (format, extension) = format_of(bytes).ok_or_else(|| {
             invalid("this is not a picture Vireo shows: PNG, JPEG, GIF, WebP and BMP are")
         })?;
@@ -172,6 +183,9 @@ impl ImageStore {
     /// for it may be on its way to a drawing, and so does anything in the folder that is not a
     /// picture's file.
     pub fn prune(&self, keep: &HashSet<&str>) -> io::Result<usize> {
+        if self.check_folder().is_err() {
+            return Ok(0);
+        }
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -204,7 +218,8 @@ impl ImageStore {
         let path = self
             .path(file)
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        fs::read(path)
+        self.check_folder()?;
+        vireo_fs::read_plain(&path, MAX_BYTES as u64)
     }
 
     /// Decodes a picture for the screen, shrunk to at most `max_side` pixels on its longer side.
