@@ -20,6 +20,10 @@ use crate::trust::{self, Trust};
 /// File name of the ledger inside the store.
 const LEDGER_FILE: &str = "installed.json";
 
+/// Held while the ledger is changed, so that changes made at the same time are made one after the
+/// other.
+static LEDGER_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Where the gallery keeps its files: the record of what it installed, the
 /// copies of versions that were replaced, and what it downloaded.
 #[derive(Debug, Clone)]
@@ -58,16 +62,43 @@ impl Store {
         self.root.join(LEDGER_FILE)
     }
 
-    /// Reads the ledger; a missing or damaged file is an empty ledger.
+    /// Reads the ledger to show it; a missing or damaged file is an empty ledger. What decides
+    /// whether a package may be installed reads it with [`Store::read_ledger`] instead.
     pub fn ledger(&self) -> Ledger {
+        self.read_ledger().unwrap_or_else(|error| {
+            tracing::warn!("{error}");
+            Ledger::default()
+        })
+    }
+
+    /// Reads the ledger. A file that is not there is an empty ledger, but one that cannot be read
+    /// or understood is an error: reading it as empty would forget which key each publisher
+    /// signs with, and accept a package signed by anyone.
+    pub fn read_ledger(&self) -> Result<Ledger> {
         let path = self.ledger_path();
         match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
-                tracing::warn!("{}: {error}", path.display());
-                Ledger::default()
+            Ok(text) => serde_json::from_str(&text).map_err(|error| Error::Ledger {
+                path,
+                reason: error.to_string(),
             }),
-            Err(_) => Ledger::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ledger::default()),
+            Err(error) => Err(Error::Ledger {
+                path,
+                reason: error.to_string(),
+            }),
         }
+    }
+
+    /// Changes the ledger: reads it, lets `change` edit it and writes it back, all of it while no
+    /// other change is made. Two changes that overlapped would each write what it read, and the
+    /// later one would take away the record the earlier one added.
+    pub fn update_ledger(&self, change: impl FnOnce(&mut Ledger)) -> Result<()> {
+        let _held = LEDGER_WRITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut ledger = self.read_ledger()?;
+        change(&mut ledger);
+        self.save(&ledger)
     }
 
     /// Writes the ledger, replacing the file atomically.
@@ -83,9 +114,10 @@ impl Store {
 
     /// Forgets what is kept of `id`: its record and the version it replaced.
     pub fn forget(&self, id: &str) {
-        let mut ledger = self.ledger();
-        if ledger.entries.remove(id).is_some() {
-            let _ = self.save(&ledger);
+        if let Err(error) = self.update_ledger(|ledger| {
+            ledger.entries.remove(id);
+        }) {
+            tracing::warn!("the record of {id} was not removed: {error}");
         }
         let _ = fs::remove_dir_all(self.previous_dir(id));
     }
@@ -293,6 +325,43 @@ mod tests {
                 .check_continuity("acme.new", &Trust::Unsigned, &nobody())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_ledger_that_cannot_be_read_is_not_an_empty_one() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::new(dir.path().join("gallery"));
+        assert_eq!(store.read_ledger().expect("none yet"), Ledger::default());
+        fs::create_dir_all(store.root()).expect("a folder");
+        fs::write(store.root().join(LEDGER_FILE), "not json").expect("writes");
+        assert!(matches!(store.read_ledger(), Err(Error::Ledger { .. })));
+        assert!(
+            store
+                .update_ledger(|ledger| ledger.set("a.b", record(Vouched::Unsigned)))
+                .is_err()
+        );
+        // What only shows the ledger goes on with nothing.
+        assert_eq!(store.ledger(), Ledger::default());
+    }
+
+    #[test]
+    fn changes_made_at_the_same_time_all_stay() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::new(dir.path().join("gallery"));
+        std::thread::scope(|scope| {
+            for number in 0..8 {
+                let store = &store;
+                scope.spawn(move || {
+                    store
+                        .update_ledger(|ledger| {
+                            ledger.set(&format!("a.x{number}"), record(Vouched::Unsigned));
+                        })
+                        .expect("saves");
+                });
+            }
+        });
+        let ledger = store.read_ledger().expect("reads");
+        assert!((0..8).all(|number| ledger.get(&format!("a.x{number}")).is_some()));
     }
 
     fn installed_with(key: &KeyPair) -> Ledger {

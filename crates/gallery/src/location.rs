@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use url::Url;
+use vireo_update::download::is_loopback;
 
 use crate::error::{Error, Result};
 
@@ -18,6 +19,18 @@ pub enum Location {
     Web(Url),
     /// A file or a folder of this computer.
     Disk(PathBuf),
+}
+
+/// Refuses a link of the registry at `base` to a server of this computer, unless the registry
+/// is on this computer too. Such a link would have Vireo send requests to a service that expects
+/// only its own user, on the word of a registry elsewhere.
+fn keep_off_this_computer(base: &Url, target: &Url, link: &str) -> Result<()> {
+    if is_loopback(target) && !is_loopback(base) {
+        return Err(Error::Address(format!(
+            "the link `{link}` of the registry is to this computer"
+        )));
+    }
+    Ok(())
 }
 
 impl Location {
@@ -52,6 +65,10 @@ impl Location {
                 (Self::Web(_), Self::Disk(_)) => Err(Error::Address(format!(
                     "the link `{link}` of the registry is a file of this computer"
                 ))),
+                (Self::Web(base), Self::Web(target)) => {
+                    keep_off_this_computer(base, &target, link)?;
+                    Ok(Self::Web(target))
+                }
                 (_, target) => Ok(target),
             };
         }
@@ -63,6 +80,7 @@ impl Location {
                     ))
                 })?;
                 vireo_update::download::check_url(&url).map_err(Error::from)?;
+                keep_off_this_computer(base, &url, link)?;
                 Ok(Self::Web(url))
             }
             Self::Disk(path) => {
@@ -161,6 +179,24 @@ mod tests {
             Location::parse("./registry/index.json"),
             Ok(Location::Disk(_))
         ));
+    }
+
+    #[test]
+    fn a_registry_elsewhere_has_no_links_to_this_computer() {
+        let remote = Location::parse("https://registry.example/index.json").expect("a location");
+        for link in [
+            "http://127.0.0.1:8080/a.png",
+            "http://localhost/a.png",
+            "https://[::1]/a.png",
+            "//127.0.0.1:8443/a.png",
+        ] {
+            assert!(remote.join(link).is_err(), "{link}");
+        }
+        assert!(remote.join("packages/a.vireoext").is_ok());
+        assert!(remote.join("https://cdn.example/a.png").is_ok());
+        // A registry on this computer may link to it.
+        let local = Location::parse("http://127.0.0.1:8080/index.json").expect("a location");
+        assert!(local.join("http://127.0.0.1:9000/a.png").is_ok());
     }
 
     #[test]

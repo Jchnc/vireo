@@ -9,7 +9,7 @@ use std::path::Path;
 use vireo_update::KeyPair;
 
 use crate::error::{Error, Result};
-use crate::index::{KeyRotation, Listing};
+use crate::index::{KeyRotation, Listing, Release};
 use crate::location::INDEX_FILE;
 use crate::publish::{read_index, today, write_index};
 use crate::trust;
@@ -94,19 +94,33 @@ pub fn rotate_key(registry: &Path, old: &KeyPair, new: &KeyPair) -> Result<Rotat
             "the new key is the old key; make another with `vireo ext keygen`".to_owned(),
         ));
     }
-    let statement = trust::sign_rotation(old, &new_key);
-    let mut rotated = Rotated {
-        listings: Vec::new(),
-        resigned: 0,
-    };
-    for listing in index.extensions.iter_mut().filter(|listing| {
+    let holds_old_key = |listing: &Listing| {
         listing
             .publisher
             .key
             .as_deref()
             .and_then(|key| vireo_update::PublicKey::from_hex(key).ok())
             .is_some_and(|key| key == old_key)
-    }) {
+    };
+    // The new key vouches for what the old one did, so a signature that is not the old key's is
+    // found before anything is signed, as a change that someone else made to the index.
+    for listing in index
+        .extensions
+        .iter()
+        .filter(|listing| holds_old_key(listing))
+    {
+        check_signatures(listing)?;
+    }
+    let statement = trust::sign_rotation(old, &new_key);
+    let mut rotated = Rotated {
+        listings: Vec::new(),
+        resigned: 0,
+    };
+    for listing in index
+        .extensions
+        .iter_mut()
+        .filter(|listing| holds_old_key(listing))
+    {
         listing.publisher.previous_keys.push(KeyRotation {
             key: old_key.to_hex(),
             signature: statement.clone(),
@@ -127,12 +141,37 @@ pub fn rotate_key(registry: &Path, old: &KeyPair, new: &KeyPair) -> Result<Rotat
     Ok(rotated)
 }
 
+/// Whether every signature of `listing` is one its publisher's key made, for the package the
+/// index describes.
+fn check_signatures(listing: &Listing) -> Result<()> {
+    for release in listing.versions.iter().filter(|release| is_signed(release)) {
+        if !matches!(
+            trust::verify(listing, release),
+            Ok(trust::Trust::Verified { .. })
+        ) {
+            return Err(Error::Publish(format!(
+                "the signature of {} {} in the index is not one of the key being replaced, so the \
+                 index was changed by someone else; nothing was signed",
+                listing.id, release.version
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_signed(release: &Release) -> bool {
+    release
+        .signature
+        .as_deref()
+        .is_some_and(|signature| !signature.is_empty())
+}
+
 /// Signs the releases of `listing` that were signed, with `keys`; how many.
 fn sign_again(listing: &mut Listing, keys: &KeyPair) -> usize {
     let id = listing.id.clone();
     let mut count = 0;
     for release in &mut listing.versions {
-        if release.signature.is_some() {
+        if is_signed(release) {
             release.signature = Some(trust::sign(keys, &id, &release.version, &release.sha256));
             count += 1;
         }
@@ -248,5 +287,46 @@ mod tests {
         // Nothing lists the old key any more, and a key cannot follow itself.
         assert!(rotate_key(&fixture.registry, &fixture.keys, &new).is_err());
         assert!(rotate_key(&fixture.registry, &new, &new).is_err());
+    }
+
+    #[test]
+    fn a_release_someone_changed_is_not_signed_by_the_new_key() {
+        let fixture = Fixture::new();
+        fixture.publish("1.0.0", "", true);
+        fixture.publish("1.1.0", "", true);
+        // A contributor to the registry points a version at a package of their own.
+        let mut index = read_index(&fixture.registry.join(INDEX_FILE)).expect("reads");
+        let listing = index
+            .extensions
+            .iter_mut()
+            .find(|listing| listing.id == "acme.words")
+            .expect("listed");
+        listing.versions[1].sha256 = "ab".repeat(32);
+        write_index(&fixture.registry.join(INDEX_FILE), &index).expect("writes");
+        let before = std::fs::read_to_string(fixture.registry.join(INDEX_FILE)).expect("reads");
+        let new = KeyPair::generate().expect("a key");
+
+        let refused = rotate_key(&fixture.registry, &fixture.keys, &new);
+
+        assert!(matches!(refused, Err(Error::Publish(_))));
+        let after = std::fs::read_to_string(fixture.registry.join(INDEX_FILE)).expect("reads");
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_signature_that_is_not_the_old_keys_is_not_made_the_new_keys() {
+        let fixture = Fixture::new();
+        fixture.publish("1.0.0", "", true);
+        let mut index = read_index(&fixture.registry.join(INDEX_FILE)).expect("reads");
+        let listing = index
+            .extensions
+            .iter_mut()
+            .find(|listing| listing.id == "acme.words")
+            .expect("listed");
+        listing.versions[0].signature = Some("00".repeat(64));
+        write_index(&fixture.registry.join(INDEX_FILE), &index).expect("writes");
+        let new = KeyPair::generate().expect("a key");
+
+        assert!(rotate_key(&fixture.registry, &fixture.keys, &new).is_err());
     }
 }

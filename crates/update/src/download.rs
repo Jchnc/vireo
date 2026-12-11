@@ -48,17 +48,21 @@ pub fn agent() -> ureq::Agent {
         .into()
 }
 
-/// Whether Vireo may fetch `url`: a secure link, or one to this machine.
-pub fn check_url(url: &Url) -> Result<()> {
-    let local = match url.host() {
+/// Whether `url` is to this machine.
+pub fn is_loopback(url: &Url) -> bool {
+    match url.host() {
         Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(address)) => address.is_loopback(),
         Some(Host::Ipv6(address)) => address.is_loopback(),
         None => false,
-    };
+    }
+}
+
+/// Whether Vireo may fetch `url`: a secure link, or one to this machine.
+pub fn check_url(url: &Url) -> Result<()> {
     match url.scheme() {
         "https" => Ok(()),
-        "http" if local => Ok(()),
+        "http" if is_loopback(url) => Ok(()),
         _ => Err(Error::Url(format!(
             "{} is not a secure link; updates are only fetched over https",
             shown(url)

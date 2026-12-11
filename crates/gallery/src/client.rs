@@ -27,6 +27,10 @@ pub const MAX_SMALL_BYTES: u64 = 2 << 20;
 /// What a cached copy of a web file is accompanied by.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Validators {
+    /// The address the copy is of. The name of the slot is a hash that anyone can make another
+    /// address collide with, so a copy is used only for the address it says.
+    #[serde(default)]
+    url: String,
     etag: Option<String>,
     last_modified: Option<String>,
     /// When the server was last asked, in seconds since 1970.
@@ -101,7 +105,7 @@ impl Client {
     fn get_web(&self, url: &url::Url, limit: u64, fresh_for: Duration) -> Result<Fetched> {
         vireo_update::download::check_url(url).map_err(Error::from)?;
         let slot = self.slot(url);
-        let cached = read_cached(&slot);
+        let cached = read_cached(&slot, url);
         if let Some((bytes, validators)) = &cached {
             let age = now_seconds().saturating_sub(validators.checked);
             if age < fresh_for.as_secs() {
@@ -166,6 +170,7 @@ impl Client {
                 .map(str::to_owned)
         };
         let validators = Validators {
+            url: url.to_string(),
             etag: header("etag"),
             last_modified: header("last-modified"),
             checked: 0,
@@ -255,12 +260,12 @@ fn meta_path(slot: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn read_cached(slot: &Path) -> Option<(Vec<u8>, Validators)> {
+fn read_cached(slot: &Path, url: &url::Url) -> Option<(Vec<u8>, Validators)> {
     let bytes = fs::read(slot).ok()?;
-    let validators = fs::read_to_string(meta_path(slot))
+    let validators: Validators = fs::read_to_string(meta_path(slot))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())?;
-    Some((bytes, validators))
+    (validators.url == url.as_str()).then_some((bytes, validators))
 }
 
 fn write_cached(slot: &Path, bytes: &[u8], validators: &Validators) {
@@ -373,6 +378,34 @@ mod tests {
         let (index, fetched) = client.index(&location, Duration::ZERO).expect("cached");
         assert_eq!(index.name, "Web");
         assert!(fetched.offline);
+    }
+
+    #[test]
+    fn a_copy_that_is_of_another_address_is_not_used() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = Server::start();
+        server.serve("/index.json", Served::new(index_text("Trusted")));
+        let location = Location::parse(&server.url("/index.json")).expect("a location");
+        let client = client(dir.path());
+        client.index(&location, Duration::ZERO).expect("fetches");
+
+        // Another address that hashed to the same slot, as a registry could arrange, wrote its
+        // own file there.
+        let Location::Web(url) = location.index_file() else {
+            panic!("a web address");
+        };
+        let slot = client.slot(&url);
+        fs::write(&slot, index_text("Planted")).expect("plants");
+        let meta = fs::read_to_string(meta_path(&slot)).expect("reads");
+        let planted = meta.replace(url.as_str(), "https://elsewhere.example/readme.md");
+        assert_ne!(meta, planted);
+        fs::write(meta_path(&slot), planted).expect("plants");
+
+        let (index, _) = client
+            .index(&location, Duration::from_secs(3600))
+            .expect("asks again");
+        assert_eq!(index.name, "Trusted");
+        assert_eq!(server.requests().len(), 2);
     }
 
     #[test]
