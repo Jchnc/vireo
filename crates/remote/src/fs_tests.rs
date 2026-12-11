@@ -293,6 +293,24 @@ fn removing_a_symlink_keeps_what_it_points_at() {
     assert!(target.join("file").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn removing_a_tree_leaves_alone_what_a_link_inside_it_points_at() {
+    let (login, fs) = setup();
+    let keep = login.server.on_disk(&format!("{HOME}/keep"));
+    std::fs::create_dir(&keep).unwrap();
+    std::fs::write(keep.join("file"), "x").unwrap();
+    let tree = login.server.on_disk(&format!("{HOME}/tree"));
+    std::fs::create_dir_all(tree.join("sub")).unwrap();
+    std::fs::write(tree.join("sub/own.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(&keep, tree.join("sub/link")).unwrap();
+
+    block_on(fs.remove(&home(&fs, "tree"))).unwrap();
+
+    assert!(!tree.exists());
+    assert!(keep.join("file").exists());
+}
+
 fn check_rename(options: ServerOptions) {
     let (login, fs) = setup_with(options);
     std::fs::write(login.server.on_disk(&format!("{HOME}/from.txt")), "payload").unwrap();

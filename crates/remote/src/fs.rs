@@ -573,6 +573,13 @@ async fn remove_all(sftp: &SftpSession, remote: String) -> OpResult<()> {
         } else if children_done {
             sftp.remove_dir(path).await?;
         } else {
+            // Looked at again now that the directory is entered: one that was swapped for a link
+            // since it was listed would be followed, and what it points at emptied. A link is
+            // removed as the link it is.
+            if !sftp.symlink_metadata(path.clone()).await?.is_dir() {
+                sftp.remove_file(path).await?;
+                continue;
+            }
             let entries: Vec<_> = sftp.read_dir(path.clone()).await?.collect();
             pending.push((path.clone(), true, true));
             for entry in entries {
