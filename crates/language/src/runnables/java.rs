@@ -27,10 +27,10 @@ pub(super) fn find(root: ts::Node<'_>, rope: &Rope) -> Vec<Runnable> {
         .filter(|node| TYPES.contains(&node.kind()));
     // The launcher starts the first class of the file.
     if let Some(first) = types.next() {
-        declared_in(first, rope, ("", true), &mut out);
+        declared_in(first, rope, ("", true), 0, &mut out);
     }
     for node in types {
-        declared_in(node, rope, ("", false), &mut out);
+        declared_in(node, rope, ("", false), 0, &mut out);
     }
     out
 }
@@ -44,6 +44,7 @@ fn declared_in(
     node: ts::Node<'_>,
     rope: &Rope,
     (outer, starts): (&str, bool),
+    depth: usize,
     out: &mut Vec<Runnable>,
 ) {
     let (Some(name), Some(body), Some(name_node)) = (
@@ -61,7 +62,9 @@ fn declared_in(
     let mut cursor = body.walk();
     for member in body.children(&mut cursor) {
         if TYPES.contains(&member.kind()) {
-            declared_in(member, rope, (&class, false), out);
+            if depth < super::MAX_NESTING {
+                declared_in(member, rope, (&class, false), depth + 1, out);
+            }
             continue;
         }
         let Some(name) = member

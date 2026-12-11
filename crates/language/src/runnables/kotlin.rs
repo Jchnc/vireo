@@ -25,7 +25,7 @@ pub(super) fn find(root: ts::Node<'_>, rope: &Rope) -> Vec<Runnable> {
     let mut cursor = root.walk();
     for node in root.children(&mut cursor) {
         if TYPES.contains(&node.kind()) {
-            declared_in(node, rope, "", &mut out);
+            declared_in(node, rope, "", 0, &mut out);
         } else if let Some(name) = main_of(node, rope) {
             out.push(Runnable {
                 kind: RunnableKind::Main,
@@ -64,7 +64,13 @@ fn main_of<'a>(node: ts::Node<'a>, rope: &Rope) -> Option<ts::Node<'a>> {
 /// the type that holds them, as the test tools name them: `outer` is the name
 /// of the type around `node`, which a nested type is named after. A type with
 /// tests of its own is a group too, which runs them all.
-fn declared_in(node: ts::Node<'_>, rope: &Rope, outer: &str, out: &mut Vec<Runnable>) {
+fn declared_in(
+    node: ts::Node<'_>,
+    rope: &Rope,
+    outer: &str,
+    depth: usize,
+    out: &mut Vec<Runnable>,
+) {
     let mut cursor = node.walk();
     let Some(body) = node
         .children(&mut cursor)
@@ -82,7 +88,9 @@ fn declared_in(node: ts::Node<'_>, rope: &Rope, outer: &str, out: &mut Vec<Runna
     let mut cursor = body.walk();
     for member in body.children(&mut cursor) {
         if TYPES.contains(&member.kind()) {
-            declared_in(member, rope, &class, out);
+            if depth < super::MAX_NESTING {
+                declared_in(member, rope, &class, depth + 1, out);
+            }
             continue;
         }
         let Some(name) = member

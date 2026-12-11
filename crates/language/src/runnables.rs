@@ -62,6 +62,10 @@ impl Runnable {
     }
 }
 
+/// How many levels of modules, groups or types the walk of a tree goes down. Each level is a call
+/// of the walk, and what a file nests further than this is not a place to run tests from.
+const MAX_NESTING: usize = 64;
+
 /// The most text whose lines are read for the tests of a language that has no rules for its tree.
 const SCAN_LIMIT_BYTES: usize = 1024 * 1024;
 

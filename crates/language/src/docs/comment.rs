@@ -293,12 +293,21 @@ fn or<'a>(label: &'a str, fallback: &'a str) -> &'a str {
 fn reference_links(line: &str, offset: usize) -> String {
     let mut out = String::with_capacity(line.len() + 16);
     let mut at = 0;
+    // The first "`]" from the last place one was looked for, `Some(None)` when there is none
+    // left: the next "[`" has the same closing as the one before unless it is past it, so a line
+    // of many openings is not searched to its end for each.
+    let mut closing: Option<Option<usize>> = None;
     while let Some(open) = line[at..].find("[`").map(|found| found + at) {
         let name_start = open + 2;
-        let close = line[name_start..]
-            .find("`]")
-            .map(|found| found + name_start)
-            .filter(|close| *close > name_start);
+        let found = match closing {
+            Some(None) => None,
+            Some(Some(close)) if close >= name_start => Some(close),
+            _ => line[name_start..]
+                .find("`]")
+                .map(|found| found + name_start),
+        };
+        closing = Some(found);
+        let close = found.filter(|close| *close > name_start);
         // A target or a label for one follows real links.
         let reference = close.filter(|close| !line[close + 2..].starts_with(['(', '[', ':']));
         let Some(close) = reference else {
@@ -455,6 +464,17 @@ mod tests {
             markdown(Style::Rust, &found, "rust"),
             format!("Like [`Vec::push`](symbol:{at}) but [`x`](y) and [`z`][w].")
         );
+    }
+
+    #[test]
+    fn a_line_of_many_openings_is_read_in_one_pass() {
+        // Each "[`" went looking for a "`]" to the end of the line.
+        let comment = format!("/// {}", "[`".repeat(200_000));
+        let found = lines(Style::Rust, &comment, 0).expect("doc");
+        assert_eq!(markdown(Style::Rust, &found, "rust").len(), 400_000);
+        let comment = format!("/// {}`](x)", "[`".repeat(200_000));
+        let found = lines(Style::Rust, &comment, 0).expect("doc");
+        assert_eq!(markdown(Style::Rust, &found, "rust").len(), 400_005);
     }
 
     #[test]

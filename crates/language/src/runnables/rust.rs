@@ -71,6 +71,9 @@ fn module(
     let Some(name) = field_text(rope, node, "name") else {
         return;
     };
+    if modules.len() >= super::MAX_NESTING {
+        return;
+    }
     modules.push(name.clone());
     if name == "tests" || attributes.iter().any(|attribute| marks_cfg_test(attribute)) {
         out.push(Runnable {
@@ -162,6 +165,18 @@ mod outer {
                 (RunnableKind::Test, 8, "outer/tests/nested/deep".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn modules_nested_far_deeper_than_anyone_writes_do_not_overflow_the_walk() {
+        let depth = 5_000;
+        let source = format!(
+            "{}#[test] fn deep() {{}}{}",
+            "mod m { ".repeat(depth),
+            " }".repeat(depth)
+        );
+
+        assert_eq!(rust(&source).len(), 0);
     }
 
     #[test]

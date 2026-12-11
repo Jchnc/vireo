@@ -85,6 +85,7 @@ fn declaration(call: ts::Node<'_>, rope: &Rope, groups: &mut Vec<String>, out: &
         path,
     });
     if kind == RunnableKind::Group
+        && groups.len() < super::MAX_NESTING
         && let Some(body) = callback_body(arguments)
     {
         groups.push(title);
@@ -166,6 +167,20 @@ mod tests {
 
     fn script(source: &str) -> Vec<(RunnableKind, usize, String)> {
         found("JavaScript", source)
+    }
+
+    #[test]
+    fn groups_nested_far_deeper_than_anyone_writes_do_not_overflow_the_walk() {
+        let depth = 5_000;
+        let source = format!(
+            "{}it('x', () => {{}});{}",
+            "describe('g', () => { ".repeat(depth),
+            " });".repeat(depth)
+        );
+
+        let found = script(&source);
+
+        assert!(found.len() <= super::super::MAX_NESTING + 1);
     }
 
     #[test]

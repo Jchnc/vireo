@@ -186,14 +186,16 @@ const NOT_SCOPES: &[&str] = &["STag", "content", "CharData"];
 pub(crate) fn from_tree(tree: &ts::Tree, rope: &Rope) -> Vec<FoldRange> {
     let mut found = Vec::new();
     let mut cursor = tree.walk();
-    let mut pending = vec![tree.root_node()];
-    while let Some(node) = pending.pop() {
+    // The nodes still to read, each with its parent, which a node cannot be asked for without
+    // walking down to it from the root.
+    let mut pending = vec![(tree.root_node(), None)];
+    while let Some((node, parent)) = pending.pop() {
         let children: Vec<ts::Node<'_>> = node.children(&mut cursor).collect();
         runs(&children, rope, &mut found);
         let (start, end) = rows(node);
-        if node.parent().is_some()
+        if parent.is_some()
             && !NOT_SCOPES.contains(&node.kind())
-            && !is_body(node, start, rope)
+            && !is_body(node, parent, start, rope)
         {
             // A node stops where its first `else`, `catch` or the like
             // begins, which opens a range of its own.
@@ -205,10 +207,15 @@ pub(crate) fn from_tree(tree: &ts::Tree, rope: &Rope) -> Vec<FoldRange> {
                 .map_or(end, |(first, _)| end.min(first - 1));
             found.push(range(start, end, node_kind(node.kind())));
         }
-        pending.extend(children.into_iter().filter(|child| {
-            let (start, end) = rows(*child);
-            start != end
-        }));
+        pending.extend(
+            children
+                .into_iter()
+                .filter(|child| {
+                    let (start, end) = rows(*child);
+                    start != end
+                })
+                .map(|child| (child, Some(node))),
+        );
     }
     // Of the nodes that open on one line, the one that closes first is the
     // block the line opens; the rest also take in what follows it.
@@ -290,9 +297,9 @@ fn rows(node: ts::Node<'_>) -> (usize, usize) {
 /// its own line under the line of its parent, or that is the very text of a
 /// parent that is one itself: in YAML the mapping of a document or of a key
 /// starts where its wrapper does, and holds the entry on that line as well.
-fn is_body(node: ts::Node<'_>, start: usize, rope: &Rope) -> bool {
+fn is_body(node: ts::Node<'_>, parent: Option<ts::Node<'_>>, start: usize, rope: &Rope) -> bool {
     BODIES.contains(&node.kind())
-        && node.parent().is_some_and(|parent| {
+        && parent.is_some_and(|parent| {
             parent.start_position().row < start || BODIES.contains(&parent.kind())
         })
         && starts_line(rope, node)
