@@ -78,8 +78,14 @@ impl Launcher for LocalLauncher {
         let program = which::which(&config.command)
             .map_err(|_| LspError::NotFound(config.command.display().to_string()))?;
         let mut command = Command::new(program);
+        command.args(&config.args);
+        // Set before the caller's variables, which may say otherwise. A server runs in the folder
+        // it serves, and `cmd.exe`, which runs the `.cmd` shim of an npm server, looks for the
+        // programs the shim names in that folder before the `PATH`: a `node.exe` of the folder
+        // would run in place of Node.
+        #[cfg(windows)]
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
         command
-            .args(&config.args)
             .envs(env.iter().map(|(name, value)| (name, value)))
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -176,6 +182,26 @@ mod tests {
         let mut printed = String::new();
         launched.reader.read_to_string(&mut printed).expect("read");
         assert_eq!(printed.trim(), "pinned");
+        launched.process.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_server_does_not_run_programs_of_the_folder_it_serves() {
+        let config = ServerConfig {
+            name: "echo".to_owned(),
+            command: "cmd".into(),
+            args: ["/C", "echo %NoDefaultCurrentDirectoryInExePath%"]
+                .map(str::to_owned)
+                .to_vec(),
+            language_ids: Vec::new(),
+        };
+        let mut launched = LocalLauncher
+            .launch(&config, &std::env::temp_dir(), &[])
+            .expect("started");
+        let mut printed = String::new();
+        launched.reader.read_to_string(&mut printed).expect("read");
+        assert_eq!(printed.trim(), "1");
         launched.process.wait();
     }
 }

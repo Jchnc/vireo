@@ -6,6 +6,10 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Security
+
+- On Windows, a language server that starts through an npm `.cmd` launcher no longer runs a program such as `node.exe` kept in the folder it serves, so opening a file of a folder you have not trusted cannot start it.
+
 ## [1.4.1] - 2026-12-09
 
 The exit code of a program that fails in PowerShell 7 with native command errors turned on is shown in its terminal block.
