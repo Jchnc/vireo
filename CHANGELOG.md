@@ -25,6 +25,7 @@ Release notes on GitHub come from the section of the version in this file.
 - A code action from a language server, and a test or a failure of a test provider, can no longer point at a file outside the open folders by writing `..` in its path. A test provider that has not asked for `files:outside-project` may no longer name a file outside the open folders at all.
 - In a restricted folder, `{{$processEnv}}` and `{{$dotenv}}` of a `.http` request no longer read your environment, so a request file of the folder cannot send your secrets to its own server; trust the folder to use them.
 - The trust of a folder is told apart by case only where the file system does: on Windows, a folder of a remote host or of WSL (where `Work` and `work` are two folders) no longer shares its trust with the one that differs by a letter's case, and names that only Unicode folds together are not taken for one folder.
+- The `node_modules` of a monorepo that is not in a git repository is no longer looked for above the folder of the project, so a program placed in a parent folder is not run by the test runners of JavaScript.
 
 ## [1.4.1] - 2026-12-09
 

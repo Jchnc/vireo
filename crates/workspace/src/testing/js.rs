@@ -151,16 +151,33 @@ pub(crate) fn has_config(dir: &Path, stem: &str) -> bool {
         .any(|ext| dir.join(format!("{stem}.{ext}")).is_file())
 }
 
+/// How far up from a package to look for the `node_modules` of its project.
+const MAX_LEVELS: usize = 24;
+
+/// The folders whose `node_modules` may serve the project in `dir`: the folder itself and, when
+/// it is inside a git repository, those up to the repository's root, where the packages of a
+/// workspace share the one at the top. Never above that: a folder higher up, such as the root of
+/// a drive, is not the project's, and a program another user of the machine put in it would run
+/// for every project.
+fn project_folders(dir: &Path) -> Vec<&Path> {
+    let up: Vec<&Path> = dir.ancestors().take(MAX_LEVELS).collect();
+    match up.iter().position(|folder| folder.join(".git").exists()) {
+        Some(root) => up[..=root].to_vec(),
+        None => vec![dir],
+    }
+}
+
 /// The program of the tool `name` that the project installed: in the
-/// `node_modules/.bin` of the folder or of those around it, since packages
-/// of a workspace share the one at the top.
+/// `node_modules/.bin` of the folder or of those around it, up to its
+/// repository.
 pub(crate) fn bin(dir: &Path, name: &str) -> Option<PathBuf> {
     let file = if cfg!(windows) {
         format!("{name}.cmd")
     } else {
         name.to_owned()
     };
-    dir.ancestors()
+    project_folders(dir)
+        .into_iter()
         .map(|folder| folder.join("node_modules").join(".bin").join(&file))
         .find(|path| path.is_file())
 }
@@ -187,7 +204,7 @@ pub(crate) fn program(dir: &Path, name: &str) -> String {
 /// its `package.json` names, which Node runs, and which a debugger can be given where the
 /// `.bin` launcher of a shell cannot be.
 pub(crate) fn package_script(dir: &Path, package: &str, bin: &str) -> Result<PathBuf, Error> {
-    let found = dir.ancestors().find_map(|folder| {
+    let found = project_folders(dir).into_iter().find_map(|folder| {
         let home = folder.join("node_modules").join(package);
         let text = std::fs::read_to_string(home.join("package.json")).ok()?;
         Some((home, serde_json::from_str::<serde_json::Value>(&text).ok()?))
@@ -623,6 +640,61 @@ mod tests {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
+    /// Makes a program of the tool `name` in the `node_modules` of `folder`.
+    fn install(folder: &Path, name: &str) -> PathBuf {
+        let bin = folder.join("node_modules").join(".bin");
+        std::fs::create_dir_all(&bin).expect("a folder");
+        let file = bin.join(if cfg!(windows) {
+            format!("{name}.cmd")
+        } else {
+            name.to_owned()
+        });
+        std::fs::write(&file, "").expect("a program");
+        file
+    }
+
+    #[test]
+    fn the_program_of_a_tool_is_not_taken_from_above_the_repository() {
+        let outer = tempfile::tempdir().expect("a folder");
+        let repository = outer.path().join("repo");
+        let package = repository.join("packages").join("app");
+        std::fs::create_dir_all(repository.join(".git")).expect("a repository");
+        std::fs::create_dir_all(&package).expect("a package");
+        install(outer.path(), "vitest");
+
+        assert_eq!(bin(&package, "vitest"), None);
+
+        // The one at the top of the workspace is shared by its packages.
+        let shared = install(&repository, "vitest");
+        assert_eq!(bin(&package, "vitest"), Some(shared));
+    }
+
+    #[test]
+    fn the_program_of_a_tool_outside_a_repository_is_the_folders_own() {
+        let outer = tempfile::tempdir().expect("a folder");
+        let package = outer.path().join("app");
+        std::fs::create_dir_all(&package).expect("a package");
+        install(outer.path(), "jest");
+
+        assert_eq!(bin(&package, "jest"), None);
+
+        let own = install(&package, "jest");
+        assert_eq!(bin(&package, "jest"), Some(own));
+    }
+
+    #[test]
+    fn the_script_of_a_package_is_not_taken_from_above_the_repository() {
+        let outer = tempfile::tempdir().expect("a folder");
+        let repository = outer.path().join("repo");
+        std::fs::create_dir_all(repository.join(".git")).expect("a repository");
+        let planted = outer.path().join("node_modules").join("vitest");
+        std::fs::create_dir_all(&planted).expect("a package");
+        std::fs::write(planted.join("package.json"), r#"{"bin":"cli.js"}"#).expect("written");
+        std::fs::write(planted.join("cli.js"), "").expect("written");
+
+        assert!(package_script(&repository, "vitest", "vitest").is_err());
+    }
+
     #[test]
     fn a_test_is_named_by_its_file_and_titles() {
         assert_eq!(
@@ -715,6 +787,7 @@ mod tests {
     #[test]
     fn a_tool_is_found_in_the_modules_of_the_folder_or_those_around_it() {
         let dir = tempfile::tempdir().expect("a folder");
+        std::fs::create_dir(dir.path().join(".git")).expect("a repository");
         let name = if cfg!(windows) { "x.cmd" } else { "x" };
         let bin_dir = dir.path().join("node_modules").join(".bin");
         std::fs::create_dir_all(&bin_dir).expect("a folder");
@@ -816,6 +889,7 @@ mod tests {
     #[test]
     fn the_script_of_a_tool_is_the_file_its_package_names_as_its_program() {
         let dir = tempfile::tempdir().expect("a folder");
+        std::fs::create_dir(dir.path().join(".git")).expect("a repository");
         let package = dir.path().join("node_modules/vitest");
         std::fs::create_dir_all(package.join("bin")).expect("folders");
         std::fs::write(
