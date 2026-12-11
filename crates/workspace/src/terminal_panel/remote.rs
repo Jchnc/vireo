@@ -173,6 +173,24 @@ fn crlf(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The longest line that is kept while waiting for its end. A program on a host chooses what it
+/// prints, and a line that never ends would otherwise be kept until the memory ran out.
+const MAX_LINE: usize = 1 << 20;
+
+/// Adds `bytes` to `pending`, the start of a line that has not ended, and returns the lines that
+/// are complete. A line that grows past [`MAX_LINE`] is returned cut there, as if it had ended.
+fn split_lines(pending: &mut Vec<u8>, bytes: &[u8]) -> Vec<Vec<u8>> {
+    pending.extend_from_slice(bytes);
+    let mut lines = Vec::new();
+    while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+        lines.push(pending.drain(..=end).collect());
+    }
+    if pending.len() > MAX_LINE {
+        lines.push(std::mem::take(pending));
+    }
+    lines
+}
+
 /// The lines cargo printed, cut out of the bytes as they arrive.
 struct Lines {
     pending: Vec<u8>,
@@ -189,9 +207,7 @@ impl Lines {
     }
 
     fn push(&mut self, bytes: &[u8], screen: &mut Screen<'_>) {
-        self.pending.extend_from_slice(bytes);
-        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=end).collect();
+        for line in split_lines(&mut self.pending, bytes) {
             let _ = cargo_task::show(&line, self.kept.as_mut(), screen);
         }
     }
@@ -309,6 +325,20 @@ mod tests {
     fn a_program_that_vanishes_without_a_code_is_reported_without_one() {
         let (terminal, _) = shown(vec![out("half a line")], None);
         assert_eq!(terminal.process_exited(), Some(-1));
+    }
+
+    #[test]
+    fn a_line_that_never_ends_is_not_kept_without_limit() {
+        let mut pending = Vec::new();
+        assert_eq!(split_lines(&mut pending, b"a\nb"), [b"a\n".to_vec()]);
+        assert_eq!(pending, b"b");
+        let chunk = vec![b'x'; MAX_LINE / 4];
+        let mut cut = 0;
+        for _ in 0..16 {
+            cut += split_lines(&mut pending, &chunk).len();
+            assert!(pending.len() <= MAX_LINE);
+        }
+        assert!(cut >= 3);
     }
 
     #[test]

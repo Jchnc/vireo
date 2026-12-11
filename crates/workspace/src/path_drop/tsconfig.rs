@@ -2,6 +2,7 @@
 //! `paths`, `baseUrl` and the module resolution of the nearest `tsconfig.json`
 //! or `jsconfig.json`.
 
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
@@ -11,6 +12,10 @@ use crate::jsonc::lenient_json;
 
 /// How far an `extends` chain is followed.
 const MAX_EXTENDS: usize = 4;
+
+/// The most bytes read of a configuration file. A real one is a few lines; a file named by
+/// `extends` may be anything a repository links to.
+const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
 /// The compiler options of a project that name modules.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -116,11 +121,26 @@ fn rest_under(target: &[Part], folder: &Path) -> Option<String> {
     (!rest.is_empty()).then(|| join(rest))
 }
 
+/// The text of the configuration file at `config`, when it is a file of a size a configuration has.
+/// A link in a repository may lead to a device that never ends or to a file of any size, and the
+/// drop that reads this waits for it.
+fn read_config(config: &Path) -> Option<String> {
+    if !std::fs::metadata(config).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(config)
+        .ok()?
+        .take(MAX_CONFIG_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= MAX_CONFIG_BYTES).then_some(text)
+}
+
 /// What the file at `config` sets, with what it `extends` filling the gaps.
 fn read_options(config: &Path, depth: usize) -> Options {
-    let Some(Value::Object(root)) = std::fs::read_to_string(config)
-        .ok()
-        .and_then(|text| serde_json::from_str(&lenient_json(&text)).ok())
+    let Some(Value::Object(root)) =
+        read_config(config).and_then(|text| serde_json::from_str(&lenient_json(&text)).ok())
     else {
         return Options::default();
     };
@@ -202,6 +222,24 @@ mod tests {
             std::fs::write(path, text).expect("a file");
         }
         dir
+    }
+
+    #[test]
+    fn a_configuration_of_the_wrong_kind_or_size_is_not_read() {
+        let dir = project(&[("small.json", "{}")]);
+        assert_eq!(
+            read_config(&dir.path().join("small.json")).as_deref(),
+            Some("{}")
+        );
+        assert_eq!(read_config(dir.path()), None);
+        assert_eq!(read_config(&dir.path().join("missing.json")), None);
+        let big = dir.path().join("big.json");
+        std::fs::write(
+            &big,
+            vec![b' '; usize::try_from(MAX_CONFIG_BYTES).expect("a size") + 1],
+        )
+        .expect("a file");
+        assert_eq!(read_config(&big), None);
     }
 
     #[test]

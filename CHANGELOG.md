@@ -15,6 +15,7 @@ Release notes on GitHub come from the section of the version in this file.
 - The Open in Browser button of the release notes of an update, and the links in them, open only web pages. The address of the notes comes from the update feed, which is not signed, and one that is a file or a program's own scheme was handed to the system.
 - A program in the terminal that asks to put text on the clipboard no longer replaces what you were about to paste: a notification shows the start of the text and a Copy button. The setting `terminal.clipboard_write` is `ask` by default, `always` copies as before and `never` ignores the request.
 - A snippet from a language server or an extension can no longer freeze the editor or use up its memory: a snippet whose parts are repeated into each other grows no further than a megabyte of text, and one that has many openings that never close is read in a short time, the rest of it being text.
+- Dropping a file into a script no longer hangs the editor when the `tsconfig.json` of a repository extends a file that is not a regular file or is very large, and a cargo task on a remote host that prints a very long line without ending it no longer fills the memory of the editor: the line is shown in pieces of a megabyte.
 
 ## [1.4.1] - 2026-12-09
 
