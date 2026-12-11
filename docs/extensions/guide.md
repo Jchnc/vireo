@@ -196,7 +196,7 @@ The numbers are in [Limits](../../crates/extensions/README.md#limits) and [The p
 ## The development loop
 
 1. Run **Extensions: New Extension…** (or `vireo ext new acme.hello --template command`) to start from a template, or **Extensions: Develop Extension from Folder…** to load a folder you have. The extension runs from where it is, appears under *In development* in the Extensions view and is remembered until you choose *Stop Developing*.
-2. Save any of its files. Vireo waits a moment for the saves to settle and reloads the extension: scripts start over, themes, languages and file associations are read again. A folder in development runs as soon as it loads, so a mistake in the main chunk shows without running a command.
+2. Save any of its files. Vireo waits a moment for the saves to settle and reloads the extension: scripts start over, themes, languages and file associations are read again. A folder in development runs as soon as it loads, so a mistake in the main chunk shows without running a command. A folder in development inside a project stops when Vireo no longer trusts the project, and stays stopped until you add it as a folder in development again.
 3. A mistake is reported with its file and line in a notification (with a *Go to Line* button), in the Problems panel and as an underline in the open file. Fix it, save, and they go away.
 4. A web page of the extension has developer tools for an extension in development: *Extensions: Open Developer Tools of the Web Page*.
 

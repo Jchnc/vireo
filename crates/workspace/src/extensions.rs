@@ -1225,6 +1225,21 @@ pub(crate) fn end_develop(key: &str, cx: &mut App) -> Task<()> {
     reload(cx)
 }
 
+/// The keys of the folders under development that lie inside `root`.
+pub(crate) fn developed_inside(root: &Path, cx: &App) -> Vec<String> {
+    cx.try_global::<Extensions>()
+        .map(|state| develop_keys_inside(&state.entries, root))
+        .unwrap_or_default()
+}
+
+fn develop_keys_inside(entries: &[Entry], root: &Path) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| entry.origin == Origin::Develop && entry.dir.starts_with(root))
+        .map(key_of)
+        .collect()
+}
+
 /// Reloads the extension loaded from `folder`, as when one of its files is saved.
 fn reload_by_folder(folder: &Path, cx: &mut App) -> Task<()> {
     reload_extension(&folder.display().to_string(), cx)
@@ -2063,6 +2078,30 @@ title = \"Go\"
             dir: PathBuf::new(),
             snippets: Vec::new(),
         }
+    }
+
+    #[test]
+    fn only_folders_under_development_inside_the_root_are_found() {
+        let entry = |dir: &str, origin| Entry {
+            dir: PathBuf::from(dir),
+            origin,
+            loaded: Err(String::new()),
+            enabled: true,
+        };
+        let entries = [
+            entry("/work/repo/ext", Origin::Develop),
+            entry("/work/repo", Origin::Develop),
+            entry("/work/repo/installed", Origin::Installed),
+            entry("/work/repository/ext", Origin::Develop),
+            entry("/other/ext", Origin::Develop),
+        ];
+        assert_eq!(
+            develop_keys_inside(&entries, Path::new("/work/repo")),
+            [
+                PathBuf::from("/work/repo/ext").display().to_string(),
+                PathBuf::from("/work/repo").display().to_string()
+            ]
+        );
     }
 
     #[test]
