@@ -677,6 +677,42 @@ fn files_are_read_inside_the_project_unless_the_extension_may_leave_it() {
 }
 
 #[test]
+fn opening_a_file_reaches_only_what_reading_reaches() {
+    let project = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    fs::write(project.path().join("notes.txt"), "inside").unwrap();
+    fs::write(outside.path().join("secret.txt"), "outside").unwrap();
+    let secret = outside.path().join("secret.txt").display().to_string();
+    let script = command(&format!(
+        r#"
+        vireo.workspace.open("notes.txt")
+        for _, path in {{ [==[{secret}]==], "../secret.txt" }} do
+            local ok = pcall(vireo.workspace.open, path)
+            vireo.window.show_message(`opened {{ok}}`)
+        end
+        "#
+    ));
+    for (permissions, expected) in [
+        ("", "opened false"),
+        ("permissions = [\"files:outside-project\"]\n", "opened true"),
+    ] {
+        let (host, collector, _root) = start(&script, permissions);
+        host.set_folders(vec![Folder::local(project.path())]);
+        run(&host);
+        let messages = collector.wait_messages(2);
+        assert_eq!(messages[0], expected, "{permissions}");
+        let opened = collector.wait_for(1, |request| matches!(request, Request::OpenFile(_)));
+        assert!(matches!(&opened[0], Request::OpenFile(path) if path.ends_with("notes.txt")));
+        let reached = collector
+            .requests()
+            .iter()
+            .filter(|request| matches!(request, Request::OpenFile(path) if path.ends_with("secret.txt")))
+            .count();
+        assert_eq!(reached > 0, expected == "opened true", "{permissions}");
+    }
+}
+
+#[test]
 fn the_profile_counts_activation_calls_and_memory() {
     let (host, collector, _root) = start(&command("vireo.window.show_message('hi')"), "");
     assert!(

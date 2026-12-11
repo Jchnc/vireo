@@ -721,14 +721,14 @@ vireo.clipboard.write(text)
 
 ```luau signature
 vireo.workspace.folders()        -- { "C:\\work\\app", ... }: the open folders, the project first
-vireo.workspace.open(path)       -- open a file; a relative path is relative to the project
+vireo.workspace.open(path)       -- open a file; a relative path is relative to the project; only inside the open folders without `files:outside-project`
 ```
 
 ```luau signature
 vireo.workspace.read_file(path, callback)   -- callback(text, err)
 vireo.workspace.find_files(glob, callback)  -- callback(paths, err)
 ```
-`read_file` reads a UTF-8 text file of up to 8 MiB; a relative path is relative to the first folder. It only reads inside the open folders unless the extension has the `files:outside-project` permission. `find_files` matches a glob such as `src/**/*.rs` against paths relative to each folder, skipping hidden files and what `.gitignore` excludes, and returns at most 5 000 absolute paths. Both run off the extension's thread.
+`read_file` reads a UTF-8 text file of up to 8 MiB; a relative path is relative to the first folder. It only reads inside the open folders unless the extension has the `files:outside-project` permission. `open` follows the same rule, since the text of the file it opens is what `vireo.editor.text` answers, and it raises an error for a path it may not reach. `find_files` matches a glob such as `src/**/*.rs` against paths relative to each folder, skipping hidden files and what `.gitignore` excludes, and returns at most 5 000 absolute paths. Both run off the extension's thread.
 
 **Folders on another machine** (an SSH or SFTP project) work the same way: `folders()` lists them with the paths Vireo uses for them, which `read_file`, `find_files`, `open` and the `file` of the events understand and no other program does. Their files are read through the folder's own connection, so a read waits for the network and may fail with its error. A path in such a folder can only be read inside it (`..` is refused), and `files:outside-project` does not reach other machines. On a remote folder `find_files` skips hidden files and what the `.gitignore` files exclude, each applying below the folder it is in and the nearest winning, as on a local one. It lists every folder of a level at once, and every `.gitignore` those listings show, so a tree costs a few round trips for each level of depth; a big one still takes longer than a local one and stops, like any search, after 5 seconds or 5 000 files. `vireo.process` always runs on this computer, in the first folder that is on it.
 
@@ -871,7 +871,7 @@ vireo.workspace.create_dir(path, callback)
 vireo.workspace.rename(from, to, callback)
 vireo.workspace.delete(path, callback)
 ```
-These exist only for an extension that lists `files:write`. Paths are as for `read_file`: relative ones start at the first folder, and files outside the open folders also need `files:outside-project`. A path on a network share (`\\host\share`) is refused before anything looks at it. Changes go through the file system of the folder that holds the path, so a folder on another machine is changed over its own connection. `write_file` writes the text as it is, with the folders above the file made as needed, replacing what is there; the file is written whole or not at all. `rename` refuses to replace a file and `delete` takes a folder with everything in it for good; neither touches an open folder or one that holds an open folder. An open editor that has no unsaved changes follows what is written to its file, as with any other program.
+These exist only for an extension that lists `files:write`. Paths are as for `read_file`: relative ones start at the first folder, and files outside the open folders also need `files:outside-project`. A path on a network share (`\\host\share`, or any other way Windows can name one, such as `\\.\UNC\host\share`) is refused before anything looks at it. Changes go through the file system of the folder that holds the path, so a folder on another machine is changed over its own connection. `write_file` writes the text as it is, with the folders above the file made as needed, replacing what is there; the file is written whole or not at all. `rename` refuses to replace a file and `delete` takes a folder with everything in it for good; neither touches an open folder or one that holds an open folder. An open editor that has no unsaved changes follows what is written to its file, as with any other program.
 
 ```luau
 vireo.async(function()

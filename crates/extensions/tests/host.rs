@@ -3,6 +3,7 @@
 
 use std::fmt::Debug;
 use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -13,7 +14,7 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event as TraceEvent, Metadata, Subscriber};
 use vireo_extensions::{
-    CommandContext, Event, ExtensionError, Level, Limits, MAX_TEXT_BYTES, Request,
+    CommandContext, Event, ExtensionError, Folder, Level, Limits, MAX_TEXT_BYTES, Request,
 };
 
 mod support;
@@ -168,6 +169,7 @@ fn commands_receive_context_and_issue_requests() {
         end)
         "#,
     );
+    host.set_folders(vec![Folder::local(root.path())]);
     host.register(std::slice::from_ref(&ext));
     assert!(!host.is_active("acme.words"), "activation is lazy");
 
@@ -184,7 +186,7 @@ fn commands_receive_context_and_issue_requests() {
     .unwrap();
     assert!(host.is_active("acme.words"));
 
-    let got = collector.wait_for(6, |_| true);
+    let got = collector.wait_for(5, |request| !matches!(request, Request::OpenFile(_)));
     let id = || "acme.words".to_owned();
     assert_eq!(
         got,
@@ -212,8 +214,12 @@ fn commands_receive_context_and_issue_requests() {
             },
             Request::InsertText("ins".into()),
             Request::ReplaceSelection("rep".into()),
-            Request::OpenFile("src/main.rs".into()),
         ]
+    );
+    let opened = collector.wait_for(1, |request| matches!(request, Request::OpenFile(_)));
+    assert!(
+        matches!(&opened[..], [Request::OpenFile(path)] if Path::new(path).ends_with("src/main.rs")),
+        "{opened:?}"
     );
 }
 

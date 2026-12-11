@@ -89,7 +89,12 @@ pub(super) fn workspace_table(
     let open = {
         let env = env.clone();
         lua.create_function(move |_, path: String| {
-            env.context.send(Request::OpenFile(path));
+            // Opening a file hands its text to every extension, so it reaches only what reading does.
+            let (_, path) = Access::of(&env)
+                .resolve_new(&path)
+                .map_err(Error::runtime)?;
+            env.context
+                .send(Request::OpenFile(path.display().to_string()));
             Ok(())
         })?
     };

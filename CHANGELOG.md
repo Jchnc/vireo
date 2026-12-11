@@ -10,6 +10,8 @@ Release notes on GitHub come from the section of the version in this file.
 
 - An extension that declares a language server must list the `process` permission, as one that declares a task or a debugger that starts a program does, so the install and update screens say that it runs a program. An extension of this kind that does not list it is refused with a message that names the permission.
 - A debugger of an extension that reaches an adapter by an `address` on another computer needs the `network` permission; an address on this computer (`localhost`, `127.0.0.1`, `[::1]`) needs none.
+- `vireo.workspace.open` of an extension opens only files inside the open folders, as `read_file` reads only there, unless the extension lists `files:outside-project`. Before, any path opened, and the extension could read its text through `vireo.editor.text`.
+- The file functions of extensions refuse the device forms that Windows hands to its network redirector, `\\.\UNC\host\share` and `\\?\GLOBALROOT\Device\Mup\host\share`, as they refuse `\\host\share`: before anything looks at the path, so before Windows connects to the host.
 
 ## [1.4.1] - 2026-12-09
 
