@@ -293,6 +293,24 @@ fn removing_a_symlink_keeps_what_it_points_at() {
     assert!(target.join("file").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn removing_a_tree_leaves_alone_what_a_link_inside_it_points_at() {
+    let (login, fs) = setup();
+    let keep = login.server.on_disk(&format!("{HOME}/keep"));
+    std::fs::create_dir(&keep).unwrap();
+    std::fs::write(keep.join("file"), "x").unwrap();
+    let tree = login.server.on_disk(&format!("{HOME}/tree"));
+    std::fs::create_dir_all(tree.join("sub")).unwrap();
+    std::fs::write(tree.join("sub/own.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(&keep, tree.join("sub/link")).unwrap();
+
+    block_on(fs.remove(&home(&fs, "tree"))).unwrap();
+
+    assert!(!tree.exists());
+    assert!(keep.join("file").exists());
+}
+
 fn check_rename(options: ServerOptions) {
     let (login, fs) = setup_with(options);
     std::fs::write(login.server.on_disk(&format!("{HOME}/from.txt")), "payload").unwrap();
@@ -423,4 +441,24 @@ fn operations_after_disconnect_fail_cleanly() {
 
     let error = block_on(fs.read(&file)).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+}
+
+#[test]
+fn a_file_is_read_within_a_limit_and_a_longer_one_is_refused() {
+    let (login, fs) = setup();
+    std::fs::write(login.server.on_disk(&format!("{HOME}/small.json")), "{}").unwrap();
+    std::fs::write(
+        login.server.on_disk(&format!("{HOME}/big.json")),
+        "x".repeat(100),
+    )
+    .unwrap();
+
+    let small = block_on(fs.read_within(&home(&fs, "small.json"), 100)).unwrap();
+    assert_eq!(small, b"{}");
+    let exact = block_on(fs.read_within(&home(&fs, "big.json"), 100)).unwrap();
+    assert_eq!(exact.len(), 100);
+    let error = block_on(fs.read_within(&home(&fs, "big.json"), 99)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let error = block_on(fs.read_within(&home(&fs, "missing.json"), 99)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
 }

@@ -200,11 +200,18 @@ impl Workspace {
             RemoteEvent::Delete(id) => Self::delete_connection(id.clone(), window, cx),
             RemoteEvent::CopyCommand(id) => {
                 if let Some(connection) = saved::with(|saved| saved.get(id).cloned()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(connection.command_line()));
-                    window.push_notification(
-                        Toast::info(format!("Copied: {}", connection.command_line())),
-                        cx,
-                    );
+                    match connection.command_line() {
+                        Some(line) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(line.clone()));
+                            window.push_notification(Toast::info(format!("Copied: {line}")), cx);
+                        }
+                        None => window.push_notification(
+                            Toast::info(
+                                "The command is not copied: a name in this connection has characters a shell would act on.",
+                            ),
+                            cx,
+                        ),
+                    }
                 }
             }
             RemoteEvent::Reconnect(id) => self.reconnect_saved(id, window, cx),
@@ -626,7 +633,7 @@ impl Workspace {
                 let quiet: Arc<dyn Prompts> = Arc::new(Quiet);
                 let prompts = match &saved {
                     Some(connection) => {
-                        Arc::new(SavedAnswers::new(quiet, saved::vault(), &connection.id))
+                        Arc::new(SavedAnswers::new(quiet, saved::vault(), connection))
                             as Arc<dyn Prompts>
                     }
                     None => quiet,

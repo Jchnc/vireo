@@ -25,6 +25,7 @@ use vireo_fs::{ChangeBatch, ChangeKind, FileKind, Fs, PathChange};
 
 use crate::exec::{CommandRunner, ExecEvent, Wait};
 use crate::fs::TEMPORARY_MARKER;
+use crate::lines::LineSplitter;
 use crate::paths;
 use crate::shell::{posix, quote};
 
@@ -45,6 +46,8 @@ const MAX_RESTARTS: u32 = 3;
 const MAX_POLLED: usize = 100;
 /// Exit code the scripts use when the folder cannot be entered.
 const NO_SUCH_FOLDER: u32 = 3;
+/// The longest line of `inotifywait`'s output that is kept: a path and the names of events.
+const MAX_EVENT_LINE: usize = 64 * 1024;
 
 /// What polling looks at, which the application keeps up to date as tabs
 /// open and folders expand. Cloning shares the same targets.
@@ -235,7 +238,7 @@ impl Watcher {
 
     fn stream_events(&self, command: &str) -> Ended {
         let stream = self.config.runner.stream(command);
-        let mut lines = Vec::new();
+        let mut lines = LineSplitter::new(MAX_EVENT_LINE);
         let mut pending = ChangeBatch::default();
         let mut batch_started: Option<Instant> = None;
         let mut last_event = Instant::now();
@@ -245,13 +248,13 @@ impl Watcher {
             }
             match stream.next(TICK) {
                 Ok(ExecEvent::Stdout(data)) => {
-                    split_lines(&mut lines, &data, |line| {
-                        if let Some((path, kind)) = parse_event(line)
+                    for line in lines.push(&data) {
+                        if let Some((path, kind)) = parse_event(&line)
                             && let Some(local) = self.local_path(&path)
                         {
                             pending.record(local, kind);
                         }
-                    });
+                    }
                     last_event = Instant::now();
                     if !pending.is_empty() {
                         batch_started.get_or_insert(last_event);
@@ -279,10 +282,11 @@ impl Watcher {
     /// The virtual path of a path reported by the host, when it is inside
     /// the watched folder.
     fn local_path(&self, remote: &str) -> Option<PathBuf> {
+        let below = remote
+            .strip_prefix(self.config.root.trim_end_matches('/'))
+            .and_then(|rest| rest.strip_prefix('/'));
         let inside = remote == self.config.root
-            || remote
-                .strip_prefix(self.config.root.trim_end_matches('/'))
-                .is_some_and(|rest| rest.starts_with('/'));
+            || below.is_some_and(|rest| paths::is_relative_path(rest.trim_end_matches('/')));
         inside.then(|| paths::to_local(&self.config.fs_root, remote))
     }
 
@@ -349,18 +353,6 @@ pub(crate) fn parse_event(line: &[u8]) -> Option<(String, ChangeKind)> {
     let path = path.trim_end_matches('/');
     kind.filter(|_| !path.is_empty() && !path.contains(TEMPORARY_MARKER))
         .map(|kind| (path.to_owned(), kind))
-}
-
-/// Feeds the lines completed by `data` to `each`, keeping a trailing
-/// partial line in `pending`.
-fn split_lines(pending: &mut Vec<u8>, data: &[u8], mut each: impl FnMut(&[u8])) {
-    pending.extend_from_slice(data);
-    while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
-        let rest = pending.split_off(end + 1);
-        pending.pop();
-        each(pending);
-        *pending = rest;
-    }
 }
 
 /// What the last look at a file found.

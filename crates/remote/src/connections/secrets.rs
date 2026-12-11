@@ -138,10 +138,16 @@ impl Vault {
 /// and the user is asked instead. What the user asks to be remembered is kept
 /// only by [`commit`](Self::commit), once the connection succeeded: a
 /// mistyped password never reaches the keychain.
+///
+/// The password is the account's on the connection's own machine, so it is
+/// only ever offered to that machine. A jump host on the way asks the user
+/// for its own, and what is typed for it is not kept for the connection.
 pub struct SavedAnswers {
     inner: Arc<dyn Prompts>,
     vault: Vault,
     id: String,
+    /// The connection, whose own machine is the one the secrets are for.
+    connection: Connection,
     state: Arc<Mutex<State>>,
 }
 
@@ -154,13 +160,14 @@ struct State {
 }
 
 impl SavedAnswers {
-    /// Prompts for the connection `id` that answer from `vault` and fall back
-    /// to `inner`.
-    pub fn new(inner: Arc<dyn Prompts>, vault: Vault, id: &str) -> Self {
+    /// Prompts for `connection` that answer from `vault` and fall back to
+    /// `inner`.
+    pub fn new(inner: Arc<dyn Prompts>, vault: Vault, connection: &Connection) -> Self {
         Self {
             inner,
             vault,
-            id: id.to_owned(),
+            id: connection.id.clone(),
+            connection: connection.clone(),
             state: Arc::new(Mutex::new(State::default())),
         }
     }
@@ -240,6 +247,16 @@ impl Prompts for SavedAnswers {
     }
 
     fn password(&self, user: &str, host: &str) -> BoxFuture<'static, Option<PasswordAnswer>> {
+        if !self.connection.is_reached_as(user, host) {
+            let asked = self.inner.password(user, host);
+            return async move {
+                asked.await.map(|answer| PasswordAnswer {
+                    remember: false,
+                    ..answer
+                })
+            }
+            .boxed();
+        }
         let saved = Self::saved(
             self.vault.clone(),
             self.id.clone(),
@@ -322,6 +339,17 @@ mod tests {
             .block_on(future)
     }
 
+    /// A connection to `box` as `ana`.
+    fn connection(id: &str) -> Connection {
+        Connection {
+            id: id.into(),
+            host: "box".into(),
+            user: "ana".into(),
+            auth: Auth::Password,
+            ..Connection::default()
+        }
+    }
+
     fn vault() -> (Vault, Arc<MemoryStore>) {
         let store = Arc::new(MemoryStore::new());
         (Vault::new(store.clone()), store)
@@ -393,7 +421,7 @@ mod tests {
         let (vault, _) = vault();
         vault.set("c1", Secret::Password, "old").expect("saved");
         let inner = Asked::new(Some(("new", false)), None);
-        let prompts = SavedAnswers::new(inner.clone(), vault.clone(), "c1");
+        let prompts = SavedAnswers::new(inner.clone(), vault.clone(), &connection("c1"));
 
         let first = block_on(prompts.password("ana", "box")).expect("answers");
         assert_eq!(first.password.as_str(), "old");
@@ -407,10 +435,39 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_password_is_given_only_to_the_machine_it_is_for() {
+        let (vault, _) = vault();
+        vault.set("c1", Secret::Password, "mine").expect("saved");
+        let inner = Asked::new(Some(("jump", true)), None);
+        let prompts = SavedAnswers::new(inner.clone(), vault.clone(), &connection("c1"));
+
+        // A jump host asks first: the user is asked, the saved secret stays untouched,
+        // and what is typed for the jump host is not kept for the connection.
+        let hop = block_on(prompts.password("ana", "gate")).expect("answers");
+        assert_eq!(hop.password.as_str(), "jump");
+        assert!(!hop.remember);
+        assert_eq!(inner.questions.load(Ordering::SeqCst), 1);
+        let other_user = block_on(prompts.password("root", "box")).expect("answers");
+        assert_eq!(other_user.password.as_str(), "jump");
+        prompts.commit().expect("committed");
+        assert_eq!(
+            vault
+                .get("c1", Secret::Password)
+                .as_deref()
+                .map(String::as_str),
+            Some("mine")
+        );
+
+        // The machine itself still gets it, however its name is written.
+        let own = block_on(prompts.password("ana", "BOX")).expect("answers");
+        assert_eq!(own.password.as_str(), "mine");
+    }
+
+    #[test]
     fn what_the_user_asks_to_remember_is_kept_only_after_the_connection_worked() {
         let (vault, _) = vault();
         let inner = Asked::new(Some(("typed", true)), None);
-        let prompts = SavedAnswers::new(inner, vault.clone(), "c1");
+        let prompts = SavedAnswers::new(inner, vault.clone(), &connection("c1"));
         let answer = block_on(prompts.password("ana", "box")).expect("answers");
         assert!(answer.remember);
         assert!(
@@ -431,7 +488,7 @@ mod tests {
         let prompts = SavedAnswers::new(
             Asked::new(Some(("typed", false)), None),
             vault.clone(),
-            "c2",
+            &connection("c2"),
         );
         block_on(prompts.password("ana", "box"));
         prompts.commit().expect("committed");
@@ -445,7 +502,7 @@ mod tests {
             .set("c1", Secret::Passphrase, "phrase")
             .expect("saved");
         let inner = Asked::new(None, Some("typed"));
-        let prompts = SavedAnswers::new(inner.clone(), vault, "c1");
+        let prompts = SavedAnswers::new(inner.clone(), vault, &connection("c1"));
         let key = Path::new("id_ed25519");
         assert_eq!(
             block_on(prompts.passphrase(key))

@@ -358,6 +358,9 @@ fn a_folder_that_is_not_trusted_on_the_host_runs_no_program_its_repository_names
     let repo = host.open("/home/tester/proj");
 
     let folder = host.fs.to_local("/home/tester");
+    let _trust = crate::testing::TRUST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     vireo_git::restrict_where(move |asked| asked.starts_with(&folder));
     let staged = repo.stage(&[root.join("plain.rs")]);
     assert!(staged.is_ok(), "{staged:?}");

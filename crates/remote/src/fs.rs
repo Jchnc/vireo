@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt};
 use vireo_fs::{DirEntry, FileKind, Fs, Metadata, PathChange};
 
 use crate::error::RemoteError;
@@ -75,6 +75,32 @@ impl RemoteFs {
     /// The virtual local path of a remote POSIX path.
     pub fn to_local(&self, remote: &str) -> PathBuf {
         paths::to_local(&self.root, remote)
+    }
+
+    /// The contents of the file at `path`, read no further than `limit` bytes: a file that is
+    /// longer is not read, and fails with [`io::ErrorKind::InvalidData`]. For files whose length
+    /// the host decides and the application reads whole, such as a project's manifests.
+    pub fn read_within(&self, path: &Path, limit: u64) -> BoxFuture<'static, io::Result<Vec<u8>>> {
+        self.start_at(path, move |session, remote| {
+            with_sftp(session, true, move |sftp| {
+                let remote = remote.clone();
+                async move {
+                    let file = sftp.open(remote).await?;
+                    let mut bytes = Vec::new();
+                    file.take(limit.saturating_add(1))
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    if bytes.len() as u64 > limit {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("the file is longer than {limit} bytes"),
+                        )
+                        .into());
+                    }
+                    Ok(bytes)
+                }
+            })
+        })
     }
 
     /// Project search in the folder `root` of this host, run there; `None`
@@ -186,6 +212,9 @@ impl Fs for RemoteFs {
                 async move {
                     let entries = sftp.read_dir(remote).await?;
                     Ok(entries
+                        // A name that is not one here (on Windows `C:x`, `\\server\share`) would
+                        // make the path of its entry lead elsewhere than into this folder.
+                        .filter(|entry| paths::is_local_name(&entry.file_name()))
                         .map(|entry| {
                             let name = entry.file_name();
                             DirEntry {
@@ -544,6 +573,13 @@ async fn remove_all(sftp: &SftpSession, remote: String) -> OpResult<()> {
         } else if children_done {
             sftp.remove_dir(path).await?;
         } else {
+            // Looked at again now that the directory is entered: one that was swapped for a link
+            // since it was listed would be followed, and what it points at emptied. A link is
+            // removed as the link it is.
+            if !sftp.symlink_metadata(path.clone()).await?.is_dir() {
+                sftp.remove_file(path).await?;
+                continue;
+            }
             let entries: Vec<_> = sftp.read_dir(path.clone()).await?.collect();
             pending.push((path.clone(), true, true));
             for entry in entries {

@@ -38,6 +38,10 @@ use crate::runtime;
 use crate::session::{ConnectOptions, Session};
 use zeroize::Zeroizing;
 
+/// Held by a test while it sets which folders git treats as restricted, since that setting is
+/// one for the whole process and tests run side by side.
+pub(crate) static TRUST: Mutex<()> = Mutex::new(());
+
 /// The only account the server knows.
 pub(crate) const USER: &str = "tester";
 

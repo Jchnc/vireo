@@ -295,7 +295,7 @@ mod tests {
             .expect("kept");
 
         let asked = ScriptedPrompts::trusting();
-        let prompts = Arc::new(SavedAnswers::new(asked.clone(), vault.clone(), &id));
+        let prompts = Arc::new(SavedAnswers::new(asked.clone(), vault.clone(), &connection));
         let report = block_on(check(connection, prompts, options, None)).expect("signs in");
         assert_eq!(report.home, HOME);
         assert_eq!(asked.password_calls(), 0, "the keychain answered");

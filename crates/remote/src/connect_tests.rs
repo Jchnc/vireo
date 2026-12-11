@@ -134,6 +134,51 @@ fn changed_host_key_is_never_accepted_or_overwritten() {
 }
 
 #[test]
+fn a_key_of_another_type_than_the_recorded_one_is_a_changed_key() {
+    let key = generate_key();
+    // The server only has an Ed25519 key, but the host is known by an ECDSA one.
+    let server = TestServer::start(ServerOptions {
+        client_keys: vec![key.public_key().clone()],
+        ..ServerOptions::default()
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let key_path = write_key(directory.path(), "id_ed25519", &key, None);
+    let options = options(directory.path(), Arc::new(MemoryStore::new()));
+    let recorded = PrivateKey::random(
+        &mut russh::keys::key::safe_rng(),
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP256,
+        },
+    )
+    .unwrap();
+    learn_known_hosts_path(
+        "127.0.0.1",
+        server.port,
+        recorded.public_key(),
+        &options.known_hosts,
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&options.known_hosts).unwrap();
+
+    let prompts = ScriptedPrompts::trusting();
+    let result = connect(
+        server.host("box", vec![key_path]),
+        &prompts,
+        options.clone(),
+    );
+
+    assert!(matches!(result, Err(RemoteError::HostKeyChanged { .. })));
+    let calls = prompts.host_key_calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].changed);
+    assert_eq!(
+        std::fs::read_to_string(&options.known_hosts).unwrap(),
+        before
+    );
+    assert_eq!(server.state.auth_attempts.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn recorded_host_key_algorithm_is_negotiated_first() {
     let ed25519 = generate_key();
     let ecdsa = PrivateKey::random(
@@ -526,6 +571,21 @@ fn proxy_command_carries_the_connection() {
         block_on(session.exec("echo via-proxy")).unwrap().stdout,
         b"via-proxy\n"
     );
+}
+
+#[test]
+fn a_proxy_command_is_not_filled_in_with_names_a_shell_would_act_on() {
+    let login = KeyLogin::new();
+    for user in ["$(touch pwned)", "a&calc&", "-oProxyCommand=x"] {
+        let mut host = login.host.clone();
+        host.user = user.to_owned();
+        host.proxy = Some(Proxy::Command("exit 1".to_owned()));
+        let result = connect(host, &ScriptedPrompts::new(), login.options.clone());
+        let Err(RemoteError::Ssh(message)) = result else {
+            panic!("expected a refusal for {user:?}");
+        };
+        assert!(message.contains("proxy command is not run"), "{message}");
+    }
 }
 
 #[test]

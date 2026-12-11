@@ -18,6 +18,7 @@ use crate::config::{Environment, HostConfig, Proxy};
 use crate::credentials::{CredentialStore, KeyringStore};
 use crate::error::RemoteError;
 use crate::exec::{CommandRunner, ExecStream};
+use crate::names;
 use crate::prompts::Prompts;
 use crate::runtime::{self, Task};
 use crate::transport::{self, DynStream};
@@ -512,7 +513,16 @@ async fn open_transport(
                     })?;
                 Ok::<DynStream, RemoteError>(Box::new(channel.into_stream()))
             }
-            (None, Some(Proxy::Command(command))) => transport::command(command),
+            (None, Some(Proxy::Command(command))) => {
+                // The command was filled in with these names, and a shell reads it.
+                if !names::is_plain(&hop.host_name) || !names::is_plain(&hop.user) {
+                    return Err(ssh_error(format!(
+                        "the proxy command is not run for {}: its user or host name has characters a shell would act on",
+                        hop.alias
+                    )));
+                }
+                transport::command(command)
+            }
             (None, _) => transport::tcp(hop).await,
         }
     };
@@ -598,6 +608,9 @@ enum Trust {
 fn trust_of(known_hosts: &Path, host: &str, port: u16, key: &PublicKey) -> Trust {
     match check_known_hosts_path(host, port, key, known_hosts) {
         Ok(true) => Trust::Known,
+        // A key of another type than those recorded is not a first connection: a host that
+        // is known presents a key it is known by, so this is a swap.
+        Ok(false) if has_recorded_keys(known_hosts, host, port) => Trust::Changed,
         Ok(false) => Trust::Unknown,
         Err(russh::keys::Error::KeyChanged { .. }) => Trust::Changed,
         Err(error) => {
@@ -605,6 +618,10 @@ fn trust_of(known_hosts: &Path, host: &str, port: u16, key: &PublicKey) -> Trust
             Trust::Unknown
         }
     }
+}
+
+fn has_recorded_keys(known_hosts: &Path, host: &str, port: u16) -> bool {
+    known_host_keys_path(host, port, known_hosts).is_ok_and(|keys| !keys.is_empty())
 }
 
 async fn verify_host_key(

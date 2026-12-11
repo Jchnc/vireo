@@ -138,6 +138,47 @@ fn grep_and_git_grep_use_extended_expressions_and_exclude_git() {
 }
 
 #[test]
+fn the_probe_asks_git_only_where_git_may_run() {
+    let trusted = probe_command("/srv/app", true);
+    assert!(
+        trusted.contains("git rev-parse --is-inside-work-tree"),
+        "{trusted}"
+    );
+    let restricted = probe_command("/srv/app", false);
+    assert!(!restricted.contains("git"), "{restricted}");
+    assert!(restricted.contains("echo grep"), "{restricted}");
+}
+
+#[test]
+fn a_search_in_a_folder_that_is_not_trusted_does_not_run_git() {
+    let _trust = crate::testing::TRUST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    vireo_git::restrict_where(|folder| folder.ends_with("untrusted-app"));
+    let runner = Canned::output("", 1);
+    let trusted = RemoteSearch::new(Arc::clone(&runner) as _, root(), "/srv/app".to_owned())
+        .using(Tool::GitGrep);
+    run(&trusted, &query("x"), &SearchOptions::default())
+        .0
+        .unwrap();
+    // Chosen while the folder was trusted; trust has been withdrawn since.
+    let restricted = RemoteSearch::new(
+        Arc::clone(&runner) as _,
+        root(),
+        "/srv/untrusted-app".to_owned(),
+    )
+    .using(Tool::GitGrep);
+    run(&restricted, &query("x"), &SearchOptions::default())
+        .0
+        .unwrap();
+    vireo_git::restrict_where(|_| false);
+    let commands = runner.commands.lock().unwrap().clone();
+    assert!(commands[0].contains("exec git grep"), "{}", commands[0]);
+    assert!(!commands[1].contains("exec git"), "{}", commands[1]);
+    assert!(commands[1].contains("exec grep -r"), "{}", commands[1]);
+}
+
+#[test]
 fn hits_parse_in_every_tools_shape() {
     let hit = |path: &str, number, text: &str| Hit {
         path: path.to_owned(),
@@ -169,13 +210,19 @@ fn hits_parse_in_every_tools_shape() {
 }
 
 #[test]
-fn output_is_cut_into_lines_across_chunks() {
-    let mut splitter = LineSplitter::default();
-    assert_eq!(splitter.push(b"one\ntw").len(), 1);
-    assert_eq!(splitter.push(b"o\n\nthr"), [b"two".to_vec(), Vec::new()]);
-    assert_eq!(splitter.push(b"ee"), Vec::<Vec<u8>>::new());
-    assert_eq!(splitter.finish(), Some(b"three".to_vec()));
-    assert_eq!(splitter.finish(), None);
+fn a_line_of_output_that_never_ends_does_not_fill_the_memory() {
+    let long = vec![b'a'; MAX_LINE + 10];
+    let mut events = vec![ExecEvent::Stdout(b"x.rs\x001:hit\n".to_vec())];
+    events.push(ExecEvent::Stdout(long));
+    events.push(ExecEvent::Stdout(b" more\ny.rs\x002:hit\n".to_vec()));
+    events.push(ExecEvent::Exit(Some(0)));
+    let (result, files) = run(
+        &searcher(Canned::new(events), Tool::Ripgrep),
+        &query("hit"),
+        &SearchOptions::default(),
+    );
+    assert_eq!(result.unwrap().matches, 2);
+    assert_eq!(files.len(), 2);
 }
 
 #[test]
@@ -647,4 +694,53 @@ fn a_connection_for_files_searches_by_reading_them_when_it_has_the_files() {
         .expect("searches");
     assert_eq!(*found.lock().unwrap(), ["src/a.rs"]);
     assert_eq!(summary.matches, 1);
+}
+
+#[test]
+fn a_file_name_with_a_newline_does_not_forge_a_hit_for_another_file() {
+    // A folder named "q\nsub" holding f, and one named "q\n..": the program prints the names
+    // as they are, and the newline cuts each into two lines.
+    let runner = Canned::output(
+        "./q\nsub/f\x003:forged\n./q\n../X/f\x004:forged\nreal.rs\x001:forged\n",
+        0,
+    );
+    let (result, files) = run(
+        &searcher(runner, Tool::Ripgrep),
+        &query("forged"),
+        &SearchOptions::default(),
+    );
+    let names: Vec<_> = files.iter().map(|file| file.relative.as_str()).collect();
+    assert_eq!(names, ["real.rs"]);
+    assert_eq!(result.unwrap().matches, 1);
+}
+
+#[test]
+fn a_hit_that_climbs_out_of_the_folder_or_is_not_a_name_here_is_left_out() {
+    let runner = Canned::output(
+        "../x\x001:hit\n/etc/hosts\x001:hit\na/../b\x001:hit\nok/c.rs\x001:hit\n",
+        0,
+    );
+    let (_, files) = run(
+        &searcher(runner, Tool::Ripgrep),
+        &query("hit"),
+        &SearchOptions::default(),
+    );
+    let names: Vec<_> = files.iter().map(|file| file.relative.as_str()).collect();
+    assert_eq!(names, ["ok/c.rs"]);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_hit_in_a_file_named_like_a_drive_or_a_share_is_left_out_on_windows() {
+    let runner = Canned::output(
+        "C:\\Users\\me\\notes.txt\x001:hit\n\\\\attacker\\share\\x\x001:hit\nok.rs\x001:hit\n",
+        0,
+    );
+    let (_, files) = run(
+        &searcher(runner, Tool::Ripgrep),
+        &query("hit"),
+        &SearchOptions::default(),
+    );
+    assert_eq!(files.len(), 1);
+    assert!(files[0].path.starts_with(root()));
 }

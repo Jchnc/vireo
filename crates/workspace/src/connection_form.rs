@@ -137,6 +137,8 @@ struct Asked {
 /// key on to the card.
 struct FormPrompts {
     asks: mpsc::UnboundedSender<Asked>,
+    /// The machine being tried. What is typed is for it and for no jump host on the way.
+    connection: Connection,
     password: Option<Zeroizing<String>>,
     passphrase: Option<Zeroizing<String>>,
 }
@@ -167,11 +169,15 @@ impl Prompts for FormPrompts {
         async move { answer }.boxed()
     }
 
-    fn password(&self, _: &str, _: &str) -> BoxFuture<'static, Option<PasswordAnswer>> {
-        let answer = self.password.clone().map(|password| PasswordAnswer {
-            password,
-            remember: false,
-        });
+    fn password(&self, user: &str, host: &str) -> BoxFuture<'static, Option<PasswordAnswer>> {
+        let answer = self
+            .password
+            .clone()
+            .filter(|_| self.connection.is_reached_as(user, host))
+            .map(|password| PasswordAnswer {
+                password,
+                remember: false,
+            });
         async move { answer }.boxed()
     }
 }
@@ -767,20 +773,26 @@ impl Body {
         let Some(connection) = self.validated(window, cx) else {
             return;
         };
-        let (password, passphrase) = (
-            secret_field::typed_or_none(&self.password, cx),
-            secret_field::typed_or_none(&self.passphrase, cx),
-        );
+        // Like saving, only what the chosen way of signing in uses is taken from the fields.
+        let password = (self.auth == AuthChoice::Password)
+            .then(|| secret_field::typed_or_none(&self.password, cx))
+            .flatten();
+        let passphrase = (self.auth == AuthChoice::KeyFile)
+            .then(|| secret_field::typed_or_none(&self.passphrase, cx))
+            .flatten();
         let (asks, mut asked) = mpsc::unbounded();
         let typed = password.is_some() || passphrase.is_some();
         let form = Arc::new(FormPrompts {
             asks,
+            connection: connection.clone(),
             password,
             passphrase,
         });
         // What the keychain holds answers before the person is asked, unless something was typed.
         let prompts: Arc<dyn Prompts> = match (self.saved_id(), typed) {
-            (Some(id), false) => Arc::new(SavedAnswers::new(form, connections::vault(), id)),
+            (Some(_), false) => {
+                Arc::new(SavedAnswers::new(form, connections::vault(), &connection))
+            }
             _ => form,
         };
         let check = vireo_remote::check(connection, prompts, ConnectOptions::default(), None);
@@ -1626,6 +1638,11 @@ mod tests {
         let (asks, mut asked) = mpsc::unbounded();
         let prompts = FormPrompts {
             asks,
+            connection: Connection {
+                host: "box".into(),
+                user: "ana".into(),
+                ..Connection::default()
+            },
             password: Some(Zeroizing::new("pw".to_owned())),
             passphrase: None,
         };
@@ -1646,10 +1663,28 @@ mod tests {
     }
 
     #[test]
+    fn the_typed_password_is_not_given_to_a_jump_host() {
+        let (asks, _asked) = mpsc::unbounded();
+        let prompts = FormPrompts {
+            asks,
+            connection: Connection {
+                host: "box".into(),
+                user: "ana".into(),
+                ..Connection::default()
+            },
+            password: Some(Zeroizing::new("pw".to_owned())),
+            passphrase: None,
+        };
+        assert!(futures::executor::block_on(prompts.password("ana", "gate")).is_none());
+        assert!(futures::executor::block_on(prompts.password("root", "box")).is_none());
+    }
+
+    #[test]
     fn a_dropped_card_declines_the_host_key() {
         let (asks, asked) = mpsc::unbounded();
         let prompts = FormPrompts {
             asks,
+            connection: Connection::default(),
             password: None,
             passphrase: None,
         };

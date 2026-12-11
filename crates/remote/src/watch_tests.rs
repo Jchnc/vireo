@@ -43,25 +43,6 @@ fn the_inotify_command_is_quoted_and_recursive() {
 }
 
 #[test]
-fn lines_are_reassembled_across_chunks() {
-    let mut pending = Vec::new();
-    let mut lines = Vec::new();
-    for chunk in [&b"one\ntw"[..], b"o\n", b"thr", b"ee\n\n"] {
-        split_lines(&mut pending, chunk, |line| lines.push(line.to_vec()));
-    }
-    assert_eq!(
-        lines,
-        [
-            b"one".to_vec(),
-            b"two".to_vec(),
-            b"three".to_vec(),
-            Vec::new()
-        ]
-    );
-    assert!(pending.is_empty());
-}
-
-#[test]
 fn polling_slows_down_while_quiet() {
     let pace = PollPace {
         fastest: Duration::from_secs(2),
@@ -279,6 +260,8 @@ fn inotify_events_arrive_as_one_batch_with_mapped_paths() {
     host.send("DELETE|/srv/app/old.rs");
     host.send("CREATE|/srv/elsewhere/x.rs");
     host.send("CREATE|/srv/app-two/y.rs");
+    // A path that climbs out of the folder is not a change of it.
+    host.send("CREATE|/srv/app/../other/z.rs");
 
     let changes = wait_for(&seen, 3);
     let root = paths::root_for("box");

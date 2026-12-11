@@ -28,6 +28,7 @@ use vireo_search::{
 };
 
 use crate::exec::{CommandRunner, ExecEvent, Wait};
+use crate::lines::LineSplitter;
 use crate::paths;
 use crate::read_search;
 use crate::shell::{posix, quote};
@@ -40,6 +41,9 @@ const POLL: Duration = Duration::from_millis(50);
 const MAX_STDERR: usize = 8 * 1024;
 /// Exit code the scripts use when the folder cannot be entered.
 const NO_SUCH_FOLDER: u32 = 3;
+/// The longest line of a search program's output that is kept. A longer one, which a file with
+/// one huge line of text makes, is left out whole rather than held in memory.
+const MAX_LINE: usize = 1024 * 1024;
 
 /// The program a search runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +100,12 @@ impl RemoteSearch {
         self
     }
 
+    /// Whether git may be run in the folder. In one that is not trusted, a repository can name
+    /// programs git starts when it reads its index, so the search uses another program there.
+    fn git_allowed(&self) -> bool {
+        !vireo_git::is_restricted(&paths::to_local(&self.fs_root, &self.root))
+    }
+
     /// The program to search with, found out on first use.
     fn tool(&self) -> Result<Tool, SearchError> {
         if let Some(tool) = self.tool.get() {
@@ -107,7 +117,7 @@ impl RemoteSearch {
         }
         let output = self
             .runner
-            .stream(&probe_command(&self.root))
+            .stream(&probe_command(&self.root, self.git_allowed()))
             .collect(PROBE_TIMEOUT)
             .ok_or_else(|| failed("the host did not answer"))?;
         if output.status == Some(NO_SUCH_FOLDER) {
@@ -150,7 +160,11 @@ impl TextSearch for RemoteSearch {
         }
         let matcher = LineMatcher::new(query)?;
         let filter = PathFilter::new(options)?;
-        let tool = self.tool()?;
+        // Trust can be withdrawn after the probe chose git.
+        let tool = match self.tool()? {
+            Tool::GitGrep if !self.git_allowed() => Tool::Grep,
+            tool => tool,
+        };
 
         let command = search_command(tool, &self.root, query, options);
         let stream = self.runner.stream(&command);
@@ -162,9 +176,10 @@ impl TextSearch for RemoteSearch {
             max: options.max_results,
             on_file,
             current: None,
+            torn: false,
             summary: SearchSummary::default(),
         };
-        let mut lines = LineSplitter::default();
+        let mut lines = LineSplitter::new(MAX_LINE);
         let (mut status, mut stderr) = (None, Vec::new());
         let mut full = false;
 
@@ -224,13 +239,18 @@ fn check_exit(status: Option<u32>, stderr: &[u8], found: usize) -> Result<(), Se
 }
 
 /// Finds the search program installed on the host: a word on standard
-/// output, `rg`, `git` (a work tree and `git grep`), `grep` or `none`.
-fn probe_command(root: &str) -> String {
+/// output, `rg`, `git` (a work tree and `git grep`), `grep` or `none`. Git is left out unless
+/// `git` allows it.
+fn probe_command(root: &str, git: bool) -> String {
+    let git = if git {
+        "elif command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo git; "
+    } else {
+        ""
+    };
     let script = format!(
         "cd {root} || exit {NO_SUCH_FOLDER}; \
          if command -v rg >/dev/null 2>&1; then echo rg; \
-         elif command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo git; \
-         elif command -v grep >/dev/null 2>&1; then echo grep; \
+         {git}elif command -v grep >/dev/null 2>&1; then echo grep; \
          else echo none; fi",
         root = quote(root),
     );
@@ -330,18 +350,19 @@ fn ripgrep_words(query: &SearchQuery, options: &SearchOptions) -> Vec<String> {
 }
 
 fn git_grep_words(query: &SearchQuery) -> Vec<String> {
-    let mut words: Vec<String> = [
-        "git",
-        "grep",
-        "-n",
-        "-I",
-        "--null",
-        "--no-color",
-        "--untracked",
-        "--exclude-standard",
-    ]
-    .map(str::to_owned)
-    .into();
+    let mut words = vec!["git".to_owned()];
+    words.extend(
+        [
+            "grep",
+            "-n",
+            "-I",
+            "--null",
+            "--no-color",
+            "--untracked",
+            "--exclude-standard",
+        ]
+        .map(str::to_owned),
+    );
     let git = Dialect {
         case_sensitive: None,
         case_insensitive: "-i",
@@ -409,30 +430,6 @@ pub(crate) fn parse_hit(line: &[u8]) -> Option<Hit> {
     })
 }
 
-/// Cuts a byte stream into lines, whatever the chunks look like.
-#[derive(Default)]
-struct LineSplitter {
-    pending: Vec<u8>,
-}
-
-impl LineSplitter {
-    fn push(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
-        self.pending.extend_from_slice(data);
-        let mut lines = Vec::new();
-        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let rest = self.pending.split_off(end + 1);
-            self.pending.pop();
-            lines.push(std::mem::replace(&mut self.pending, rest));
-        }
-        lines
-    }
-
-    /// The last line, when the output did not end with a newline.
-    fn finish(&mut self) -> Option<Vec<u8>> {
-        (!self.pending.is_empty()).then(|| std::mem::take(&mut self.pending))
-    }
-}
-
 /// The matches of the file being read.
 struct Current {
     relative: String,
@@ -450,6 +447,9 @@ struct Results<'a> {
     max: usize,
     on_file: &'a (dyn Fn(FileMatches) + Sync),
     current: Option<Current>,
+    /// Whether the line before had no NUL, so it is the start of a file name that has a newline
+    /// in it, whose end is the next line.
+    torn: bool,
     summary: SearchSummary,
 }
 
@@ -457,9 +457,18 @@ impl Results<'_> {
     /// Takes one output line. Returns `false` once more matches exist than
     /// the limit allows.
     fn take(&mut self, line: &[u8]) -> bool {
+        // A name with a newline in it is cut in two by the lines, and its second half would be
+        // taken for the path of another file. Such a file is left out.
+        let torn = std::mem::replace(&mut self.torn, !line.contains(&0));
+        if torn {
+            return true;
+        }
         let Some(hit) = parse_hit(line) else {
             return true;
         };
+        if !paths::is_relative_path(&hit.path) {
+            return true;
+        }
         if self
             .current
             .as_ref()

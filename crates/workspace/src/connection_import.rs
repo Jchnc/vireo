@@ -141,6 +141,13 @@ enum Step {
     Failed(SharedString),
 }
 
+impl Step {
+    /// Whether the card waits for the passphrase of the file `source`.
+    fn waits_for(&self, source: &Arc<Locked>) -> bool {
+        matches!(self, Self::Locked { locked, .. } if Arc::ptr_eq(locked, source))
+    }
+}
+
 struct Body {
     saved: Connections,
     step: Step,
@@ -157,6 +164,9 @@ struct Body {
     answer: Rc<Answer<Outcome>>,
     list: ScrollHandle,
     reading: Option<Task<()>>,
+    /// The passphrase being tried on the file shown, dropped with the file so that its answer
+    /// does not reach another one.
+    unlocking: Option<Task<()>>,
     /// Whether the passphrase field is to be given the focus when next drawn.
     focus_passphrase: bool,
     /// The lines of the first step, which the arrow keys move between.
@@ -200,6 +210,7 @@ impl Body {
             answer,
             list: ScrollHandle::new(),
             reading: None,
+            unlocking: None,
             focus_passphrase: false,
             choices: (0..CHOICES).map(|_| cx.focus_handle()).collect(),
             focus_choices: true,
@@ -230,6 +241,7 @@ impl Body {
     fn read(&mut self, origin: Origin, label: SharedString, cx: &mut Context<Self>) {
         let passwords = self.passwords;
         self.step = Step::Reading(label.clone());
+        self.unlocking = None;
         self.origin = Some((origin.clone(), label));
         self.reading = Some(cx.spawn(async move |this, cx| {
             let read = cx
@@ -323,22 +335,31 @@ impl Body {
             Arc::clone(locked),
             secret_field::typed(&self.passphrase, cx),
         );
+        let source = Arc::clone(&locked);
         // Opening takes a moment on purpose, and is done off the interface thread.
         let secrets = cx.background_spawn(async move { locked.unlock(&typed) });
-        cx.spawn_in(window, async move |this, cx| {
+        self.unlocking = Some(cx.spawn_in(window, async move |this, cx| {
             let result = secrets.await;
-            let _ = this.update_in(cx, |this, window, cx| this.unlocked(result, window, cx));
-        })
-        .detach();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.unlocked(&source, result, window, cx);
+            });
+        }));
         cx.notify();
     }
 
+    /// The passphrase was tried on the file `source`. Its secrets belong to the connections of that
+    /// file, so they are given to nothing else.
     fn unlocked(
         &mut self,
+        source: &Arc<Locked>,
         result: Result<Secrets, UnlockError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.unlocking = None;
+        if !self.step.waits_for(source) {
+            return;
+        }
         match result {
             Ok(mut secrets) => {
                 self.wipe(window, cx);
@@ -423,6 +444,7 @@ impl Body {
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wipe(window, cx);
+        self.unlocking = None;
         self.step = Step::Sources;
         self.items.clear();
         self.skipped.clear();
@@ -936,6 +958,7 @@ impl Body {
                     .size(FieldSize::Large)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.wipe(window, cx);
+                        this.unlocking = None;
                         this.step = Step::Preview;
                         cx.notify();
                     }));
@@ -1085,6 +1108,42 @@ mod tests {
         assert_eq!(next_choice(&lines, None, true), Some(0));
         assert_eq!(next_choice(&lines, None, false), Some(4));
         assert_eq!(next_choice(&[], None, true), None);
+    }
+
+    /// The locked secrets of a file of ours with one connection.
+    fn locked_file() -> Arc<Locked> {
+        use vireo_remote::exchange::archive;
+        use vireo_remote::{Auth, Connection, Secret};
+        let connection = Connection {
+            id: "a".into(),
+            name: "A".into(),
+            host: "a.example.com".into(),
+            user: "ana".into(),
+            auth: Auth::Password,
+            ..Connection::default()
+        };
+        let mut secrets = Secrets::default();
+        secrets.entry("a").set(Secret::Password, "hunter2");
+        let text = archive::write(&[&connection], Some((secrets, "a good passphrase")))
+            .expect("the file is written");
+        let opened = archive::read(&text).expect("the file is read");
+        Arc::new(opened.locked.expect("the secrets are locked"))
+    }
+
+    #[test]
+    fn an_answer_is_for_the_file_it_was_asked_of_and_for_no_other() {
+        let asked = locked_file();
+        let other = locked_file();
+        let waiting = |locked: &Arc<Locked>| Step::Locked {
+            locked: Arc::clone(locked),
+            error: None,
+            opening: true,
+        };
+        assert!(waiting(&asked).waits_for(&asked));
+        // Another file with the same connections, as when the first was left and a copy opened.
+        assert!(!waiting(&other).waits_for(&asked));
+        assert!(!Step::Preview.waits_for(&asked));
+        assert!(!Step::Sources.waits_for(&asked));
     }
 
     #[test]
