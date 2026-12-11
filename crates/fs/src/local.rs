@@ -113,6 +113,20 @@ fn remove_any(path: &Path) -> io::Result<()> {
 /// Replaces `path` through a temporary file in the same directory, so a
 /// failure never leaves a truncated target.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_atomic_as(path, contents, NEW_FILE_MODE)
+}
+
+/// [`write_atomic`] for what only the person who runs this may read: a file
+/// that is new is readable and writable by its owner alone on Unix, and one
+/// that exists keeps its permissions as it does for [`write_atomic`].
+pub fn write_atomic_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_atomic_as(path, contents, 0o600)
+}
+
+/// What a new file gets before the umask takes its share.
+const NEW_FILE_MODE: u32 = 0o666;
+
+fn write_atomic_as(path: &Path, contents: &[u8], new_mode: u32) -> io::Result<()> {
     // Writing through a link must update its target, not replace the link.
     let target = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         fs::canonicalize(path)?
@@ -132,7 +146,8 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
         ));
     }
     let temp = temp_path(&target)?;
-    let result = write_temp(&temp, contents, permissions).and_then(|()| fs::rename(&temp, &target));
+    let result = write_temp(&temp, contents, permissions, new_mode)
+        .and_then(|()| fs::rename(&temp, &target));
     if result.is_err() {
         // Best effort: the original error is the one worth reporting.
         let _ = fs::remove_file(&temp);
@@ -158,18 +173,37 @@ fn write_temp(
     temp: &Path,
     contents: &[u8],
     permissions: Option<fs::Permissions>,
+    new_mode: u32,
 ) -> io::Result<()> {
     use std::io::Write;
 
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temp)?;
+    let mut file = create_temp(temp, permissions.as_ref(), new_mode)?;
     file.write_all(contents)?;
     if let Some(permissions) = permissions {
         file.set_permissions(permissions)?;
     }
     file.sync_all()
+}
+
+/// Makes the temporary file with the access the original had, never wider,
+/// so that what is written into it cannot be read by someone the original
+/// kept out before the permissions are set. A file with no original gets
+/// `new_mode`.
+fn create_temp(
+    temp: &Path,
+    permissions: Option<&fs::Permissions>,
+    new_mode: u32,
+) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        options.mode(permissions.map_or(new_mode, |p| p.mode() & 0o777));
+    }
+    #[cfg(not(unix))]
+    let _ = (permissions, new_mode);
+    options.open(temp)
 }
 
 #[cfg(test)]
@@ -267,6 +301,49 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o750);
         assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_made_for_its_owner_alone_and_an_existing_one_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let fresh = dir.path().join("fresh");
+        write_atomic_private(&fresh, b"secret").unwrap();
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let older = dir.path().join("older");
+        fs::write(&older, b"old").unwrap();
+        fs::set_permissions(&older, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic_private(&older, b"new").unwrap();
+        assert_eq!(
+            fs::metadata(&older).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_temporary_file_has_no_more_access_than_the_original() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let temp = dir.path().join("temp");
+        // Before anything is written or the permissions are set.
+        create_temp(
+            &temp,
+            Some(&fs::Permissions::from_mode(0o600)),
+            NEW_FILE_MODE,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::metadata(&temp).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[cfg(unix)]

@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Large enough to amortize syscalls, small enough to keep peak memory
 /// close to a single copy of the file.
@@ -305,8 +306,8 @@ pub fn save(path: &Path, rope: &Rope, line_ending: LineEnding, bom: bool) -> Res
             path: path.to_path_buf(),
         });
     }
-    let temp = temp_path(path);
-    let result = write_temp(&temp, rope, line_ending, bom, permissions)
+    let (temp, file) = create_temp(path, permissions.as_ref()).map_err(io_error)?;
+    let result = write_temp(file, rope, line_ending, bom, permissions)
         .and_then(|()| fs::rename(&temp, path));
     if let Err(error) = result {
         // Best effort: the original error is the one worth reporting.
@@ -325,11 +326,53 @@ pub fn encode(rope: &Rope, line_ending: LineEnding, bom: bool) -> Vec<u8> {
     bytes
 }
 
-fn temp_path(path: &Path) -> PathBuf {
-    let mut name = OsString::from(".");
-    name.push(path.file_name().unwrap_or_default());
-    name.push(format!(".vireo-tmp-{}", std::process::id()));
-    path.with_file_name(name)
+/// Tells the temporary files of saves of the same file apart.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// How many names are tried for a temporary file before giving up.
+const TEMP_TRIES: usize = 16;
+
+/// Makes a new temporary file next to `path`, and returns where it is and the
+/// open file. A name that is taken, which another user of the folder may have
+/// taken on purpose, is not written through: the next one is tried. The file
+/// is made with the access the original has, never wider, so that what is
+/// written into it cannot be read by someone the original keeps out.
+fn create_temp(path: &Path, permissions: Option<&fs::Permissions>) -> io::Result<(PathBuf, File)> {
+    let numbers =
+        std::iter::repeat_with(|| TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)).take(TEMP_TRIES);
+    create_temp_named(path, permissions, numbers)
+}
+
+/// [`create_temp`] with the numbers that the names are made with.
+fn create_temp_named(
+    path: &Path,
+    permissions: Option<&fs::Permissions>,
+    numbers: impl IntoIterator<Item = u64>,
+) -> io::Result<(PathBuf, File)> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        options.mode(permissions.map_or(0o666, |p| p.mode() & 0o777));
+    }
+    #[cfg(not(unix))]
+    let _ = permissions;
+    for number in numbers {
+        let mut name = OsString::from(".");
+        name.push(path.file_name().unwrap_or_default());
+        name.push(format!(".vireo-tmp-{}-{number}", std::process::id()));
+        let temp = path.with_file_name(name);
+        match options.open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no name was free for the temporary file",
+    ))
 }
 
 pub(crate) fn write_content(
@@ -359,13 +402,13 @@ pub(crate) fn write_content(
 }
 
 fn write_temp(
-    temp: &Path,
+    file: File,
     rope: &Rope,
     line_ending: LineEnding,
     bom: bool,
     permissions: Option<fs::Permissions>,
 ) -> io::Result<()> {
-    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, File::create(temp)?);
+    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, file);
     write_content(&mut writer, rope, line_ending, bom)?;
     let file = writer
         .into_inner()
@@ -554,6 +597,40 @@ mod tests {
         save(&path, &Rope::from_str("new"), LineEnding::Lf, false).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_name_that_is_taken_is_skipped_not_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.txt");
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "precious").unwrap();
+        let (first, file) = create_temp_named(&path, None, [0]).unwrap();
+        drop(file);
+        fs::remove_file(&first).unwrap();
+        std::os::unix::fs::symlink(&victim, &first).unwrap();
+
+        let (second, mut file) = create_temp_named(&path, None, [0, 1]).unwrap();
+        file.write_all(b"saved").unwrap();
+
+        assert_ne!(first, second);
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "saved");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_has_no_more_access_than_the_original() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.txt");
+        let private = fs::Permissions::from_mode(0o600);
+        let (temp, _file) = create_temp_named(&path, Some(&private), [0]).unwrap();
+        assert_eq!(
+            fs::metadata(&temp).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

@@ -35,6 +35,22 @@ impl Default for Limits {
     }
 }
 
+/// Makes `dir` and what is above it that is missing, and on Unix has it for its owner alone: the
+/// folders that were made before are closed too, which closes the copies below them.
+pub(super) fn private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)
+}
+
 /// The folder of every file's copies.
 #[derive(Debug, Clone)]
 pub(crate) struct Store {
@@ -87,8 +103,10 @@ impl Store {
             size,
             hash,
         };
-        std::fs::create_dir_all(&folder)?;
-        vireo_fs::write_atomic(&snapshot_path(&folder, &entry.id), bytes)?;
+        // The copies are of files that may be private, so nobody else enters.
+        private_dir(&self.root)?;
+        private_dir(&folder)?;
+        vireo_fs::write_atomic_private(&snapshot_path(&folder, &entry.id), bytes)?;
         path.clone_into(&mut index.path);
         index.entries.push(entry.clone());
         let removed = expire(&mut index, limits, now);
@@ -300,6 +318,29 @@ mod tests {
         );
         assert_eq!(entries(&store, PATH), std::slice::from_ref(&entry));
         assert_eq!(texts(&store), ["fn main() {}\n"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copies_and_their_folders_are_for_their_owner_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_dir, store) = store();
+        let entry = keep(&store, "SECRET=1\n", 1_000).expect("a copy");
+        let folder = store.folder(PATH);
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .expect("a file")
+                .permissions()
+                .mode()
+        };
+        for path in [
+            store.root.as_path(),
+            folder.as_path(),
+            &snapshot_path(&folder, &entry.id),
+            &folder.join(INDEX_FILE),
+        ] {
+            assert_eq!(mode(path) & 0o077, 0, "{}", path.display());
+        }
     }
 
     #[test]

@@ -75,9 +75,9 @@ impl Index {
     /// # Errors
     /// Fails when the folder or the file cannot be written.
     pub(super) fn write(&self, dir: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(dir)?;
+        super::store::private_dir(dir)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        vireo_fs::write_atomic(&dir.join(INDEX_FILE), &bytes)
+        vireo_fs::write_atomic_private(&dir.join(INDEX_FILE), &bytes)
     }
 
     /// The id for a copy kept at `time`: unique among the copies, and after
