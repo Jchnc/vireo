@@ -26,6 +26,14 @@ pub enum LinkTarget {
     Path(PathLink),
 }
 
+impl LinkTarget {
+    /// Whether this is a `file://` address, however it is capitalised. The system opens what such
+    /// an address names, which may be a program.
+    pub fn is_file_address(&self) -> bool {
+        matches!(self, Self::Url(url) if has_scheme(url, "file://"))
+    }
+}
+
 /// A file named in output, as written there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathLink {
@@ -101,12 +109,18 @@ fn is_delimiter(c: char) -> bool {
 /// What an address starts with.
 const SCHEMES: [&str; 4] = ["https://", "http://", "file://", "mailto:"];
 
+/// Whether `text` starts with `scheme`, in any capitals: `FILE://` is as much a file address as
+/// `file://`.
+fn has_scheme(text: &str, scheme: &str) -> bool {
+    text.get(..scheme.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+}
+
 fn url_at(line: &str, start: usize) -> Option<Link> {
     let rest = &line[start..];
-    let scheme = SCHEMES.into_iter().find(|scheme| {
-        rest.get(..scheme.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
-    })?;
+    let scheme = SCHEMES
+        .into_iter()
+        .find(|scheme| has_scheme(rest, scheme))?;
     let end = rest
         .find(|c: char| c.is_whitespace() || c.is_control() || "\"'`<>|".contains(c))
         .unwrap_or(rest.len());
@@ -157,6 +171,11 @@ fn trim_url(url: &str) -> &str {
 
 fn path_at(line: &str, start: usize) -> Option<Link> {
     let rest = &line[start..];
+    // A share on another machine: looking for the file makes Windows connect to that machine and
+    // offer it the user's credentials, for a name that is only text a program printed.
+    if rest.starts_with(['\\', '/']) && rest[1..].starts_with(['\\', '/']) {
+        return None;
+    }
     let drive = is_drive_prefix(rest);
     let mut end = if drive { 2 } else { 0 };
     end += rest[end..]
@@ -454,6 +473,32 @@ mod tests {
         let link = only(text);
         assert_eq!(path(&link), ("src/\u{fc}.rs", Some(2), None));
         assert_eq!(covered(text, &link), "src/\u{fc}.rs:2");
+    }
+
+    #[test]
+    fn a_share_on_another_machine_is_not_a_path() {
+        for text in [
+            r"\\host\share\main.rs:3",
+            "//host/share/main.rs",
+            r"error in \\host\share\main.rs",
+        ] {
+            assert_eq!(find_links(text), Vec::new(), "{text}");
+        }
+        assert_eq!(path(&only(r"\work\main.rs")).0, r"\work\main.rs");
+    }
+
+    #[test]
+    fn a_file_address_is_known_by_any_capitals() {
+        for (text, expected) in [
+            ("file:///etc/hosts", true),
+            ("FILE:///etc/hosts", true),
+            ("File://host/share/a.exe", true),
+            ("https://example.com", false),
+            ("MAILTO:me@example.com", false),
+        ] {
+            assert_eq!(only(text).target.is_file_address(), expected, "{text}");
+        }
+        assert!(!only("src/main.rs").target.is_file_address());
     }
 
     #[test]
