@@ -23,6 +23,7 @@ Release notes on GitHub come from the section of the version in this file.
 - A host that presents a key of another type than the one recorded in `known_hosts` is shown as a changed key and refused, no longer offered as a first connection to trust.
 - The user, host and jump hosts of a connection may hold letters, digits, spaces and `_ - . : @ + \` only. A file or a form that brings a name with a shell character or a leading dash, such as `$(…)`, `;`, `|` or `-o…`, is refused, a `ProxyCommand` is not run for such a name, and the SSH command that Copy command puts on the clipboard quotes every word and is not offered for one.
 - Connections imported from a file are checked like the form: a key file on a network share (`\\server\share`), a folder that is not a path on the host, and a user with an `@` or a colon are left out, with the reason, instead of being saved.
+- A search on a host in a folder you have not trusted runs `git grep` with the repository's hooks and file system monitor turned off, as the other git commands there are.
 
 ## [1.4.1] - 2026-12-09
 

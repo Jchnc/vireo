@@ -96,6 +96,16 @@ impl RemoteSearch {
         self
     }
 
+    /// What git is given before its command: nothing in a folder that is trusted. In one that
+    /// is not, a repository can name programs git starts when it reads its index.
+    fn git_guard(&self) -> Vec<String> {
+        let folder = paths::to_local(&self.fs_root, &self.root);
+        vireo_git::guard_arguments(&folder, vireo_git::Place::Host)
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
     /// The program to search with, found out on first use.
     fn tool(&self) -> Result<Tool, SearchError> {
         if let Some(tool) = self.tool.get() {
@@ -107,7 +117,7 @@ impl RemoteSearch {
         }
         let output = self
             .runner
-            .stream(&probe_command(&self.root))
+            .stream(&probe_command(&self.root, &self.git_guard()))
             .collect(PROBE_TIMEOUT)
             .ok_or_else(|| failed("the host did not answer"))?;
         if output.status == Some(NO_SUCH_FOLDER) {
@@ -152,7 +162,7 @@ impl TextSearch for RemoteSearch {
         let filter = PathFilter::new(options)?;
         let tool = self.tool()?;
 
-        let command = search_command(tool, &self.root, query, options);
+        let command = search_command(tool, &self.root, query, options, &self.git_guard());
         let stream = self.runner.stream(&command);
         let mut results = Results {
             matcher: &matcher,
@@ -225,11 +235,16 @@ fn check_exit(status: Option<u32>, stderr: &[u8], found: usize) -> Result<(), Se
 
 /// Finds the search program installed on the host: a word on standard
 /// output, `rg`, `git` (a work tree and `git grep`), `grep` or `none`.
-fn probe_command(root: &str) -> String {
+fn probe_command(root: &str, guard: &[String]) -> String {
+    let git = guard.iter().fold(String::from("git"), |mut line, arg| {
+        line.push(' ');
+        line.push_str(&quote(arg));
+        line
+    });
     let script = format!(
         "cd {root} || exit {NO_SUCH_FOLDER}; \
          if command -v rg >/dev/null 2>&1; then echo rg; \
-         elif command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo git; \
+         elif command -v git >/dev/null 2>&1 && {git} rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo git; \
          elif command -v grep >/dev/null 2>&1; then echo grep; \
          else echo none; fi",
         root = quote(root),
@@ -237,16 +252,17 @@ fn probe_command(root: &str) -> String {
     posix(&script)
 }
 
-/// The command that searches `root` for `query`.
+/// The command that searches `root` for `query`. `guard` is what git is given before its command.
 pub(crate) fn search_command(
     tool: Tool,
     root: &str,
     query: &SearchQuery,
     options: &SearchOptions,
+    guard: &[String],
 ) -> String {
     let words = match tool {
         Tool::Ripgrep => ripgrep_words(query, options),
-        Tool::GitGrep => git_grep_words(query),
+        Tool::GitGrep => git_grep_words(query, guard),
         Tool::Grep => grep_words(query),
     };
     let command = words.iter().map(|word| quote(word)).collect::<Vec<_>>();
@@ -329,19 +345,21 @@ fn ripgrep_words(query: &SearchQuery, options: &SearchOptions) -> Vec<String> {
     words
 }
 
-fn git_grep_words(query: &SearchQuery) -> Vec<String> {
-    let mut words: Vec<String> = [
-        "git",
-        "grep",
-        "-n",
-        "-I",
-        "--null",
-        "--no-color",
-        "--untracked",
-        "--exclude-standard",
-    ]
-    .map(str::to_owned)
-    .into();
+fn git_grep_words(query: &SearchQuery, guard: &[String]) -> Vec<String> {
+    let mut words = vec!["git".to_owned()];
+    words.extend(guard.iter().cloned());
+    words.extend(
+        [
+            "grep",
+            "-n",
+            "-I",
+            "--null",
+            "--no-color",
+            "--untracked",
+            "--exclude-standard",
+        ]
+        .map(str::to_owned),
+    );
     let git = Dialect {
         case_sensitive: None,
         case_insensitive: "-i",

@@ -91,7 +91,7 @@ fn ripgrep_gets_every_option_and_escapes_the_query() {
         max_file_size: 1000,
         ..SearchOptions::default()
     };
-    let command = search_command(Tool::Ripgrep, "/srv/my app", &query, &options);
+    let command = search_command(Tool::Ripgrep, "/srv/my app", &query, &options, &[]);
     let inner = "cd '/srv/my app' || exit 3; exec rg --no-config --null --line-number \
                  --with-filename --no-heading --color never --no-require-git --crlf \
                  --max-filesize 1000 --hidden -g '!.git' -g '*.rs' -g '!target/**' -s -w -F \
@@ -105,7 +105,7 @@ fn ripgrep_regex_mode_adds_no_flag_and_insensitive_is_explicit() {
         regex: true,
         ..query(r"fn \w+")
     };
-    let command = search_command(Tool::Ripgrep, "/r", &regex, &SearchOptions::default());
+    let command = search_command(Tool::Ripgrep, "/r", &regex, &SearchOptions::default(), &[]);
     assert!(command.contains(" -i "), "{command}");
     assert!(!command.contains(" -F "), "{command}");
     assert!(!command.contains(" -E "), "{command}");
@@ -119,7 +119,7 @@ fn grep_and_git_grep_use_extended_expressions_and_exclude_git() {
         case_sensitive: true,
         ..query("a|b")
     };
-    let grep = search_command(Tool::Grep, "/r", &regex, &SearchOptions::default());
+    let grep = search_command(Tool::Grep, "/r", &regex, &SearchOptions::default(), &[]);
     assert_eq!(
         grep,
         posix(
@@ -127,13 +127,85 @@ fn grep_and_git_grep_use_extended_expressions_and_exclude_git() {
              -E -e 'a|b' -- ."
         )
     );
-    let git = search_command(Tool::GitGrep, "/r", &query("x"), &SearchOptions::default());
+    let git = search_command(
+        Tool::GitGrep,
+        "/r",
+        &query("x"),
+        &SearchOptions::default(),
+        &[],
+    );
     assert_eq!(
         git,
         posix(
             "cd /r || exit 3; exec git grep -n -I --null --no-color --untracked \
              --exclude-standard -i -F -e x -- ."
         )
+    );
+}
+
+#[test]
+fn git_is_given_the_guard_of_a_restricted_folder_to_probe_and_to_search() {
+    let guard = vec!["-c".to_owned(), "core.fsmonitor=false".to_owned()];
+    let probe = probe_command("/srv/app", &guard);
+    assert!(
+        probe.contains("git -c core.fsmonitor=false rev-parse --is-inside-work-tree"),
+        "{probe}"
+    );
+    let git = search_command(
+        Tool::GitGrep,
+        "/r",
+        &query("x"),
+        &SearchOptions::default(),
+        &guard,
+    );
+    assert!(
+        git.contains("exec git -c core.fsmonitor=false grep -n"),
+        "{git}"
+    );
+    // The other tools do not read a repository.
+    let ripgrep = search_command(
+        Tool::Ripgrep,
+        "/r",
+        &query("x"),
+        &SearchOptions::default(),
+        &guard,
+    );
+    assert!(!ripgrep.contains("core.fsmonitor"), "{ripgrep}");
+}
+
+#[test]
+fn a_search_in_a_folder_that_is_not_trusted_runs_git_with_the_guard() {
+    vireo_git::restrict_where(|folder| folder.ends_with("untrusted-app"));
+    let runner = Canned::output("", 1);
+    let trusted = RemoteSearch::new(Arc::clone(&runner) as _, root(), "/srv/app".to_owned())
+        .using(Tool::GitGrep);
+    run(&trusted, &query("x"), &SearchOptions::default())
+        .0
+        .unwrap();
+    let restricted = RemoteSearch::new(
+        Arc::clone(&runner) as _,
+        root(),
+        "/srv/untrusted-app".to_owned(),
+    )
+    .using(Tool::GitGrep);
+    run(&restricted, &query("x"), &SearchOptions::default())
+        .0
+        .unwrap();
+    let commands = runner.commands.lock().unwrap().clone();
+    assert!(
+        !commands[0].contains("core.fsmonitor=false"),
+        "{}",
+        commands[0]
+    );
+    assert!(
+        commands[1].contains("core.fsmonitor=false"),
+        "{}",
+        commands[1]
+    );
+    assert!(
+        commands[1].contains("core.hooksPath=/dev/null"),
+        "{}",
+        commands[1]
     );
 }
 
