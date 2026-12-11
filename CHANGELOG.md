@@ -19,6 +19,8 @@ Release notes on GitHub come from the section of the version in this file.
 - A link in a hover popup that points at a network share (`\\host\share`) is no longer followed unless the share is one of the folders of the window. On Windows, opening one offered your credentials to the host.
 - The formatters and language servers a project keeps (`node_modules`, `.venv`, `vendor/bin`) are looked for only up to the root of the project's git repository, no longer in every folder above it, so a program placed in a folder that other users of the machine can write to, such as `C:\node_modules`, is not run. In a restricted folder, `ruff`, `black` and `mago` of the project's `.venv` and `vendor/bin` are no longer run either: the ones on your `PATH` are used.
 - Formatting a crafted file no longer holds a formatter thread for minutes or grows to gigabytes: a Less statement with hundreds of thousands of parentheses, a JSON list with a very large `printWidth`, and Less nested a hundred deep are handled in proportion to their size, and a result far longer than its text is refused.
+- A task of `.vireo/tasks.json` can no longer run in a folder outside the project: a `cwd` that leaves the project (`..`, an absolute path, or a path of another machine) leaves the task out with a notification, so a folder that was trusted does not lend its trust to the rest of the disk.
+- The starter `tasks.json` is no longer written through a link that leads to a file that is not there yet, and a manifest that is a link to a device or a pipe, or is far longer than any manifest, is no longer read to find tasks.
 
 ## [1.4.1] - 2026-12-09
 

@@ -7,7 +7,7 @@
 //! of source control and of tasks, and a path belongs to the innermost root
 //! around it.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The index of the innermost of `roots` that holds `path`, which is the
 /// first of them when two are the same folder.
@@ -119,6 +119,23 @@ pub(crate) fn move_item<T>(items: &mut [T], from: usize, to: usize) {
     } else {
         items[to..=from].rotate_right(1);
     }
+}
+
+/// `path` without its `.` and `..` parts, which are resolved by name and not on disk, as a
+/// path cannot be trusted to stay in a folder while it still has them: `root/../x` starts with
+/// `root`. For an absolute path: a `..` above the top is dropped, as there.
+pub(crate) fn lexical(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    resolved
 }
 
 #[cfg(test)]
@@ -245,5 +262,14 @@ mod tests {
         move_item(&mut items, 1, 9);
         move_item(&mut items, 2, 2);
         assert_eq!(items, ['b', 'd', 'c', 'a']);
+    }
+
+    #[test]
+    fn a_path_is_resolved_by_name_and_never_climbs_above_its_top() {
+        let top = if cfg!(windows) { "C:\\" } else { "/" };
+        let at = |rest: &str| Path::new(top).join(rest);
+        assert_eq!(lexical(&at("work/app/./src/../lib")), at("work/app/lib"));
+        assert_eq!(lexical(&at("work/../../..")), PathBuf::from(top));
+        assert_eq!(lexical(Path::new("a/../../b")), PathBuf::from("b"));
     }
 }
