@@ -23,6 +23,7 @@ mod exec;
 mod fs;
 mod git;
 mod lsp;
+mod names;
 mod paths;
 mod process;
 mod prompts;

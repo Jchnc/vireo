@@ -574,6 +574,21 @@ fn proxy_command_carries_the_connection() {
 }
 
 #[test]
+fn a_proxy_command_is_not_filled_in_with_names_a_shell_would_act_on() {
+    let login = KeyLogin::new();
+    for user in ["$(touch pwned)", "a&calc&", "-oProxyCommand=x"] {
+        let mut host = login.host.clone();
+        host.user = user.to_owned();
+        host.proxy = Some(Proxy::Command("exit 1".to_owned()));
+        let result = connect(host, &ScriptedPrompts::new(), login.options.clone());
+        let Err(RemoteError::Ssh(message)) = result else {
+            panic!("expected a refusal for {user:?}");
+        };
+        assert!(message.contains("proxy command is not run"), "{message}");
+    }
+}
+
+#[test]
 fn disconnect_closes_the_session() {
     let login = KeyLogin::new();
     let session = login.connect();

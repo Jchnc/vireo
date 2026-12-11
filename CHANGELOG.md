@@ -21,6 +21,8 @@ Release notes on GitHub come from the section of the version in this file.
 - Formatting a crafted file no longer holds a formatter thread for minutes or grows to gigabytes: a Less statement with hundreds of thousands of parentheses, a JSON list with a very large `printWidth`, and Less nested a hundred deep are handled in proportion to their size, and a result far longer than its text is refused.
 - A connection's saved password, and the password typed in the Test button of the connection form, go only to the machine they are for. A jump host on the way no longer receives them and asks for its own password instead, which is never kept for the connection. Importing a file that replaces a saved connection and gives it other jump hosts can no longer hand the saved password to them either.
 - A host that presents a key of another type than the one recorded in `known_hosts` is shown as a changed key and refused, no longer offered as a first connection to trust.
+- The user, host and jump hosts of a connection may hold letters, digits, spaces and `_ - . : @ + \` only. A file or a form that brings a name with a shell character or a leading dash, such as `$(…)`, `;`, `|` or `-o…`, is refused, a `ProxyCommand` is not run for such a name, and the SSH command that Copy command puts on the clipboard quotes every word and is not offered for one.
+- Connections imported from a file are checked like the form: a key file on a network share (`\\server\share`), a folder that is not a path on the host, and a user with an `@` or a colon are left out, with the reason, instead of being saved.
 
 ## [1.4.1] - 2026-12-09
 

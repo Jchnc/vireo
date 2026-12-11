@@ -18,6 +18,7 @@ use crate::config::{Environment, HostConfig, Proxy};
 use crate::credentials::{CredentialStore, KeyringStore};
 use crate::error::RemoteError;
 use crate::exec::{CommandRunner, ExecStream};
+use crate::names;
 use crate::prompts::Prompts;
 use crate::runtime::{self, Task};
 use crate::transport::{self, DynStream};
@@ -512,7 +513,16 @@ async fn open_transport(
                     })?;
                 Ok::<DynStream, RemoteError>(Box::new(channel.into_stream()))
             }
-            (None, Some(Proxy::Command(command))) => transport::command(command),
+            (None, Some(Proxy::Command(command))) => {
+                // The command was filled in with these names, and a shell reads it.
+                if !names::is_plain(&hop.host_name) || !names::is_plain(&hop.user) {
+                    return Err(ssh_error(format!(
+                        "the proxy command is not run for {}: its user or host name has characters a shell would act on",
+                        hop.alias
+                    )));
+                }
+                transport::command(command)
+            }
             (None, _) => transport::tcp(hop).await,
         }
     };
