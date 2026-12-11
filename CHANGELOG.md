@@ -6,6 +6,9 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Fixed
+- A file with a single indented line is opened with the indentation that line shows, two spaces for example, where it took the width of the settings; it took three indented lines to tell.
+
 ## [1.4.1] - 2026-12-09
 
 The exit code of a program that fails in PowerShell 7 with native command errors turned on is shown in its terminal block.
