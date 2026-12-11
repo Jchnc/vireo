@@ -66,7 +66,9 @@ pub fn bundle_at(folder: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<Bundle
 
 /// The places an archive of the server may have been unpacked to without the user saying
 /// where: a folder called `PowerShellEditorServices` in the user's home or in the folder
-/// programs keep their data in, and in the folders shared by all users.
+/// programs keep their data in, and in the folders shared by all users that only an administrator
+/// can write to. `%ProgramData%` is not one: on Windows any user may create a folder in it, and
+/// the script found there would run as whoever opens a PowerShell file.
 #[must_use]
 pub fn usual_folders() -> Vec<PathBuf> {
     let mut parents: Vec<PathBuf> = Vec::new();
@@ -80,12 +82,7 @@ pub fn usual_folders() -> Vec<PathBuf> {
             parents.push(home.join(".local").join("share"));
         }
     }
-    for variable in [
-        "LOCALAPPDATA",
-        "XDG_DATA_HOME",
-        "ProgramData",
-        "ProgramFiles",
-    ] {
+    for variable in ["LOCALAPPDATA", "XDG_DATA_HOME", "ProgramFiles"] {
         if let Some(value) = std::env::var_os(variable).filter(|value| !value.is_empty()) {
             parents.push(PathBuf::from(value));
         }
@@ -115,6 +112,21 @@ pub fn locate(
         return bundle_at(folder, exists);
     }
     usual.iter().find_map(|folder| bundle_at(folder, exists))
+}
+
+/// The folder the server keeps its logs and its report in, one that only the user can write to.
+/// The folder for temporary files is shared by all the users of a machine, where another user
+/// could have made the names the server writes to a folder or a link of their own.
+#[must_use]
+pub fn scratch_folder() -> Option<PathBuf> {
+    scratch_in(&vireo_platform::config_dir()?)
+}
+
+/// The folder of the server's files in the configuration folder `config`, made if need be.
+fn scratch_in(config: &Path) -> Option<PathBuf> {
+    let folder = config.join("cache").join("powershell-editor-services");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
 }
 
 /// The PowerShell to run the server with: PowerShell 7, else the one that comes with Windows.
@@ -277,6 +289,26 @@ mod tests {
         }
         let unique: HashSet<&PathBuf> = folders.iter().collect();
         assert_eq!(unique.len(), folders.len());
+    }
+
+    #[test]
+    fn a_folder_that_any_user_may_write_to_is_not_a_usual_place() {
+        let Some(shared) = std::env::var_os("ProgramData").map(PathBuf::from) else {
+            return;
+        };
+        for folder in usual_folders() {
+            assert!(!folder.starts_with(&shared), "{}", folder.display());
+        }
+    }
+
+    #[test]
+    fn the_files_of_the_server_are_kept_in_the_configuration_folder_of_the_user() {
+        let config = tempfile::tempdir().expect("folder");
+        let scratch = scratch_in(config.path()).expect("made");
+        assert!(scratch.is_dir());
+        assert!(scratch.starts_with(config.path()));
+        // Made again, it is the same folder.
+        assert_eq!(scratch_in(config.path()), Some(scratch));
     }
 
     #[test]

@@ -9,6 +9,7 @@ Release notes on GitHub come from the section of the version in this file.
 ### Security
 
 - On Windows, a language server that starts through an npm `.cmd` launcher no longer runs a program such as `node.exe` kept in the folder it serves, so opening a file of a folder you have not trusted cannot start it.
+- PowerShell Editor Services is no longer looked for in `%ProgramData%`, where any user of the machine may create folders, and its logs and session file are kept in the `cache` folder of the Vireo configuration folder instead of the shared temporary folder. Set `editor.powershell_editor_services` to keep a copy in `%ProgramData%`.
 
 ## [1.4.1] - 2026-12-09
 

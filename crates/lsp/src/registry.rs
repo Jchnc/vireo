@@ -524,7 +524,11 @@ impl ServerRegistry {
             &exists,
         )?;
         let host = powershell::host(&which)?;
-        Some(powershell::config(host, &bundle, &std::env::temp_dir()))
+        Some(powershell::config(
+            host,
+            &bundle,
+            &powershell::scratch_folder()?,
+        ))
     }
 
     fn typescript_server(&self, folder: &Folder<'_>) -> Result<ServerConfig, Shortfall> {
