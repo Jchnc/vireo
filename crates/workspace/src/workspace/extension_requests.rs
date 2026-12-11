@@ -118,11 +118,9 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             Request::RunCommand { extension, id } => {
-                if !self.run_command_named(&id, window, cx) {
+                if let Err(message) = self.run_requested_command(&extension, &id, window, cx) {
                     let name = extension_name(&extension, cx);
-                    let note =
-                        Toast::error(format!("There is no command called \u{201c}{id}\u{201d}."));
-                    window.push_notification(note.title(name), cx);
+                    window.push_notification(Toast::error(message).title(name), cx);
                 }
             }
             Request::ScriptError { extension, message } => {

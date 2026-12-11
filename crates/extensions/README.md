@@ -146,7 +146,7 @@ when = "editor && language:Rust"   # optional
 
 ### Commands of Vireo
 
-A key binding, a status bar item and a view tool may name a command of Vireo itself where they name one of the extension's, and `vireo.commands.run` runs one. These ids do not change, whatever the command is called in the palette. A binding to one is that command's own binding, so people can remove or replace it in their `keybindings.json` like any other, and an extension cannot declare a command with one of these ids. A menu item may name one too and is titled as the command is in the palette; one of these runs on the active editor, whatever file the menu is about.
+A key binding, a status bar item and a view tool may name a command of Vireo itself where they name one of the extension's, and `vireo.commands.run` runs one. These ids do not change, whatever the command is called in the palette. A binding to one is that command's own binding, so people can remove or replace it in their `keybindings.json` like any other, and an extension cannot declare a command with one of these ids. The commands that run tasks, tests, Git operations, a terminal or a debug session (`vireo.tasks.*`, `vireo.testing.*`, `vireo.git.*`, `vireo.terminal.*`, `vireo.debug.start`) need the `process` permission, and the ones that save files (`vireo.file.save`, `vireo.file.save-as`, `vireo.file.save-all`, `vireo.file.toggle-auto-save`) need `files:write`; an extension without it is refused when it runs one. A menu item may name one too and is titled as the command is in the palette; one of these runs on the active editor, whatever file the menu is about.
 
 ```toml
 [[keybindings]]
@@ -499,7 +499,7 @@ end)
 ```luau signature
 vireo.commands.run(id)
 ```
-Runs any command: the id of a command of Vireo ([Commands of Vireo](#commands-of-vireo)), its palette label, or the id of an extension's.
+Runs a command: the id of a command of Vireo ([Commands of Vireo](#commands-of-vireo)), its title as that list gives it, or the id of an extension's. Other palette entries cannot be run this way. A command of Vireo that starts programs needs the `process` permission and one that saves files needs `files:write`, as the same work does through the API; the others need none.
 
 ```luau
 vireo.commands.run("vireo.go.to-line")

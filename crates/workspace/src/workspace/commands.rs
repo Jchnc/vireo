@@ -53,7 +53,7 @@ use crate::actions::{
 use crate::actions::{
     ClearCommandHistory, ExportSettings, ImportSettings, ResetDismissedNotices, ResetSettings,
 };
-use crate::extensions::RunExtensionCommand;
+use crate::extensions::{RunExtensionCommand, Runnable};
 use crate::file_icons;
 use crate::go_to::habits::{Habits, Kind};
 use crate::go_to::{CommandEntry, CommandId};
@@ -648,29 +648,21 @@ impl Workspace {
         }
     }
 
-    /// Runs the command a script names: the id of one of an extension's, the id of one of
-    /// Vireo's, or the palette label of one of Vireo's. False when there is none.
-    pub(super) fn run_command_named(
+    /// Runs the command the script of `extension` names, if it may: the id of one of an
+    /// extension's commands, or one of Vireo's, by its id or its title.
+    pub(super) fn run_requested_command(
         &mut self,
+        extension: &str,
         name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let extension = cx
-            .try_global::<crate::extensions::Extensions>()
-            .is_some_and(|extensions| extensions.commands.iter().any(|(_, id)| id == name));
-        let id = if extension {
-            CommandId::Extension(name.to_owned())
-        } else if let Some(builtin) = vireo_extensions::builtin_command(name) {
-            CommandId::Builtin(builtin.title)
-        } else {
-            match commands().into_iter().find(|command| command.label == name) {
-                Some(command) => CommandId::Builtin(command.label),
-                None => return false,
-            }
+    ) -> Result<(), String> {
+        let id = match crate::extensions::runnable(extension, name, false, cx)? {
+            Runnable::Extension(id) => CommandId::Extension(id),
+            Runnable::Builtin(builtin) => CommandId::Builtin(builtin.title),
         };
         self.run_command(&id, window, cx);
-        true
+        Ok(())
     }
 
     /// Opens the go-to picker asking for a line of the active file.

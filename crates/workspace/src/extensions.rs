@@ -25,11 +25,11 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use serde_json::Value;
 use vireo_extensions::{
-    Activity, CommandContext, DebugEvent, DebuggerContribution, EditorSnapshot, Event, Extension,
-    Folder, FunctionCost, Host, MenuPlace, PREFERENCES_FILE, Preferences, Profile, ProviderInfo,
-    ProviderKind, ProviderRequest, Provision, Request, ServerContribution, Severity, Snippet,
-    SwitchedOff, Token, ToolAction, ViewEvent, ViewLocation, ViewState, ViewTool, ViewUpdate, When,
-    builtin_command, check, script_site,
+    Activity, BUILTIN_COMMANDS, BuiltinCommand, CommandContext, DebugEvent, DebuggerContribution,
+    EditorSnapshot, Event, Extension, Folder, FunctionCost, Host, MenuPlace, PREFERENCES_FILE,
+    Preferences, Profile, ProviderInfo, ProviderKind, ProviderRequest, Provision, Request,
+    ServerContribution, Severity, Snippet, SwitchedOff, Token, ToolAction, ViewEvent, ViewLocation,
+    ViewState, ViewTool, ViewUpdate, When, builtin_command, check, script_site,
 };
 // The derive of `Action` expands to `gpui::...` paths.
 use vireo_language::Contribution;
@@ -1282,6 +1282,63 @@ pub(crate) fn run_command(id: &str, context: CommandContext, cx: &App) -> Result
         .host
         .run_command(id, context)
         .map_err(|err| err.to_string())
+}
+
+/// What a script, or a link in the text of one of its views, may run.
+pub(crate) enum Runnable {
+    /// A command, page or view of an extension, by its id.
+    Extension(String),
+    /// A command of Vireo's.
+    Builtin(&'static BuiltinCommand),
+}
+
+/// What `name` runs when the script of the extension `extension` names it
+/// (`vireo.commands.run`), or, when `own_only` is set, a link in the text of one of its views
+/// (`command:<id>`). A script may run any extension's command, which is how extensions work
+/// together, and a link only the extension's own, since the text of a link can come from anyone.
+/// Both may run the commands of Vireo that extensions are given, by id or by title, but one that
+/// runs programs or writes files only when the extension asked for what that takes; nothing else
+/// of the palette, such as trusting a folder, is theirs to run.
+pub(crate) fn runnable(
+    extension: &str,
+    name: &str,
+    own_only: bool,
+    cx: &App,
+) -> Result<Runnable, String> {
+    let state = cx.try_global::<Extensions>();
+    let declared = if own_only {
+        state.is_some_and(|state| {
+            state.list.iter().any(|loaded| {
+                let manifest = &loaded.manifest;
+                manifest.id == extension
+                    && (manifest.commands.iter().any(|command| command.id == name)
+                        || manifest.pages.iter().any(|page| page.id == name)
+                        || manifest.views.iter().any(|view| view.id == name))
+            })
+        })
+    } else {
+        state.is_some_and(|state| state.commands.iter().any(|(_, id)| id == name))
+    };
+    if declared {
+        return Ok(Runnable::Extension(name.to_owned()));
+    }
+    let Some(builtin) = BUILTIN_COMMANDS
+        .iter()
+        .find(|command| command.id == name || command.title == name)
+    else {
+        return Err(format!(
+            "There is no command called \u{201c}{name}\u{201d}."
+        ));
+    };
+    match builtin.permission() {
+        Some(permission) if !has_permission(extension, permission, cx) => Err(format!(
+            "\u{201c}{}\u{201d} needs the `{}` permission, which {} did not ask for.",
+            builtin.title,
+            permission.name(),
+            extension_name_of(extension, cx),
+        )),
+        _ => Ok(Runnable::Builtin(builtin)),
+    }
 }
 
 /// The tasks the extensions that are switched on declare, for the project at `root`.
