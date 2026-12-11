@@ -57,7 +57,7 @@ line_comment = "// "           # also: aliases, interpreters, first_line, block_
 language = "Markdown"
 path = "snippets/markdown.toml"  # relative, must exist, .toml
 
-[[language_servers]]
+[[language_servers]]              # starts a program, so it needs the `process` permission
 language = "Python"
 name = "ruff"
 command = "ruff"
@@ -316,6 +316,8 @@ A view with `location = "sidebar"` is drawn in the sidebar, with a button on the
 A `[[languages]]` entry adds a language or adds to one that exists. Everything in it is optional except the `name`, and a language needs no script: it is there before the extension ever runs.
 
 ```toml
+permissions = ["process"]      # needed by the language server at the end, which starts a program
+
 [[languages]]
 name = "KDL"                   # the name; one that exists (or its alias) is extended, any other is new
 aliases = ["kdl2"]             # other names, such as the word after a Markdown code fence
@@ -427,7 +429,7 @@ name = "Debug Dart program"
 program = "${workspaceFolder}/bin/main.dart"
 ```
 
-A debugger that starts a program needs the `process` permission, or the manifest is refused. `address` reaches an adapter that runs already and needs no permission. With `connection = "stdio"` the adapter is spoken to over its standard input and output; with `"tcp"` Vireo picks a free port, writes it where `{port}` stands in the arguments and connects once the adapter listens, and what the process prints is taken for what the program prints; `"server"` is `"tcp"` for an adapter that reports the program's output itself, so what the process prints is its own and goes to the log.
+A debugger that starts a program needs the `process` permission, or the manifest is refused. `address` reaches an adapter that runs already: on this computer (`localhost`, `127.0.0.1`, `[::1]`) it needs no permission, and on another it needs `network`, since the launch configuration and the debuggee's data are sent there. With `connection = "stdio"` the adapter is spoken to over its standard input and output; with `"tcp"` Vireo picks a free port, writes it where `{port}` stands in the arguments and connects once the adapter listens, and what the process prints is taken for what the program prints; `"server"` is `"tcp"` for an adapter that reports the program's output itself, so what the process prints is its own and goes to the log.
 
 launch.json is completed and checked by a JSON Schema that Vireo writes from `attributes` and `configurations` of every extension that is switched on, so a new `type` is offered under `adapter` with its label, its attributes are completed with their descriptions and defaults, and a missing `required` one is reported (with the JSON language server installed). The entries of `configurations` are listed by `Debug: Add Launch Configuration` after the ones of Vireo's own. What the entry holds that is not a key of Vireo's own (`program`, `args`, `cwd`, `env`, `stopOnEntry`, `port`, `host`, `pid`) is handed to the adapter in its `launch` or `attach` request as it is written, with `${workspaceFolder}` replaced.
 
@@ -443,7 +445,7 @@ The extension starts when a session of its debugger begins (`onDebug:<type>`). I
 | --- | --- |
 | `network` | `vireo.http`: requests to servers on the network |
 | `files:outside-project` | `vireo.workspace` reading, and with `files:write` changing, files outside the open folders |
-| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]`; `[[debuggers]]` that start an adapter |
+| `process` | `vireo.process`: starting programs; `vireo.terminals` and `vireo.tasks`, which run them; `[[tasks]]`; `[[language_servers]]`; `[[debuggers]]` that start an adapter |
 | `files:write` | `vireo.workspace.write_file`, `create_dir`, `rename`, `delete` and `apply_edit`: changing files in the open folders |
 | `webview` | `vireo.webview` and the `webview` of a page: web pages of the extension's own. They load only the extension's folder, and the network too when `network` is listed |
 

@@ -164,7 +164,7 @@ permissions = ["network"]
 | Permission | Allows |
 | --- | --- |
 | `network` | `vireo.http`; web pages may load web addresses |
-| `process` | `vireo.process`, `vireo.terminals`, `vireo.tasks`, `[[tasks]]` and `[[debuggers]]` that start a program |
+| `process` | `vireo.process`, `vireo.terminals`, `vireo.tasks`, `[[tasks]]`, `[[language_servers]]` and `[[debuggers]]` that start a program |
 | `files:write` | changing files in the open folders: `write_file`, `create_dir`, `rename`, `delete`, `apply_edit` |
 | `files:outside-project` | reading, and with `files:write` changing, files outside the open folders |
 | `webview` | web pages of the extension's own |

@@ -6,6 +6,11 @@ Release notes on GitHub come from the section of the version in this file.
 
 ## [Unreleased]
 
+### Security
+
+- An extension that declares a language server must list the `process` permission, as one that declares a task or a debugger that starts a program does, so the install and update screens say that it runs a program. An extension of this kind that does not list it is refused with a message that names the permission.
+- A debugger of an extension that reaches an adapter by an `address` on another computer needs the `network` permission; an address on this computer (`localhost`, `127.0.0.1`, `[::1]`) needs none.
+
 ## [1.4.1] - 2026-12-09
 
 The exit code of a program that fails in PowerShell 7 with native command errors turned on is shown in its terminal block.

@@ -54,7 +54,7 @@ impl Permission {
             Self::Network => "Send and receive data over the network.",
             Self::FilesOutsideProject => "Read and change files outside the folders you have open.",
             Self::Process => {
-                "Run programs on this computer: in terminals, in tasks and as debug adapters."
+                "Run programs on this computer: in terminals, in tasks, as language servers and as debug adapters."
             }
             Self::FilesWrite => {
                 "Create, change, move and delete files in the folders you have open."

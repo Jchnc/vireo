@@ -34,7 +34,7 @@ What a language server does, for the languages and files you name, merged with t
 - **Completion for a framework** (intermediate). [`register_completion`](../../crates/extensions/README.md#completion) with kinds, details, documentation and placeholders.
 - **Hover documentation, go to definition, outline** (intermediate). [Hover](../../crates/extensions/README.md#hover), [definition and references](../../crates/extensions/README.md#definition-and-references), [symbols](../../crates/extensions/README.md#document-symbols).
 - **Inline suggestions from a model or a service** (advanced). [`register_inline_completion`](../../crates/extensions/README.md#inline-completion) with [`vireo.http`](../../crates/extensions/README.md#network-permission-network), which needs `network`.
-- **A language server for a language Vireo has** (basic, no script). A `[[language_servers]]` entry names the program to start: [Manifest](../../crates/extensions/README.md#manifest).
+- **A language server for a language Vireo has** (basic, no script). A `[[language_servers]]` entry names the program to start: [Manifest](../../crates/extensions/README.md#manifest). Needs `process`.
 
 ## Languages and themes
 

@@ -147,7 +147,8 @@ pub struct DebuggerContribution {
     /// How Vireo talks to it; over standard input and output when left out.
     #[serde(default)]
     pub connection: DebuggerConnection,
-    /// Where an adapter that runs already listens, as `host:port`. Nothing is started.
+    /// Where an adapter that runs already listens, as `host:port`. Nothing is started. An adapter on
+    /// another computer than this one needs the `network` permission.
     #[serde(default)]
     pub address: Option<String>,
     /// Environment variables for the adapter.

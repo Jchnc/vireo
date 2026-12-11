@@ -142,7 +142,8 @@ pub struct IconThemeContribution {
     pub path: String,
 }
 
-/// A language server the extension asks Vireo to run.
+/// A language server the extension asks Vireo to run. It starts a program, so the extension needs
+/// the `process` permission.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServerContribution {
@@ -489,6 +490,16 @@ impl Manifest {
                 }
             }
         }
+        if let Some(server) = self.language_servers.first()
+            && !self.has_permission(Permission::Process)
+        {
+            return Err(fail(
+                &server.name,
+                "language servers run programs, so the extension must list the `process` \
+                 permission"
+                    .to_owned(),
+            ));
+        }
         for snippets in &self.snippets {
             check_relative(&snippets.path, "snippets path")
                 .map_err(|message| fail(&snippets.path, message))?;
@@ -666,9 +677,10 @@ impl Manifest {
         fail: &impl Fn(&str, String) -> ExtensionError,
     ) -> Result<(), ExtensionError> {
         let permitted = self.has_permission(Permission::Process);
+        let networked = self.has_permission(Permission::Network);
         let mut kinds = HashSet::new();
         for debugger in &mut self.debuggers {
-            check_debugger(debugger, permitted, &mut kinds, fail)?;
+            check_debugger(debugger, permitted, networked, &mut kinds, fail)?;
         }
         Ok(())
     }
@@ -937,11 +949,21 @@ impl Manifest {
     }
 }
 
+/// Whether `host` of an `address` is this computer: the adapter is then no one else's server.
+fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
 /// Checks one debugger: a free name, a way to reach the adapter, attributes that are unique and
 /// configurations that name their own debugger, which they get when they say nothing.
 fn check_debugger(
     debugger: &mut DebuggerContribution,
     permitted: bool,
+    networked: bool,
     kinds: &mut HashSet<String>,
     fail: &impl Fn(&str, String) -> ExtensionError,
 ) -> Result<(), ExtensionError> {
@@ -988,6 +1010,20 @@ fn check_debugger(
         return Err(fail(
             address,
             format!("`address` of debugger `{kind}` must be `host:port`"),
+        ));
+    }
+    if let Some(address) = &debugger.address
+        && !networked
+        && address
+            .rsplit_once(':')
+            .is_some_and(|(host, _)| !is_loopback(host))
+    {
+        return Err(fail(
+            address,
+            format!(
+                "debugger `{kind}` reaches an adapter on another computer, so the extension \
+                 must list the `network` permission"
+            ),
         ));
     }
     if !debugger.runs_a_program() && debugger.address.is_none() {
