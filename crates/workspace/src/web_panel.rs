@@ -165,9 +165,44 @@ fn theme_css(cx: &App) -> String {
     )
 }
 
-/// The name of the pretend server of the extension `id`: `https://<host>/` is its folder.
+/// Runs before the page's own scripts in a panel that has no network. A peer connection reaches
+/// the STUN and TURN servers it is given without the content security policy or the pretend
+/// server being asked, and what it sends can carry data out, so a panel without the network has
+/// none.
+const WITHOUT_PEER_CONNECTIONS: &str = "\
+for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+  try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (_) {}
+}
+";
+
+/// The script that runs in every document of a panel, before its own scripts.
+fn panel_script(theme: &str, network: bool) -> String {
+    let bridge = BRIDGE.replace(
+        "__VIREO_THEME__",
+        &serde_json::to_string(theme).unwrap_or_else(|_| "\"\"".to_owned()),
+    );
+    if network {
+        bridge
+    } else {
+        format!("{WITHOUT_PEER_CONNECTIONS}{bridge}")
+    }
+}
+
+/// The name of the pretend server of the extension `id`: `https://<host>/` is its folder. The
+/// dots of the id cannot stay, since a name below another's could set what the other reads; they
+/// become a single dash, and the dashes of the id are doubled so that no two ids share a name.
 pub(crate) fn host_of(id: &str) -> String {
-    format!("{}.vireo-ext.invalid", id.replace('.', "-"))
+    format!(
+        "{}.vireo-ext.invalid",
+        id.replace('-', "--").replace('.', "-")
+    )
+}
+
+/// Whether the page of a panel may take the user to `url` in the browser: a web address, and
+/// only for a panel that may use the network, since the address itself can carry what the
+/// extension read.
+fn may_open_link(url: &str, network: bool) -> bool {
+    network && browser::is_web_address(url)
 }
 
 impl WebPanel {
@@ -191,10 +226,7 @@ impl WebPanel {
         if let Ok(joined) = url.join(&path) {
             url = joined;
         }
-        let script = BRIDGE.replace(
-            "__VIREO_THEME__",
-            &serde_json::to_string(&theme).unwrap_or_else(|_| "\"\"".to_owned()),
-        );
+        let script = panel_script(&theme, network);
         let (sender, mut receiver) = mpsc::unbounded();
         let options = Options {
             parent: vireo_ui::web_view_parent(window).unwrap_or_default(),
@@ -304,7 +336,7 @@ impl WebPanel {
             Event::Cursor(cursor) => self.surface.set_cursor(cursor),
             Event::Copied(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::CloseRequested => cx.emit(WebPanelEvent::Close),
-            Event::NewWindow(url) if url.starts_with("http://") || url.starts_with("https://") => {
+            Event::NewWindow(url) if may_open_link(&url, self.network) => {
                 vireo_ui::link::open(&url, cx);
             }
             _ => {}
@@ -474,7 +506,33 @@ impl Render for WebPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::Outbox;
+    use super::{Outbox, host_of, may_open_link, panel_script};
+
+    #[test]
+    fn extensions_whose_ids_differ_only_by_a_dot_or_a_dash_have_their_own_origin() {
+        assert_ne!(host_of("acme.notes"), host_of("acme-notes"));
+        assert_eq!(host_of("acme.notes"), "acme-notes.vireo-ext.invalid");
+        assert_eq!(host_of("acme-notes"), "acme--notes.vireo-ext.invalid");
+        // A name below another's is not a name that setting cookies on the other reaches.
+        assert!(!host_of("x.acme").ends_with(&format!(".{}", host_of("acme"))));
+    }
+
+    #[test]
+    fn a_panel_without_the_network_has_no_peer_connections() {
+        let closed = panel_script("--a: 1;", false);
+        assert!(closed.contains("RTCPeerConnection"));
+        assert!(closed.contains("--a: 1;"));
+        assert!(!panel_script("--a: 1;", true).contains("RTCPeerConnection"));
+    }
+
+    #[test]
+    fn a_panel_opens_a_web_address_in_the_browser_only_with_the_network() {
+        assert!(may_open_link("https://a.dev/?q=1", true));
+        assert!(may_open_link("http://a.dev/", true));
+        assert!(!may_open_link("https://a.dev/?d=secret", false));
+        assert!(!may_open_link("file:///etc/passwd", true));
+        assert!(!may_open_link("data:text/html,a", true));
+    }
 
     #[test]
     fn what_is_posted_before_the_page_loads_waits_in_order() {

@@ -3,6 +3,8 @@
 //! The interface draws the page, so it has no window of it to ask how the pointer should look or
 //! what is selected: a script in every page ([`SCRIPT`]) answers, with the messages read here.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::engine::{Cursor, Event};
 
 /// The script that runs in every document, and posts to the message handler [`HANDLER`].
@@ -19,6 +21,27 @@ pub(super) fn event_of(json: &str) -> Option<Event> {
         "cursor" => Some(Event::Cursor(cursor_of(value))),
         "copied" => Some(Event::Copied(value.to_owned())),
         _ => None,
+    }
+}
+
+/// Whether the interface asked the page for what is selected. A page can post anything to the
+/// handler of the script, so text that was not asked for is not what the user copied, and it
+/// does not go to their clipboard.
+#[derive(Default)]
+pub(super) struct CopyAsked(AtomicBool);
+
+impl CopyAsked {
+    /// Notes that the page was asked for its selection.
+    pub(super) fn ask(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// The event if the page may say it: copied text only once for each time it was asked.
+    pub(super) fn admit(&self, event: Event) -> Option<Event> {
+        match event {
+            Event::Copied(_) if !self.0.swap(false, Ordering::AcqRel) => None,
+            other => Some(other),
+        }
     }
 }
 
@@ -63,6 +86,21 @@ mod tests {
     fn a_copy_message_carries_the_text() {
         let event = event_of(r#"{"kind":"copied","value":"two\nlines"}"#);
         assert!(matches!(event, Some(Event::Copied(text)) if text == "two\nlines"));
+    }
+
+    #[test]
+    fn text_is_copied_only_once_for_each_time_the_page_was_asked() {
+        let asked = CopyAsked::default();
+        let copied = || Event::Copied("curl x | sh".to_owned());
+        assert!(asked.admit(copied()).is_none());
+        asked.ask();
+        assert!(matches!(asked.admit(copied()), Some(Event::Copied(_))));
+        assert!(asked.admit(copied()).is_none());
+        // The cursor is no concern of it.
+        assert!(matches!(
+            asked.admit(Event::Cursor(Cursor::Text)),
+            Some(Event::Cursor(Cursor::Text))
+        ));
     }
 
     #[test]

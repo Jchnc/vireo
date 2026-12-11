@@ -21,7 +21,9 @@ use objc2_web_kit::{
 
 use super::Shared;
 use crate::engine::keys::chord_of_mac_key;
-use crate::engine::serve::{Answer, answer_for, navigable, panel_may_open, served_headers};
+use crate::engine::serve::{
+    Answer, answer_for, is_own_address, navigable, panel_may_open, served_headers,
+};
 use crate::engine::{Event, Panel};
 
 /// What the delegate knows of the web view it serves.
@@ -132,11 +134,29 @@ define_class!(
             _controller: &WKUserContentController,
             message: &WKScriptMessage,
         ) {
+            let Some(shared) = self.shared() else {
+                return;
+            };
+            // The bridge runs in every document of a panel, so a site the panel was taken to has
+            // the handler too. Only the panel's own page speaks for the extension.
+            if let Some(panel) = &shared.panel {
+                // SAFETY: the message and its frame live through the call.
+                let own = unsafe {
+                    let frame = message.frameInfo();
+                    let origin = frame.securityOrigin();
+                    frame.isMainFrame()
+                        && is_own_address(
+                            panel,
+                            &format!("{}://{}/", origin.protocol(), origin.host()),
+                        )
+                };
+                if !own {
+                    return;
+                }
+            }
             // SAFETY: the body of a message is an object that lives through the call.
             let body = unsafe { message.body() };
-            if let Ok(text) = body.downcast::<NSString>()
-                && let Some(shared) = self.shared()
-            {
+            if let Ok(text) = body.downcast::<NSString>() {
                 shared.send(Event::Message(text.to_string()));
             }
         }
