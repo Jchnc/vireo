@@ -250,14 +250,7 @@ impl EditorView {
         }
         let data = self.blame.data.as_ref()?;
         let changes = self.editor.buffer().changes_since(data.version)?;
-        let shown = match map_row(&changes, row) {
-            None => Some(Shown::Local),
-            Some(old) => data
-                .lines
-                .get(old)
-                .map(|index| *index as usize)
-                .map(Shown::Commit),
-        };
+        let shown = shown_for(data, &changes, row);
         self.blame.resolved = Some(Resolved {
             version,
             row,
@@ -734,6 +727,23 @@ pub(crate) fn relative_time(now: i64, then: i64) -> String {
 /// The row of the text before `changes` that `row` of the text after them came from, or `None`
 /// when the changes wrote the row.
 ///
+/// What line `row` of the text, after `changes`, is blamed on. A blame with no commits is the one a
+/// file outside any repository, or one git cannot blame, is given: it blames nothing, and a line
+/// edited since is not an uncommitted change of a history it does not have.
+fn shown_for(data: &Blame, changes: &[TextChange], row: usize) -> Option<Shown> {
+    if data.commits.is_empty() {
+        return None;
+    }
+    match map_row(changes, row) {
+        None => Some(Shown::Local),
+        Some(old) => data
+            .lines
+            .get(old)
+            .map(|index| *index as usize)
+            .map(Shown::Commit),
+    }
+}
+
 /// A change is a replaced range: the rows it starts and ends on are touched, those below it move
 /// by the rows it added or removed. A change that only inserts or removes whole lines leaves the
 /// row where it ends alone.
@@ -799,6 +809,20 @@ mod tests {
         assert_eq!(map_row(&typed, 2), Some(2));
         assert_eq!(map_row(&typed, 3), None);
         assert_eq!(map_row(&typed, 4), Some(4));
+    }
+
+    #[test]
+    fn an_edited_line_is_local_only_in_a_file_with_history() {
+        let typed = [change((1, 0), (1, 0), (1, 1))];
+        let none = Blame::default();
+        assert_eq!(shown_for(&none, &typed, 1), None);
+        let history = Blame {
+            version: 0,
+            commits: vec![local_commit()],
+            lines: vec![0, 0],
+        };
+        assert_eq!(shown_for(&history, &typed, 1), Some(Shown::Local));
+        assert_eq!(shown_for(&history, &typed, 0), Some(Shown::Commit(0)));
     }
 
     #[test]
