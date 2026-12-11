@@ -10,8 +10,14 @@
 //! state it keeps is only those lanes, so a history of any length can be laid out in pages, and
 //! off the thread that draws it.
 
+use std::collections::HashSet;
+
 /// How many line colors there are before they repeat. A [`GraphRow`] names its colors by index.
 pub const PALETTE: u8 = 8;
+
+/// How many lanes a layout opens at most. A history has nowhere near so many branches at once; a
+/// crafted one with a commit of thousands of parents would make every row after it as wide.
+pub(crate) const MAX_LANES: usize = 256;
 
 /// A line drawn in one row of the graph. A row is cut in two halves at its commit's node: what
 /// reaches the node from above, what leaves it below, and what passes by on both sides.
@@ -114,7 +120,11 @@ impl LaneLayout {
             .and_then(|&at| Some((at, self.lanes[at].as_ref()?)))
         {
             Some((at, lane)) => (at, lane.color),
-            None => (self.free_slot(), self.fresh_color()),
+            // With every lane taken a commit that nothing waits for takes the last one over.
+            None => (
+                self.free_slot().unwrap_or(MAX_LANES - 1),
+                self.fresh_color(),
+            ),
         };
         for &at in &waiting {
             if let Some(lane) = self.lanes[at].take() {
@@ -154,13 +164,13 @@ impl LaneLayout {
         parents: &[S],
         edges: &mut Vec<Edge>,
     ) {
-        let mut seen: Vec<&str> = Vec::new();
-        for parent in parents.iter().map(AsRef::as_ref) {
-            if seen.contains(&parent) {
+        let mut seen: HashSet<&str> = HashSet::new();
+        // A commit can name as many parents as its author likes, and each would open a lane.
+        for parent in parents.iter().take(MAX_LANES).map(AsRef::as_ref) {
+            if !seen.insert(parent) {
                 continue;
             }
-            let first = seen.is_empty();
-            seen.push(parent);
+            let first = seen.len() == 1;
             let edge = match (first, self.lane_waiting_for(parent)) {
                 // The first parent carries on in the lane of the commit and in its color, even
                 // when another child waits for it too: the lines meet there, and the main line
@@ -177,10 +187,13 @@ impl LaneLayout {
                     to: place(at),
                     color: self.lanes[at].as_ref().map_or(color, |lane| lane.color),
                 },
-                // Another parent starts a lane, and a color, of its own.
+                // Another parent starts a lane, and a color, of its own, unless every lane is
+                // taken: then its line is not drawn.
                 (false, None) => {
+                    let Some(at) = self.free_slot() else {
+                        continue;
+                    };
                     let fresh = self.fresh_color();
-                    let at = self.free_slot();
                     self.set(at, parent, fresh);
                     Edge::Fork {
                         to: place(at),
@@ -209,15 +222,16 @@ impl LaneLayout {
         });
     }
 
-    /// The leftmost lane nothing waits in, opening one at the right when all are taken.
-    fn free_slot(&mut self) -> usize {
-        self.lanes
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or_else(|| {
-                self.lanes.push(None);
-                self.lanes.len() - 1
-            })
+    /// The leftmost lane nothing waits in, opening one at the right when all are taken; `None`
+    /// when [`MAX_LANES`] are open and taken.
+    fn free_slot(&mut self) -> Option<usize> {
+        if let Some(free) = self.lanes.iter().position(Option::is_none) {
+            return Some(free);
+        }
+        (self.lanes.len() < MAX_LANES).then(|| {
+            self.lanes.push(None);
+            self.lanes.len() - 1
+        })
     }
 
     /// The next color in turn that no open lane wears, or the next in turn when all are worn.
