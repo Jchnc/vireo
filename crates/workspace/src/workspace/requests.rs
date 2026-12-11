@@ -7,7 +7,7 @@ mod save;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use vireo_chirp::{Dynamic, Variables, curl, parse};
+use vireo_chirp::{Variables, curl, parse};
 use vireo_editor_view::{EditorView, RunAction, RunState, Runnable};
 use vireo_ui::gpui::assets::IconName;
 use vireo_ui::gpui::component::WindowExt as _;
@@ -668,7 +668,11 @@ impl Workspace {
             let mut all = Variables::default();
             all.extend(environment);
             all.extend(origin.variables.iter().cloned());
-            let (filled, _) = vireo_chirp::fill(&request, &all, &mut Dynamic::new());
+            let (filled, _) = vireo_chirp::fill(
+                &request,
+                &all,
+                &mut crate::chirp::dynamic_for(Some(&file), cx),
+            );
             cx.write_to_clipboard(ClipboardItem::new_string(curl::to_curl(&filled)));
             window.push_notification(
                 Toast::success("The command is on the clipboard").title("Copied as cURL"),

@@ -13,6 +13,8 @@ pub struct Dynamic {
     /// Milliseconds since the Unix epoch.
     now_ms: i64,
     state: u64,
+    /// Whether `processEnv` and `dotenv` may read the environment of the program.
+    environment: bool,
 }
 
 impl Default for Dynamic {
@@ -42,7 +44,18 @@ impl Dynamic {
             now_ms,
             // Zero would keep the generator at zero.
             state: seed | 1,
+            environment: true,
         }
+    }
+
+    /// The same, with no access to the environment of the program: `processEnv` and `dotenv` have
+    /// no value, as for a name that is not known. It is for a request that comes from a folder
+    /// that is not trusted, which could send what the environment holds, such as keys and
+    /// tokens, to any address.
+    #[must_use]
+    pub fn without_environment(mut self) -> Self {
+        self.environment = false;
+        self
     }
 
     /// The next random number: xorshift64*, which is plenty for ids and test data.
@@ -120,7 +133,8 @@ impl Dynamic {
             }
             "processEnv" | "dotenv" => {
                 let key = arguments.first()?;
-                Some(std::env::var(key).unwrap_or_default())
+                self.environment
+                    .then(|| std::env::var(key).unwrap_or_default())
             }
             "random.alphabetic" => Some(self.characters(LETTERS, length(&arguments))),
             "random.alphanumeric" => Some(self.characters(ALPHANUMERIC, length(&arguments))),
@@ -349,5 +363,15 @@ mod tests {
             fixed().evaluate(&format!("processEnv {name}")),
             Some(std::env::var(name).unwrap_or_default())
         );
+    }
+
+    #[test]
+    fn a_request_that_may_not_read_the_environment_gets_no_value() {
+        let mut closed = fixed().without_environment();
+
+        assert_eq!(closed.evaluate("processEnv PATH"), None);
+        assert_eq!(closed.evaluate("dotenv(PATH)"), None);
+        // The rest is as it was.
+        assert_eq!(closed.evaluate("timestamp"), fixed().evaluate("timestamp"));
     }
 }

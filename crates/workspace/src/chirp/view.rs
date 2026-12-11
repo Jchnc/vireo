@@ -15,8 +15,8 @@ use vireo_chirp::draft::{Auth, BodyKind, Draft, Pair, Part};
 use vireo_chirp::history::Item;
 use vireo_chirp::view::{self, EventParser, Kind, Outcome, PRETTY_LIMIT, SHOWN_LIMIT};
 use vireo_chirp::{
-    Answer as Named, Cancel, Context as PrepareContext, Dynamic, Event, Head, Request, Response,
-    SendError, Variables, prepare, spawn,
+    Answer as Named, Cancel, Context as PrepareContext, Event, Head, Request, Response, SendError,
+    Variables, prepare, spawn,
 };
 use vireo_editor_core::{Buffer, Editor};
 use vireo_editor_view::{Appearance, EditorEvent, EditorView, LineNumbers, RunState};
@@ -684,7 +684,11 @@ impl ChirpView {
             return;
         };
         let variables = self.variables_now(cx);
-        let (filled, _) = vireo_chirp::fill(&request, &variables, &mut Dynamic::new());
+        let (filled, _) = vireo_chirp::fill(
+            &request,
+            &variables,
+            &mut super::dynamic_for(self.origin_file(), cx),
+        );
         cx.write_to_clipboard(ClipboardItem::new_string(curl::to_curl(&filled)));
         window.push_notification(
             Toast::success("The command is on the clipboard").title("Copied as cURL"),
@@ -766,7 +770,7 @@ impl ChirpView {
                     .or_else(|| hub.root.clone()),
             )
         };
-        let mut dynamic = Dynamic::new();
+        let mut dynamic = super::dynamic_for(self.origin_file(), cx);
         let prepared = prepare(
             &sendable,
             &mut PrepareContext {

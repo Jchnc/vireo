@@ -63,6 +63,19 @@ actions!(
     ]
 );
 
+/// The dynamic values of a request that comes from `file`, when it comes from one. A request of a
+/// file in a folder that is not trusted reads nothing of the environment of the program: such a
+/// file could name any address, and `{{$processEnv NAME}}` would send it keys and tokens.
+pub(crate) fn dynamic_for(file: Option<&std::path::Path>, cx: &App) -> vireo_chirp::Dynamic {
+    let dynamic = vireo_chirp::Dynamic::new();
+    match file {
+        Some(file) if !crate::trust::standing(cx, file).is_trusted() => {
+            dynamic.without_environment()
+        }
+        _ => dynamic,
+    }
+}
+
 /// Registers the keys of the request tab. Call once at startup.
 pub(crate) fn init(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
