@@ -88,14 +88,14 @@ mod tests {
     fn the_pages_are_kept_in_the_users_own_folder_and_not_the_shared_temporary_one() {
         assert!(!folder().starts_with(std::env::temp_dir().join("vireo-chirp-preview")));
         let home = tempfile::tempdir().unwrap();
-        let made = home.path().join("cache").join("pages");
-        private_folder(&made).unwrap();
+        let pages = home.path().join("cache").join("pages");
+        private_folder(&pages).unwrap();
         // A folder that is there already is as good.
-        private_folder(&made).unwrap();
+        private_folder(&pages).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&made).unwrap().permissions().mode();
+            let mode = std::fs::metadata(&pages).unwrap().permissions().mode();
             assert_eq!(mode & 0o077, 0, "{mode:o}");
         }
     }

@@ -382,7 +382,7 @@ mod tests {
     fn a_manifest_that_is_a_link_to_a_device_or_a_pipe_is_not_read() {
         let dir = tempfile::tempdir().expect("a directory");
         std::os::unix::fs::symlink("/dev/zero", dir.path().join("Makefile")).expect("linked");
-        std::fs::create_dir(dir.path().join(".vireo")).expect("made");
+        fs::create_dir(dir.path().join(".vireo")).expect("made");
         std::os::unix::fs::symlink("/dev/zero", dir.path().join(".vireo/tasks.json"))
             .expect("linked");
 

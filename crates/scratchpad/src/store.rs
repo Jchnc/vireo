@@ -1071,7 +1071,7 @@ mod tests {
         symlink(&elsewhere, project.join(".vireo").join(FOLDER)).expect("links");
         let store = Store::new(dir.path().join("config").join(FOLDER), Some(&project));
         assert_eq!(store.dir(Scope::Project), None);
-        assert!(store.load().entries.is_empty());
+        assert_eq!(store.load().entries, Vec::new());
         assert!(store.create(Scope::Project, Kind::Note, "Mine").is_err());
 
         // The folder of one kind of item that is a link, with the rest in place.
@@ -1080,7 +1080,7 @@ mod tests {
         fs::create_dir_all(&own).expect("creates");
         symlink(elsewhere.join(Kind::Note.dir()), own.join(Kind::Note.dir())).expect("links");
         let store = Store::new(dir.path().join("config").join(FOLDER), Some(&project));
-        assert!(store.load().entries.is_empty());
+        assert_eq!(store.load().entries, Vec::new());
         assert!(store.create(Scope::Project, Kind::Note, "Mine").is_err());
         assert_eq!(
             fs::read_dir(elsewhere.join(Kind::Note.dir()))

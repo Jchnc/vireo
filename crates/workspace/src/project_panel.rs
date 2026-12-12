@@ -2864,8 +2864,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
         let local = vireo_fs::local();
-        std::fs::create_dir(root.join("a")).expect("a folder");
-        std::fs::write(root.join("a/file.txt"), "text").expect("a file");
+        fs::create_dir(root.join("a")).expect("a folder");
+        fs::write(root.join("a/file.txt"), "text").expect("a file");
         std::os::unix::fs::symlink(root.join("a"), root.join("link")).expect("a link");
 
         let copied = block_on(run_op(
@@ -2887,8 +2887,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
         let local = vireo_fs::local();
-        std::fs::create_dir(root.join("a")).expect("a folder");
-        std::fs::write(root.join("a/file.txt"), "text").expect("a file");
+        fs::create_dir(root.join("a")).expect("a folder");
+        fs::write(root.join("a/file.txt"), "text").expect("a file");
         std::os::unix::fs::symlink(root, root.join("a/up")).expect("a link");
 
         let copied = block_on(run_op(
