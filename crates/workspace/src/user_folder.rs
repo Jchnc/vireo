@@ -20,13 +20,18 @@ fn for_this_run() -> PathBuf {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            tempfile::Builder::new()
-                .prefix("vireo-")
-                .tempdir()
-                .map_or_else(
-                    |_| std::env::temp_dir().join(format!("vireo-{}", std::process::id())),
-                    tempfile::TempDir::keep,
-                )
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("vireo-");
+            // A new folder is open to everyone to read unless told otherwise.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            builder.tempdir().map_or_else(
+                |_| std::env::temp_dir().join(format!("vireo-{}", std::process::id())),
+                tempfile::TempDir::keep,
+            )
         })
         .clone()
 }
